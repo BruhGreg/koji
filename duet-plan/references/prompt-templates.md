@@ -98,8 +98,9 @@ End your response with the VERDICT line — exactly one of `VERDICT: AGREE`
 ## CLAUDE — subsequent rounds (round 2+)
 
 ```
-You drafted a plan; the reviewer critiqued it. Update your plan to address the
-reviewer's points where you agree, and push back where you disagree (with reasons).
+You own this plan (your draft, or a saved plan this run started from); the
+reviewer critiqued it. Update your plan to address the reviewer's points where you
+agree, and push back where you disagree (with reasons).
 
 TOPIC: {topic}
 

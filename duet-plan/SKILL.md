@@ -1,5 +1,5 @@
 ---
-description: "Multi-round planning dialogue between Claude and an outside voice (agy → codex). Saves the agreed plan to $DOCS_PATH/plans/. Invocation requires the 'duet' keyword."
+description: "Multi-round planning dialogue between Claude and an outside voice (agy → codex). Saves the agreed plan to $DOCS_PATH/plans/, or revises a saved plan in place. Invocation requires the 'duet' keyword."
 user-invocable: true
 disable-model-invocation: false
 allowed-tools:
@@ -19,7 +19,7 @@ allowed-tools:
 
 Use ONLY when the user explicitly types `/duet-plan`, says "duet plan", "duet-plan", "let's duet plan X", or similar — the `duet` keyword is required. Do NOT invoke on casual "let's plan" or "help me plan" phrases (too generic). Agents debate autonomously; user is escalated only when consensus stalls at the round limit.
 
-Multi-round planning dialogue between Claude and an outside voice. Each round, Claude drafts/updates a plan and the critic(s) critique — the outside voice (agy → codex), a fresh-context Claude subagent, or both, per the duet setup chosen at run start (see **Duet setup** below). The skill detects consensus via `VERDICT:` markers; when both agents emit `AGREE` in the same round, the plan is saved to `$DOCS_PATH/plans/<slug>.md`. Process artifacts (round drafts and critiques) stay in `/tmp` and are cleaned up at end of run.
+Multi-round planning dialogue between Claude and an outside voice. Each round, Claude drafts/updates a plan and the critic(s) critique — the outside voice (agy → codex), a fresh-context Claude subagent, or both, per the duet setup chosen at run start (see **Duet setup** below). The skill detects consensus via `VERDICT:` markers; when both agents emit `AGREE` in the same round, the plan is saved to `$DOCS_PATH/plans/<slug>.md` — or, on a run that starts from a saved plan, that plan is revised in place. Process artifacts (round drafts and critiques) stay in `/tmp` and are cleaned up at end of run.
 
 ## Preamble
 
@@ -55,6 +55,7 @@ The topic is whatever the user provided. Examples of how to extract it:
 - **Round limit** → `ROUNDS`. The dialogue runs up to 5 rounds by default. If the user caps it ("at most 3 rounds", "two rounds max", "one quick round"), set `ROUNDS` to that number.
 - **Slug override** → `SLUG`. The plan's filename slug is auto-derived from the topic. If the user names the file explicitly ("save it as oauth-migration", "call the plan X"), set `SLUG` to that name.
 - **Keep process artifacts** → `KEEP`. The `/tmp` round drafts and critiques are cleaned up at end of run. If the user asks to keep them ("keep the scratch files", "don't clean up", "leave the round drafts for debugging"), set `KEEP=1`.
+- **Start from a saved plan** → `SEED_PLAN`. By default round 1 is a fresh Claude draft and the agreed plan is saved as a new file. If the user names an existing plan to review or harden ("duet plan, start from .koji/plans/auth.md", "harden the saved plan oauth-migration"), set `SEED_PLAN` to its path — a path as given, or `$DOCS_PATH/plans/<slug>.md` for a slug. The saved plan is round 1's draft, and the agreed plan is written back **in place** (Step 3). The topic is the user's own words about the goal, else the plan's first `# ` heading (Step 1 prints it). `SLUG` does not apply.
 
 - **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick rounds" → high, "claude reviewer on sonnet") are set (a phrase that names a provider — "use codex", "agy only" — sets the global `outside_order` instead, and the reply says so); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
 
@@ -75,7 +76,16 @@ Who critiques, at what effort, on which Claude model is decided **at the start o
 
 ```bash
 RUN_DIR=$(mktemp -d -t duet-plan-XXXXXX)
-TOPIC="<topic from invocation>"
+SEED_PLAN="${SEED_PLAN:-}"           # "Start from a saved plan" (Arguments): the plan's path, else empty
+TOPIC="<topic from invocation>"      # seeded with no goal in the request: empty — the plan's heading fills it below
+if [ -n "$SEED_PLAN" ]; then
+  # The saved plan becomes round 1's draft (2a is skipped) and Step 3 writes the
+  # agreed plan back in place. Every later block checks $RUN_DIR/seed.path.
+  SEED_HINT=$(~/.claude/skills/koji/bin/koji-plan-seed init "$SEED_PLAN" "$RUN_DIR") || { rm -rf "$RUN_DIR"; exit 1; }
+  [ -n "$TOPIC" ] || TOPIC="$SEED_HINT"
+  echo "Seeded from: $(cat "$RUN_DIR/seed.path")"
+  [ -f "$RUN_DIR/keep" ] && echo "The saved plan is not committed as it is — its original is kept in the run dir."
+fi
 echo "$TOPIC" > "$RUN_DIR/topic.txt"
 
 # Duet setup (see "Duet setup" above). EFFECTIVE was resolved just before this
@@ -112,7 +122,7 @@ echo "Round limit: $ROUND_LIMIT | Duet setup: $("$KDS" summary "$TUPLE")"
 
 ## Step 2 — Dialogue loop (both agents run in background)
 
-Each round has two model calls (Claude drafts, then the reviewer critiques). Both run as **background tasks** so the user can keep working on other things while the dialogue progresses. After each launch, briefly tell the user what's running and **return control**. Resume processing only when the harness re-invokes you with a completion notification.
+Each round has two model calls (Claude drafts, then the reviewer critiques); round 1 of a run seeded from a saved plan has no draft call — the saved plan is the draft. Both run as **background tasks** so the user can keep working on other things while the dialogue progresses. After each launch, briefly tell the user what's running and **return control**. Resume processing only when the harness re-invokes you with a completion notification.
 
 Sequence within a round is fixed (the reviewer needs Claude's draft to critique it), so the two background calls happen back-to-back, not in parallel. But across the round's launches, the user is free.
 
@@ -121,6 +131,8 @@ Implement as a counter starting at 1. Repeat until consensus or round limit.
 ### Round 1 (initial)
 
 #### 2a. Claude drafts initial plan (Agent tool, background)
+
+**Seeded run** (`$RUN_DIR/seed.path` exists): skip 2a. `round-1-claude.md` already holds the saved plan, ending `VERDICT: AGREE` — it is the author's round-1 position, so if every critic agrees in round 1 the plan locks unchanged. Go to 2b.
 
 Call the `Agent` tool with `run_in_background: true`:
 
@@ -374,39 +386,54 @@ Options:
      resets LOCK_WAITS=0 and re-dispatches the lock gate's codex leg (same $PROMPT_TXT); back-off resumes
 ```
 
+**Options 1 and 2 lock, through Step 3.** `ROUND` is already past the limit here, so Step 3 never reads `round-${ROUND}-claude.md`: option 1 saves the last real draft, which Step 3 finds itself. For **option 2**, first write the chosen version — the last draft with the last critique's recommendations applied, as a full plan with no `VERDICT` line — to `$RUN_DIR/final-body.md` with the Write tool; Step 3 saves that file. **Option 4** writes nothing; on a seeded run, say that the saved plan is untouched.
+
 ## Step 3 — Save the plan
 
-When CONSENSUS=1 (or user picked option 1 or 2 above):
+When CONSENSUS=1 (or the user picked option 1 or 2 above):
 
 ```bash
-PLANS_DIR="$DOCS_PATH/plans"
-mkdir -p "$PLANS_DIR"
-
-# Auto-derive slug from topic unless the user named one (SLUG set)
-SLUG="${SLUG:-$(printf '%s' "$TOPIC" | tr '[:upper:]' '[:lower:]' \
-  | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-60)}"
-[ -n "$SLUG" ] || SLUG="untitled-plan"
-
-# Auto-suffix on conflict (<slug>.md → <slug>-2.md → -3, etc.)
-OUT="$PLANS_DIR/$SLUG.md"
-N=2
-while [ -e "$OUT" ]; do
-  OUT="$PLANS_DIR/${SLUG}-${N}.md"
-  N=$((N + 1))
+: "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
+# The body to save. Never round-${ROUND}-claude.md as given: at a deadlock ROUND
+# is already past the limit, and that file does not exist. The last real draft
+# is the highest-numbered round file (parameter expansion only — render-safe);
+# deadlock option 2 wrote its chosen version to final-body.md first.
+LAST=0
+for f in "$RUN_DIR"/round-*-claude.md; do
+  [ -f "$f" ] || continue
+  n="${f##*/round-}"; n="${n%-claude.md}"
+  case "$n" in ''|*[!0-9]*) continue ;; esac
+  [ "$n" -gt "$LAST" ] && LAST="$n"
 done
-
-# Strip trailing VERDICT line(s) from the agreed plan body so the saved file is
-# clean — the same widened shape koji-duet-verdict reads (markdown emphasis,
-# quotes, headings, inline code; \x60 is a backtick, which bash would read as
-# command substitution inside this string), so a decorated vote is stripped too.
-PLAN_BODY=$(python3 -c "
-import re, sys
-content = open('$RUN_DIR/round-${ROUND}-claude.md').read()
-lines = content.rstrip('\n').splitlines()
-while lines and (not lines[-1].strip() or re.match(r'^[\s*_>#\x60-]*VERDICT[\s*_\x60]*:', lines[-1], re.I)):
+ROUND="$LAST"   # the round the saved plan comes from: the front matter and the report
+SEEDED=0; [ -f "$RUN_DIR/seed.path" ] && SEEDED=1
+BODY_FILE="$RUN_DIR/final-body.out"
+if [ "$SEEDED" = 1 ] && [ ! -f "$RUN_DIR/final-body.md" ] && [ "$ROUND" = 1 ]; then
+  # Locked unchanged: the saved plan's own bytes, never a cleaned copy. A failed
+  # copy could leave a truncated body that passes the guard below.
+  cp "$RUN_DIR/seed-body.md" "$BODY_FILE" \
+    || { touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not copy the saved plan's body — nothing was written"; exit 1; }
+else
+  SRC="$RUN_DIR/round-${ROUND}-claude.md"
+  # By existence, not size: an empty option-2 version must fail below, never
+  # fall back to the author's draft the user just chose against.
+  [ -f "$RUN_DIR/final-body.md" ] && SRC="$RUN_DIR/final-body.md"
+  # Strip trailing VERDICT line(s) so the saved file is clean — the same widened
+  # shape koji-duet-verdict reads (markdown emphasis, quotes, headings, inline
+  # code), so a decorated vote is stripped too.
+  python3 -c 'import re, sys
+lines = open(sys.argv[1], encoding="utf-8").read().rstrip("\n").splitlines()
+while lines and (not lines[-1].strip() or re.match(r"^[\s*_>#`-]*VERDICT[\s*_`]*:", lines[-1], re.I)):
     lines.pop()
-print('\n'.join(lines))
-")
+body = "\n".join(lines).strip("\n")
+sys.stdout.write("\n" + body + "\n" if body.strip() else "")' "$SRC" > "$BODY_FILE" 2>/dev/null || : > "$BODY_FILE"
+fi
+# A plan is never saved empty — least of all over a saved plan.
+if ! grep -q '[^[:space:]]' "$BODY_FILE" 2>/dev/null; then
+  touch "$RUN_DIR/keep"
+  echo "SAVE FAILED: no plan body to save — nothing was written"
+  exit 1
+fi
 
 # The run's duet setup for the header. Fresh shell: read the run file, never a
 # Step 1 variable. A missing file is lost run state — stop rather than mislabel
@@ -416,6 +443,7 @@ DUET_SETUP=$(head -n1 "$RUN_DIR/duet-setup" 2>/dev/null); [ -n "$DUET_SETUP" ] |
 # which rejects prose). Provenance notes go in duet-note, semicolon-separated.
 DUET_NOTE=""
 [ -f "$RUN_DIR/claude-effort-fallback" ] && DUET_NOTE="claude effort fell back to inherit — agents not installed"
+[ "$SEEDED" = 1 ] && DUET_NOTE="${DUET_NOTE:+$DUET_NOTE; }revised from a saved plan"
 
 # Per-round reviewer record for the lock header, rebuilt from the backend files
 # 2b/2c wrote (parameter expansion only — render-safe; no cross-block state).
@@ -453,9 +481,11 @@ ROUND_LOG="${ROUND_LOG% }"; OUTSIDE_LOG="${OUTSIDE_LOG%, }"; OUTSIDE_NOTES="${OU
 # `r1=agy xhigh, r2=none` (round 2 substituted — no provider answered).
 # duet-outside-notes is written only when a ⚠ note fired.
 DATE=$(date -u +%Y-%m-%d)
-{
-cat <<EOF
----
+FM="$RUN_DIR/final-frontmatter"
+# Two writes, two checks: a brace group reports only its LAST command, so a
+# failed cat followed by a passing test would read as a clean write.
+FM_FAILED=0
+cat > "$FM" <<EOF || FM_FAILED=1
 status: pending
 origin-session: $DATE
 target: implementation
@@ -465,18 +495,42 @@ duet-rounds: $ROUND
 duet-round-reviewers: $ROUND_LOG
 duet-outside: $OUTSIDE_LOG
 EOF
-[ -z "$OUTSIDE_NOTES" ] || printf 'duet-outside-notes: %s\n' "$OUTSIDE_NOTES"
-cat <<EOF
----
+if [ -n "$OUTSIDE_NOTES" ]; then printf 'duet-outside-notes: %s\n' "$OUTSIDE_NOTES" >> "$FM" || FM_FAILED=1; fi
+if [ "$FM_FAILED" = 1 ]; then
+  touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not write the front matter — nothing was written"; exit 1
+fi
 
-$PLAN_BODY
-EOF
-} > "$OUT"
-
-echo "Plan saved: $OUT"
+if [ "$SEEDED" = 1 ]; then
+  # In place, through the helper: the saved plan keeps its own front-matter keys
+  # (status, owner, …) and gets this run's duet-* lines. A plan edited during
+  # the run is never overwritten — the result goes beside it (exit 3).
+  SAVED=$(~/.claude/skills/koji/bin/koji-plan-seed writeback "$RUN_DIR" "$BODY_FILE" "$FM"); WB=$?
+  case "$WB" in
+    0) echo "SAVED: $SAVED (revised in place)" ;;
+    3) echo "SAVED: $SAVED (⚠ the plan changed during this run — this is the result, saved beside it; the plan is untouched)" ;;
+    *) touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not write the plan — the run dir is kept"; exit 1 ;;
+  esac
+else
+  PLANS_DIR="$DOCS_PATH/plans"
+  mkdir -p "$PLANS_DIR"
+  # Auto-derive slug from topic unless the user named one (SLUG set)
+  SLUG="${SLUG:-$(printf '%s' "$TOPIC" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-60)}"
+  [ -n "$SLUG" ] || SLUG="untitled-plan"
+  # Auto-suffix on conflict (<slug>.md → <slug>-2.md → -3, etc.)
+  OUT="$PLANS_DIR/$SLUG.md"
+  N=2
+  while [ -e "$OUT" ]; do
+    OUT="$PLANS_DIR/${SLUG}-${N}.md"
+    N=$((N + 1))
+  done
+  { printf -- '---\n'; cat "$FM"; printf -- '---\n'; cat "$BODY_FILE"; } > "$OUT" \
+    || { touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not write $OUT — the run dir is kept"; exit 1; }
+  echo "SAVED: $OUT"
+fi
 ```
 
-If any `⚠ working tree changed …` fired during a Claude-backend round, append `working tree changed during a Claude-backend review (unattributed)` to `DUET_NOTE` (semicolon-separated) before the block above runs. Report the saved path to the user.
+If any `⚠ working tree changed …` fired during a Claude-backend round, append `working tree changed during a Claude-backend review (unattributed)` to `DUET_NOTE` (semicolon-separated) before the block above runs. The block's last line is `SAVED: <path> …` or `SAVE FAILED: …`. On `SAVE FAILED`, skip Step 4 and go to Step 5 (the block touched the keep marker, so the run dir stays; keep-awake is released), then report the failure and the run dir in Step 6 instead of a lock. Otherwise report the saved path to the user.
 
 ## Step 4 — Research capture (optional, judgment-gated)
 
@@ -510,7 +564,9 @@ content-area name collides with an unrelated existing file.
 ## Step 5 — Cleanup
 
 ```bash
-if [ "${KEEP:-0}" = "1" ]; then
+# The keep marker is a file: KEEP=1 set in an earlier block does not reach this
+# fresh shell. A seeded plan git does not hold, or a failed save, sets it.
+if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/keep" ]; then
   echo "Process artifacts kept at: $RUN_DIR"
 else
   rm -rf "$RUN_DIR"
@@ -535,6 +591,8 @@ Final verdicts: drafter=<V>, reviewer=<V>
 
 Read `Setup:`, the round log and `Outside:` from the **saved plan's frontmatter** (`duet-setup:`, `duet-round-reviewers:`, `duet-outside:`, `duet-outside-notes:`; the setup summarized through `koji-duet-setup summary`) — Step 5 has already removed `$RUN_DIR`, so the plan file is the only durable record. When the strategy is `claude`, or any round record has no codex component (`claude`, `codex-*-substituted`, `both:codex-unavailable`), add one line: *"Note: same-model round(s) — a fresh Claude context reviewed, not the outside voice; weaker cross-model signal."* Repeat any `⚠ working tree changed …` line that fired, and each `duet-outside-notes:` entry.
 
+`Path:` is the `SAVED:` path Step 3 printed. On a **seeded run**, add `(revised in place)` — or `(the plan changed during the run; this result is saved beside it)` — then `See the changes: git diff -- <path>` when the plan is tracked in git, and `Original: <run dir>/seed-original.md` when Step 5 kept the run dir for it. After **`SAVE FAILED`**, print `duet-plan: not saved — <the reason Step 3 printed>` and `Run dir kept: <run dir>` instead of the lock summary.
+
 If the user wants to immediately continue with `/duet-impl`, mention the locked path so they can pass it in.
 
 ## Failure modes
@@ -553,7 +611,10 @@ If the user wants to immediately continue with `/duet-impl`, mention the locked 
 | `⚠ working tree changed while a read-only reviewer was in flight` | A Claude-backend reviewer edited despite the read-only clause, or the user kept working | Unattributed by design. `git status`; discard reviewer edits if any. The plan itself is text — the critique stands. |
 | `koji-duet-backend` exits 3: `duet setup file missing/invalid … run state lost` | `$RUN_DIR/duet-setup` is gone or unreadable — the run dir was cleaned, or the block ran with the wrong `RUN_DIR` substituted | Re-substitute `RUN_DIR`. If the file is truly gone, start the plan again — the helper never defaults to codex on a lost file, since that would silently weaken a `both` / `claude-then-codex` run. |
 | `⚠ koji-reviewer-<x> not installed` | The reviewer agent definitions were never linked (koji upgraded without re-running `setup`, or the session predates the install) | The round ran on `general-purpose` at inherited effort; the lock header says so. Run `setup`, restart the session. |
-| Plan saves to wrong slug | Auto-slug from topic | Name the file explicitly (sets `SLUG`) to override. Existing files get auto-suffixed (`-2`, `-3`). |
+| Plan saves to wrong slug (a newly drafted plan) | Auto-slug from topic | Name the file explicitly (sets `SLUG`) to override. Existing files get auto-suffixed (`-2`, `-3`). A seeded run never uses a slug: it writes the saved plan in place. |
+| `koji-plan-seed: '<path>' is not a readable plan file` / `the saved plan has no body to review` | The saved plan's path or slug is wrong, or the file holds only front matter | Nothing ran. Name the plan again by path, or by its slug under `$DOCS_PATH/plans`. |
+| `⚠ the plan changed during this run` | The saved plan was edited while the run was going | Expected: the plan is untouched, and the agreed version is beside it (`<name>.duet.md`, or `-2`, `-3` — never overwritten). Merge by hand. |
+| `SAVE FAILED: …` | The plan's directory is not writable, or the last draft held only a `VERDICT` line | Nothing was written. The run dir is kept with every round's draft (and, on a seeded run, `seed-original.md`); save from there. |
 | `$DOCS_PATH` not set | `/koji-init` never run | Same failure mode as `/wrap` — surface and direct user to `/koji-init`. |
 
 ## Related

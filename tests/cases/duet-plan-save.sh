@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# tests/cases/duet-plan-save.sh — /duet-plan Step 3, the save, run from the
+# skill's own text: the bash block is cut out of duet-plan/SKILL.md, so the test
+# exercises exactly what an agent runs. Each case builds a fake run dir.
+
+SKILL="$KOJI/duet-plan/SKILL.md"
+SEED="$KOJI/bin/koji-plan-seed"
+
+_block() {   # the Step 3 bash block → $TMP/step3.sh
+  python3 -I - "$SKILL" "$TMP/step3.sh" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+i = s.index("## Step 3 — Save the plan"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
+# The block calls the installed path; point it at the checkout under test.
+open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+PY
+}
+_case() {   # _case — a fresh repo with a committed saved plan, and a run dir after round 1
+  rm -rf "$TMP/c"; mkdir -p "$TMP/c/repo/plans" "$TMP/c/run" "$TMP/c/docs"
+  printf -- '---\nstatus: locked\nowner: team\n---\n\n# Cache plan\n\nOriginal step.\n' > "$TMP/c/repo/plans/cache.md"
+  ( cd "$TMP/c/repo" && git init -q && git add . \
+      && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init )
+  printf 'codex|high|high|inherit\n' > "$TMP/c/run/duet-setup"
+  printf 'codex\n' > "$TMP/c/run/round-1-backend.txt"
+  printf 'agy xhigh — ok (gemini-4-neon)\n' > "$TMP/c/run/round-1-codex.md.provider"
+  _block
+}
+_seed() { "$SEED" init "$TMP/c/repo/plans/cache.md" "$TMP/c/run" >/dev/null; }
+_save() {   # _save <ROUND as the agent would carry it> → RC, $TMP/c/out
+  RC=0
+  ( export KOJI RUN_DIR="$TMP/c/run" DOCS_PATH="$TMP/c/docs" TOPIC="cache plan" ROUND="$1"
+    cd "$TMP/c/repo" && bash "$TMP/step3.sh" ) > "$TMP/c/out" 2>&1 || RC=$?
+}
+_plan() { cat "$TMP/c/repo/plans/cache.md"; }
+
+test_a_seed_locked_unchanged_keeps_its_bytes_and_keys() {
+  _case; _seed
+  cp "$TMP/c/run/seed-body.md" "$TMP/c/body.orig"
+  _save 1
+  assert_exit 0 "$RC"
+  assert_file_contains "(revised in place)" "$TMP/c/out"
+  assert_contains "status: locked" "$(_plan)" "the seed's own keys stay"
+  assert_contains "duet-note: revised from a saved plan" "$(_plan)"
+  python3 -I -c 'import sys; sys.exit(0 if open(sys.argv[1],"rb").read().endswith(open(sys.argv[2],"rb").read()) else 1)' \
+    "$TMP/c/repo/plans/cache.md" "$TMP/c/body.orig" && _ok || _fail "the unchanged body was rewritten"
+}
+
+test_a_deadlock_saves_the_last_real_draft_not_an_empty_body() {
+  # At a deadlock ROUND is past the limit: round-3-claude.md does not exist.
+  _case; _seed
+  printf '# Cache plan\n\nRevised in round 2.\n\nVERDICT: PARTIAL: a gap\n' > "$TMP/c/run/round-2-claude.md"
+  _save 3
+  assert_exit 0 "$RC"
+  assert_contains "Revised in round 2." "$(_plan)"
+  assert_not_contains "VERDICT" "$(_plan)" "the vote is stripped"
+  assert_contains "duet-rounds: 2" "$(_plan)" "the round the plan came from"
+}
+
+test_option_two_saves_the_chosen_version() {
+  _case; _seed
+  printf '# Cache plan\n\nThe reviewer version.\n' > "$TMP/c/run/final-body.md"
+  _save 2
+  assert_contains "The reviewer version." "$(_plan)"
+}
+
+test_an_empty_option_two_version_fails_instead_of_saving_the_draft() {
+  _case; _seed
+  printf '# Cache plan\n\nThe author draft.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  : > "$TMP/c/run/final-body.md"
+  local before; before=$(_plan)
+  _save 3
+  assert_exit 1 "$RC"
+  assert_file_contains "SAVE FAILED: no plan body to save" "$TMP/c/out"
+  assert_eq "$before" "$(_plan)" "the saved plan is untouched"
+  if [ -e "$TMP/c/run/keep" ]; then _ok; else _fail "the run dir is not kept"; fi
+}
+
+test_a_new_plan_past_the_limit_saves_its_last_draft() {
+  _case
+  printf '# One\n\nV1.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
+  printf '# Two\n\nV2.\n\nVERDICT: DISAGREE: x\n' > "$TMP/c/run/round-2-claude.md"
+  _save 3
+  assert_exit 0 "$RC"
+  assert_file_contains "SAVED: $TMP/c/docs/plans/cache-plan.md" "$TMP/c/out"
+  assert_file_contains "V2." "$TMP/c/docs/plans/cache-plan.md"
+  assert_eq "---" "$(head -n1 "$TMP/c/docs/plans/cache-plan.md")"
+}
+
+test_an_empty_draft_is_never_saved() {
+  _case
+  printf 'VERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
+  _save 1
+  assert_exit 1 "$RC"
+  assert_file_contains "SAVE FAILED: no plan body to save" "$TMP/c/out"
+  if [ -e "$TMP/c/docs/plans" ]; then _fail "a plan file was written"; else _ok; fi
+}
+
+test_a_seed_edited_during_the_run_gets_a_sidecar() {
+  _case; _seed
+  printf 'user edit\n' >> "$TMP/c/repo/plans/cache.md"
+  printf '# Cache plan\n\nRevised.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  _save 2
+  assert_exit 0 "$RC"
+  assert_file_contains "cache.duet.md (⚠ the plan changed during this run" "$TMP/c/out"
+  assert_contains "user edit" "$(_plan)" "the edited plan is untouched"
+}
+
+test_the_block_runs_this_checkout_s_helpers() {
+  _case
+  assert_file_not_contains "~/.claude/skills/koji/" "$TMP/step3.sh" "no installed path left"
+  assert_file_contains '"$KOJI"/bin/koji-plan-seed writeback' "$TMP/step3.sh" "a quoted reference: a checkout path with spaces still works"
+}
