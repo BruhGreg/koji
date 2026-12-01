@@ -21,7 +21,11 @@ _fake_codex() {   # a PATH whose `codex` records what it received
 #!/usr/bin/env bash
 printf '%s\n' "\$*" > "$TMP/argv.txt"
 cat > "$TMP/stdin.txt"
-printf '[]\n'
+# --json mode: events on stdout, the last agent message into the -o file.
+o=""; prev=""; for a in "\$@"; do [ "\$prev" = "-o" ] && o="\$a"; prev="\$a"; done
+printf '%s\n' '{"type":"thread.started","thread_id":"t-1"}'
+[ -z "\$o" ] || printf '[]' > "\$o"
+printf '%s\n' '{"type":"turn.completed","usage":{}}'
 EOF
   chmod +x "$TMP/fake/codex"
   printf '%s' "$TMP/fake:$PATH"
@@ -58,6 +62,7 @@ test_fixes_the_sandbox_and_effort_flags() {
   assert_contains "-C $KOJI" "$argv" "project root"
   assert_contains 'model_reasoning_effort="max"' "$argv" "effort passed through"
   assert_contains "exec -" "$argv" "prompt read from stdin"
+  assert_contains "--json -o " "$argv" "JSONL events, the reply from -o"
   # No model pin on purpose: it resolves from ~/.codex/config.toml, so a new
   # model needs no koji change and nobody is broken by lacking a pinned one.
   assert_not_contains "-c model=" "$argv" "model stays unpinned"
@@ -94,7 +99,8 @@ test_status_survives_a_codex_that_ignores_stdin() {
   mkdir -p "$TMP/nodrain"
   cat > "$TMP/nodrain/codex" <<'EOF'
 #!/usr/bin/env bash
-printf '[]\n'
+o=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && o="$a"; prev="$a"; done
+printf '[]' > "$o"
 exit 0
 EOF
   chmod +x "$TMP/nodrain/codex"
@@ -306,15 +312,19 @@ test_environment_failures_degrade_rather_than_blame_the_caller() {
   # broken environment, where 125 degrades.
   mkdir -p "$TMP/nogrep"
   local b p
-  for b in bash cat mktemp rm wc printf sleep kill; do
+  # python3 stays: the adapter also needs it, and without it the test would
+  # pass on that failure even if the grep guard were gone.
+  for b in bash cat mktemp rm wc printf sleep kill python3; do
     p=$(command -v "$b" 2>/dev/null) && ln -sf "$p" "$TMP/nogrep/$b"
   done
   cat > "$TMP/nogrep/codex" <<'EOF'
 #!/usr/bin/env bash
-printf '[]\n'
+o=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && o="$a"; prev="$a"; done
+printf '[]' > "$o"
 EOF
   chmod +x "$TMP/nogrep/codex"
   local rc=0
-  printf 'a real prompt body\n' | env PATH="$TMP/nogrep" "$EXEC" 30 xhigh "$KOJI" >/dev/null 2>&1 || rc=$?
+  printf 'a real prompt body\n' | env PATH="$TMP/nogrep" "$EXEC" 30 xhigh "$KOJI" >/dev/null 2>"$TMP/nogrep.err" || rc=$?
   assert_exit 125 "$rc" "a missing grep degrades, it does not blame the caller"
+  assert_file_contains "cannot inspect the prompt buffer (grep exited" "$TMP/nogrep.err" "it is grep's failure that degrades"
 }

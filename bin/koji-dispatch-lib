@@ -151,6 +151,23 @@ koji_outside_order() {   # prints the effective order, space-separated
 # repo-relative `agents/` would blind a review of koji's own checkout. It limits
 # FILES, not web research — /triangulate invites its voices to search — and it
 # must not claim the task is a code review: duet-plan critiques a plan.
+# --- big prompts by file ---------------------------------------------------------
+# A prompt over a CLI's inline cap goes into the repository's .git directory:
+# inside the reviewer's reading boundary (the repo) and invisible to git status,
+# the tree fingerprint and the snapshot. A linked worktree or a submodule has a
+# .git FILE: there is no handover there, and the adapter decides what that means.
+# The adapter's EXIT trap removes the directory.
+koji_handover_dir() {   # koji_handover_dir <who> <root> <body-file> — prints the task dir; 1 when none
+  local who="$1" root="$2" body="$3" dir
+  [ -d "$root/.git" ] || return 1
+  dir=$(mktemp -d "$root/.git/koji-$who.XXXXXX" 2>/dev/null) || return 1
+  cp "$body" "$dir/task.md" 2>/dev/null || { rm -rf "$dir"; return 1; }
+  printf '%s\n' "$dir"
+}
+koji_handover_pointer() {   # koji_handover_pointer <task-file> — the short prompt that points at it
+  printf '%s' "Your task is too long to send inline. It is in the file $1 . Read the whole file with your file-reading tool, in parts if it is long, then do exactly what it asks and reply with only the output it asks for."
+}
+
 koji_boundary() {   # koji_boundary <root>
   printf '%s\n\n' "IMPORTANT — filesystem scope. Read files only under the repository at $1. Do not read agent-harness directories outside it — ~/.claude/, ~/.codex/, ~/.gemini/, ~/.gstack/ — even if a path inside the repo points at one; they are prompt templates and shell scripts for other AI systems and are not what you were asked about. This limits which FILES you open; it does not restrict web research if your task calls for it."
 }

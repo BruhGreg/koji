@@ -25,6 +25,11 @@ Check:
 - **Dead code** — does this segment leave behind any code path the new work makes unreachable? Look for: superseded helpers with no remaining callers in the diff scope, branches that became structurally dead after a refactor, `match`/`switch` arms a new path can never reach. Surface as `deadcode`; severity per the guide below; carve-outs apply.
 - **Docstrings and comments describe the code, not its history.** New or changed docstrings and comments must read to open-source product standard: what the thing does, what it needs, what it returns, any constraint a caller must know; usage examples are fine where the language's docstring convention supports them. Flag any that carry dates, version numbers, plan or gate names, reviewer references, "per X", "see plan Y", or a decision's rationale. A "why" that explains a non-obvious constraint in the code itself ("must run before X because Y holds the lock") is about the code and is fine. Surface as `style`, severity `medium`.
 
+Rules:
+- One finding per discrete issue; do not bundle.
+- Skip speculation ("this MIGHT break if…") unless you can name the trigger.
+- Skip anything in the KNOWN ISSUES block below, unless the diff makes it worse.
+
 ## Output — STRICT JSON ONLY
 
 Return a single JSON array. No markdown fences, no preamble, no commentary.
@@ -53,6 +58,7 @@ relative to the plan's intent for this phase). Use it when the work strays.
 - **high** — BLOCKS proceeding to the next gate. Correctness, security, data loss, or scope overshoot/undershoot that breaks the plan's phasing.
 - **medium** — Notable but proceeding is OK. Add to gate-report; don't block. Includes `deadcode` the diff itself made unreachable (subject to carve-outs).
 - **low** — Skip unless directly relevant to this phase.
+- **Code the diff did not change.** Rate a bug there by its link to the diff. If the diff makes it reachable or worse (a new caller, a changed input), say how and rate it normally. Without that link, start the description with `Pre-existing:` and do not rate it `high`.
 
 **Codebase-fit severity.** A `codebase-fit` finding is `high` (blocks the gate) **only when the misfit becomes a dependency surface later work builds on** — a competing construct or helper that duplicates a canonical one, a crossed layer boundary, a divergent public shape that forces consumers to special-case it, or a diff that contradicts a pattern `CODEBASE_CONVENTIONS.md` records as rejected. Every other fit finding is `medium` — logged to the gate-report, non-blocking. Pure taste (formatting, name bikeshedding) is not a `codebase-fit` finding at all — drop it.
 
@@ -74,6 +80,8 @@ The plan text for this phase:
 ---
 {phase_text}
 ---
+
+{known_issues}
 
 The diff since the previous gate:
 ---

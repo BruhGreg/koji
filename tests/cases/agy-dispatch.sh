@@ -205,36 +205,14 @@ test_notes_never_mention_quota_without_a_quota() {
   assert_file_not_contains "quota" "$TMP/err" "clamp/lookup notes are quota-free"
 }
 
-# --- tree fingerprint (bypass guard, diagnostic) ------------------------------------
-test_a_write_during_the_attempt_is_noted() {
+# --- tree check ---------------------------------------------------------------------
+# koji-outside-exec fingerprints every provider's attempt (its tests are in
+# outside-dispatch.sh). The adapter itself does not, so an agy attempt gets one
+# note, not two.
+test_the_adapter_itself_prints_no_tree_note() {
   _setup
   _run xhigh FAKE_AGY_MODE=write
   assert_exit 0 "$RC" "the reply is kept"
-  assert_file_contains "koji-note: ⚠ working tree changed during the agy attempt" "$TMP/err"
-}
-
-test_a_commit_during_the_attempt_is_noted() {
-  # The case the content-only digest missed: edit + commit leaves `git diff HEAD` empty.
-  _setup
-  local h1; h1=$(git -C "$TMP/repo" rev-parse HEAD)
-  _run xhigh FAKE_AGY_MODE=commit
-  # The commit must really land: on a host that signs every commit it would
-  # fail quietly, and this test would then pass on the staged file alone.
-  assert_ne "$h1" "$(git -C "$TMP/repo" rev-parse HEAD)" "the fake reviewer's commit landed"
-  assert_file_contains "koji-note: ⚠ working tree changed during the agy attempt" "$TMP/err"
-}
-
-test_the_fingerprint_follows_the_project_root_not_the_cwd() {
-  _setup
-  RC=0
-  ( cd / && env FAKE_AGY_MODE=write PATH="$PATH_FAKE" "$AGY_EXEC" 30 xhigh "$TMP/repo" \
-      < "$TMP/prompt" > "$TMP/out" 2> "$TMP/err" ) || RC=$?
-  assert_file_contains "working tree changed during the agy attempt" "$TMP/err" "measured in PROJECT_ROOT"
-}
-
-test_an_untouched_tree_gives_no_note() {
-  _setup
-  _run xhigh
   assert_file_not_contains "working tree changed" "$TMP/err"
 }
 

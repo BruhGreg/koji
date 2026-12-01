@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # koji-codex-exec — the codex adapter: the single codex dispatch shape. Prompt
-# on stdin, reply on stdout, codex's stderr on stderr, codex's status as the
-# exit status.
+# on stdin, reply on stdout, codex's TERMINAL error text on stderr, codex's
+# status as the exit status.
 #
 #   koji-codex-exec <timeout_secs> <effort> <project_root>   # prompt on stdin
 #
@@ -17,13 +17,30 @@
 #   - the deadline, via koji-timeout (never an unwrapped codex)
 #   - -C / -s read-only / model_reasoning_effort, so `read-only` cannot be
 #     dropped by an edit to a skill's markdown
+#   - `--json` mode, and the size cap (a bigger prompt goes by file)
+#
+# Why `--json`. In its human mode codex writes a transcript to stderr: a header,
+# the WHOLE prompt echoed, and the full output of every command it runs (no
+# setting turns that off). koji-codex-classify reads stderr for quota words, so
+# a failed or wrong-shape reply on any text that mentions quota, rate limits or
+# a 429 read as QUOTA — hours of back-off in a final review. In `--json` mode the
+# events go to stdout, the last agent message to `-o`, and this adapter hands on
+# only codex's terminal error text: its `Error: …` lines (a request-level failure,
+# printed as it exits) and each `turn.failed` message. An error codex recovered
+# from (a retried 429), and its stderr tracing, never reach the classifier; they
+# stay in the events file and the raw-stderr file. When koji-outside-exec sets
+# KOJI_ATTEMPT_EVENTS, both files sit next to the record (<record>.<n>.codex.events
+# and .stderr), so a running or killed attempt can be inspected.
 #
 # Exit codes it originates: 78 (harness mismatch), 79 (the CALLER is broken),
-# 125 (the environment: an unusable temp dir, matching koji-timeout's own 125 so
-# it classifies as ERROR and degrades rather than hard-stopping the run).
+# 75 (a prompt over codex's limit with no .git directory to hand it over in —
+# codex would refuse it inline), 125 (the environment: an unusable temp dir,
+# matching koji-timeout's own 125 so it classifies as ERROR and degrades rather
+# than hard-stopping the run).
 #
-# No `-c model=` on purpose: the model resolves from ~/.codex/config.toml, so a
+# No `-c model=` on purpose: the model resolves from codex's own config, so a
 # new GPT model needs no koji change and no user is broken by lacking a pin.
+# `--json` reports no model, so the record names none (a reroute is noted).
 set -uo pipefail
 
 # Builtins only (no dirname): a host with a broken PATH must still reach the
@@ -39,6 +56,8 @@ koji_harness_guard koji-codex-exec || exit $?
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"
 koji_check_dispatch_args koji-codex-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" || exit $?
 
+note() { printf 'koji-note: %s\n' "$*" >&2; }
+
 # Hand codex a REGULAR FILE, never a pipe.
 #
 # Not a pipeline. `{ printf; cat; } | codex` under pipefail returns the
@@ -51,8 +70,9 @@ koji_check_dispatch_args koji-codex-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" ||
 #
 # The trap is installed before the second mktemp so a failure there cannot
 # leak the first file.
+TASK_DIR=""; LAST=""; EVENTS=""; RAWERR=""; OWN_LOGS=0
 PROMPT_BODY=$(mktemp "${TMPDIR:-/tmp}/koji-codex-body.XXXXXX") || { echo "koji-codex-exec: cannot create a prompt buffer in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
-trap 'rm -f "$PROMPT_BODY" "${PROMPT_BUF:-}"' EXIT
+trap 'rm -f "$PROMPT_BODY" "${PROMPT_BUF:-}" ${LAST:+"$LAST"}; [ "$OWN_LOGS" = 1 ] && rm -f ${EVENTS:+"$EVENTS"} ${RAWERR:+"$RAWERR"}; rm -rf ${TASK_DIR:+"$TASK_DIR"}' EXIT
 PROMPT_BUF=$(mktemp "${TMPDIR:-/tmp}/koji-codex-exec.XXXXXX") || { echo "koji-codex-exec: cannot create a prompt buffer in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
 
 koji_buffer_prompt koji-codex-exec "$PROMPT_BODY" || exit $?
@@ -70,6 +90,51 @@ cat "$PROMPT_BODY" >> "$PROMPT_BUF" || {
   exit 125
 }
 
+# --- size: codex refuses a prompt over 1,048,576 characters -> a bigger one goes by file
+# Measured on codex-cli 0.172.0: over that many characters codex fails at once,
+# before any model call (`Input exceeds the maximum length of 1048576
+# characters`). codex counts characters, not bytes. At or under the cap the
+# prompt goes inline, as it always did; over it, the body goes to a file in the
+# repository's .git directory and codex gets the boundary and a pointer. With no
+# .git directory (a linked worktree, a submodule) there is no handover, and an
+# inline prompt that size would be refused anyway: exit 75, no call.
+MAX_PROMPT="${KOJI_CODEX_MAX_PROMPT:-1048576}"
+case "$MAX_PROMPT" in
+  ''|*[!0-9]*|0) echo "koji-codex-exec: KOJI_CODEX_MAX_PROMPT='$MAX_PROMPT' is not a positive integer — using the default" >&2; MAX_PROMPT=1048576 ;;
+esac
+# newline="": count a CRLF as the two characters codex receives, not as one.
+PROMPT_CHARS=$(python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8", errors="replace", newline="").read()))' "$PROMPT_BUF" 2>/dev/null) \
+  || { echo "koji-codex-exec: cannot measure the prompt — no call made" >&2; exit 125; }
+if [ "$PROMPT_CHARS" -gt "$MAX_PROMPT" ]; then
+  # Plain stderr lines carry no numbers: the classifier reads them, and a count
+  # must never look like an HTTP 429. Sizes go in notes.
+  if TASK_DIR=$(koji_handover_dir codex "$PROJECT_ROOT" "$PROMPT_BODY"); then
+    note "codex reads this $PROMPT_CHARS-character prompt from a file — over the 1,048,576 characters it accepts inline (koji's cap: KOJI_CODEX_MAX_PROMPT)"
+    koji_boundary "$PROJECT_ROOT" > "$PROMPT_BUF" \
+      && koji_handover_pointer "$TASK_DIR/task.md" >> "$PROMPT_BUF" \
+      || { echo "koji-codex-exec: cannot compose the file-handover prompt — no call made" >&2; exit 125; }
+  else
+    TASK_DIR=""
+    note "codex skipped — the prompt is $PROMPT_CHARS characters, over codex's limit, and $PROJECT_ROOT has no .git directory to hand it over in (a linked worktree or submodule?)"
+    echo "koji-codex-exec: the prompt is over codex's size limit and cannot go by file — no call made" >&2
+    exit 75
+  fi
+fi
+
+# --- where codex's output goes ----------------------------------------------------
+LAST=$(mktemp "${TMPDIR:-/tmp}/koji-codex-last.XXXXXX") || { echo "koji-codex-exec: cannot create a reply file in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
+if [ -n "${KOJI_ATTEMPT_EVENTS:-}" ]; then
+  EVENTS="$KOJI_ATTEMPT_EVENTS"
+  case "$EVENTS" in *.events) RAWERR="${EVENTS%.events}.stderr" ;; *) RAWERR="$EVENTS.stderr" ;; esac
+  { : > "$EVENTS" && : > "$RAWERR"; } 2>/dev/null || { EVENTS=""; RAWERR=""; }
+fi
+if [ -z "$EVENTS" ]; then
+  OWN_LOGS=1
+  EVENTS=$(mktemp "${TMPDIR:-/tmp}/koji-codex-events.XXXXXX") \
+    && RAWERR=$(mktemp "${TMPDIR:-/tmp}/koji-codex-stderr.XXXXXX") \
+    || { echo "koji-codex-exec: cannot create an events file in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
+fi
+
 # `-` must be the ONLY positional: a prompt argument plus piped stdin changes
 # codex's framing. stdin also avoids the argv ceiling (macOS ARG_MAX ~1MB shared
 # with env), where an E2BIG never starts codex and leaves an empty reply behind.
@@ -79,8 +144,52 @@ cat "$PROMPT_BODY" >> "$PROMPT_BUF" || {
 # path — a group TERM from the harness killing a backgrounded dispatch — does
 # reach it, and the orphan is bounded by the deadline that was already set.
 "$KOJI_BIN/koji-timeout" "$TIMEOUT" \
-  codex exec - \
+  codex exec - --json -o "$LAST" \
     -C "$PROJECT_ROOT" -s read-only \
     -c "model_reasoning_effort=\"$EFFORT\"" \
-  < "$PROMPT_BUF"
-exit $?
+  < "$PROMPT_BUF" > "$EVENTS" 2> "$RAWERR"
+RC=$?
+
+# --- hand on the reply and codex's terminal error text, nothing else ---------------
+# stdout: the -o file (empty when the turn failed). stderr: koji-timeout's own
+# lines, codex's `Error: ` lines, one `codex: <message>` line per distinct
+# turn.failed message, and a note for a model reroute. A line that is not JSON —
+# a final event cut off by a kill — is skipped, and the status is kept as is.
+python3 -c '
+import json, sys
+last, events, rawerr = sys.argv[1:4]
+def read(p):
+    try:
+        return open(p, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+reply = read(last)
+err = [l for l in read(rawerr).splitlines()
+       if l.startswith(("Error: ", "koji-timeout: ", "usage: koji-timeout"))]
+seen = set()
+for line in read(events).splitlines():
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(e, dict):
+        continue
+    if e.get("type") == "turn.failed":
+        m = str((e.get("error") or {}).get("message") or "").strip()
+        if m and m not in seen:
+            seen.add(m)
+            err.append("codex: " + m)
+    elif e.get("type") == "item.completed":
+        it = e.get("item") or {}
+        m = str(it.get("message") or "")
+        if it.get("type") == "error" and m.startswith("model rerouted:"):
+            err.append("koji-note: " + m)
+# Everything is read first, so a failure above writes nothing and the fallback
+# below cannot print the reply twice.
+if reply:
+    sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
+sys.stderr.write("".join(l + "\n" for l in err))
+' "$LAST" "$EVENTS" "$RAWERR"
+# If python could not run, the reply must still reach the caller.
+[ "$?" = 0 ] || { cat "$LAST" 2>/dev/null; echo "koji-codex-exec: cannot read codex's events — the reply is passed on, its errors are not" >&2; }
+exit "$RC"

@@ -22,10 +22,23 @@
 #
 # The record (<record>, e.g. "$RUN_DIR/codex.provider") is always written:
 #   line 1   <agy|codex|none> <effort|-> — <attempt summary> [(<model>)]
-#   then     one line per note the adapters printed (effort clamp, ⚠ tree moved, skips)
+#            e.g. `agy xhigh — ok (gemini-4-neon)`, `codex max — ok` (codex's
+#            `--json` mode reports no model)
+#   then     one line per note: the adapters' (agy's effort clamp, a prompt
+#            handed over by file, a codex model reroute, skips) and this
+#            dispatcher's (⚠ tree moved, skips)
 # Each attempt's raw stdout and stderr stay next to it, numbered per dispatch:
 #   <record>.<n>.<provider>.out / .err   (n = 1, 2, … — a retry never overwrites)
+#   <record>.<n>.codex.events / .stderr  (codex's JSONL events and raw stderr,
+#                                         written while it runs)
 # Collection sites print it; `read -r B _ < record` gives the provider.
+#
+# Every attempt is fingerprinted before and after (koji-tree-fingerprint
+# --state), and a tree that moved is a ⚠ note in the record — never a gate.
+# codex's `-s read-only` stops codex writing, not concurrent work. The check
+# counts untracked files, so the record's directory and TMPDIR must sit outside
+# the reviewed tree (koji's skills use a mktemp run dir) or be git-ignored; when
+# either is inside, the check is skipped and the record says so.
 #
 # Exit codes, so that none of the failure modes can read as a clean review:
 #   0    a usable reply is on stdout (that attempt's stdout and stderr only)
@@ -151,10 +164,30 @@ _reason() {   # _reason <attempt-dir> — one short phrase; only a real quota sa
 _record() {   # _record <line-1> — line 1 plus every note
   { printf '%s\n' "$1"; cat "$WORK/notes"; } > "$RECORD" 2>/dev/null || true
 }
+# The tree check. Both fingerprints run in PROJECT_ROOT (the digest is
+# cwd-relative), bounded: the fingerprint reads untracked files, and it must
+# never hold the dispatch past its own wait.
+_fp() { ( cd "$PROJECT_ROOT" && "$KOJI_BIN/koji-timeout" 60 "$KOJI_BIN/koji-tree-fingerprint" --state 2>/dev/null ) || echo unknown; }
+_in_tree() {   # _in_tree <dir> — <dir> is inside the reviewed worktree and not git-ignored
+  local d top dtop
+  d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  top=$(git -C "$PROJECT_ROOT" rev-parse --show-toplevel 2>/dev/null) || return 1
+  dtop=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ "$top" = "$dtop" ] || return 1
+  ! git -C "$top" check-ignore -q "$d" 2>/dev/null
+}
 
 # --- the provider walk ----------------------------------------------------------------
 if [ -n "$ONLY" ]; then CANDIDATES="$ONLY"; else CANDIDATES=$(koji_outside_order); fi
 : > "$WORK/notes"
+# The tree check runs only where this dispatcher's own writes cannot move the
+# digest: each attempt's .out/.err streams into the record's directory, and the
+# fingerprint's temp list goes to TMPDIR.
+TREE_CHECK=1
+if _in_tree "$RECORD_DIR" || _in_tree "${TMPDIR:-/tmp}"; then
+  TREE_CHECK=0
+  printf 'tree check skipped — the record or TMPDIR is inside the reviewed tree\n' >> "$WORK/notes"
+fi
 # Breaker: a provider that timed out earlier in THIS run (same run dir) is
 # SKIPPED for the rest of it. Only moving it last was not enough: with the
 # other provider out of quota, every back-off cycle re-ran the hung one for its
@@ -190,16 +223,24 @@ for p in $CANDIDATES; do
   # file, the attempt runs into the private dir instead.
   OUTF="$RECORD.$N.$p.out"; ERRF="$RECORD.$N.$p.err"
   { : > "$OUTF" && : > "$ERRF"; } 2>/dev/null || { OUTF="$d/out"; ERRF="$d/err.all"; }
-  "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
+  # codex streams its JSONL events (and raw stderr) next to the attempt's files.
+  EVF="$RECORD.$N.$p.events"; [ "$OUTF" = "$d/out" ] && EVF=""
+  FP_BEFORE=""; [ "$TREE_CHECK" = 1 ] && FP_BEFORE=$(_fp)
+  KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
   rc=$?
+  MOVED=0; [ "$TREE_CHECK" = 1 ] && [ "$FP_BEFORE" != "$(_fp)" ] && MOVED=1
   printf '%s\n' "$rc" > "$d/exit"
   [ "$OUTF" = "$d/out" ] || cp "$OUTF" "$d/out" 2>/dev/null || : > "$d/out"
   [ "$ERRF" = "$d/err.all" ] || cp "$ERRF" "$d/err.all" 2>/dev/null || : > "$d/err.all"
   [ "$rc" = 124 ] && { : > "$RECORD_DIR/.outside-timeout-$p"; } 2>/dev/null
   # Notes go to the record, never to the call site's .err: a note that merely
-  # mentions quota must not turn a timeout into a five-hour back-off.
+  # mentions quota must not turn a timeout into a five-hour back-off. Both
+  # adapters hand on only their own lines and their CLI's terminal error text
+  # (codex runs in --json mode: its transcript never reaches stderr), so a
+  # koji-note/koji-used line here is the adapter's.
   grep -E '^koji-note: ' "$d/err.all" | sed "s/^koji-note: /$p: /" >> "$WORK/notes"
   USED=$(grep -E '^koji-used: ' "$d/err.all" | tail -1 | sed 's/^koji-used: //')
+  [ "$MOVED" = 0 ] || printf '%s: ⚠ working tree changed during the %s attempt (%s or concurrent work) — review snapshot may be stale\n' "$p" "$p" "$p" >> "$WORK/notes"
   grep -v -E '^koji-(note|used): ' "$d/err.all" > "$d/err"
   TRIED="${TRIED:+$TRIED }$p"; LAST="$p"
 

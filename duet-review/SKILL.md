@@ -47,6 +47,7 @@ echo "Session: $SESSION_DIR"
 - **Review only staged changes** → `STAGED`. By default the review spans `base..HEAD`. If the user wants the staged diff only ("just the staged changes", "review what's staged", "only the index"), set `STAGED=1` (this ignores `BASE`).
 - **Review the working tree (uncommitted)** → `WORKTREE`. By default the review spans `base..HEAD` — committed only. If the user wants the uncommitted working-tree changes ("review my working tree", "review uncommitted changes", "review the working tree since `<sha>`"), set `WORKTREE=1` and optionally `SINCE` to the floor ref (default `HEAD`). This ignores `BASE` and `STAGED`. This is the scope `/duet-impl`'s final review uses — its cumulative work lives uncommitted in the working tree (`HEAD` never moves during the walk).
 - **Verdict only, no auto-apply** → `NO_AUTO_APPLY`. By default consensus mechanical fixes prompt the 4-choice apply menu. If the user wants the report without any apply prompt ("no auto-apply", "just the verdict", "report only, don't touch my files", "don't apply anything"), set `NO_AUTO_APPLY=1` — the apply step is skipped and the verdict is emitted as-is. (A required cross-review still runs first; see Step 5.)
+- **Known issues** → `$RUN_DIR/known-issues.md`. By default there is none. If the user or the plan names issues as already known and accepted, write the file with the Write tool right after Step 1's block, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). If the invocation phrase carries `known issues: <path>` — `/duet-impl`'s embedded final review — set `KNOWN_ISSUES_FROM` to that path instead: Step 1 copies the file verbatim, and no new list is written.
 
 **Duet setup** → `TUPLE`. Who fills Reviewer B, at what effort, on which Claude model is decided at the start of this run — never from `.koji.yaml`. Full contract: [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: (1) if the invocation phrase carries `duet setup: <tuple>` — `/duet-impl`'s embedded final review — validate it and use it verbatim: no prompt, no save (`EMBEDDED=1`); (2) otherwise baseline (last pick, else defaults) → phrase overlay ("outside at max", "claude reviewer on sonnet", "quick review" → high; a phrase that names a provider — "use codex", "agy only" — sets the global `outside_order` instead, and the reply says so) → if Reviewer B is still open, ask: *reuse* the last setup, or the dialog. This skill's dialog asks **Reviewer B: outside voice (agy → codex) / Claude (same-model, quota escape hatch)** (Reviewer A is always Claude, so `both` and `claude-then-codex` both mean the outside voice here; choosing the outside voice keeps a saved `both` / `claude-then-codex` strategy as-is, choosing Claude sets `claude`), then effort for both families and the Claude reviewer model. `claude` makes Reviewer B a **fresh-context Claude subagent** (never a fork) on the identical reviewer prompt — same-model caveat: two Claude contexts agreeing is two independent readings, not two model families; the disagreement signal is weaker and exact-fingerprint agreement inflates the auto-apply bucket; Step 6 says so in the header.
 
@@ -69,6 +70,7 @@ STAGED="${STAGED:-}"                 # "1" → review the staged diff only
 WORKTREE="${WORKTREE:-}"             # "1" → review uncommitted working-tree changes (ignores BASE/STAGED)
 SINCE="${SINCE:-}"                   # floor ref for WORKTREE mode (default HEAD)
 NO_AUTO_APPLY="${NO_AUTO_APPLY:-}"   # "1" → skip the apply prompt, emit verdict only (Step 5)
+KNOWN_ISSUES_FROM="${KNOWN_ISSUES_FROM:-}"   # "known issues: <path>" from /duet-impl → copied below
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"      # outside-voice quota back-off interval (s), default 15 min
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off retries (~5h)
 # Duet setup (see Arguments). The tuple was resolved just before this block —
@@ -80,6 +82,12 @@ TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
 EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl with its tuple
 [ "$EMBEDDED" = "1" ] || ~/.claude/skills/koji/bin/koji-config set duet_setup "$TUPLE"
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
+# Known issues (see Arguments): an embedded review copies its parent's file
+# verbatim, so the final review reads the same list as every gate did.
+if [ -n "$KNOWN_ISSUES_FROM" ]; then
+  cp "$KNOWN_ISSUES_FROM" "$RUN_DIR/known-issues.md" 2>/dev/null \
+    || echo "⚠ known issues file $KNOWN_ISSUES_FROM is not readable — reviewing without it"
+fi
 EFFORT=$("$KDS" field "$TUPLE" 2)          # outside-voice effort (codex model_reasoning_effort, agy --effort)
 CLAUDE_EFFORT=$("$KDS" field "$TUPLE" 3)   # koji-reviewer-<effort> agent for EVERY Claude reviewer here (A, angles, B, cross); inherit → general-purpose
 CLAUDE_MODEL=$("$KDS" field "$TUPLE" 4)    # Agent `model` param; inherit → omit
@@ -185,7 +193,7 @@ if [ "$DIFF_BYTES" -gt 102400 ]; then echo "Diff: $DIFF_BYTES bytes — Claude r
 else echo "Diff: $DIFF_BYTES bytes — Claude reviewers get it inline"; fi
 ```
 
-**Large diffs go by path.** When the block above prints `BY PATH`, every Claude reviewer prompt in this run — 2a's Claude leg, 2b single and fan-out, and 4b's Claude B cross leg — replaces the inlined diff with a `DIFF FILE PATH: <the $DIFF_FILE path>` line and the sentence *"Read the whole diff from that path with the Read tool, in parts if it is long, before you review."* The 4b Reviewer A cross prompt already works this way. Five inlined copies of a large diff cost five times its tokens and can push an angle prompt past its context. The outside-voice legs keep the diff inline: they read their prompt from stdin, and koji-agy-exec hands agy a prompt over its inline cap (`KOJI_AGY_MAX_PROMPT`) as a file in the repository's `.git` directory.
+**Large diffs go by path.** When the block above prints `BY PATH`, every Claude reviewer prompt in this run — 2a's Claude leg, 2b single and fan-out, and 4b's Claude B cross leg — replaces the inlined diff with a `DIFF FILE PATH: <the $DIFF_FILE path>` line and the sentence *"Read the whole diff from that path with the Read tool, in parts if it is long, before you review."* The 4b Reviewer A cross prompt already works this way. Five inlined copies of a large diff cost five times its tokens and can push an angle prompt past its context. The outside-voice legs keep the diff inline: they read their prompt from stdin, and each adapter hands its CLI a prompt over that CLI's inline cap (`KOJI_AGY_MAX_PROMPT`, `KOJI_CODEX_MAX_PROMPT`) as a file in the repository's `.git` directory.
 
 Mode wiring: `single` → run 2b (single pass) + the single-mode half of 2d, and SKIP 2e. `fanout` → run 2b (fan-out) + the fan-out half of 2d, then 2e. Step 2a (Reviewer B) and Steps 3–6 are identical either way. `REVIEWER_B` is orthogonal to `REVIEW_MODE` — every combination is legal; it only selects which 2a leg runs and which 2d/4b/4c collection branch applies.
 
@@ -223,13 +231,17 @@ PROMPT_FILE=~/.claude/skills/koji/duet-review/references/reviewer-prompt.md
 # empty diff and honestly answers `[]` — which classifies as OK and passes.
 : "${DIFF_FILE:?DIFF_FILE unset — re-substitute it in this block}"
 [ -s "$DIFF_FILE" ] || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$RUN_DIR/codex.exit" 79 "diff file missing or empty — not dispatching a review of nothing"
+# The known-issues file goes in verbatim, right before the diff, on every leg.
+KNOWN=""; [ -s "$RUN_DIR/known-issues.md" ] && KNOWN="$(cat "$RUN_DIR/known-issues.md")
+
+"
 CODEX_PROMPT="$(cat "$PROMPT_FILE")
 
 ---
 
 Now review the diff below. Output STRICT JSON only — no markdown fences, no preamble, no commentary. If no findings, output [].
 
-DIFF:
+${KNOWN}DIFF:
 $(cat "$DIFF_FILE")"
 PROMPT_TXT="$RUN_DIR/codex.prompt"
 printf '%s\n' "$CODEX_PROMPT" > "$PROMPT_TXT"
@@ -262,7 +274,7 @@ Record the tree state first — the Claude backend has no `-s read-only` sandbox
 - `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` (e.g. `koji-reviewer-max`) when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose`. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, re-dispatch with `general-purpose`.
 - `description`: `Duet review: Reviewer B (Claude) pass`
 - `model`: **omit this parameter** when `$CLAUDE_MODEL` is `inherit`; otherwise pass its value (`fable` / `opus` / `sonnet`)
-- `prompt`: exactly what the outside-voice leg composes — the full `reviewer-prompt.md` text, the closer *"Now review the diff below. Output STRICT JSON only — no markdown fences, no preamble, no commentary. If no findings, output []."*, a `DIFF:` line and the full contents of `$DIFF_FILE` (by path instead when Step 2 printed `BY PATH`) — followed by the **read-only clause** from `../references/reviewer-backend.md`
+- `prompt`: exactly what the outside-voice leg composes — the full `reviewer-prompt.md` text, the closer *"Now review the diff below. Output STRICT JSON only — no markdown fences, no preamble, no commentary. If no findings, output []."*, `$RUN_DIR/known-issues.md` verbatim when it exists, a `DIFF:` line and the full contents of `$DIFF_FILE` (by path instead when Step 2 printed `BY PATH`) — followed by the **read-only clause** from `../references/reviewer-backend.md`
 - `run_in_background`: `true`
 
 Reviewer A (2b) still runs as its own fresh context. Two Claude contexts on disjoint roles is still a duet *structurally*: the orchestrator never judges across the A/B boundary — it collects, writes the slot files, and runs the synthesizer. What changes is the signal strength, and Step 6 says so.
@@ -278,7 +290,7 @@ Call the `Agent` tool with **`run_in_background: true`**:
 - `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose` (unknown type → the fallback rule in 2a's Claude leg)
 - `model`: **omit** when `$CLAUDE_MODEL` is `inherit`; otherwise its value
 - `description`: `Duet review: Claude pass`
-- `prompt`: the full reviewer-prompt.md text PLUS the diff (inline, or by path when Step 2 printed `BY PATH`), with the closing instruction:
+- `prompt`: the full reviewer-prompt.md text PLUS `$RUN_DIR/known-issues.md` verbatim when it exists PLUS the diff (inline, or by path when Step 2 printed `BY PATH`), with the closing instruction:
   > *"Output ONLY a JSON array. No markdown fences, no preamble, no closing remarks. If no findings, output `[]`."*
   followed by the **read-only clause** from `../references/reviewer-backend.md` — Reviewer A holds Edit/Write like any subagent
 - `run_in_background`: `true`
@@ -298,7 +310,7 @@ For each of the five fixed angles, call the `Agent` tool with:
   1. the **shared framing** paragraph from `claude-angles.md`,
   2. that angle's **lens block** from `claude-angles.md`,
   3. the **full text of `reviewer-prompt.md`**,
-  4. then this closer with the diff inlined — *"Now review the diff below. Output ONLY a JSON array. No markdown fences, no preamble, no closing remarks. If no findings, output `[]`."* — followed by a `DIFF:` line and the full contents of `$DIFF_FILE` (the by-path form instead when Step 2 printed `BY PATH`),
+  4. then this closer with the diff inlined — *"Now review the diff below. Output ONLY a JSON array. No markdown fences, no preamble, no closing remarks. If no findings, output `[]`."* — then `$RUN_DIR/known-issues.md` verbatim when it exists, followed by a `DIFF:` line and the full contents of `$DIFF_FILE` (the by-path form instead when Step 2 printed `BY PATH`),
   5. then the **read-only clause** from `../references/reviewer-backend.md`.
 - `run_in_background`: `true`
 
@@ -546,6 +558,10 @@ if [ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "
   echo "Reviewer A has no solo findings to assess — the outside-voice cross leg is not dispatched"
   exit 0
 fi
+# The known-issues file goes in verbatim, right before the diff, as in Step 2a.
+KNOWN=""; [ -s "$RUN_DIR/known-issues.md" ] && KNOWN="$(cat "$RUN_DIR/known-issues.md")
+
+"
 CROSS_PROMPT="You are Reviewer B. Reviewer A — a separate reviewer — flagged the following findings on this diff that you did not catch in your first-pass review. For each, return your assessment using these severity-aware labels:
 
   AGREE-HIGH     | yes, ship-blocking
@@ -554,7 +570,9 @@ CROSS_PROMPT="You are Reviewer B. Reviewer A — a separate reviewer — flagged
   DISAGREE       | false positive — explain why
   NEEDS-MORE-CONTEXT | can't tell from what was shown
 
-DIFF:
+AGREE-HIGH needs a trigger the changed code can reach. A finding whose description starts with Pre-existing: gets AGREE-MEDIUM at most. Do not AGREE with a finding that is in the KNOWN ISSUES block, unless the diff makes it worse: label it DISAGREE and name the known issue.
+
+${KNOWN}DIFF:
 $(cat "$DIFF_FILE")
 
 REVIEWER A'S FINDINGS TO ASSESS (JSON):
@@ -591,6 +609,10 @@ Run with **`run_in_background: true`**.
 
 ```
 You are a code reviewer. Reviewer B — a separate reviewer — flagged the following findings on this diff that you did not catch in your first-pass review. For each, return your assessment using these labels: AGREE-HIGH / AGREE-MEDIUM / AGREE-LOW / DISAGREE / NEEDS-MORE-CONTEXT.
+
+AGREE-HIGH needs a trigger the changed code can reach. A finding whose description starts with `Pre-existing:` gets AGREE-MEDIUM at most. Do not AGREE with a finding that is in the KNOWN ISSUES block, unless the diff makes it worse: label it DISAGREE and name the known issue.
+
+<the contents of $RUN_DIR/known-issues.md, verbatim — only when that file exists>
 
 DIFF FILE PATH: <DIFF_FILE>
 
@@ -786,8 +808,9 @@ Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
 
 | Symptom | Likely cause | Mitigation |
 |---|---|---|
-| Outside voice hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at `$TIMEOUT`; the wrapper then tries the next provider. `$RUN_DIR/codex.provider` says who was tried and why each failed; each attempt's raw reply and stderr are in `$RUN_DIR/codex.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them (cross leg: `codex.cross.provider.<n>.<provider>.*`). A provider that timed out is tried last for the rest of the run. |
+| Outside voice hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at `$TIMEOUT`; the wrapper then tries the next provider. `$RUN_DIR/codex.provider` says who was tried and why each failed; each attempt's raw reply and stderr are in `$RUN_DIR/codex.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them (cross leg: `codex.cross.provider.<n>.<provider>.*`). codex's running transcript is in `….<n>.codex.events` (its JSONL events, written as it works) and its raw stderr in `….<n>.codex.stderr`. A provider that timed out is tried last for the rest of the run. |
 | `agy reads this N KB prompt from a file` in the provider record | The prompt is over agy's ~190 KB inline limit (koji's cap: `KOJI_AGY_MAX_PROMPT`, 160000 bytes) | Expected: agy reads the whole prompt from a file in the repository's `.git` directory, removed afterwards. |
+| `codex reads this N-character prompt from a file` in the provider record | The prompt is over the 1,048,576 characters codex accepts inline (koji's cap: `KOJI_CODEX_MAX_PROMPT`) | Expected: codex reads the whole prompt from a file in the repository's `.git` directory, removed afterwards. In a linked worktree or submodule (a `.git` file) there is no handover: `codex skipped`, exit 75. |
 | `agy skipped — … no .git directory to hand it over in` | A big prompt in a linked worktree or submodule, where `.git` is a file | codex answers. Run the review from the main checkout to bring agy back. |
 | `⚠ SNAPSHOT STALE`, verdict REJECT with `snapshot_stale: true` | An embedded (`/duet-impl`) review: the tree changed between Step 1's capture and a synthesizer call — a reviewer with shell access, or concurrent work | The verdict fails closed and Step 5 applies nothing. Re-run the final review on the tree as it is now. |
 | Outside voice exits 124 | The last provider tried hit the timeout. xhigh's 30-min wall per attempt isn't enough for very large diffs. | Re-run with smaller scope (name a closer `BASE`), or ask for verdict-only (`NO_AUTO_APPLY`) to at least get the report. |

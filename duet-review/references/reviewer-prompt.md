@@ -36,6 +36,7 @@ Return a single JSON array. No markdown, no commentary, no surrounding text. Sch
 - **high** — blocks ship. Correctness bugs, data loss, security holes, unhandled error paths that crash, race conditions, broken API contracts, unsafe SQL/shell injection.
 - **medium** — should fix. Perf regressions, missing input validation at boundaries, unclear error messages, missing tests for new code paths, dependency issues, and `deadcode` the diff itself made unreachable (a new path supersedes an old one that no longer has callers).
 - **low** — worth noting. Style nits, naming suggestions, minor refactors, and `deadcode` that may be intentionally retained (see Dead-code carve-outs).
+- **Code the diff did not change.** Rate a bug there by its link to the diff. If the diff makes it reachable or worse (a new caller, a changed input), say how and rate it normally. Without that link, start the description with `Pre-existing:` and do not rate it `high`.
 
 ## Dead-code carve-outs
 
@@ -62,6 +63,7 @@ A `codebase-fit` finding is `high` (blocks ship) **only when the misfit becomes 
 - Restating framework documentation.
 - Speculation ("this MIGHT break if…") unless you can name the trigger.
 - Issues already addressed by tests in the diff.
+- Anything in this prompt's KNOWN ISSUES block, unless the diff makes it worse.
 - Style preferences that are matters of taste — but structural codebase-fit (a competing helper, a layer violation, a divergent public shape, contradicting a documented rejected pattern) is NOT taste; flag it as a `codebase-fit` finding (see "Codebase fit" above).
 
 ## Fingerprint canonicalization

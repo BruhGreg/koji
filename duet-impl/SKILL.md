@@ -144,6 +144,8 @@ B_RETRIED="${B_RETRIED:-0}"                  # Claude-leg malformed-reply retry 
 echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$TUPLE") | Gate leg: $GATE_LEG"
 ```
 
+**Known issues.** If the plan or the user names issues as already known and accepted, write them now to `$RUN_DIR/known-issues.md` with the Write tool, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Every gate prompt, the consult and the final review read that one file; deferred gate findings never go in it.
+
 Then **read the plan** (via the `Read` tool), identify the natural checkpoint boundaries per the strategy above, and announce the proposed plan in one sentence before Step 2 begins. State explicitly: foundation gate (yes/no), `N`, the positions, and the total reviewer-pass count. Example:
 
 > "Plan has 2 foundation steps + 11 post-foundation steps. Proposing **foundation gate (gate review after Step 2)** + **`N=2` post-foundation reviews**: mid-term gate review after Step 7, final `/duet-review` after Step 11. **Total: 3 reviewer passes** (1 foundation + 2 post-foundation, the second of which IS the duet-review)."
@@ -243,9 +245,11 @@ case "$(cat "$REC" 2>/dev/null)" in
       exit 0
     fi
     # Fill the "## Reviewer prompt" template from $GATE_PROMPT_TEMPLATE inline —
-    # {gate_name} → $gate_name, {phase_text} → the plan text for this gate, {diff} →
-    # the contents of $SEGMENT_DIFF_FILE — into $GATE_PROMPT, then write it ONCE per
-    # attempt. Every leg reads this file; the backend never changes the prompt.
+    # {gate_name} → $gate_name, {phase_text} → the plan text for this gate,
+    # {known_issues} → the contents of $RUN_DIR/known-issues.md, or the line
+    # "KNOWN ISSUES: (none)" when it does not exist, {diff} → the contents of
+    # $SEGMENT_DIFF_FILE — into $GATE_PROMPT, then write it ONCE per attempt.
+    # Every leg reads this file; the backend never changes the prompt.
     # printf is a builtin (no argv ceiling — a gate diff can exceed ARG_MAX).
     printf '%s\n' "$GATE_PROMPT" > "$PROMPT_TXT"
     # Guard at the WRITE site, so every leg is covered. The codex leg re-checks
@@ -609,7 +613,9 @@ When retrying (the `if` branch above), apply each high finding before looping ba
 
 **Consult round.** Per the autonomy principle, this is the "agents try together" step *before* recording a deferral. Route it by the record: `codex` / `both:codex-only` / `claude+codex-confirm` → the codex leg; `claude` / `both:claude-only` / `codex-quota-substituted` / `codex-error-substituted` → the Claude leg (those two records mean Claude produced the findings — the outside voice never withdraws Claude's HIGH); `both` → **both legs in parallel**, and a HIGH is withdrawn only when **every** family in its `agreed_by` says so. Each leg gets the consult prompt below with the standing HIGHs inlined. The codex leg is the Bash block after it, backgrounded; for Claude, **Call the `Agent` tool** — a **fresh Agent context, never a fork**, dispatch rule, read-only clause. The consult prompt:
 
-> *"You flagged these high findings on gate '$gate_name'. The implementer made $RETRIES fix attempts that you still flagged. For each finding, either RECONFIRM it with specific code-level guidance the implementer can apply, or WITHDRAW it if your earlier finding may have been mistaken given the work as-is. Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "RECONFIRM" | "WITHDRAW", "guidance": "one line"}. No markdown fences."*
+> *"You flagged these high findings on gate '$gate_name'. The implementer made $RETRIES fix attempts that you still flagged. For each finding, either RECONFIRM it with specific code-level guidance the implementer can apply, or WITHDRAW it if your earlier finding may have been mistaken given the work as-is. Do not RECONFIRM a finding that is in the KNOWN ISSUES block below, unless the diff makes it worse: WITHDRAW it and name the known issue. Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "RECONFIRM" | "WITHDRAW", "guidance": "one line"}. No markdown fences."*
+>
+> Then `$RUN_DIR/known-issues.md` verbatim, when it exists — the same file every gate prompt carried.
 
 The codex leg is **pinned to the provider that raised the HIGHs** (`--only`). Only that provider may withdraw them: a fallback provider never saw these findings, so its WITHDRAW would erase another model's HIGH.
 
@@ -791,6 +797,7 @@ Hand it the right **scope** and **depth** in the invocation phrase:
 - **Scope → the working tree.** Phrase it as *"review the working tree since `<START_SHA>`"* so `/duet-review` runs in `WORKTREE` mode (`SINCE=$START_SHA`), NOT its default `BASE...HEAD` (which is committed-only and wrong here — `/duet-impl` never commits, so `HEAD == $START_SHA`). `git diff $START_SHA == git diff HEAD ==` the cumulative work. The work was already staged at the top of Step 3, so new files are in scope.
 - **Setup → pass the tuple.** Phrase it as *"duet setup: `<tuple>`"*, read from `$RUN_DIR/duet-setup`. The loaded `/duet-review` validates it and uses it verbatim — no setup prompt, no save; its Reviewer B is the outside voice (agy → codex) under every strategy but `claude`, because the final gate is the cross-model one. Quota-intent words (e.g. "retry every 10 minutes") travel too, since that skill's back-off governs the final gate.
 
+- **Known issues → pass the file.** When `$RUN_DIR/known-issues.md` exists, add *"known issues: `<that path>`"*. The loaded `/duet-review` copies it verbatim into its own run dir, so the final review reads the same list as every gate. Without it, say nothing: the final review must not write a new list.
 - **Depth → follows the tuple.** This is the *comprehensive* final review: with Claude effort `max` the loaded skill runs the 5-angle fan-out itself (`REVIEW_MODE=fanout`); under `inherit` at `/effort max` likewise. In exactly those two cases also say "full review / all angles", so a phrase-level override can never drop it to a single pass. With Claude effort `high` or `xhigh` say nothing about depth — the phrase "full review" is a fan-out override in that skill and would silently 5× the cost the user just declined.
 
 User-visible behavior is one continuous run ending with the verdict. When `/duet-review` finishes, **capture the `Output JSON:` path** from its Step 6 summary (its `verdict.json`) — Step 5 reads the final review's `codebase-fit` findings from that file.
@@ -955,7 +962,7 @@ The `Mediums:` line prints only when some gate's last attempt carried medium fin
 
 | Symptom | Cause | Mitigation |
 |---|---|---|
-| The outside voice at a gate hangs | A provider CLI stalled | `koji-timeout` ends each attempt at `$TIMEOUT` and the wrapper tries the next provider; a provider that timed out is tried last for the rest of the run. The attempt's record (`codex-<gate>-attempt-<n>.raw.provider`) says who was tried; each attempt's raw reply and stderr sit next to it as `….provider.<n>.<provider>.out` / `.err` |
+| The outside voice at a gate hangs | A provider CLI stalled | `koji-timeout` ends each attempt at `$TIMEOUT` and the wrapper tries the next provider; a provider that timed out is tried last for the rest of the run. The attempt's record (`codex-<gate>-attempt-<n>.raw.provider`) says who was tried; each attempt's raw reply and stderr sit next to it as `….provider.<n>.<provider>.out` / `.err`; codex's running transcript is in `….<n>.codex.events` (its JSONL events, written as it works) and its raw stderr in `….<n>.codex.stderr` |
 | The outside voice exits 124 at a gate | Gate diff too large, or the effort exceeded the 30-min wall (each provider in the order gets its own) | Pick `high` in the duet setup, a smaller retry budget (`RETRIES=1`, faster fail), smaller gate scopes |
 | Outside-voice quota/rate-limit (or ERROR/TIMEOUT/EMPTY) at gates 1..N-1 | Every provider in `outside_order` hit its limit mid-run, or failed to start / reply | `koji-codex-classify` returns a non-`OK` state (never `[]` for quota). `codex` strategy → the gate is re-reviewed immediately by a fresh-context Claude subagent (Step 2c Claude leg), recorded `codex-*-substituted`; `both` → the gate proceeds on Claude alone (`both:claude-only`, no cross-review); `claude-then-codex` confirm → the gate passes on the Claude verdict (`claude+codex-unavailable`). The next gate tries the outside voice again. Never a silent PASS, never a wait |
 | Gate record `both:unavailable`, or deferral reason `reviewer unavailable — merge` | Both families failed terminally at one attempt, or the synthesizer produced no valid verdict | Recorded deferral; the walk proceeds; the final `/duet-review` re-examines the code. Inspect the attempt's `.raw` / `.claude.txt` files in the run dir |

@@ -16,22 +16,64 @@ _setup() {   # _setup [agy] [codex] — which fakes are installed
   local want=" $* "
   case "$want" in *" agy "*) cp "$KOJI/tests/fixtures/fake-agy" "$TMP/fake/agy"; chmod +x "$TMP/fake/agy" ;; esac
   case "$want" in *" codex "*)
-    cat > "$TMP/fake/codex" <<EOF
+    cat > "$TMP/fake/codex" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "\$*" > "$TMP/rec/codex.argv"
-cat > "$TMP/rec/codex.stdin"
-case "\${FAKE_CODEX_MODE:-ok}" in
-  ok)      printf '[]\n' ;;
-  prose)   printf 'looks good to me\n' ;;
-  verdict) printf 'Fine.\nVERDICT: AGREE\n' ;;
-  blank)   printf '\n' ;;
-  error)   echo "codex: 401 Unauthorized" >&2; exit 1 ;;
-  quota)   echo "codex: rate limit exceeded, try again later" >&2; exit 1 ;;
-  quota0)  printf 'Error [429]: You have hit your usage limit.\n' ;;
-  shortpos) printf 'Use a token bucket per tenant; on overload return 429 with Retry-After, so one client cannot starve the rate limit for the rest.\n' ;;
-  rlprose) printf 'We should add a rate limit and return 429 on overload.\n' ;;
-  errbudget) printf 'Error budgets beat a fixed rate limit: spend the budget on risky changes, freeze when it runs out, page only on a 429 storm.\n' ;;
-  longquota) python3 -c 'print(("Position: rate-limit the quota service per tenant, because one shared quota lets a single tenant starve the rest. " * 8).strip())' ;;
+# A fake `codex exec` in --json mode: JSONL events on stdout, the last agent
+# message into the -o file, and failures where real codex reports them — a
+# server error as `error` + `turn.failed` events, a request-level one as an
+# `Error: …` stderr line.
+D="${FAKE_CODEX_DIR:?FAKE_CODEX_DIR unset}"
+printf '%s\n' "$*" > "$D/codex.argv"
+cat > "$D/codex.stdin"
+o=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && o="$a"; prev="$a"; done
+# A pointer prompt: note the task file, and copy it while it still exists.
+tp=$(sed -n 's/.*It is in the file \([^ ]*\) \..*/\1/p' "$D/codex.stdin" | head -1)
+[ -z "$tp" ] || { printf '%s\n' "$tp" > "$D/codex.taskpath"; cp "$tp" "$D/codex.taskcopy" 2>/dev/null; }
+js() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
+start() { printf '%s\n' '{"type":"thread.started","thread_id":"t-1"}' '{"type":"turn.started"}'; }
+msg() {   # msg <text> — an agent message; the last one is the reply
+  printf '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":%s}}\n' "$(js "$1")"
+  [ -z "$o" ] || printf '%s' "$1" > "$o"
+}
+done_() { printf '%s\n' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'; }
+reply() { start; msg "$1"; done_; }
+failturn() {   # failturn <message> — a failed turn: exit 1, no reply
+  start
+  printf '{"type":"error","message":%s}\n' "$(js "$1")"
+  printf '{"type":"turn.failed","error":{"message":%s}}\n' "$(js "$1")"
+  exit 1
+}
+R429='exceeded retry limit, last status: 429 Too Many Requests'
+case "${FAKE_CODEX_MODE:-ok}" in
+  ok)      reply '[]' ;;
+  write)   printf 'x\n' > "${FAKE_CODEX_REPO:?}/codex-wrote.txt"; reply '[]' ;;
+  prose)   reply 'looks good to me' ;;
+  verdict) reply "$(printf 'Fine.\nVERDICT: AGREE')" ;;
+  blank)   reply "$(printf '\n ')" ;;
+  error)   echo "Error: unexpected status 401 Unauthorized" >&2; exit 1 ;;
+  quota)   failturn "You’ve hit your usage limit. Try again later." ;;
+  quota0)  reply 'Error [429]: You have hit your usage limit.' ;;
+  shortpos) reply 'Use a token bucket per tenant; on overload return 429 with Retry-After, so one client cannot starve the rate limit for the rest.' ;;
+  rlprose) reply 'We should add a rate limit and return 429 on overload.' ;;
+  errbudget) reply 'Error budgets beat a fixed rate limit: spend the budget on risky changes, freeze when it runs out, page only on a 429 storm.' ;;
+  longquota) reply "$(python3 -c 'print(("Position: rate-limit the quota service per tenant, because one shared quota lets a single tenant starve the rest. " * 8).strip())')" ;;
+  # codex's own failures, and the recoveries that must not read as one
+  reqerr429)  echo "Error: turn/start: turn/start failed: $R429" >&2; exit 1 ;;
+  inputlarge) echo "Error: turn/start: turn/start failed: Input exceeds the maximum length of 1048576 characters. (code -32602)" >&2; exit 1 ;;
+  recovered429)
+    start; printf '{"type":"error","message":%s}\n' "$(js "$R429; retrying")"; msg 'not an array'; done_ ;;
+  recovered429hang)
+    start; printf '{"type":"error","message":%s}\n' "$(js "$R429; retrying")"
+    printf '%s\n' '{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"cat quota.md","aggregated_output":"quota quota 429","exit_code":0,"status":"completed"}}'
+    printf '%s' '{"type":"item.completed","item":{"id":"item_2","type":"agent_mes'
+    sleep 30 ;;
+  tracing429)
+    echo "2026-12-01T00:00:00.000000Z  WARN codex_models_manager: failed to refresh the model catalog: 429 Too Many Requests" >&2
+    reply 'not an array' ;;
+  reroute)
+    start
+    printf '%s\n' '{"type":"item.completed","item":{"id":"item_1","type":"error","message":"model rerouted: gpt-a -> gpt-b (capacity)"}}'
+    msg '[]'; done_ ;;
 esac
 EOF
     chmod +x "$TMP/fake/codex" ;;
@@ -41,8 +83,8 @@ EOF
     ( cd "$TMP/repo" && git init -q && printf 'original\n' > existing.txt && git add . \
         && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init )
   fi
-  export FAKE_AGY_DIR="$TMP/rec"
-  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY FAKE_CODEX_MODE
+  export FAKE_AGY_DIR="$TMP/rec" FAKE_CODEX_DIR="$TMP/rec" FAKE_CODEX_REPO="$TMP/repo"
+  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY FAKE_CODEX_MODE KOJI_CODEX_MAX_PROMPT
   PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
   printf 'THE-REVIEW-PROMPT\n' > "$TMP/prompt"
 }
@@ -399,4 +441,225 @@ test_a_sole_provider_answer_about_rate_limits_is_not_a_quota_at_the_call_site() 
   _run findings FAKE_CODEX_MODE=rlprose
   assert_exit 0 "$RC" "the last attempt's exit 0 passes through"
   assert_eq EMPTY "$(_state --json-out "$TMP/run/j")" "EMPTY → the malformed-reply retry"
+}
+
+# --- tree check: every provider's attempt, a diagnostic, never a gate --------------
+test_an_agy_write_during_the_attempt_is_noted_once() {
+  _setup agy
+  _run findings FAKE_AGY_MODE=write
+  assert_exit 0 "$RC" "the reply is kept"
+  assert_eq 1 "$(grep -c '⚠ working tree changed' "$TMP/run/x.provider")" "one note, not two"
+  assert_file_contains "agy: ⚠ working tree changed during the agy attempt" "$TMP/run/x.provider"
+  git -C "$TMP/repo" checkout -q -- existing.txt
+}
+
+test_an_agy_commit_during_the_attempt_is_noted() {
+  # The case a content-only digest missed: edit + commit leaves `git diff HEAD` empty.
+  _setup agy
+  local h1; h1=$(git -C "$TMP/repo" rev-parse HEAD)
+  _run findings FAKE_AGY_MODE=commit
+  # The commit must really land: on a host that signs every commit it would
+  # fail quietly, and this test would then pass on the staged file alone.
+  assert_ne "$h1" "$(git -C "$TMP/repo" rev-parse HEAD)" "the fake reviewer's commit landed"
+  assert_file_contains "agy: ⚠ working tree changed during the agy attempt" "$TMP/run/x.provider"
+}
+
+test_the_tree_check_follows_the_project_root_not_the_cwd() {
+  _setup agy
+  RC=0
+  ( cd / && env FAKE_AGY_MODE=write PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings \
+      < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" ) || RC=$?
+  assert_file_contains "working tree changed during the agy attempt" "$TMP/run/x.provider" "measured in PROJECT_ROOT"
+  git -C "$TMP/repo" checkout -q -- existing.txt
+}
+
+test_a_codex_attempt_gets_the_same_check() {
+  # codex's -s read-only stops codex writing, not concurrent work.
+  _setup codex
+  _run findings FAKE_CODEX_MODE=write
+  assert_exit 0 "$RC" "the reply is kept"
+  assert_eq 1 "$(grep -c '⚠ working tree changed' "$TMP/run/x.provider")" "one note"
+  assert_file_contains "codex: ⚠ working tree changed during the codex attempt" "$TMP/run/x.provider"
+  rm -f "$TMP/repo/codex-wrote.txt"
+}
+
+test_an_untouched_tree_gives_no_note() {
+  _setup agy codex
+  _run findings
+  assert_file_not_contains "working tree changed" "$TMP/run/x.provider"
+  assert_file_not_contains "tree check skipped" "$TMP/run/x.provider"
+}
+
+test_a_record_inside_the_reviewed_tree_skips_the_check() {
+  # Each attempt's .out/.err streams into the record's directory: inside the
+  # tree it would move the digest on every call.
+  _setup codex
+  mkdir -p "$TMP/repo/in-tree-run"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/repo/in-tree-run/x.provider" --expect findings \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+  assert_exit 0 "$RC"
+  assert_file_contains "tree check skipped — the record or TMPDIR is inside the reviewed tree" "$TMP/repo/in-tree-run/x.provider"
+  assert_file_not_contains "⚠" "$TMP/repo/in-tree-run/x.provider" "no false warning"
+  rm -rf "$TMP/repo/in-tree-run"
+}
+
+test_a_tmpdir_inside_the_reviewed_tree_skips_the_check() {
+  # The fingerprint's temp list goes to TMPDIR: inside the tree, its random
+  # name would enter the digest.
+  _setup codex
+  mkdir -p "$TMP/repo/in-tree-tmp"
+  _run findings TMPDIR="$TMP/repo/in-tree-tmp"
+  assert_exit 0 "$RC"
+  assert_file_contains "tree check skipped" "$TMP/run/x.provider"
+  assert_file_not_contains "⚠" "$TMP/run/x.provider" "no false warning"
+  rm -rf "$TMP/repo/in-tree-tmp"
+}
+
+test_an_ignored_record_dir_inside_the_tree_keeps_the_check() {
+  _setup codex
+  mkdir -p "$TMP/repo/ignored-run"
+  grep -qx 'ignored-run/' "$TMP/repo/.git/info/exclude" 2>/dev/null || printf 'ignored-run/\n' >> "$TMP/repo/.git/info/exclude"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/repo/ignored-run/x.provider" --expect findings \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+  assert_exit 0 "$RC"
+  assert_file_not_contains "tree check skipped" "$TMP/repo/ignored-run/x.provider" "the check ran"
+  assert_file_not_contains "⚠" "$TMP/repo/ignored-run/x.provider" "its own files did not trip it"
+  rm -rf "$TMP/repo/ignored-run"
+}
+
+# --- codex in --json mode: only its terminal error text reaches the classifier ----
+_quota_prompt() {   # a prompt full of the words a quota scan looks for
+  printf 'Review this rate limiter.\nquota: 429 Too Many Requests\nYou have hit your usage limit\nrate limit exceeded\n' > "$TMP/prompt"
+}
+
+test_the_record_names_no_codex_model() {
+  # --json reports no model; the config file is only a hint (a project config can override it).
+  _setup codex
+  _run findings
+  assert_eq "codex xhigh — ok" "$(_line1)"
+  assert_contains "--json" "$(cat "$TMP/rec/codex.argv")" "codex runs in --json mode"
+  assert_contains "-o " "$(cat "$TMP/rec/codex.argv")" "the reply comes from -o"
+}
+
+test_a_failure_on_a_quota_heavy_prompt_is_an_error_not_a_quota() {
+  # The bug the size probe found: codex's human-mode stderr echoed the prompt,
+  # and a refused 1.3 MB prompt full of "quota" was labeled QUOTA.
+  _setup codex
+  _quota_prompt
+  _run findings FAKE_CODEX_MODE=inputlarge
+  assert_exit 1 "$RC"
+  assert_eq ERROR "$(_state)" "an input that is too large is an error"
+  assert_contains "codex: error (exit 1)" "$(_line1)"
+}
+
+test_a_wrong_shape_reply_on_a_quota_heavy_prompt_is_empty_not_a_quota() {
+  _setup codex
+  _quota_prompt
+  _run findings FAKE_CODEX_MODE=prose
+  assert_exit 0 "$RC"
+  assert_eq EMPTY "$(_state --json-out "$TMP/run/j")" "the malformed-reply retry, not a back-off"
+}
+
+test_a_usage_limit_is_a_quota() {
+  _setup codex
+  _run findings FAKE_CODEX_MODE=quota
+  assert_exit 1 "$RC"
+  assert_eq QUOTA "$(_state)"
+  assert_file_contains "codex: You’ve hit your usage limit" "$TMP/run/x.err" "the turn.failed message is handed on"
+}
+
+test_a_request_level_429_is_a_quota() {
+  _setup codex
+  _run findings FAKE_CODEX_MODE=reqerr429
+  assert_eq QUOTA "$(_state)"
+  assert_file_contains "Error: turn/start: turn/start failed: exceeded retry limit" "$TMP/run/x.err"
+}
+
+test_a_recovered_429_then_a_wrong_shape_reply_is_empty_not_a_quota() {
+  _setup codex
+  _run findings FAKE_CODEX_MODE=recovered429
+  assert_exit 0 "$RC"
+  assert_eq EMPTY "$(_state --json-out "$TMP/run/j")"
+  assert_file_not_contains "429" "$TMP/run/x.err" "a recovered error never reaches the classifier"
+  assert_file_contains "429" "$TMP/run/x.provider.1.codex.events" "it stays in the events file"
+}
+
+test_a_recovered_429_then_a_timeout_is_a_timeout() {
+  _setup codex
+  TIMEOUT_S=2 _run findings FAKE_CODEX_MODE=recovered429hang
+  assert_exit 124 "$RC" "the timeout's status survives the event parsing"
+  assert_eq TIMEOUT "$(_state)" "not QUOTA"
+  if [ -e "$TMP/run/.outside-timeout-codex" ]; then _ok; else _fail "the breaker mark was not set"; fi
+  assert_file_contains '"type":"agent_mes' "$TMP/run/x.provider.1.codex.events" "the cut-off event is kept for inspection"
+}
+
+test_codex_s_stderr_tracing_never_reaches_the_classifier() {
+  # A failed model-catalog refresh is logged on stderr, and codex goes on.
+  _setup codex
+  _run findings FAKE_CODEX_MODE=tracing429
+  assert_eq EMPTY "$(_state --json-out "$TMP/run/j")"
+  assert_file_not_contains "429" "$TMP/run/x.err"
+  assert_file_contains "failed to refresh the model catalog" "$TMP/run/x.provider.1.codex.stderr" "kept as codex's raw stderr"
+}
+
+test_a_model_reroute_is_noted() {
+  _setup codex
+  _run findings FAKE_CODEX_MODE=reroute
+  assert_exit 0 "$RC"
+  assert_eq "codex xhigh — ok" "$(_line1)"
+  assert_file_contains "codex: model rerouted: gpt-a -> gpt-b (capacity)" "$TMP/run/x.provider"
+}
+
+# --- a prompt over codex's limit goes by file ---------------------------------------
+_inline_chars() {   # the characters codex received inline on the last run
+  python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8", newline="").read()))' "$TMP/rec/codex.stdin"
+}
+
+test_exactly_the_cap_goes_inline_and_one_more_goes_by_file() {
+  _setup codex
+  printf 'REVIEW-THIS-BODY\n' > "$TMP/prompt"
+  _run findings
+  local n; n=$(_inline_chars)
+  _run findings KOJI_CODEX_MAX_PROMPT="$n"
+  assert_file_contains "REVIEW-THIS-BODY" "$TMP/rec/codex.stdin" "at the cap: inline"
+  if [ -e "$TMP/rec/codex.taskpath" ]; then _fail "a prompt at the cap went by file"; else _ok; fi
+  _run findings KOJI_CODEX_MAX_PROMPT="$((n - 1))"
+  assert_exit 0 "$RC"
+  assert_file_not_contains "REVIEW-THIS-BODY" "$TMP/rec/codex.stdin" "over the cap: only a pointer inline"
+  assert_file_contains "Read files only under the repository at $TMP/repo" "$TMP/rec/codex.stdin" "the boundary stays inline"
+  assert_file_contains "REVIEW-THIS-BODY" "$TMP/rec/codex.taskcopy" "the body was in the task file"
+  assert_contains "$TMP/repo/.git/koji-codex." "$(cat "$TMP/rec/codex.taskpath")" "inside .git"
+  if [ -e "$(cat "$TMP/rec/codex.taskpath")" ]; then _fail "the task file was left behind"; else _ok; fi
+  assert_file_contains "codex: codex reads this" "$TMP/run/x.provider" "the handover is noted"
+}
+
+test_a_crlf_counts_as_two_characters_at_the_cap() {
+  # codex receives the text as is: each CRLF is two characters. Counted as one,
+  # a prompt one over the cap would go inline and be refused.
+  _setup codex
+  printf 'REVIEW-THIS-BODY\r\nsecond line\r\n' > "$TMP/prompt"
+  _run findings
+  local n; n=$(_inline_chars)
+  _run findings KOJI_CODEX_MAX_PROMPT="$n"
+  if [ -e "$TMP/rec/codex.taskpath" ]; then _fail "a CRLF prompt at the cap went by file"; else _ok; fi
+  _run findings KOJI_CODEX_MAX_PROMPT="$((n - 1))"
+  assert_file_contains "REVIEW-THIS-BODY" "$TMP/rec/codex.taskcopy" "one over the cap (CRLFs counted as two) goes by file"
+}
+
+test_a_linked_worktree_keeps_inline_under_the_cap_and_refuses_over_it() {
+  _setup codex
+  [ -e "$TMP/wt/.git" ] || git -C "$TMP/repo" worktree add -q "$TMP/wt" 2>/dev/null
+  printf 'REVIEW-THIS-BODY\n' > "$TMP/prompt"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/wt" "$TMP/run/x.provider" --expect findings \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+  assert_exit 0 "$RC" "under the cap a worktree loses nothing"
+  RC=0
+  env PATH="$PATH_FAKE" KOJI_CODEX_MAX_PROMPT=10 "$OUT_EXEC" 30 xhigh "$TMP/wt" "$TMP/run/x.provider" --expect findings \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+  assert_exit 75 "$RC" "over the cap with a .git file: no call"
+  assert_file_contains "cannot go by file" "$TMP/run/x.err"
+  assert_file_contains "codex: codex skipped" "$TMP/run/x.provider"
 }

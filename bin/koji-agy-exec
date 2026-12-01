@@ -103,20 +103,17 @@ PROMPT_BYTES=$(wc -c < "$WORK/composed.txt" | tr -d ' ')
 if [ "$PROMPT_BYTES" -gt "$MAX_PROMPT" ]; then
   # Plain stderr lines carry no numbers: the classifier reads them, and a byte
   # count such as 164290 must never look like an HTTP 429. Sizes go in notes.
-  if [ -d "$PROJECT_ROOT/.git" ] \
-     && TASK_DIR=$(mktemp -d "$PROJECT_ROOT/.git/koji-agy.XXXXXX" 2>/dev/null) \
-     && cp "$WORK/body" "$TASK_DIR/task.md" 2>/dev/null; then
+  if TASK_DIR=$(koji_handover_dir agy "$PROJECT_ROOT" "$WORK/body"); then
     note "agy reads this $((PROMPT_BYTES / 1024)) KB prompt from a file — over the ~190 KB it accepts inline (koji's cap: KOJI_AGY_MAX_PROMPT)"
+    koji_handover_pointer "$TASK_DIR/task.md" > "$WORK/pointer" \
+      || { echo "koji-agy-exec: cannot compose the file-handover prompt — no call made" >&2; exit 125; }
     python3 -c 'import sys
 r = lambda p: open(p, encoding="utf-8", errors="replace").read()
-pointer = ("Your task is too long to send inline. It is in the file " + sys.argv[2] + " . "
-           "Read the whole file with your file-reading tool, in parts if it is long, "
-           "then do exactly what it asks and reply with only the output it asks for.")
-open(sys.argv[4], "w", encoding="utf-8").write(r(sys.argv[1]) + pointer + "\n\n" + r(sys.argv[3]))' \
-      "$WORK/boundary" "$TASK_DIR/task.md" "$WORK/clause" "$WORK/composed.txt" \
+open(sys.argv[4], "w", encoding="utf-8").write(r(sys.argv[1]) + r(sys.argv[2]) + "\n\n" + r(sys.argv[3]))' \
+      "$WORK/boundary" "$WORK/pointer" "$WORK/clause" "$WORK/composed.txt" \
       || { echo "koji-agy-exec: cannot compose the file-handover prompt — no call made" >&2; exit 125; }
   else
-    [ -n "$TASK_DIR" ] && rm -rf "$TASK_DIR"; TASK_DIR=""
+    TASK_DIR=""
     note "agy skipped — the prompt is $((PROMPT_BYTES / 1024)) KB, over koji's cap for agy, and $PROJECT_ROOT has no .git directory to hand it over in (a linked worktree or submodule?)"
     echo "koji-agy-exec: the prompt is over koji's size cap for agy and cannot go by file — no call made" >&2
     exit 75
@@ -434,13 +431,9 @@ sys.stdout.write(json.dumps({"event": "user", "message": {"content": t}}) + "\n"
   || { echo "koji-agy-exec: cannot build the stream-json prompt — no call made" >&2; exit 125; }
 
 # --- run ------------------------------------------------------------------------
-# Both fingerprints run in PROJECT_ROOT (the digest is cwd-relative) and the
-# second runs whatever agy's outcome, so a failed attempt that wrote is noted.
-# Bounded: the fingerprint reads untracked files, and it must never hold the
-# adapter past its deadline (a diagnostic, not the guarantee).
-_fp() { ( cd "$PROJECT_ROOT" && "$KOJI_BIN/koji-timeout" 60 "$KOJI_BIN/koji-tree-fingerprint" --state 2>/dev/null ) || echo unknown; }
-FP_BEFORE=$(_fp)
-
+# The tree check around this attempt is koji-outside-exec's: it fingerprints
+# every provider's attempt, before and after, whatever the outcome.
+#
 # Files, never a pipe: under pipefail a pipe reports the wrong status, and the
 # parser must see agy's output even when agy exits non-zero.
 ( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "$KOJI_BIN/koji-timeout" "$TIMEOUT" \
@@ -449,9 +442,6 @@ FP_BEFORE=$(_fp)
         ${BYPASS_ARGS[@]+"${BYPASS_ARGS[@]}"} --settings "$SETTINGS_JSON" --disable-slash-commands ) \
   < "$WORK/prompt.ndjson" > "$WORK/out.ndjson" 2> "$WORK/agy.err"
 RC=$?
-
-FP_AFTER=$(_fp)
-[ "$FP_BEFORE" = "$FP_AFTER" ] || note "⚠ working tree changed during the agy attempt (agy or concurrent work) — review snapshot may be stale"
 
 # The LAST result event wins; lines that are not JSON (an update notice) are
 # skipped. The init event's permission_mode and every tool step agy COMPLETED
