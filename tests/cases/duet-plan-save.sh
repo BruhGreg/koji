@@ -110,3 +110,42 @@ test_the_block_runs_this_checkout_s_helpers() {
   assert_file_not_contains "~/.claude/skills/koji/" "$TMP/step3.sh" "no installed path left"
   assert_file_contains '"$KOJI"/bin/koji-plan-seed writeback' "$TMP/step3.sh" "a quoted reference: a checkout path with spaces still works"
 }
+
+# --- both outside voices: Step 3 names the second critic, and the YAML stays plain ---
+_pair() {   # _pair <pair record> — pair mode on with codex; the main slot answered (agy)
+  printf 'codex\n' > "$TMP/c/run/outside-pair"
+  printf '%s\n' "$1" > "$TMP/c/run/round-1-pair.txt"
+  mkdir -p "$TMP/c/run/outside2"
+  printf 'codex high — ok\n' > "$TMP/c/run/outside2/round-1.md.provider"
+}
+_plain_yaml() {   # every front-matter value of <file> is free of ': '
+  python3 -I - "$1" <<'PY'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().split("\n")
+assert lines[0] == "---"
+end = lines.index("---", 1)
+bad = [l for l in lines[1:end] if ": " in l.split(": ", 1)[1]]
+sys.exit(1 if bad else 0)
+PY
+}
+
+test_a_counted_second_critic_is_named_in_the_header() {
+  _case; _seed; _pair "counted codex"
+  _save 1
+  assert_exit 0 "$RC"
+  assert_contains "duet-outside: r1=agy xhigh + codex high" "$(_plan)"
+  assert_contains "both outside voices" "$(_plan)"
+  _plain_yaml "$TMP/c/repo/plans/cache.md" && _ok || _fail "a front-matter value holds ': '"
+}
+
+test_a_skipped_or_duplicate_second_critic_keeps_the_yaml_plain() {
+  local rec
+  for rec in "skipped — codex QUOTA" "skipped — duplicate of the main slot (it fell back to codex)" "skipped — codex timed out earlier in this run"; do
+    _case; _pair "$rec"
+    printf '# Plan\n\nV1.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
+    _save 1
+    assert_exit 0 "$RC" "$rec"
+    assert_contains "(+codex $rec)" "$(cat "$TMP/c/docs/plans/cache-plan.md")" "$rec"
+    _plain_yaml "$TMP/c/docs/plans/cache-plan.md" && _ok || _fail "a front-matter value holds ': ' ($rec)"
+  done
+}

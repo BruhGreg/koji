@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# tests/cases/plan-pair.sh — koji-plan-pair: /duet-plan's second outside critic.
+# Every decision is a file in a fake run dir; no model is called.
+
+PAIR="$KOJI/bin/koji-plan-pair"
+unset CODEX_THREAD_ID CODEX_SANDBOX ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID
+export KOJI_STATE_DIR="$TMP/state"   # outside_order comes from here, never the user's config
+
+_run_dir() {   # a fresh run dir for strategy <s> (default codex), pair mode on with <p2> (default codex)
+  rm -rf "$TMP/run" "$TMP/state"; mkdir -p "$TMP/run" "$TMP/state"
+  printf '%s|high|high|inherit\n' "${1:-codex}" > "$TMP/run/duet-setup"
+  [ "${2-codex}" = "off" ] || printf '%s\n' "${2:-codex}" > "$TMP/run/outside-pair"
+}
+_fakes() {   # a PATH with fake CLIs: _fakes agy codex | _fakes agy | _fakes
+  rm -rf "$TMP/fake"; mkdir -p "$TMP/fake"
+  local c; for c in "$@"; do printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/fake/$c"; chmod +x "$TMP/fake/$c"; done
+  PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
+}
+_main_done() {   # _main_done <round> <provider> — the main slot of <round> finished, answered by <provider>
+  printf '%s high — ok\n' "$2" > "$TMP/run/round-$1-codex.md.provider"
+  printf 'prompt\n' > "$TMP/run/round-$1-codex.md.prompt"
+  printf '0\n' > "$TMP/run/round-$1-codex.md.exit"
+}
+_second_done() {   # _second_done <round> <exit> <reply text> [stderr text]
+  mkdir -p "$TMP/run/outside2"
+  printf '%s\n' "$2" > "$TMP/run/outside2/round-$1.md.exit"
+  printf '%s\n' "$3" > "$TMP/run/outside2/round-$1.md.raw"
+  printf '%s\n' "${4:-}" > "$TMP/run/outside2/round-$1.md.err"
+  printf 'codex high — ok\n' > "$TMP/run/outside2/round-$1.md.provider"
+}
+_rec() { head -n1 "$TMP/run/round-$1-pair.txt" 2>/dev/null; }
+_call() { RC=0; OUT=$(env PATH="${PATH_FAKE:-$PATH}" "$PAIR" "$@" 2>"$TMP/err") || RC=$?; }
+
+# --- setup ----------------------------------------------------------------------------
+test_setup_pairs_the_cli_the_order_does_not_start_with() {
+  _run_dir codex off; _fakes agy codex
+  _call setup "$TMP/run"
+  assert_exit 0 "$RC"
+  assert_eq codex "$(cat "$TMP/run/outside-pair")" "order agy,codex → codex is the second"
+  _run_dir codex off; KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" set outside_order codex >/dev/null
+  _call setup "$TMP/run"
+  assert_exit 0 "$RC"
+  assert_eq agy "$(cat "$TMP/run/outside-pair")" "order codex → agy, though agy is not in the order"
+}
+
+test_setup_says_no_with_one_cli_or_a_claude_only_setup() {
+  _run_dir codex off; _fakes agy
+  _call setup "$TMP/run"
+  assert_exit 1 "$RC" "one CLI installed"
+  assert_contains "only agy is installed" "$OUT"
+  if [ -e "$TMP/run/outside-pair" ]; then _fail "pair mode was turned on"; else _ok; fi
+  _run_dir claude off; _fakes agy codex
+  _call setup "$TMP/run"
+  assert_exit 1 "$RC" "strategy claude"
+  assert_contains "no outside voice" "$OUT"
+}
+
+# --- begin ----------------------------------------------------------------------------
+test_begin_starts_a_fresh_round() {
+  _run_dir
+  _call begin "$TMP/run" 1
+  assert_exit 0 "$RC" "launch both"
+  assert_eq pending "$(_rec 1)"
+  if [ -d "$TMP/run/outside2" ]; then _ok; else _fail "no outside2 dir"; fi
+}
+
+test_begin_waits_while_a_launched_leg_runs() {
+  _run_dir
+  printf 'pending\n' > "$TMP/run/round-1-pair.txt"; _main_done 1 agy
+  _call begin "$TMP/run" 1
+  assert_exit 2 "$RC" "the second slot has no .exit yet"
+  _run_dir
+  printf 'skipped — codex QUOTA\n' > "$TMP/run/round-1-pair.txt"
+  _call begin "$TMP/run" 1
+  assert_exit 2 "$RC" "the main slot has no .exit yet"
+}
+
+test_begin_clears_a_finished_attempt_and_the_stale_main_exit() {
+  _run_dir
+  _main_done 1 agy; printf 'skipped — codex QUOTA\n' > "$TMP/run/round-1-pair.txt"
+  _second_done 1 1 "" "rate limit"
+  _call begin "$TMP/run" 1
+  assert_exit 0 "$RC"
+  if [ -e "$TMP/run/round-1-codex.md.exit" ]; then _fail "the stale main .exit survived"; else _ok; fi
+  if [ -e "$TMP/run/outside2/round-1.md.raw" ]; then _fail "the old second-slot files survived"; else _ok; fi
+  assert_eq pending "$(_rec 1)"
+}
+
+test_a_counted_critique_survives_a_retry_and_blocks_a_second_begin() {
+  _run_dir
+  _main_done 1 agy; _second_done 1 0 "$(printf 'Gaps.\nVERDICT: DISAGREE: a gap')"
+  printf 'ok\n' > "$TMP/run/round-1-pair.txt"
+  "$PAIR" verdict "$TMP/run" 1 >/dev/null
+  assert_eq "counted codex" "$(_rec 1)"
+  _call begin "$TMP/run" 1
+  assert_exit 1 "$RC" "the main slot only"
+  assert_eq "counted codex" "$(_rec 1)" "the counted DISAGREE is kept"
+  if [ -e "$TMP/run/round-1-codex.md.exit" ]; then _fail "the main .exit was not cleared"; else _ok; fi
+  _call begin "$TMP/run" 1
+  assert_exit 2 "$RC" "a second begin before the retry finishes"
+  _call verdict "$TMP/run" 1
+  assert_eq DISAGREE "$OUT" "still counted against the round"
+}
+
+test_begin_counts_an_answered_critique_before_retrying() {
+  _run_dir
+  _main_done 1 agy; _second_done 1 0 "$(printf 'Fine.\nVERDICT: AGREE')"
+  printf 'ok\n' > "$TMP/run/round-1-pair.txt"
+  _call begin "$TMP/run" 1
+  assert_exit 1 "$RC"
+  assert_eq "counted codex" "$(_rec 1)" "counted, not thrown away"
+}
+
+test_begin_second_only_keeps_the_main_slot() {
+  _run_dir
+  _main_done 1 agy
+  _call begin "$TMP/run" 1 --second-only
+  assert_exit 0 "$RC"
+  if [ -e "$TMP/run/round-1-codex.md.exit" ]; then _ok; else _fail "the main slot's .exit was cleared"; fi
+  assert_eq pending "$(_rec 1)"
+  _run_dir; _main_done 1 agy; printf 'counted codex\n' > "$TMP/run/round-1-pair.txt"
+  _call begin "$TMP/run" 1 --second-only
+  assert_exit 1 "$RC" "counted: launch nothing"
+}
+
+test_a_breaker_in_either_directory_skips_the_second_slot() {
+  _run_dir
+  : > "$TMP/run/.outside-timeout-codex"
+  _call begin "$TMP/run" 1
+  assert_exit 1 "$RC" "the main walk's marker"
+  assert_file_contains "⚠ the second outside critic (codex) is skipped this round" "$TMP/err"
+  assert_contains "timed out earlier" "$(_rec 1)"
+  _run_dir; mkdir -p "$TMP/run/outside2"; : > "$TMP/run/outside2/.outside-timeout-codex"
+  _call begin "$TMP/run" 1 --second-only
+  assert_exit 1 "$RC" "the second slot's own marker, --second-only"
+  assert_contains "timed out earlier" "$(_rec 1)"
+}
+
+# --- pin ------------------------------------------------------------------------------
+test_pin_reads_and_validates_the_provider() {
+  _run_dir
+  _call pin "$TMP/run"
+  assert_exit 0 "$RC"; assert_eq codex "$OUT"
+  printf 'gpt\n' > "$TMP/run/outside-pair"
+  _call pin "$TMP/run"
+  assert_exit 79 "$RC" "an invalid provider"
+  rm -f "$TMP/run/outside-pair"
+  _call pin "$TMP/run"
+  assert_exit 79 "$RC" "no provider: never an unpinned dispatch"
+}
+
+# --- collect --------------------------------------------------------------------------
+test_collect_applies_the_main_slot_s_guards() {
+  _run_dir; printf 'pending\n' > "$TMP/run/round-1-pair.txt"; mkdir -p "$TMP/run/outside2"
+  _call collect "$TMP/run" 1
+  assert_exit 79 "$RC" "no .exit"
+  printf '78\n' > "$TMP/run/outside2/round-1.md.exit"
+  _call collect "$TMP/run" 1
+  assert_exit 78 "$RC" "a harness mismatch"
+  printf '79\n' > "$TMP/run/outside2/round-1.md.exit"
+  _call collect "$TMP/run" 1
+  assert_exit 79 "$RC" "a malformed block"
+}
+
+test_collect_classifies_the_reply() {
+  _run_dir; printf 'pending\n' > "$TMP/run/round-1-pair.txt"
+  _second_done 1 0 "$(printf 'Looks fine.\nVERDICT: AGREE')"
+  _call collect "$TMP/run" 1
+  assert_eq ok "$(_rec 1)"
+  _run_dir; printf 'pending\n' > "$TMP/run/round-1-pair.txt"
+  _second_done 1 1 "" "Error: you hit your usage limit"
+  _call collect "$TMP/run" 1
+  assert_eq "skipped — codex QUOTA" "$(_rec 1)"
+  assert_file_contains "⚠ the second outside critic (codex) gave no usable critique (QUOTA)" "$TMP/err"
+  _run_dir; printf 'pending\n' > "$TMP/run/round-1-pair.txt"
+  _second_done 1 0 "no verdict line here"
+  _call collect "$TMP/run" 1
+  assert_eq "skipped — codex EMPTY" "$(_rec 1)"
+  printf 'counted codex\n' > "$TMP/run/round-1-pair.txt"
+  _call collect "$TMP/run" 1
+  assert_eq "counted codex" "$(_rec 1)" "a counted record is kept"
+}
+
+# --- verdict --------------------------------------------------------------------------
+test_verdict_off_and_nothing_launched_are_agree() {
+  _run_dir codex off
+  _call verdict "$TMP/run" 1
+  assert_eq AGREE "$OUT" "pair mode off"
+  _run_dir claude-then-codex
+  _call verdict "$TMP/run" 1
+  assert_exit 0 "$RC"; assert_eq AGREE "$OUT" "a Claude-only round launched nothing to wait for"
+}
+
+test_verdict_missing_and_pending() {
+  _run_dir; printf 'prompt\n' > "$TMP/run/round-1-codex.md.prompt"
+  _call verdict "$TMP/run" 1
+  assert_exit 3 "$RC"; assert_eq MISSING "$OUT" "the main slot ran, the second never did"
+  printf 'pending\n' > "$TMP/run/round-1-pair.txt"
+  _call verdict "$TMP/run" 1
+  assert_exit 2 "$RC"; assert_eq PENDING "$OUT"
+  printf 'ok\n' > "$TMP/run/round-1-pair.txt"
+  _call verdict "$TMP/run" 1
+  assert_exit 2 "$RC" "answered, but the main slot is not terminal"
+}
+
+test_verdict_counts_a_different_provider_and_skips_a_duplicate() {
+  _run_dir; _main_done 1 agy; _second_done 1 0 "$(printf 'One gap.\nVERDICT: PARTIAL: one gap')"
+  printf 'ok\n' > "$TMP/run/round-1-pair.txt"
+  _call verdict "$TMP/run" 1
+  assert_eq PARTIAL "$OUT"
+  assert_eq "counted codex" "$(_rec 1)"
+  assert_file_contains "One gap." "$TMP/run/outside2/round-1.md"
+  _call verdict "$TMP/run" 1
+  assert_eq PARTIAL "$OUT" "asked again in a new process: the same answer"
+  _run_dir; _main_done 1 codex; _second_done 1 0 "$(printf 'x\nVERDICT: DISAGREE: y')"
+  printf 'ok\n' > "$TMP/run/round-1-pair.txt"
+  _call verdict "$TMP/run" 1
+  assert_eq AGREE "$OUT" "the main walk fell back to codex: a duplicate does not count"
+  assert_contains "duplicate" "$(_rec 1)"
+  assert_file_contains "⚠ the second outside critic duplicates the main slot" "$TMP/err" "said at once, on stderr"
+}
+
+# --- log ------------------------------------------------------------------------------
+test_log_names_the_second_critic_without_breaking_yaml() {
+  _run_dir; printf 'counted codex\n' > "$TMP/run/round-1-pair.txt"; _second_done 1 0 "x"
+  printf 'codex high — ok\ncodex: ⚠ working tree changed during the codex attempt (codex or concurrent work)\n' > "$TMP/run/outside2/round-1.md.provider"
+  _call log "$TMP/run" 1
+  assert_contains " + codex high" "$OUT"
+  assert_contains "note codex ⚠ working tree changed" "$OUT" "the note, with ': ' made a space"
+  printf 'skipped — codex QUOTA\n' > "$TMP/run/round-1-pair.txt"
+  _call log "$TMP/run" 1
+  assert_eq " (+codex skipped — codex QUOTA)" "$(printf '%s\n' "$OUT" | head -n1)"
+  assert_not_contains ": " "$OUT" "no ': ' anywhere in the log"
+  _run_dir codex off
+  _call log "$TMP/run" 1
+  assert_eq "" "$OUT" "pair mode off: nothing"
+}
+
+# --- the breaker never crosses between the two slots ----------------------------------
+test_a_second_slot_timeout_marks_only_its_own_directory() {
+  _run_dir; mkdir -p "$TMP/run/outside2" "$TMP/repo"
+  ( cd "$TMP/repo" && git init -q )
+  rm -rf "$TMP/hang"; mkdir -p "$TMP/hang"
+  printf '#!/usr/bin/env bash\nsleep 30\n' > "$TMP/hang/codex"; chmod +x "$TMP/hang/codex"
+  printf 'review this\n' | env PATH="$TMP/hang:$(_clean_sys_path)" "$KOJI/bin/koji-outside-exec" 1 high "$TMP/repo" \
+    "$TMP/run/outside2/round-1.md.provider" --expect verdict --only codex >/dev/null 2>&1 || true
+  if [ -e "$TMP/run/outside2/.outside-timeout-codex" ]; then _ok; else _fail "no marker beside the second slot's record"; fi
+  if [ -e "$TMP/run/.outside-timeout-codex" ]; then _fail "the second slot's timeout marked the main walk's directory"; else _ok; fi
+}
+
+test_second_only_waits_for_the_main_slot_and_keeps_a_collected_critique() {
+  # A collected critique (ok) is counted against the main slot that ran with it;
+  # while that main slot still runs, --second-only must wait, not start over.
+  _run_dir
+  printf 'prompt\n' > "$TMP/run/round-1-codex.md.prompt"   # the main slot is dispatched, not finished
+  _second_done 1 0 "$(printf 'Fine.\nVERDICT: AGREE')"; printf 'ok\n' > "$TMP/run/round-1-pair.txt"
+  _call begin "$TMP/run" 1 --second-only
+  assert_exit 2 "$RC" "the main slot has no .exit yet"
+  assert_eq ok "$(_rec 1)" "the collected critique is kept"
+  if [ -e "$TMP/run/outside2/round-1.md.raw" ]; then _ok; else _fail "the collected critique was deleted"; fi
+}

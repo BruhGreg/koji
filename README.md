@@ -57,7 +57,7 @@ TODO.md                      # task tracking
 
 | Skill | What it does |
 |-------|-------------|
-| `/duet-plan` | Multi-round planning dialogue between Claude and the outside voice (agy → codex). Locks plan to `$DOCS_PATH/plans/<slug>.md` on consensus. Start from a saved plan to revise it in place |
+| `/duet-plan` | Multi-round planning dialogue between Claude and the outside voice (agy → codex). Locks plan to `$DOCS_PATH/plans/<slug>.md` on consensus. Start from a saved plan to revise it in place. Say "with both outside voices", or pick it at the start, to have agy and codex both critique |
 | `/duet-impl` | Walks a locked plan gate-by-gate, tracking progress as a task list. Implements each phase, gate-reviews at `<!-- gate: NAME -->` with the reviewer(s) your duet setup picked, runs `/duet-review` at the end |
 | `/duet-review` | 2-reviewer adversarial code review. Claude + the outside voice run in parallel as **background tasks** — keep working while they run — cross-review on disagreement, prompt to apply high-confidence fixes. Scopes `base..HEAD`, staged, or the uncommitted **working tree**. Name issues you already know and accept, and no reviewer reports them again |
 

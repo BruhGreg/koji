@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# koji-plan-pair — /duet-plan's second outside critic ("both outside voices"):
+# every decision about it, so the skill's prose only calls this helper.
+#
+#   koji-plan-pair setup   <run-dir>
+#   koji-plan-pair begin   <run-dir> <round> [--second-only]
+#   koji-plan-pair pin     <run-dir>
+#   koji-plan-pair collect <run-dir> <round>
+#   koji-plan-pair verdict <run-dir> <round>
+#   koji-plan-pair log     <run-dir> <round>
+#
+# The second critic is best-effort. The main outside slot (round-N-codex.md and
+# every rule around it) is unchanged; when pair mode is on, each dispatch of the
+# main slot also dispatches the second provider, pinned with --only. Its critique
+# COUNTS only when it classifies OK and its provider differs from the one that
+# answered the main slot (a main walk that fell back to it is a duplicate).
+#
+# State is files only — every skill block is a fresh shell:
+#   <run-dir>/outside-pair         the second provider; absent = pair mode off
+#   <run-dir>/round-N-pair.txt     pending | ok | counted <p> | skipped — <reason>
+#   <run-dir>/outside2/round-N.md  the second critique, and its .prompt/.raw/.err/
+#                                  .exit/.provider. A directory of its own:
+#                                  koji-outside-exec keeps its timeout-breaker
+#                                  markers in the record's directory, so the two
+#                                  parallel dispatches never touch each other's.
+#
+# setup    Pair mode on (exit 0, writes outside-pair) or off (exit 1, a ⚠ line).
+#          Off when the run's strategy is `claude` or fewer than two CLIs are
+#          installed. Installs are checked with `command -v` — not
+#          `koji-outside-exec --available`, which lists only providers in
+#          outside_order. The second provider is the installed CLI that is not
+#          the first installed one in the order; the saved order never changes.
+# begin    Run in the foreground BEFORE a dispatch is launched.
+#            exit  normal mode                          --second-only (MISSING recovery)
+#            0     launch both slots                    launch the second slot
+#            1     launch the main slot only            launch nothing; run verdict again
+#            2     wait: a launched leg is still running
+#          A counted second critique is final for the round's draft (a lock gate,
+#          a retry and deadlock option 5 reuse it) and is never cleared. Normal
+#          mode always clears the main slot's .exit: it authorizes a main dispatch,
+#          and a stale .exit must not read as this attempt's.
+# pin      Inside the second slot's block: the validated provider, or exit 79.
+# collect  After the second slot's notification: its fatal guards (no .exit → 79,
+#          78, 79, as for the main slot), then OK → ok, else skipped.
+# verdict  The barrier and the vote, idempotent. Prints AGREE (pair off, nothing
+#          launched, skipped, a duplicate), the counted critique's verdict, or
+#          PENDING (exit 2) / MISSING (exit 3: the main slot ran this round and the
+#          second never did — `begin --second-only`).
+# log      Step 3's line for the round — never `: ` inside it, so the YAML value
+#          stays plain — then each ⚠ note of the second slot's record as `note …`.
+#
+# Exit 79: a broken call (usage, a missing run dir, no pinned provider).
+set -uo pipefail
+
+case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
+KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji-plan-pair: cannot resolve its own directory" >&2; exit 79; }
+
+die() { echo "koji-plan-pair: $*" >&2; exit 79; }
+usage() { die "usage: koji-plan-pair setup <run-dir> | begin <run-dir> <round> [--second-only] | pin <run-dir> | collect|verdict|log <run-dir> <round>"; }
+
+CMD="${1:-}"; RUN="${2:-}"
+[ -n "$CMD" ] && [ -n "$RUN" ] || usage
+[ -d "$RUN" ] || die "run dir '$RUN' does not exist"
+PAIR="$RUN/outside-pair"
+p2() { local p; p=$(head -n1 "$PAIR" 2>/dev/null); case "$p" in agy|codex) printf '%s' "$p" ;; *) return 1 ;; esac; }
+
+case "$CMD" in
+  setup)
+    [ "$#" -eq 2 ] || usage
+    STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$(head -n1 "$RUN/duet-setup" 2>/dev/null)" 1 2>/dev/null) \
+      || die "cannot read the run's duet setup ($RUN/duet-setup)"
+    if [ "$STRATEGY" = "claude" ]; then
+      echo "⚠ both outside voices asked — the setup has no outside voice (claude only); one outside voice"; exit 1
+    fi
+    HAVE=""; for p in agy codex; do command -v "$p" >/dev/null 2>&1 && HAVE="${HAVE:+$HAVE }$p"; done
+    case "$HAVE" in
+      "agy codex") ;;
+      "") echo "⚠ both outside voices asked — neither agy nor codex is installed; one outside voice"; exit 1 ;;
+      *)  echo "⚠ both outside voices asked — only $HAVE is installed; one outside voice"; exit 1 ;;
+    esac
+    # shellcheck source=koji-dispatch-lib
+    . "$KOJI_BIN/koji-dispatch-lib" 2>/dev/null || die "cannot load koji-dispatch-lib"
+    MAIN=""; for p in $(koji_outside_order); do case "$p" in agy|codex) MAIN="$p"; break ;; esac; done
+    [ -n "$MAIN" ] || MAIN=agy
+    case "$MAIN" in agy) SECOND=codex ;; *) SECOND=agy ;; esac
+    printf '%s\n' "$SECOND" > "$PAIR" || die "cannot write $PAIR"
+    echo "Both outside voices: the main walk ($(koji_outside_order | tr ' ' ',')) + $SECOND, pinned"
+    ;;
+
+  pin)
+    [ "$#" -eq 2 ] || usage
+    p2 || die "no pinned provider in $PAIR — not dispatching an unpinned second critic"
+    echo
+    ;;
+
+  begin|collect|verdict|log)
+    ROUND="${3:-}"
+    case "$ROUND" in ''|*[!0-9]*) usage ;; esac
+    MODE="${4:-}"
+    if [ "$CMD" = begin ]; then
+      { [ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ "$MODE" = "--second-only" ]; }; } || usage
+    else
+      [ "$#" -eq 3 ] || usage
+    fi
+    REC="$RUN/round-${ROUND}-pair.txt"
+    MAIN_SLOT="$RUN/round-${ROUND}-codex.md"
+    S2="$RUN/outside2/round-${ROUND}.md"
+    STATE=$(head -n1 "$REC" 2>/dev/null || true)
+
+    case "$CMD" in
+      begin)
+        P2=$(p2) || die "pair mode is off for this run ($PAIR missing or invalid)"
+        # 1. A previous attempt of this round must have finished every launched
+        #    leg — in both modes: --second-only must not discard a collected
+        #    critique while the main slot it is counted against still runs.
+        if [ -n "$STATE" ]; then
+          main_done=1; [ -e "$MAIN_SLOT.exit" ] || main_done=0
+          second_done=1; [ "$STATE" = "pending" ] && [ ! -e "$S2.exit" ] && second_done=0
+          if [ "$main_done" = 0 ] || [ "$second_done" = 0 ]; then
+            echo "PENDING — round $ROUND's previous attempt is still running; wait for its notifications"; exit 2
+          fi
+        fi
+        # An answered but not yet counted critique of this draft is counted now —
+        # against the main slot that just finished — never thrown away.
+        if [ "$STATE" = "ok" ]; then
+          "$0" verdict "$RUN" "$ROUND" >/dev/null 2>&1 || true
+          STATE=$(head -n1 "$REC" 2>/dev/null || true)
+        fi
+        # 2. Normal mode authorizes a main dispatch: its old completion goes.
+        [ "$MODE" = "--second-only" ] || rm -f "$MAIN_SLOT.exit"
+        # 3. A counted critique of this draft is final.
+        case "$STATE" in counted*) echo "$STATE — kept for this draft"; exit 1 ;; esac
+        # 4. The breaker: the main walk's markers, and the second slot's own.
+        if [ -e "$RUN/.outside-timeout-$P2" ] || [ -e "$RUN/outside2/.outside-timeout-$P2" ]; then
+          printf 'skipped — %s timed out earlier in this run\n' "$P2" > "$REC"
+          echo "⚠ the second outside critic ($P2) is skipped this round — it timed out earlier in this run" >&2
+          echo "skipped — $P2 timed out earlier in this run"; exit 1
+        fi
+        # 5. A fresh second slot.
+        mkdir -p "$RUN/outside2" || die "cannot create $RUN/outside2"
+        rm -f "$S2" "$S2".*
+        printf 'pending\n' > "$REC" || die "cannot write $REC"
+        echo "pending — dispatch $P2"
+        ;;
+
+      collect)
+        P2=$(p2) || die "pair mode is off for this run ($PAIR missing or invalid)"
+        case "$STATE" in counted*|skipped*) echo "$STATE"; exit 0 ;; esac
+        [ -e "$S2.exit" ] || { echo "FATAL: the second slot's dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
+        case "$(cat "$S2.exit" 2>/dev/null)" in
+          78) echo "FATAL: harness mismatch in the second slot — no outside review happened. Stop the run." >&2; exit 78 ;;
+          79) echo "FATAL: the second slot's dispatch block was malformed — no call was made. Fix the block." >&2; exit 79 ;;
+        esac
+        CLASS=$("$KOJI_BIN/koji-codex-classify" "$S2.raw" "$S2.err" "$S2.exit" --prose 2>/dev/null)
+        if [ "$CLASS" = "OK" ]; then
+          printf 'ok\n' > "$REC"
+        else
+          printf 'skipped — %s %s\n' "$P2" "${CLASS:-ERROR}" > "$REC"
+          echo "⚠ the second outside critic ($P2) gave no usable critique (${CLASS:-ERROR}) — the round goes on without it" >&2
+        fi
+        head -n1 "$REC"
+        ;;
+
+      verdict)
+        P2=$(p2) || { echo AGREE; exit 0; }   # pair mode off
+        case "$STATE" in
+          "")
+            if [ -e "$MAIN_SLOT.prompt" ]; then echo MISSING; exit 3; fi
+            echo AGREE ;;                     # nothing was launched this round (a Claude-only round)
+          pending) echo PENDING; exit 2 ;;
+          skipped*) echo AGREE ;;
+          ok)
+            [ -e "$MAIN_SLOT.exit" ] || { echo PENDING; exit 2; }
+            MP=""; read -r MP _ < "$MAIN_SLOT.provider" 2>/dev/null || true
+            if [ "$MP" = "$P2" ]; then
+              printf 'skipped — duplicate of the main slot (it fell back to %s)\n' "$P2" > "$REC"
+              echo "⚠ the second outside critic duplicates the main slot (both answered by $P2) — it does not count this round" >&2
+              echo AGREE
+            else
+              cp "$S2.raw" "$S2" || die "cannot save the second critique"
+              printf 'counted %s\n' "$P2" > "$REC"
+              "$KOJI_BIN/koji-duet-verdict" "$S2"
+            fi ;;
+          counted*) "$KOJI_BIN/koji-duet-verdict" "$S2" ;;
+          *) die "unknown pair record '$STATE' in $REC" ;;
+        esac
+        ;;
+
+      log)
+        P2=$(p2) || exit 0                    # pair mode off: nothing to log
+        case "$STATE" in
+          "") exit 0 ;;
+          counted*)
+            P=""; E=""; read -r P E _ < "$S2.provider" 2>/dev/null || true
+            printf ' + %s %s\n' "$P2" "${E:--}" ;;
+          skipped*)
+            R="${STATE#skipped — }"
+            printf ' (+%s skipped — %s)\n' "$P2" "${R//: / }" ;;
+          *) printf ' (+%s not settled — %s)\n' "$P2" "$STATE" ;;
+        esac
+        if [ -f "$S2.provider" ]; then
+          tail -n +2 "$S2.provider" | while IFS= read -r note; do
+            case "$note" in *⚠*) printf 'note %s\n' "${note//: / }" ;; esac
+          done
+        fi
+        ;;
+    esac
+    ;;
+
+  *) usage ;;
+esac

@@ -56,8 +56,9 @@ The topic is whatever the user provided. Examples of how to extract it:
 - **Slug override** → `SLUG`. The plan's filename slug is auto-derived from the topic. If the user names the file explicitly ("save it as oauth-migration", "call the plan X"), set `SLUG` to that name.
 - **Keep process artifacts** → `KEEP`. The `/tmp` round drafts and critiques are cleaned up at end of run. If the user asks to keep them ("keep the scratch files", "don't clean up", "leave the round drafts for debugging"), set `KEEP=1`.
 - **Start from a saved plan** → `SEED_PLAN`. By default round 1 is a fresh Claude draft and the agreed plan is saved as a new file. If the user names an existing plan to review or harden ("duet plan, start from .koji/plans/auth.md", "harden the saved plan oauth-migration"), set `SEED_PLAN` to its path — a path as given, or `$DOCS_PATH/plans/<slug>.md` for a slug. The saved plan is round 1's draft, and the agreed plan is written back **in place** (Step 3). The topic is the user's own words about the goal, else the plan's first `# ` heading (Step 1 prints it). `SLUG` does not apply.
+- **Both outside voices** → `OUTSIDE_PAIR`. By default one outside voice critiques (agy, else codex). If the user asks for both ("with both outside voices", "agy and codex", "two outside voices"), set `OUTSIDE_PAIR=1` for this run — or the start question offers it (see **Duet setup**). Never saved.
 
-- **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick rounds" → high, "claude reviewer on sonnet") are set (a phrase that names a provider — "use codex", "agy only" — sets the global `outside_order` instead, and the reply says so); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
+- **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick rounds" → high, "claude reviewer on sonnet") are set (a phrase that names **one** provider — "use codex", "agy only" — sets the global `outside_order` instead, and the reply says so; a pair phrase — "agy and codex", "both outside voices" — does not: it turns on the second outside critic for this run); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
 
 ## Duet setup
 
@@ -69,6 +70,8 @@ Who critiques, at what effort, on which Claude model is decided **at the start o
 - **`both`** — the outside voice **and** a fresh-context Claude critique every round, in parallel, on the same draft; the drafter answers both critiques next round; consensus = drafter `AGREE` + outside-voice `AGREE` + Claude `AGREE`. No critic-to-critic cross-review here — the drafter reconciles.
 
 **Quota rule.** An outside-voice `QUOTA` / `ERROR` / `TIMEOUT` — the wrapper's final state, after every provider in the order failed — on an *ordinary* round is re-run immediately by the Claude backend (visible `⚠`, recorded as `codex-*-substituted`), and the next round tries the whole order again; on a `both` round the Claude critique already in flight fills the slot instead (`both:codex-unavailable`) — never a second Claude. The round that would lock is *final*: there a codex quota **waits** (`QUOTA_BACKOFF` × `QUOTA_MAX_WAITS`, the same knobs `/duet-impl` uses) and never substitutes — so a lock always carries a codex verdict unless the strategy is `claude`.
+
+**Both outside voices (per run, never saved).** When agy **and** codex are both installed and the strategy is not `claude`, the start question offers the pair: the reuse question gets a third option, **Reuse, with both outside voices**, and the Change dialog a fourth question, *Outside voices this run*: **One (agy → codex)** / **Both (agy + codex)**. A pair phrase turns it on without the option (the summary line then ends `· both outside voices`). The second critic is **best-effort**: every dispatch of the outside voice also dispatches the other CLI, pinned (2b, pair mode); its critique counts only when it answered `OK` from a different provider than the main slot's. Then consensus needs its `AGREE` too, and the drafter answers it. When it does not count (a failure, a timeout earlier in the run, a duplicate of the main slot), the round goes on exactly as without pair mode — the main slot still gates every lock. `bin/koji-plan-pair` makes every decision about it.
 
 **Prose, not JSON.** Unlike `/duet-review` and `/duet-impl`, this skill's codex output is a prose critique ending in a `VERDICT:` line. Its codex leg dispatches with `--expect verdict` (a provider whose reply has no VERDICT line hands the prompt to the next one) and classifies with `koji-codex-classify … --prose`, which accepts exit 0 + a VERDICT line as `OK` *before* any quota-marker scan. Never copy the JSON-mode 5-state branch from those skills into this one — a healthy critique that merely *mentions* quota would be labeled `QUOTA` (this happened live) and every good round would fail.
 
@@ -96,6 +99,10 @@ KDS=~/.claude/skills/koji/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
 ~/.claude/skills/koji/bin/koji-config set duet_setup "$TUPLE"
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
+# Both outside voices (OUTSIDE_PAIR=1 from the phrase or the start question):
+# on only when both CLIs are installed and the strategy has an outside voice.
+# The run dir's outside-pair file is the record every later block reads.
+[ "${OUTSIDE_PAIR:-0}" = "1" ] && { ~/.claude/skills/koji/bin/koji-plan-pair setup "$RUN_DIR" || true; }
 STRATEGY=$("$KDS" field "$TUPLE" 1)        # both | claude-then-codex | codex | claude
 EFFORT=$("$KDS" field "$TUPLE" 2)          # outside-voice effort (codex model_reasoning_effort; agy --effort, clamped)
 CLAUDE_EFFORT=$("$KDS" field "$TUPLE" 3)   # koji-reviewer-<effort> agent; inherit → general-purpose
@@ -112,7 +119,7 @@ PROJECT_CONTEXT="(repo: $(basename "$PROJECT_ROOT"); branch: $(git branch --show
 
 echo "Topic: $TOPIC"
 echo "Run dir: $RUN_DIR"
-echo "Round limit: $ROUND_LIMIT | Duet setup: $("$KDS" summary "$TUPLE")"
+echo "Round limit: $ROUND_LIMIT | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "$RUN_DIR/outside-pair" ] && echo " · both outside voices")"
 
 # Keep the machine awake for this unattended run — the background dialogue can
 # span many minutes and rounds. Refcounted + self-cleaning; never touches a
@@ -172,6 +179,51 @@ echo "Round $ROUND reviewer: $ROUND_BACKEND (lock gate: $LOCK_GATE)"
 ```
 
 Then **run the leg(s) matching `ROUND_BACKEND`**. Every leg fills the same "## REVIEWER — every round" template from `$PROMPT_TEMPLATES` — `{topic}`, `{project_root}`, `{claude_plan}` = contents of `$CLAUDE_FILE`, `{prior_critique_or_empty}` = the previous round's critique **from the same family** when one exists (empty on round 1 and at the lock gate, where codex reads the plan cold). The backend never changes the prompt. `codex` and `claude` write the critique to `$CODEX_FILE` — the slot. **`both` runs the two legs in parallel** on the same draft: the codex leg writes the slot, the Claude leg writes `$RUN_DIR/round-${ROUND}-claude-critique.md` — two families never share a file (the slot rule). Dispatch both before returning control; collect each on its own notification. **A leg that is merely pending is not unavailable**: after the first notification, if the other leg has no terminal result yet (codex: no `.exit` file classified; Claude: no result), confirm what arrived and return control — the next notification re-invokes you. Degrade only on a terminal failure (codex non-`OK` state; Claude missing VERDICT twice). 2c runs once both families have a terminal result.
+
+##### 2b — pair mode: the second outside critic (when `$RUN_DIR/outside-pair` exists)
+
+Every dispatch of the codex leg below — an ordinary round, a `both` round, the lock gate, a gate retry, deadlock option 5 — is then a **paired attempt**. `bin/koji-plan-pair` makes every decision about the second critic; never improvise one.
+
+1. **Begin, in the foreground, before launching anything:**
+
+   ```bash
+   : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
+   PAIR_RC=0; ~/.claude/skills/koji/bin/koji-plan-pair begin "$RUN_DIR" "$ROUND" || PAIR_RC=$?
+   echo "pair begin: $PAIR_RC"   # 0 launch both · 1 launch the main slot only · 2 wait
+   ```
+
+   `2` → a leg of this round's previous attempt is still running: return control and wait for its notification. `0` → launch the codex leg's block below **and** the second block. `1` → the codex leg's block only (the second critique is counted — final for this draft — or skipped).
+2. **The second block** (Bash, `run_in_background: true`):
+
+   ```bash
+   : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
+   : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
+   : "${ROUND:?ROUND unset — re-substitute it in this block}"
+   S2="$RUN_DIR/outside2/round-${ROUND}.md"
+   # The draft, derived here — a fresh shell has no CLAUDE_FILE, and a prompt
+   # built around an empty `cat` would ask the critic to review nothing.
+   CLAUDE_FILE="$RUN_DIR/round-${ROUND}-claude.md"
+   [ -s "$CLAUDE_FILE" ] || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "plan draft missing or empty — not dispatching a critique of nothing"
+   # The provider comes from the run dir, never a variable: --only "" would walk the whole order.
+   P2=$(~/.claude/skills/koji/bin/koji-plan-pair pin "$RUN_DIR") \
+     || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "no pinned provider for the second outside critic"
+   # The same filled "## REVIEWER — every round" template as the codex leg; its
+   # {prior_critique_or_empty} is THIS slot's own previous critique —
+   # outside2/round-<ROUND-1>.md when round-<ROUND-1>-pair.txt reads `counted` —
+   # and empty on round 1 and at the lock gate.
+   CODEX_PROMPT="<the filled template>"
+   printf '%s\n' "$CODEX_PROMPT" > "$S2.prompt"
+   EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
+     || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "cannot read the run's duet setup — effort unresolved"
+   case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac
+   # The record lives in outside2/, so this dispatch's timeout-breaker marks never touch the main walk's.
+   ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$S2.provider" --expect verdict --only "$P2" \
+     < "$S2.prompt" > "$S2.raw" 2> "$S2.err"
+   CE=$?; echo "$CE" > "$S2.exit"
+   ```
+
+3. **On its notification:** `~/.claude/skills/koji/bin/koji-plan-pair collect "$RUN_DIR" "$ROUND"`. Exit 78 or 79 stops the run, exactly as the main slot's do; anything else is recorded (`ok`, or `skipped — …`). **Never substitute** for the second slot: a skipped second critic is not an error.
+4. **The pair barrier.** Before 2c, before a lock-gate retry, before advancing the round (including after a main-slot `ERROR`/`TIMEOUT` at the gate), before the deadlock prompt, and before Step 3, run `~/.claude/skills/koji/bin/koji-plan-pair verdict "$RUN_DIR" "$ROUND"`. `PENDING` (exit 2) → return control and wait for the second slot's notification. `MISSING` (exit 3: the main slot ran this round, the second never did) → `koji-plan-pair begin "$RUN_DIR" "$ROUND" --second-only`: exit 0 → launch the second block; exit 1 → launch nothing, and run `verdict` again. Only then go on.
 
 ##### 2b — codex leg: the outside voice (`ROUND_BACKEND=codex`)
 
@@ -271,7 +323,7 @@ esac
 On `QUOTA` / `ERROR` / `TIMEOUT`:
 
 - **Ordinary round (`LOCK_GATE=0`, record `codex` — never a `both*` record, see the `both` bullet)** — this review is not final, so **do not wait**: print `⚠ outside voice $CODEX_STATE — round $ROUND reviewed by fresh-context Claude`, overwrite the backend record (`printf 'codex-quota-substituted\n'` for `QUOTA`, `printf 'codex-error-substituted\n'` otherwise) into `$RUN_DIR/round-${ROUND}-backend.txt`, and run the **Claude leg below** for this same round with the same filled prompt. The next round tries the whole order again — substitution is per-review, not a mode switch. If the substituted round then reaches AGREE+AGREE, 2c's lock gate fires (the record is not `codex`), so `reviewer: codex` plus a quota hit can never lock on a Claude-only verdict.
-- **Lock gate (`LOCK_GATE=1`)** — this review IS final; **never substitute**. `QUOTA` → if `LOCK_WAITS < QUOTA_MAX_WAITS`: tell the user *"lock gate: outside-voice quota — backing off ${QUOTA_BACKOFF}s, retry $((LOCK_WAITS+1))/${QUOTA_MAX_WAITS}"*, dispatch a backgrounded `sleep "$QUOTA_BACKOFF"; <the koji-outside-exec block above>` reading the same `$PROMPT_TXT` (an identical retry that walks the whole order again; keepawake is already held), increment `LOCK_WAITS`, return control, re-classify on notification. Cap reached → go to **Deadlock at round limit** with the reason *"outside voice unavailable at the lock gate"* (its option 5 waits and retries). `ERROR` / `TIMEOUT` → `echo "VERDICT: DISAGREE: outside voice $CODEX_STATE at the lock gate" > "$CODEX_FILE"`: no lock this round; `ROUND++` and the next round re-resolves its backend.
+- **Lock gate (`LOCK_GATE=1`)** — this review IS final; **never substitute**. `QUOTA` → if `LOCK_WAITS < QUOTA_MAX_WAITS`: tell the user *"lock gate: outside-voice quota — backing off ${QUOTA_BACKOFF}s, retry $((LOCK_WAITS+1))/${QUOTA_MAX_WAITS}"*, dispatch a backgrounded `sleep "$QUOTA_BACKOFF"; <the koji-outside-exec block above>` reading the same `$PROMPT_TXT` (an identical retry that walks the whole order again; keepawake is already held), increment `LOCK_WAITS`, return control, re-classify on notification. Cap reached → go to **Deadlock at round limit** with the reason *"outside voice unavailable at the lock gate"* (its option 5 waits and retries). `ERROR` / `TIMEOUT` → `echo "VERDICT: DISAGREE: outside voice $CODEX_STATE at the lock gate" > "$CODEX_FILE"`: no lock this round; `ROUND++` and the next round re-resolves its backend. **Pair mode:** run the pair barrier first; when `koji-plan-pair verdict` then prints `PARTIAL` or `DISAGREE` — the second critic counted and disagrees, so this draft cannot lock — a `QUOTA` does not wait either: `echo "VERDICT: DISAGREE: the second outside critic disagrees — not waiting out the main slot's quota" > "$CODEX_FILE"`, then `ROUND++`.
 
 - **`both` round (record `both` or `both:claude-unavailable`)** — the Claude critic is already running, in, or terminally failed; **never dispatch a second Claude**. `QUOTA` / `ERROR` / `TIMEOUT`, and `EMPTY` (no VERDICT) too. If the record already reads `both:claude-unavailable` (the Claude critic failed first), both families are gone: `printf 'both:unavailable\n' > "$RUN_DIR/round-${ROUND}-backend.txt"` and the DISAGREE terminal below. Otherwise, once the Claude critique is in with a VERDICT line, **first** `printf 'both:codex-unavailable\n' > "$RUN_DIR/round-${ROUND}-backend.txt"`, **then** `cp "$RUN_DIR/round-${ROUND}-claude-critique.md" "$CODEX_FILE"` so the slot carries a critique. Record before slot: an interruption between the two leaves an empty slot under a terminal record (no consensus possible), never a Claude `AGREE` in the slot under a record that still says `both` (which 2c would read as two-family consensus). If that round then reaches AGREE+AGREE, 2c's lock gate fires (record ≠ codex), so the lock still carries a codex verdict. If the Claude critic is *also* unavailable (below), record `both:unavailable` and use the DISAGREE terminal.
 
@@ -315,14 +367,20 @@ ROUND_BACKEND=$(cat "$RUN_DIR/round-${ROUND}-backend.txt" 2>/dev/null || echo co
 # second critic, so the && below is unaffected on every other record.
 CRITIC2_V=AGREE
 case "$ROUND_BACKEND" in both) CRITIC2_V=$("$KOJI_VERDICT" "$RUN_DIR/round-${ROUND}-claude-critique.md") ;; esac
-echo "Round $ROUND verdicts: drafter=$CLAUDE_V reviewer=$CODEX_V second-critic=$CRITIC2_V (backend: $ROUND_BACKEND)"
+# Pair mode: the second outside critic must agree too when it counted. AGREE when
+# pair mode is off, nothing was launched this round, or it was skipped.
+CRITIC3_V=$(~/.claude/skills/koji/bin/koji-plan-pair verdict "$RUN_DIR" "$ROUND"); PAIR_V_RC=$?
+if [ "$PAIR_V_RC" = 2 ] || [ "$PAIR_V_RC" = 3 ]; then
+  echo "2c not ready: the second outside critic is $CRITIC3_V — run the pair barrier (2b) first"; exit 2
+fi
+echo "Round $ROUND verdicts: drafter=$CLAUDE_V reviewer=$CODEX_V second-critic=$CRITIC2_V outside-2=$CRITIC3_V (backend: $ROUND_BACKEND)"
 # Ask the helper against the run's setup file, not a Step 1 variable: this block
 # is a fresh shell. A lost file is exit 3 — stop, never default into the codex gate.
 REVIEW_B=$(~/.claude/skills/koji/bin/koji-duet-backend review-b "$RUN_DIR/duet-setup") || exit 1
 
 CONSENSUS=0
 LOCK_GATE=0
-if [ "$CLAUDE_V" = "AGREE" ] && [ "$CODEX_V" = "AGREE" ] && [ "$CRITIC2_V" = "AGREE" ]; then
+if [ "$CLAUDE_V" = "AGREE" ] && [ "$CODEX_V" = "AGREE" ] && [ "$CRITIC2_V" = "AGREE" ] && [ "$CRITIC3_V" = "AGREE" ]; then
   case "$ROUND_BACKEND" in
     codex|*+codex-final|both|both:claude-unavailable)
       # A codex verdict is in the slot — the round ran on codex (alone or as one
@@ -348,7 +406,7 @@ if [ "$CLAUDE_V" = "AGREE" ] && [ "$CODEX_V" = "AGREE" ] && [ "$CRITIC2_V" = "AG
 fi
 ```
 
-**When `LOCK_GATE=1`:** run **2b's codex leg** again for this same round number — the drafter's plan is unchanged; `{prior_critique_or_empty}` is empty so codex reads the plan cold, which is the point of a cross-model gate — then re-run this 2c block. The slot is written only on `OK`; a `QUOTA` at the gate waits (2b lock-gate rule), `ERROR`/`TIMEOUT` records `DISAGREE`. Codex `AGREE` → `CONSENSUS=1` (the record now reads `<backend>+codex-final`). `PARTIAL`/`DISAGREE` → no consensus; `ROUND++`, and 2d hands the drafter codex's critique. Clean case — the drafter converges under Claude review and codex agrees at the gate — is **exactly one codex call** (one outside-voice dispatch; a provider fallback inside it is not a second gate); every further lock attempt costs one more. `rm "$CODEX_FILE"` before the gate is what makes this safe: a crash mid-gate leaves an empty slot and the archived Claude critique, never a Claude `AGREE` masquerading as codex's.
+**When `LOCK_GATE=1`:** run **2b's codex leg** again for this same round number — the drafter's plan is unchanged; `{prior_critique_or_empty}` is empty so codex reads the plan cold, which is the point of a cross-model gate — then re-run this 2c block. The slot is written only on `OK`; a `QUOTA` at the gate waits (2b lock-gate rule), `ERROR`/`TIMEOUT` records `DISAGREE`. The re-run 2c block decides: `CONSENSUS REACHED` → `CONSENSUS=1` (the record now reads `<backend>+codex-final`). Anything else → no consensus; `ROUND++`, and 2d hands the drafter the gate's critique — in pair mode also the second critic's, when it counted. So a main-slot `AGREE` with a counted second `PARTIAL`/`DISAGREE` does **not** lock. Clean case — the drafter converges under Claude review and codex agrees at the gate — is **exactly one codex call** (one outside-voice dispatch; a provider fallback inside it is not a second gate); every further lock attempt costs one more. `rm "$CODEX_FILE"` before the gate is what makes this safe: a crash mid-gate leaves an empty slot and the archived Claude critique, never a Claude `AGREE` masquerading as codex's.
 
 ### Round N (N > 1, when not yet consensus and ROUND ≤ ROUND_LIMIT)
 
@@ -357,7 +415,7 @@ fi
 Call the `Agent` tool with `run_in_background: true`, using the "CLAUDE — subsequent rounds" template, filling in:
 - `{topic}`
 - `{claude_previous}` = contents of `$RUN_DIR/round-$((ROUND-1))-claude.md`
-- `{codex_critique}` = contents of `$RUN_DIR/round-$((ROUND-1))-codex.md` (the previous round's critique slot — whichever backend filled it; after a rejected lock gate that is the outside voice's critique). When the previous round's record is `both`, append the Claude critique from `round-$((ROUND-1))-claude-critique.md`, each critique under a one-line header naming its family (`## Critique — outside voice` / `## Critique — Claude`), so the drafter answers both.
+- `{codex_critique}` = contents of `$RUN_DIR/round-$((ROUND-1))-codex.md` (the previous round's critique slot — whichever backend filled it; after a rejected lock gate that is the outside voice's critique). When the previous round's record is `both`, append the Claude critique from `round-$((ROUND-1))-claude-critique.md`, each critique under a one-line header naming its family (`## Critique — outside voice` / `## Critique — Claude`), so the drafter answers both. In pair mode, when `round-$((ROUND-1))-pair.txt` reads `counted <p>`, also append `outside2/round-$((ROUND-1)).md` under `## Critique — outside voice 2 (<p>)` (and give the slot's critique its `## Critique — outside voice` header).
 
 Tell the user: *"Round $ROUND: Claude responding to the reviewer's critique in the background."* Then return control.
 
@@ -365,7 +423,7 @@ Write response to `$RUN_DIR/round-$ROUND-claude.md`.
 
 #### 2e. Reviewer re-critiques
 
-Same as 2b — the backend is resolved and recorded again for this round (`LOCK_GATE=0`, `B_RETRIED=0`) — but pass `{prior_critique_or_empty}` = the previous round's critique **from the same family** (the slot `round-$((ROUND-1))-codex.md` for codex or a single Claude critic; `round-$((ROUND-1))-claude-critique.md` for the Claude critic on a `both` round) so each reviewer remembers what it said last round and can check whether the drafter addressed it.
+Same as 2b — the backend is resolved and recorded again for this round (`LOCK_GATE=0`, `B_RETRIED=0`) — but pass `{prior_critique_or_empty}` = the previous round's critique **from the same family** (the slot `round-$((ROUND-1))-codex.md` for codex or a single Claude critic; `round-$((ROUND-1))-claude-critique.md` for the Claude critic on a `both` round) so each reviewer remembers what it said last round and can check whether the drafter addressed it. The second outside critic's prior critique is its own `outside2/round-$((ROUND-1)).md` when that round's pair record reads `counted`; otherwise empty.
 
 #### 2f. Consensus check (same as 2c)
 
@@ -387,6 +445,8 @@ Options:
 ```
 
 **Options 1 and 2 lock, through Step 3.** `ROUND` is already past the limit here, so Step 3 never reads `round-${ROUND}-claude.md`: option 1 saves the last real draft, which Step 3 finds itself. For **option 2**, first write the chosen version — the last draft with the last critique's recommendations applied, as a full plan with no `VERDICT` line — to `$RUN_DIR/final-body.md` with the Write tool; Step 3 saves that file. **Option 4** writes nothing; on a seeded run, say that the saved plan is untouched.
+
+**Pair mode:** run the pair barrier first. The body lists every counted critic's verdict — the main slot, the Claude critic on `both`, and the second outside critic. For option 2, when more than one critic recommended changes, first ask which critic's version to lock (one short `AskUserQuestion`), then write that version to `final-body.md`.
 
 ## Step 3 — Save the plan
 
@@ -444,6 +504,7 @@ DUET_SETUP=$(head -n1 "$RUN_DIR/duet-setup" 2>/dev/null); [ -n "$DUET_SETUP" ] |
 DUET_NOTE=""
 [ -f "$RUN_DIR/claude-effort-fallback" ] && DUET_NOTE="claude effort fell back to inherit — agents not installed"
 [ "$SEEDED" = 1 ] && DUET_NOTE="${DUET_NOTE:+$DUET_NOTE; }revised from a saved plan"
+[ -f "$RUN_DIR/outside-pair" ] && DUET_NOTE="${DUET_NOTE:+$DUET_NOTE; }both outside voices"
 
 # Per-round reviewer record for the lock header, rebuilt from the backend files
 # 2b/2c wrote (parameter expansion only — render-safe; no cross-block state).
@@ -459,15 +520,22 @@ for f in "$RUN_DIR"/round-*-backend.txt; do
   n="${f##*/round-}"; n="${n%-backend.txt}"
   ROUND_LOG="${ROUND_LOG}r${n}=$(cat "$f") "
   rec="$RUN_DIR/round-${n}-codex.md.provider"
+  # Pair mode: the second outside critic's part of this round — first line a
+  # YAML-safe suffix (" + codex high", " (+codex skipped — …)"), then `note …` lines.
+  PAIR_LOG=$(~/.claude/skills/koji/bin/koji-plan-pair log "$RUN_DIR" "$n" 2>/dev/null)
+  PAIR_SUFFIX=$(printf '%s\n' "$PAIR_LOG" | head -n1 | grep -v '^note ' || true)
   if [ -f "$rec" ]; then
     P=""; E=""; read -r P E _ < "$rec"
-    case "$P" in agy|codex) OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=$P $E, " ;; *) OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=none, " ;; esac
+    case "$P" in agy|codex) OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=$P ${E}${PAIR_SUFFIX}, " ;; *) OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=none${PAIR_SUFFIX}, " ;; esac
     while IFS= read -r note; do
       case "$note" in *⚠*) OUTSIDE_NOTES="${OUTSIDE_NOTES}r${n} ${note//: / }; " ;; esac
     done < <(tail -n +2 "$rec")
   else
-    OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=claude, "
+    OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=claude${PAIR_SUFFIX}, "
   fi
+  while IFS= read -r note; do
+    case "$note" in "note "*) OUTSIDE_NOTES="${OUTSIDE_NOTES}r${n} second critic ${note#note }; " ;; esac
+  done <<< "$PAIR_LOG"
 done
 ROUND_LOG="${ROUND_LOG% }"; OUTSIDE_LOG="${OUTSIDE_LOG%, }"; OUTSIDE_NOTES="${OUTSIDE_NOTES%; }"
 
@@ -589,7 +657,7 @@ Outside:  <duet-outside, e.g. r1=agy xhigh, r2=codex xhigh>
 Final verdicts: drafter=<V>, reviewer=<V>
 ```
 
-Read `Setup:`, the round log and `Outside:` from the **saved plan's frontmatter** (`duet-setup:`, `duet-round-reviewers:`, `duet-outside:`, `duet-outside-notes:`; the setup summarized through `koji-duet-setup summary`) — Step 5 has already removed `$RUN_DIR`, so the plan file is the only durable record. When the strategy is `claude`, or any round record has no codex component (`claude`, `codex-*-substituted`, `both:codex-unavailable`), add one line: *"Note: same-model round(s) — a fresh Claude context reviewed, not the outside voice; weaker cross-model signal."* Repeat any `⚠ working tree changed …` line that fired, and each `duet-outside-notes:` entry.
+Read `Setup:`, the round log and `Outside:` from the **saved plan's frontmatter** (`duet-setup:`, `duet-round-reviewers:`, `duet-outside:`, `duet-outside-notes:`; the setup summarized through `koji-duet-setup summary`) — Step 5 has already removed `$RUN_DIR`, so the plan file is the only durable record. When the strategy is `claude`, or any round record has no codex component (`claude`, `codex-*-substituted`, `both:codex-unavailable`), add one line: *"Note: same-model round(s) — a fresh Claude context reviewed, not the outside voice; weaker cross-model signal."* — except for a round whose saved `duet-outside` entry shows a counted second critic (`+ agy …` or `+ codex …`): an outside family took part there. Read this from the saved plan; the run dir is gone. Repeat any `⚠ working tree changed …` line that fired, and each `duet-outside-notes:` entry.
 
 `Path:` is the `SAVED:` path Step 3 printed. On a **seeded run**, add `(revised in place)` — or `(the plan changed during the run; this result is saved beside it)` — then `See the changes: git diff -- <path>` when the plan is tracked in git, and `Original: <run dir>/seed-original.md` when Step 5 kept the run dir for it. After **`SAVE FAILED`**, print `duet-plan: not saved — <the reason Step 3 printed>` and `Run dir kept: <run dir>` instead of the lock summary.
 
@@ -615,6 +683,10 @@ If the user wants to immediately continue with `/duet-impl`, mention the locked 
 | `koji-plan-seed: '<path>' is not a readable plan file` / `the saved plan has no body to review` | The saved plan's path or slug is wrong, or the file holds only front matter | Nothing ran. Name the plan again by path, or by its slug under `$DOCS_PATH/plans`. |
 | `⚠ the plan changed during this run` | The saved plan was edited while the run was going | Expected: the plan is untouched, and the agreed version is beside it (`<name>.duet.md`, or `-2`, `-3` — never overwritten). Merge by hand. |
 | `SAVE FAILED: …` | The plan's directory is not writable, or the last draft held only a `VERDICT` line | Nothing was written. The run dir is kept with every round's draft (and, on a seeded run, `seed-original.md`); save from there. |
+| `⚠ both outside voices asked — …; one outside voice` | The second CLI is not installed, or the strategy is `claude` | The run goes on with one outside voice. Install the other CLI for the pair. |
+| Lock header shows `(+codex skipped — …)` or `(+agy skipped — …)` | The second critic failed, timed out earlier in the run, or duplicated the main slot (its walk fell back to the same CLI) | Expected: the second critic is best-effort, and that round went on as without pair mode. |
+| `koji-plan-pair collect` exits 78 / 79, or `never recorded a status` | The second slot's block was malformed, or the session runs inside codex or agy | Stops the run, exactly like the main slot. Fix the block; never substitute. |
+| `2c not ready: the second outside critic is PENDING` / `MISSING` | The pair barrier was skipped | Run it (2b, pair mode, step 4): wait for the notification, or start the second slot with `begin --second-only`. |
 | `$DOCS_PATH` not set | `/koji-init` never run | Same failure mode as `/wrap` — surface and direct user to `/koji-init`. |
 
 ## Related

@@ -57,7 +57,7 @@ TODO.md                      # 任務追蹤
 
 | 技能 | 功能 |
 |------|------|
-| `/duet-plan` | Claude 與外部聲音(agy → codex)之間的多輪規劃對話。達成共識後將計畫鎖定到 `$DOCS_PATH/plans/<slug>.md`。也可從已儲存的計畫開始,就地修訂它 |
+| `/duet-plan` | Claude 與外部聲音(agy → codex)之間的多輪規劃對話。達成共識後將計畫鎖定到 `$DOCS_PATH/plans/<slug>.md`。也可從已儲存的計畫開始,就地修訂它。說「with both outside voices」,或在開始時選擇它,就能讓 agy 與 codex 同時評論 |
 | `/duet-impl` | 依照鎖定的計畫逐關卡實作,並以任務清單追蹤進度。每個 `<!-- gate: NAME -->` 由你的 duet 設定所選的審查者關卡審查,最後執行 `/duet-review` |
 | `/duet-review` | 雙審查者對抗式程式碼審查。Claude + 外部聲音並行**背景執行**——你可以繼續做其他事——意見分歧時交叉審查,高信心修正提示你套用。範圍可為 `base..HEAD`、已暫存(staged)、或未提交的**工作目錄(working tree)**。說出你已知且接受的問題,就不會有審查者再回報它們 |
 
