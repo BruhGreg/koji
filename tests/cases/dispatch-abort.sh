@@ -111,3 +111,15 @@ test_every_outside_dispatch_goes_through_the_wrapper() {
     assert_file_contains 'koji-outside-preflight || exit $?' "$KOJI/$s/SKILL.md" "$s runs the outside preflight"
   done
 }
+
+test_selfcheck_fails_on_a_positional_ref_in_any_skill() {
+  # The renderer strips `$1`-style refs from SKILL.md; selfcheck scans every
+  # skill's bash blocks, indented ones included.
+  mkdir -p "$TMP/sc/bin" "$TMP/sc/foo"; cp "$KOJI/bin/koji-selfcheck" "$TMP/sc/bin/"
+  printf '# foo\n\n1. Run:\n   ```bash\n   echo "$1"\n   ```\n' > "$TMP/sc/foo/SKILL.md"
+  local rc=0; "$TMP/sc/bin/koji-selfcheck" foo >/dev/null 2>&1 || rc=$?
+  assert_exit 1 "$rc" "an indented block, in a skill with no markers"
+  printf '# foo\n\n```bash\n# a comment may name $1\necho ok\n```\n' > "$TMP/sc/foo/SKILL.md"
+  rc=0; "$TMP/sc/bin/koji-selfcheck" foo >/dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "a comment line may name one"
+}

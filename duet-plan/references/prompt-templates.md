@@ -7,10 +7,10 @@ Both agents — Claude as drafter, and the critic(s) the run's duet setup chose 
 End every turn with one of:
 
 - `VERDICT: AGREE` — this turn's content is acceptable as-is; ready to lock.
-- `VERDICT: PARTIAL: <what's unresolved>` — mostly aligned, but one or more items still need work.
-- `VERDICT: DISAGREE: <reason>` — substantive disagreement; the plan needs rework.
+- `VERDICT: PARTIAL: <the open points>` — only non-blocking points remain: wording, nice-to-haves, rare cases.
+- `VERDICT: DISAGREE: <the blocker>` — a blocker: the plan would fail or do harm on a real run.
 
-The skill only locks when **both agents emit `AGREE`** in the same round.
+The plan locks when the drafter says `AGREE` and every critic says `AGREE`, or, from round 3, `PARTIAL` (`koji-loop lockable`): its open points are saved with the plan under `## Open notes`.
 
 ---
 
@@ -90,9 +90,15 @@ addressed your points:
 
 {prior_critique_or_empty}
 
+Settled points: the drafter's replies to earlier critiques. Do not reopen one
+without new evidence.
+
+{settled_points}
+
 End your response with the VERDICT line — exactly one of `VERDICT: AGREE`
-(ready to lock as written), `VERDICT: PARTIAL: <reason>`, or
-`VERDICT: DISAGREE: <reason>`, as the very last line.
+(ready to lock as written), `VERDICT: PARTIAL: <the open points>` (only
+non-blocking points remain), or `VERDICT: DISAGREE: <the blocker>` (the plan
+would fail or do harm on a real run), as the very last line.
 ```
 
 ## CLAUDE — subsequent rounds (round 2+)
@@ -117,11 +123,50 @@ one who will read your update — after a rejected lock gate it is the outside v
 {codex_critique}
 ---
 
-Update the plan. For each reviewer point: accept, partially accept, or reject
-with a brief rationale. Don't reflexively agree — if the reviewer is wrong, say so.
-Don't reflexively defend — if the reviewer is right, fix it.
+{step_back}
 
-Output the FULL updated plan (not a diff). End with the VERDICT line — exactly
+Update the plan. Start your response with a `## Responses` section: for each
+reviewer point, accept, partially accept, or reject, with a brief reason (koji
+moves this section to the run's ledger; it never reaches the saved plan). Don't
+reflexively agree — if the reviewer is wrong, say so. Don't reflexively
+defend — if the reviewer is right, fix it.
+
+Then output the FULL updated plan (not a diff). End with the VERDICT line — exactly
 one of `VERDICT: AGREE` (ready to lock as written), `VERDICT: PARTIAL: <reason>`,
 or `VERDICT: DISAGREE: <reason>`, as the very last line.
+```
+
+## STEP BACK — round 4 (fresh context)
+
+`{step_back}` in the drafter template is empty, except in the round that opens with a step back (2d-1): then it is the lead-in below, then the step-back reply between `---` lines.
+
+> A fresh reader stepped back from the whole loop and proposes the following. Decide first whether its simpler design should replace the patched one: adopt it unless it breaks a stated goal, and say which you chose under `## Responses`.
+
+The step-back prompt:
+
+```
+You are a fresh reader, not another reviewer. A plan has gone three rounds of
+critique without consensus, and each round's fixes drew new findings. That
+pattern usually means a fragile part that patching keeps feeding.
+
+TOPIC: {topic}
+
+The current plan:
+---
+{claude_plan}
+---
+
+Settled points (the drafter's replies so far):
+{settled_points}
+
+The open critique:
+---
+{open_critique}
+---
+
+Answer in three short parts:
+ROOT: what keeps producing the findings (one or two sentences).
+SIMPLER: a design that removes it, cutting steps rather than adding them; or
+"none: the design is sound, the open points are notes".
+CUT: the steps or sections to remove or merge.
 ```

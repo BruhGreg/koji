@@ -20,7 +20,13 @@ _round() {   # _round <strategy> <backend record> — round 1 drafted (AGREE), p
   printf 'codex\n' > "$TMP/r/outside-pair"
   printf '%s\n' "$2" > "$TMP/r/round-1-backend.txt"
   printf '# Plan\n\nSteps.\n\nVERDICT: AGREE\n' > "$TMP/r/round-1-claude.md"
+  "$KOJI/bin/koji-loop" start "$TMP/r" plan plan
   _block
+}
+_at_round() {   # _at_round <n> — the loop and this round's files at round <n>
+  local i=1; while [ "$i" -lt "$1" ]; do "$KOJI/bin/koji-loop" next "$TMP/r" plan >/dev/null; i=$((i+1)); done
+  for x in claude.md backend.txt pair.txt; do [ -f "$TMP/r/round-1-$x" ] && cp "$TMP/r/round-1-$x" "$TMP/r/round-$1-$x"; done
+  for x in codex.md codex.md.provider codex.md.prompt codex.md.exit; do [ -f "$TMP/r/round-1-$x" ] && cp "$TMP/r/round-1-$x" "$TMP/r/round-$1-$x"; done
 }
 _main() {   # _main <verdict> — the main slot answered (agy), with <verdict>
   printf 'Critique.\n\nVERDICT: %s\n' "$1" > "$TMP/r/round-1-codex.md"
@@ -34,7 +40,7 @@ _second() {   # _second <pair record> [verdict] — the second critic's state
 }
 _2c() {
   RC=0
-  ( export KOJI RUN_DIR="$TMP/r" ROUND=1 CLAUDE_FILE="$TMP/r/round-1-claude.md" CODEX_FILE="$TMP/r/round-1-codex.md"
+  ( export KOJI RUN_DIR="$TMP/r"
     bash "$TMP/2c.sh" ) > "$TMP/out" 2>&1 || RC=$?
 }
 
@@ -106,4 +112,33 @@ PY
   assert_eq 79 "$(cat "$TMP/r/outside2/round-1.md.exit" 2>/dev/null)" "aborted with 79"
   assert_file_contains "plan draft missing or empty" "$TMP/out"
   if [ -e "$TMP/r/outside2/round-1.md.provider" ]; then _fail "a provider was called"; else _ok; fi
+}
+
+test_a_critic_partial_blocks_before_round_3() {
+  _round codex codex; _main "PARTIAL: tighten the wording of step 2"; _second skipped
+  _at_round 2
+  _2c
+  assert_file_not_contains "CONSENSUS REACHED" "$TMP/out" "round 2: a PARTIAL still loops"
+}
+
+test_a_critic_partial_locks_from_round_3() {
+  _round codex codex; _main "PARTIAL: tighten the wording of step 2"; _second skipped
+  _at_round 3
+  _2c
+  assert_file_contains "CONSENSUS REACHED at round 3" "$TMP/out" "round 3: the PARTIAL is a note"
+}
+
+test_a_disagree_never_locks() {
+  _round codex codex; _main "DISAGREE: step 2 drops data"; _second skipped
+  _at_round 4
+  _2c
+  assert_file_not_contains "CONSENSUS REACHED" "$TMP/out"
+}
+
+test_the_drafter_must_agree_even_past_the_bar() {
+  _round codex codex; _main AGREE; _second skipped
+  printf '# Plan\n\nVERDICT: PARTIAL: unsure about step 3\n' > "$TMP/r/round-1-claude.md"
+  _at_round 3
+  _2c
+  assert_file_not_contains "CONSENSUS REACHED" "$TMP/out"
 }

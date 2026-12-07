@@ -6,7 +6,7 @@ FC="$KOJI/bin/koji-duet-findings-check"
 
 _fc() {  # _fc [--cross|--consult] <json-text> → exit code
   local mode="" body
-  case "${1:-}" in --cross|--consult) mode="$1"; shift ;; esac
+  case "${1:-}" in --cross|--consult|--arbiter) mode="$1"; shift ;; esac
   body="$1"
   printf '%s' "$body" > "$TMP/in.json"
   local rc=0
@@ -82,4 +82,29 @@ test_usage_errors() {
   assert_exit 2 "$rc" "no file"
   rc=0; "$FC" --cross --consult "$TMP/in.json" 2>/dev/null || rc=$?
   assert_exit 2 "$rc" "two modes"
+}
+
+test_rare_high_is_capped_to_low_in_place() {
+  local f='{"severity":"high","file":"a.py","line":3,"category":"race","description":"d","trigger":"two windows","likelihood":"rare"}'
+  assert_eq 0 "$(_fc "[$f]")"
+  assert_eq low "$("$KOJI/bin/koji-py" -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["severity"])' "$TMP/in.json")"
+  assert_eq high "$("$KOJI/bin/koji-py" -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["reviewer_severity"])' "$TMP/in.json")"
+  assert_contains "a.py:3:race high → low (likelihood rare)" "$(cat "$TMP/fc.err")"
+  "$FC" "$TMP/in.json" 2>"$TMP/fc2.err"
+  assert_eq high "$("$KOJI/bin/koji-py" -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["reviewer_severity"])' "$TMP/in.json")" "a second check keeps the first severity"
+  assert_eq "" "$(cat "$TMP/fc2.err")" "and says nothing"
+}
+
+test_likelihood_missing_or_plausible_is_not_capped() {
+  local f1='{"severity":"high","file":"a.py","line":3,"category":"bug","description":"d"}'
+  local f2='{"severity":"medium","file":"b.py","line":4,"category":"bug","description":"d","likelihood":"plausible"}'
+  local f3='{"severity":"high","file":"c.py","line":5,"category":"bug","description":"d","likelihood":"sometimes"}'
+  assert_eq 0 "$(_fc "[$f1,$f2,$f3]")" "older replies and unknown values still pass"
+  assert_eq "high medium high" "$("$KOJI/bin/koji-py" -c 'import json,sys; print(" ".join(f["severity"] for f in json.load(open(sys.argv[1]))))' "$TMP/in.json")"
+}
+
+test_arbiter_schema() {
+  assert_eq 0 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"accept","reason":"needs a caller we do not ship"}]')"
+  assert_eq 1 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"maybe","reason":"x"}]')" "unknown ruling"
+  assert_eq 1 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"fix"}]')" "a ruling needs its reason"
 }

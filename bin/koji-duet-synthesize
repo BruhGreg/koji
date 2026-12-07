@@ -60,6 +60,7 @@ import sys
 from pathlib import Path
 
 SEV_RANK = {"high": 3, "medium": 2, "low": 1}
+LIKELY_RANK = {"rare": 0, "plausible": 1, "expected": 2}
 
 
 def load_findings(path: str) -> list:
@@ -152,6 +153,16 @@ def first_pass_consensus(claude: list, codex: list) -> tuple:
             merged["agreed_by"] = ["claude", "codex"]
             merged["claude_severity"] = sev_c
             merged["codex_severity"] = sev_x
+            # The likelihood fields (findings-check caps a rare finding per slot):
+            # keep B's trigger when A gave none, and the MORE likely of the two
+            # likelihoods, so one reviewer's "rare" never lowers what the other
+            # called likely. A side with no likelihood counts as plausible (the
+            # check's default): "rare" stays only when both said it.
+            if not merged.get("trigger") and xf.get("trigger"):
+                merged["trigger"] = xf["trigger"]
+            lk = [cf.get("likelihood"), xf.get("likelihood")]
+            if any(v in LIKELY_RANK for v in lk):
+                merged["likelihood"] = max((v if v in LIKELY_RANK else "plausible" for v in lk), key=LIKELY_RANK.get)
             consensus.append(merged)
         else:
             claude_solo.append(dict(cf))

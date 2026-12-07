@@ -40,6 +40,12 @@ if [ -z "${1:-}" ]; then
   for s in "${ALL_WITH_MARKERS[@]}"; do
     "$0" "$s" || rc=1
   done
+  # The renderer check below covers every skill, marked or not.
+  for f in "$KOJI_DIR"/*/SKILL.md; do
+    s="${f%/SKILL.md}"; s="${s##*/}"
+    case " ${ALL_WITH_MARKERS[*]} " in *" $s "*) continue ;; esac
+    "$0" "$s" || rc=1
+  done
   exit "$rc"
 fi
 
@@ -49,6 +55,16 @@ FILE="$KOJI_DIR/$SKILL/SKILL.md"
 if [ ! -f "$FILE" ]; then
   echo "koji-selfcheck: SKILL.md not found: $FILE" >&2
   exit 1
+fi
+
+# The skill renderer strips `$1`-style refs (positional parameters, awk fields)
+# from SKILL.md before the agent runs a block: one in a bash block, indented
+# blocks included, is a silent bug. Comment lines may name them.
+POS=$(awk '/^[[:space:]]*```bash/{b=1;next} /^[[:space:]]*```/{b=0;next} b && !/^[[:space:]]*#/ && /\$[0-9]/{print FNR": "$0}' "$FILE")
+POS_FAIL=0
+if [ -n "$POS" ]; then
+  printf 'POSITIONAL REF IN A BASH BLOCK (the renderer strips it):\n%s\n' "$POS"
+  POS_FAIL=1
 fi
 
 # Load-bearing markers, per skill. Each MUST appear verbatim in the SKILL.md;
@@ -117,14 +133,20 @@ case "$SKILL" in
       "Never substitute a fresh-context Claude reviewer for it"
       "claude+codex-confirm"
       "A slot file exists only when it holds a validated array"
+      # The final review ends: one fix round, one fix review, the arbiter, the owner.
+      "Step 3c — One fix round, then the arbiter and the owner"
+      "koji-duet-findings-check --arbiter"
+      'koji-loop start "$RUN_DIR" "gate-$FX" gate 0'
     )
     # Literal call phrase: 2c Claude leg, both-mode cross leg, consult leg, 3a
     # promise auditor. Never-a-fork rule: the three reviewer legs (not the auditor).
     # Plus the codex dispatch shape and BOTH terminal arms — pinned by the full
     # invocation, not the bare program name, which also appears in prose.
     COUNTED=(
-      4 'Call the `Agent` tool'
-      3 'fresh Agent context, never a fork'
+      5 'Call the `Agent` tool'
+      4 'fresh Agent context, never a fork'
+      # The gate's attempt lives on disk; 2d advances it in both re-review arms.
+      2 'koji-loop next "$RUN_DIR" "gate-$gate_id"'
       # Three outside-voice dispatch sites (gate first pass, both-mode cross leg,
       # consult), each with both terminal arms at its collection.
       3 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
@@ -147,11 +169,15 @@ case "$SKILL" in
       'rm "$CODEX_FILE"'
       "--prose"
       "exactly one codex call"
+      # The round lives on disk; the bar, the step back, the checkpoint and the limit are koji-loop's.
+      'koji-loop lockable "$RUN_DIR" plan'
+      'koji-loop next "$RUN_DIR" plan'
+      "Checkpoint (2d-0 printed CHECKPOINT)"
     )
-    # 2a drafter + 2b Claude leg + 2d drafter.
+    # 2a drafter + 2b Claude leg + 2d-1 step back + 2d drafter.
     COUNTED=(
-      3 'Call the `Agent` tool'
-      1 'fresh Agent context, never a fork'
+      4 'Call the `Agent` tool'
+      2 'fresh Agent context, never a fork'
       1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
       1 'koji-outside-preflight || exit $?'
       1 'exit 78 ;;'
@@ -174,7 +200,8 @@ case "$SKILL" in
     ;;
 
   *)
-    echo "koji-selfcheck: no markers defined for '$SKILL' — nothing to check."
+    [ "$POS_FAIL" = 0 ] || { echo "koji-selfcheck: $SKILL FAILED (see above)." >&2; exit 1; }
+    echo "koji-selfcheck: $SKILL OK (no markers; renderer check only)"
     exit 0
     ;;
 esac
@@ -187,7 +214,7 @@ esac
 # apart; `koji-duet-backend provider|b-provider` is the one resolver.
 FORBIDDEN=('koji-codex-exec "' 'koji-codex-preflight' 'read -r B_BACKEND _')
 
-MISSING=0
+MISSING="$POS_FAIL"
 for m in "${FORBIDDEN[@]}"; do
   if grep -qF -- "$m" "$FILE"; then
     echo "RETIRED CALL SHAPE PRESENT: $m"

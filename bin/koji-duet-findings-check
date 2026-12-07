@@ -8,6 +8,7 @@ Usage:
   koji-duet-findings-check <file>             reviewer findings (default schema)
   koji-duet-findings-check --cross <file>     cross-review verdicts
   koji-duet-findings-check --consult <file>   consult replies
+  koji-duet-findings-check --arbiter <file>   arbiter rulings (/duet-impl Step 3c)
 
 Schemas (an empty array passes in every mode):
   findings  each entry is an object with severity in {high, medium, low},
@@ -17,6 +18,17 @@ Schemas (an empty array passes in every mode):
             {AGREE-HIGH, AGREE-MEDIUM, AGREE-LOW, DISAGREE, NEEDS-MORE-CONTEXT}
   consult   each entry has a non-empty string fingerprint and verdict in
             {RECONFIRM, WITHDRAW}
+  arbiter   each entry has a non-empty string fingerprint and reason, and
+            ruling in {fix, covered, accept}
+
+The likelihood cap (findings mode). A finding may carry "trigger" (the input or
+call path that makes it happen) and "likelihood" in {expected, plausible, rare}.
+A rare high or medium is rewritten to low IN PLACE, its first severity kept as
+reviewer_severity, with one stderr line each: a case that needs two unusual
+conditions at once, a hand-injected fault or a caller that does not exist yet
+never starts a fix round. A missing or unknown likelihood is no cap, so an
+older-style reply is never refused. This check is the one every slot passes,
+so the cap holds on every path.
 
 Exit 1 with one stderr line naming the first problem. Exit 2 on usage error.
 
@@ -31,11 +43,13 @@ file:line:category — a finding without them collapses onto every other such
 finding and manufactures agreement.
 """
 import json
+import os
 import sys
 
 SEVERITIES = {"high", "medium", "low"}
 CROSS_VERDICTS = {"AGREE-HIGH", "AGREE-MEDIUM", "AGREE-LOW", "DISAGREE", "NEEDS-MORE-CONTEXT"}
 CONSULT_VERDICTS = {"RECONFIRM", "WITHDRAW"}
+RULINGS = {"fix", "covered", "accept"}
 
 
 def fail(msg: str) -> None:
@@ -44,7 +58,7 @@ def fail(msg: str) -> None:
 
 
 def usage() -> None:
-    print("usage: koji-duet-findings-check [--cross|--consult] <file>", file=sys.stderr)
+    print("usage: koji-duet-findings-check [--cross|--consult|--arbiter] <file>", file=sys.stderr)
     sys.exit(2)
 
 
@@ -72,10 +86,42 @@ def check_verdict(path: str, i: int, entry: dict, allowed: set) -> None:
         fail(f"{path}[{i}]: verdict must be one of {sorted(allowed)}, got {entry.get('verdict')!r}")
 
 
+def check_ruling(path: str, i: int, entry: dict) -> None:
+    for key in ("fingerprint", "reason"):
+        if not nonempty_str(entry.get(key)):
+            fail(f"{path}[{i}]: {key} must be a non-empty string")
+    if entry.get("ruling") not in RULINGS:
+        fail(f"{path}[{i}]: ruling must be one of {sorted(RULINGS)}, got {entry.get('ruling')!r}")
+
+
+def cap_rare(path: str, data: list) -> None:
+    changed = False
+    for entry in data:
+        if entry.get("likelihood") == "rare" and entry["severity"] in ("high", "medium"):
+            entry.setdefault("reviewer_severity", entry["severity"])
+            print(f"koji-duet-findings-check: {entry['file']}:{entry['line']}:{entry['category']} "
+                  f"{entry['severity']} → low (likelihood rare)", file=sys.stderr)
+            entry["severity"] = "low"
+            changed = True
+    if not changed:
+        return
+    tmp = f"{path}.cap.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except OSError as e:   # the cap is lost, never the review: severities stay as written
+        print(f"koji-duet-findings-check: WARN cannot apply the likelihood cap to {path}: {e}", file=sys.stderr)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def main() -> int:
     args = sys.argv[1:]
     mode = "findings"
-    for flag, name in (("--cross", "cross"), ("--consult", "consult")):
+    for flag, name in (("--cross", "cross"), ("--consult", "consult"), ("--arbiter", "arbiter")):
         if flag in args:
             if mode != "findings":
                 usage()
@@ -86,7 +132,7 @@ def main() -> int:
     path = args[0]
 
     try:
-        text = open(path).read()
+        text = open(path, encoding="utf-8").read()
     except OSError as e:
         fail(f"cannot read {path}: {e}")
     try:
@@ -103,8 +149,12 @@ def main() -> int:
             check_finding(path, i, entry)
         elif mode == "cross":
             check_verdict(path, i, entry, CROSS_VERDICTS)
+        elif mode == "arbiter":
+            check_ruling(path, i, entry)
         else:
             check_verdict(path, i, entry, CONSULT_VERDICTS)
+    if mode == "findings":
+        cap_rare(path, data)
     return 0
 
 

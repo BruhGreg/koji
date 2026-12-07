@@ -22,8 +22,9 @@ job is the part it cannot do.
   that should have triggered it. Keep the A-side strictly the five angles.
 - **Output:** ONE JSON array, in the **exact same per-finding schema**, written to
   `$RUN_DIR/claude.json` via the Write tool. `[]` is valid. Downstream strictly requires only
-  `severity` and `category` per finding, but fill `fingerprint`, `file`, `line`, `description`, and
-  `suggested_fix` whenever known — the richer the A-set, the better the cross-model synthesis.
+  `severity` and `category` per finding, but fill `fingerprint`, `file`, `line`, `description`,
+  `trigger`, `likelihood` and `suggested_fix` whenever known (merged angles: the more likely
+  `likelihood`) — the richer the A-set, the better the cross-model synthesis.
 
 This is the same file the single-pass path writes directly; once it exists, Steps 3–6 run unchanged.
 

@@ -110,3 +110,24 @@ test_a_stale_verdict_arms_no_cross_review() {
   assert_eq False "$(_field "$TMP/v-stale-x.json" 'd["cross_review_required"]')" "no cross-review armed"
   assert_eq True "$(_field "$TMP/v-stale-x.json" 'd["cross_review_done"]')" "and the gate reads it as done"
 }
+
+test_consensus_keeps_the_likelihood_fields() {
+  cat > "$TMP/claude.json" <<'JSON'
+[{"file": "a.py", "line": 10, "category": "race", "severity": "high", "description": "d",
+  "likelihood": "plausible"}]
+JSON
+  cat > "$TMP/codex.json" <<'JSON'
+[{"file": "a.py", "line": 10, "category": "race", "severity": "high", "description": "d",
+  "trigger": "a save while the sync runs", "likelihood": "expected"}]
+JSON
+  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" --base a --head b --out "$TMP/v.json" >/dev/null 2>&1 || true
+  assert_eq "a save while the sync runs" "$(_field "$TMP/v.json" 'd["high_consensus"][0]["trigger"]')" "B's trigger fills A's gap"
+  assert_eq expected "$(_field "$TMP/v.json" 'd["high_consensus"][0]["likelihood"]')" "the more likely of the two"
+}
+
+test_one_rare_and_one_unrated_is_not_rare() {
+  printf '[{"file":"a.py","line":10,"category":"race","severity":"high","description":"d","likelihood":"rare"}]' > "$TMP/claude.json"
+  printf '[{"file":"a.py","line":10,"category":"race","severity":"high","description":"d"}]' > "$TMP/codex.json"
+  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" --base a --head b --out "$TMP/v.json" >/dev/null 2>&1 || true
+  assert_eq plausible "$(_field "$TMP/v.json" 'd["high_consensus"][0]["likelihood"]')" "an unrated side counts as plausible"
+}

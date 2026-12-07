@@ -43,6 +43,8 @@ Schema per entry (matches duet-review/references/reviewer-prompt.md):
   "file": "<relative-path>",
   "line": <integer>,
   "description": "<what is wrong, 1-3 sentences>",
+  "trigger": "<the input or call path that makes it happen on a real run>",
+  "likelihood": "expected" | "plausible" | "rare",
   "suggested_fix": {
     "type": "mechanical" | "complex",
     "scope": "single-file" | "multi-file" | "conceptual",
@@ -59,6 +61,7 @@ relative to the plan's intent for this phase). Use it when the work strays.
 - **medium** — Notable but proceeding is OK. Add to gate-report; don't block. Includes `deadcode` the diff itself made unreachable (subject to carve-outs).
 - **low** — Skip unless directly relevant to this phase.
 - **Code the diff did not change.** Rate a bug there by its link to the diff. If the diff makes it reachable or worse (a new caller, a changed input), say how and rate it normally. Without that link, start the description with `Pre-existing:` and do not rate it `high`.
+- **Likelihood.** `expected`: a normal run hits it. `plausible`: it needs one uncommon but real condition. `rare`: it needs two or more unusual conditions at once, a fault injected by hand, or a caller that does not exist yet. koji rates a `rare` finding `low`.
 
 **Codebase-fit severity.** A `codebase-fit` finding is `high` (blocks the gate) **only when the misfit becomes a dependency surface later work builds on** — a competing construct or helper that duplicates a canonical one, a crossed layer boundary, a divergent public shape that forces consumers to special-case it, or a diff that contradicts a pattern `CODEBASE_CONVENTIONS.md` records as rejected. Every other fit finding is `medium` — logged to the gate-report, non-blocking. Pure taste (formatting, name bikeshedding) is not a `codebase-fit` finding at all — drop it.
 
@@ -89,14 +92,10 @@ The diff since the previous gate:
 ---
 ```
 
-## Implementer-side interpretation
+## Fix review
 
-`/duet-impl` parses the gate reviewer's response:
+`/duet-impl` 2c appends this section, then the earlier findings, to a fix review's prompt: the attempt after a fix, and the review of the final review's fixes. It must stay the last section of this file.
 
-- **No `high` findings** → PASS. Proceed to next gate.
-- **`high` findings present, suggested_fix is mechanical** → apply fix, re-run the gate review. Up to 2 retries.
-- **`high` findings present, suggested_fix is complex/conceptual** → consult the reviewer once for clarification, apply, re-run. If still failing after retry → record a deferral and proceed.
-- **`medium` findings only** → log to gate-report, proceed.
-- **`low` findings only** → ignore.
+FIX REVIEW. The diff above is only the fix for your earlier findings on this gate, listed below. Check three things: does each fix work; does a fix add a new defect; does the same need exist on a sibling path the fix missed (another caller or reader of the same state or function: read the repository to find them)? Report only those. Do not report an earlier finding again unless its fix did not work. `[]` is a good answer.
 
-Per the [agent-autonomy principle](../../references/agent-autonomy.md), the loop never blocks on the user. When (1) the 2-retry budget is exhausted AND (2) a consult round with the reviewer did not resolve the disagreement, the unresolved HIGH is recorded as a deferral (`deferred-findings.md` + the end-of-run report) and the walk proceeds — the end-of-run `/duet-review` re-examines the deferred code.
+EARLIER FINDINGS:

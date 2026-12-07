@@ -36,7 +36,7 @@
 #            1     launch the main slot only            launch nothing; run verdict again
 #            2     wait: a launched leg is still running
 #          A counted second critique is final for the round's draft (a lock gate,
-#          a retry and deadlock option 5 reuse it) and is never cleared. Normal
+#          a retry and deadlock option 4 reuse it) and is never cleared. Normal
 #          mode always clears the main slot's .exit: it authorizes a main dispatch,
 #          and a stale .exit must not read as this attempt's.
 # pin      Inside the second slot's block: the validated provider, or exit 79.

@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# koji-loop — the round count of every duet loop, so no skill keeps it in shell
+# memory (each skill block is a fresh shell) or enforces a cap in prose.
+#
+#   koji-loop start  <run-dir> <name> gate|plan|final [limit]
+#   koji-loop get    <run-dir> <name> round|mode|limit
+#   koji-loop next   <run-dir> <name>
+#   koji-loop lockable <run-dir> <name> <verdict>
+#   koji-loop split  <run-dir> <round>
+#
+# Kinds (the classic rule: a small round count fixed up front, the bar rises,
+# the owner decides past it):
+#   gate   limit = re-reviews (default 1). round = attempt, from 0. next: 0 =
+#          review again, 1 = budget spent (consult). Whether an attempt is a
+#          fix review is the skill's files, not this helper's: see duet-impl 2c.
+#   plan   limit = last round (default 5). round from 1. mode: open (1–2), bar
+#          (3+: a critic's PARTIAL is a note, not a block), step-back (round 4:
+#          bar, and the round opens with a fresh reader looking for a simpler
+#          root design instead of another patch). next: 0 = go on, 2 =
+#          checkpoint (round limit-1 ended, limit ≥ 4: ask the owner once), 1 =
+#          the limit round ended.
+#   final  the fix rounds after /duet-impl's final review. round from 1, mode
+#          fix, no limit: a round past the first only runs when the owner picks it.
+# start is idempotent: an existing loop is kept as it is.
+# lockable  exit 0 when the verdict may lock this plan round: AGREE always,
+#           PARTIAL from round 3 (bar, step-back). Else exit 1.
+# split     /duet-plan: move the drafter's "## Responses" section out of
+#           round-<N>-claude.md into ledger.md (the settled points every later
+#           reviewer reads), so it never reaches the saved plan. Only from round
+#           2 (round 1 answers no critique), and only a section that opens the
+#           file, where the drafter template puts it.
+#
+# State: <run-dir>/loop/<name>/{kind,limit,round,mode}.
+# Exit 3: no such loop (start it first). Exit 79: a broken call.
+set -uo pipefail
+
+die() { echo "koji-loop: $*" >&2; exit 79; }
+usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] | get <run-dir> <name> round|mode|limit | next <run-dir> <name> | lockable <run-dir> <name> <verdict> | split <run-dir> <round>"; }
+
+[ $# -ge 2 ] || usage
+CMD="$1"; RUN="$2"
+[ -d "$RUN" ] || die "no run dir: $RUN"
+
+if [ "$CMD" = split ]; then
+  [ $# -eq 3 ] || usage
+  case "$3" in ''|*[!0-9]*) die "round must be a number: $3" ;; esac
+  F="$RUN/round-$3-claude.md"
+  [ "$3" -ge 2 ] && [ -f "$F" ] || exit 0
+  case "$0" in */*) KPY="${0%/*}" ;; *) KPY=. ;; esac
+  KPY="$(cd "$KPY" 2>/dev/null && pwd)/koji-py"
+  "$KPY" - "$F" "$RUN/ledger.md" "$3" <<'PY' || die "cannot split $F"
+import re, sys
+path, ledger, rnd = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = open(path, encoding='utf-8').read().split('\n')
+start = next((i for i, l in enumerate(lines) if l.strip()), None)
+if start is None or not re.match(r'^##\s+Responses\s*$', lines[start], re.I):
+    sys.exit(0)
+end = next((i for i in range(start + 1, len(lines))
+            if re.match(r'^#{1,2}\s', lines[i]) or re.match(r'^[\s*_>#`-]*VERDICT[\s*_`]*:', lines[i], re.I)),
+           len(lines))
+body = '\n'.join(lines[start + 1:end]).strip('\n')
+if body.strip():
+    with open(ledger, 'a', encoding='utf-8') as f:
+        f.write(f'### Round {rnd}\n{body}\n\n')
+rest = lines[:start] + lines[end:]
+open(path, 'w', encoding='utf-8').write('\n'.join(rest).lstrip('\n'))
+PY
+  exit 0
+fi
+
+[ $# -ge 3 ] || usage
+NAME="$3"
+case "$NAME" in ''|*/*|.*) die "bad loop name: $NAME" ;; esac
+D="$RUN/loop/$NAME"
+val() { tr -d '[:space:]' < "$D/$1" 2>/dev/null; }
+put() { printf '%s\n' "$2" > "$D/$1" || die "cannot write $D/$1"; }
+need() { [ -f "$D/kind" ] || { echo "koji-loop: no loop '$NAME' in $RUN — start it first" >&2; exit 3; }; }
+
+case "$CMD" in
+  start)
+    [ $# -ge 4 ] && [ $# -le 5 ] || usage
+    KIND="$4"; LIMIT="${5:-}"
+    case "$KIND" in gate) : "${LIMIT:=1}" ;; plan) : "${LIMIT:=5}" ;; final) LIMIT=0 ;; *) usage ;; esac
+    case "$LIMIT" in ''|*[!0-9]*) die "limit must be a number: $LIMIT" ;; esac
+    [ -f "$D/kind" ] && exit 0
+    mkdir -p "$D" || die "cannot create $D"
+    case "$KIND" in
+      gate)  put round 0; put mode review ;;
+      plan)  put round 1; put mode open ;;
+      final) put round 1; put mode fix ;;
+    esac
+    put limit "$LIMIT"; put kind "$KIND"   # kind last: its presence means a complete loop
+    ;;
+
+  get)
+    [ $# -eq 4 ] || usage
+    case "$4" in round|mode|limit) ;; *) usage ;; esac
+    need; val "$4"; echo
+    ;;
+
+  next)
+    [ $# -eq 3 ] || usage
+    need
+    KIND=$(val kind); R=$(val round); L=$(val limit)
+    case "$KIND" in
+      gate)
+        [ "$R" -lt "$L" ] || { echo "$R"; exit 1; }
+        put round $((R + 1)); echo $((R + 1)) ;;
+      plan)
+        N=$((R + 1)); put round "$N"
+        if [ "$N" = 4 ]; then put mode step-back; elif [ "$N" -ge 3 ]; then put mode bar; fi
+        echo "$N"
+        [ "$R" -ge "$L" ] && exit 1
+        [ "$L" -ge 4 ] && [ "$R" -eq $((L - 1)) ] && exit 2
+        exit 0 ;;
+      final)
+        put round $((R + 1)); echo $((R + 1)) ;;
+    esac
+    ;;
+
+  lockable)
+    [ $# -eq 4 ] || usage
+    [ "$4" = AGREE ] && exit 0
+    need
+    case "$4" in
+      PARTIAL) [ "$(val kind)" = plan ] && case "$(val mode)" in bar|step-back) exit 0 ;; esac; exit 1 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+
+  *) usage ;;
+esac

@@ -20,11 +20,11 @@ Shared across all `/duet-*` skills. The duet skills execute autonomously. Humans
 
 ### /duet-plan (Phase 3, future)
 
-Multi-round Claude ↔ outside-voice dialogue with consensus detection. Default round limit: 5. On deadlock, surface the disagreement summary with options to break the tie. Within rounds, agents debate freely without consulting the user.
+Multi-round Claude ↔ outside-voice dialogue with consensus detection. Default round limit: 5. From round 3 a critic's non-blocking points are notes, not blocks; round 4 opens with a fresh reader looking for a simpler root design; after round 4 the owner is asked once (lock now, or one last round). On deadlock, surface the disagreement summary with options to break the tie. Within rounds, agents debate freely without consulting the user.
 
 ### /duet-impl (Phase 2, future)
 
-At each gate (foundation / mid / final), the reviewer(s) the duet setup chose review — the outside voice (agy → codex), a fresh-context Claude, both, or Claude with an outside-voice confirmation. The implementer first tries fix-and-proceed. If unsure, consults the gate reviewer with a clarifying question. Intermediate gates never block: an unresolved finding is recorded as a deferral and the walk proceeds. Escalates to user only when both are stuck on the same blind spot.
+At each gate (foundation / mid / final), the reviewer(s) the duet setup chose review — the outside voice (agy → codex), a fresh-context Claude, both, or Claude with an outside-voice confirmation. The implementer fixes the HIGHs and the gate reviews the fix once; then the reviewer withdraws or reconfirms each remaining HIGH (the consult). Intermediate gates never block: an unresolved finding is recorded as a deferral and the walk proceeds. The final review gets one fix round and one review of the fixes; then an arbiter recommends fix / covered / accept for what is open, and the owner decides.
 
 ### /duet-review (Phase 1, shipped v0.6.0)
 

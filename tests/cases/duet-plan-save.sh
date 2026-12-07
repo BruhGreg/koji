@@ -149,3 +149,31 @@ test_a_skipped_or_duplicate_second_critic_keeps_the_yaml_plain() {
     _plain_yaml "$TMP/c/docs/plans/cache-plan.md" && _ok || _fail "a front-matter value holds ': ' ($rec)"
   done
 }
+
+test_open_notes_are_saved_with_the_plan() {
+  _case
+  printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-3-claude.md"
+  printf 'Fine overall.\n\nVERDICT: PARTIAL: name the owner of step 2\n' > "$TMP/c/run/round-3-codex.md"
+  printf 'codex\n' > "$TMP/c/run/round-3-backend.txt"
+  _save 3
+  assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
+  local saved; saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+  assert_contains "## Open notes" "$saved"
+  assert_contains "- reviewer: name the owner of step 2" "$saved"
+  assert_not_contains "VERDICT" "$saved" "no vote in the saved plan"
+}
+
+test_open_notes_read_any_verdict_shape() {
+  _case
+  printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-3-claude.md"
+  printf 'Fine.\n\n**VERDICT: PARTIAL**: name the owner\n\nThanks.\n' > "$TMP/c/run/round-3-codex.md"
+  printf 'Points above.\n\nVERDICT: PARTIAL.\n' > "$TMP/c/run/round-3-claude-critique.md"
+  mkdir -p "$TMP/c/run/outside2"; printf 'VERDICT: PARTIAL: guard close()\n' > "$TMP/c/run/outside2/round-3.md"
+  printf 'codex\n' > "$TMP/c/run/round-3-backend.txt"
+  _save 3
+  assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
+  local saved; saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+  assert_contains "- reviewer: name the owner" "$saved" "a decorated line, not the last line"
+  assert_contains "- Claude critic: no reason on its verdict line" "$saved" "a bare PARTIAL still leaves a note"
+  assert_contains "- second outside critic: guard close()" "$saved" "the reason keeps its own punctuation"
+}
