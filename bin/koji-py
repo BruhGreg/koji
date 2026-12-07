@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# koji-py — run the first real Python 3 on this machine with the given args.
+#
+#   koji-py <python args…>      e.g. koji-py -c 'print(1)', koji-py script.py
+#   koji-py --version            also the "is there a Python 3?" probe
+#
+# Tries python3, then python, then `py -3` (the Windows launcher), and takes the
+# first whose --version says "Python 3". That rejects the Windows Store stub
+# (WindowsApps\python3 exits 49 and prints nothing) and a Python 2 `python`.
+# `-X utf8` makes file I/O UTF-8 on Windows too, where the default is the
+# locale codepage (cp1252, cp950) and a `—` or CJK text would raise. It is a
+# flag, not only PYTHONUTF8, because `-I` (koji-plan-seed) ignores PYTHON* vars.
+export PYTHONUTF8=1
+for c in python3 python "py -3"; do
+  # shellcheck disable=SC2086  # "py -3" splits into command + flag on purpose
+  case "$($c --version 2>&1)" in
+    "Python 3"*)
+      case "${OSTYPE:-}" in
+        msys*|cygwin*)
+          # Native Windows Python ends lines with \r\n, and bash's $(...) keeps
+          # the \r, so [ "$n" = 0 ] fails. Strip it here, once, for every caller.
+          $c -X utf8 "$@" | tr -d '\r'; s=("${PIPESTATUS[@]}")
+          [ "${s[0]}" = 0 ] || exit "${s[0]}"; exit "${s[1]}" ;;
+        *) exec $c -X utf8 "$@" ;;
+      esac ;;
+  esac
+done
+echo "koji-py: no Python 3 found (tried python3, python, py -3). Install Python 3 and put it on PATH." >&2
+exit 127

@@ -20,10 +20,11 @@ while IFS= read -r f; do
     echo "  bash -n FAILED: $f"; cat "${TMPDIR:-/tmp}/koji-syn-err"; SYN_FAIL=1
   fi
 done < <(grep -lE '^#!/usr/bin/env bash|^#!/bin/bash' bin/* setup tests/run.sh tests/lib.sh tests/cases/*.sh 2>/dev/null)
-if command -v python3 >/dev/null 2>&1; then
+# Python files: a python3 shebang, or the sh/Python header that runs koji-py.
+if bin/koji-py --version >/dev/null 2>&1; then
   while IFS= read -r f; do
-    python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f" || { echo "  python syntax FAILED: $f"; SYN_FAIL=1; }
-  done < <(grep -lE '^#!/usr/bin/env python3' bin/* 2>/dev/null)
+    bin/koji-py -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f" || { echo "  python syntax FAILED: $f"; SYN_FAIL=1; }
+  done < <(grep -lE "^#!/usr/bin/env python3|^''''exec .*koji-py" bin/* 2>/dev/null)
 fi
 [ "$SYN_FAIL" = 0 ] && echo "  ok"
 

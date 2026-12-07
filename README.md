@@ -13,6 +13,8 @@ git clone --depth 1 https://github.com/BruhGreg/koji.git ~/.claude/skills/koji
 cd ~/.claude/skills/koji && ./setup
 ```
 
+The `/duet-*` skills need Python 3; on Windows koji also finds `python` or `py -3`. Each skill checks for a new koji version once a day and asks whether to update.
+
 ## Quick Start
 
 ```bash
@@ -95,7 +97,7 @@ wrap:
   commit_gate: auto          # auto = `npm run lint:check` if present | none | "<command>"
 ```
 
-Global preferences (`commit_strategy` — `together` | `split` | `amend-if-same-session` —, `duet_setup` — the last duet setup you picked —, `outside_order` — which CLI is the outside voice, and in what order: `agy,codex` (default), `codex,agy`, `agy` or `codex` —, `auto_update`, and `session_instructions` — text `/kick-off` follows for the whole session, such as a reply style) live in `~/.config/koji/config.yaml`. Set one with `koji-config set <key> "<value>"`.
+Global preferences (`commit_strategy` — `together` | `split` | `amend-if-same-session` —, `duet_setup` — the last duet setup you picked —, `outside_order` — which CLI is the outside voice, and in what order: `agy,codex` (default), `codex,agy`, `agy` or `codex` —, `auto_update` — `true` updates without asking —, and `session_instructions` — text `/kick-off` follows for the whole session, such as a reply style) live in `~/.config/koji/config.yaml`. Set one with `koji-config set <key> "<value>"`.
 
 ## Notable features
 

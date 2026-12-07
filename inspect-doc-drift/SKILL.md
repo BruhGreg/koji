@@ -1,4 +1,5 @@
 ---
+name: inspect-doc-drift
 description: "Inspect drift between tagged docs and the code they describe. Shows a drift report for all docs with a covers declaration in YAML frontmatter, then prompts to fix stale and orphan docs. Also surfaces docs in ## Load on Kick-Off that have no coverage declaration and offers to tag them."
 user-invocable: true
 disable-model-invocation: false
@@ -31,6 +32,7 @@ The skill also surfaces **untagged docs listed in `## Load on Kick-Off`** and of
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check
 ```
 
 If `HAS_HANDOFF` is `false`, tell the user to run `/koji-init` first and stop.

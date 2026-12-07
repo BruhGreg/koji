@@ -1,4 +1,5 @@
 ---
+name: duet-impl
 description: "Walks a saved plan: 1 foundation gate + N post-foundation gate reviews where the Nth IS the final /duet-review; who reviews (an outside voice (agy → codex), Claude, both, or Claude-then-outside-voice) is asked at run start. Invocation requires the 'duet' keyword."
 user-invocable: true
 disable-model-invocation: false
@@ -28,6 +29,7 @@ Walks a saved plan from `/duet-plan` (or any structured plan). **Total reviewer 
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check
 # Outside-voice preflight, for EVERY strategy: refuses to run when THIS session
 # itself runs inside another agent's harness (codex or agy — an outside voice
 # cannot be the same model), prints the provider order, and warns on a
@@ -394,12 +396,12 @@ B_BACKEND=$(~/.claude/skills/koji/bin/koji-duet-backend provider "$RAW.provider"
 ~/.claude/skills/koji/bin/koji-duet-synthesize --claude "$A_SLOT" --codex "$B_SLOT" --b-backend "$B_BACKEND" \
   --base "$SEGMENT_START_SHA" --out "$V.tmp" || SYNTH_RC=$?
 case "$SYNTH_RC" in 0|1|2) ;; *) echo "ERROR: synthesizer rc=$SYNTH_RC"; rm -f "$V.tmp"; SYNTH_RC=bad ;; esac
-[ "$SYNTH_RC" = bad ] || python3 -c "import json; v=json.load(open('$V.tmp')); assert all(k in v for k in ('verdict','cross_review_required','cross_review_done','high_consensus','high_contested','medium'))" \
+[ "$SYNTH_RC" = bad ] || ~/.claude/skills/koji/bin/koji-py -c "import json, sys; v=json.load(open(sys.argv[1])); assert all(k in v for k in ('verdict','cross_review_required','cross_review_done','high_consensus','high_contested','medium'))" "$V.tmp" \
   || { echo "ERROR: synthesizer wrote no valid verdict"; rm -f "$V.tmp"; SYNTH_RC=bad; }
 [ "$SYNTH_RC" = bad ] && { printf 'both:unavailable\n' > "$REC"; echo "Gate $gate_name: merge failed — recording a deferral (reviewer unavailable — merge)"; }
 [ "$SYNTH_RC" = bad ] || mv "$V.tmp" "$V"
-CROSS=$(python3 -c "import json; print(str(json.load(open('$V'))['cross_review_required']).lower())" 2>/dev/null || echo skip)
-echo "Gate $gate_name attempt $((attempt+1)): merged verdict $(python3 -c "import json; print(json.load(open('$V'))['verdict'])" 2>/dev/null) (cross_review_required=$CROSS)"
+CROSS=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(str(json.load(open(sys.argv[1]))['cross_review_required']).lower())" "$V" 2>/dev/null || echo skip)
+echo "Gate $gate_name attempt $((attempt+1)): merged verdict $(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$V" 2>/dev/null) (cross_review_required=$CROSS)"
 ```
 
 A `bad` merge is the deferral path above (no 2d). **`CROSS=true`** → **one** cross-review pass, exactly `/duet-review` Step 4a/4b/4c with these files — targets `$RUN_DIR/gate-${gate_id}-attempt-${attempt}-codex-cross-targets.json` (Claude's solo high/medium, for the outside voice to assess) and `…-claude-cross-targets.json` (the outside voice's solo, for Claude), diff = `$SEGMENT_DIFF_FILE`, both cross legs dispatched in parallel and backgrounded: the **codex cross leg** is the Bash block below — the normal provider order (it assesses the *other* reviewer's findings) and its own record `…-codex.cross.provider`; the **Claude cross leg** is the 4b Agent call — not called when its targets file is `[]` (write `[]` to `…-claude.cross.json` instead) — **Call the `Agent` tool**, a **fresh Agent context, never a fork**, the dispatch rule above (`koji-reviewer-$CLAUDE_EFFORT` / `general-purpose`, `model` per `$CLAUDE_MODEL`), the 4b cross prompt with the read-only clause, fingerprinted with `…-claude.cross.fp` — checked with `--cross`, published to `…-claude.cross.json`.
@@ -421,7 +423,7 @@ case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not 
   || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$XC.exit" 79 "cross-review targets missing or empty — not dispatching a cross-review of nothing"
 # An empty list (`[]`, no Claude solo finding) is not dispatched at full price;
 # the collection keeps the [] (the .skipped marker).
-if [ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-codex-cross-targets.json")" = 0 ]; then
+if [ "$(~/.claude/skills/koji/bin/koji-py -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-codex-cross-targets.json")" = 0 ]; then
   echo '[]' > "$XC.json"; : > "$XC.skipped"
   echo "Gate $gate_name: no Claude solo findings to assess — the outside-voice cross leg is not dispatched"
   exit 0
@@ -465,12 +467,12 @@ A cross leg that fails (non-`OK`, malformed, never returns once the other is in)
 Finally publish the slot 2d reads: every HIGH, consensus **and** contested — a contested HIGH still blocks, fail closed at an unattended gate. Entries keep their `agreed_by`, which the consult round routes on:
 
 ```bash
-python3 -c "
-import json
-v = json.load(open('$V'))
-json.dump(v['high_consensus'] + v['high_contested'], open('$FINDINGS.tmp', 'w'))
+~/.claude/skills/koji/bin/koji-py -c "
+import json, sys
+v = json.load(open(sys.argv[1]))
+json.dump(v['high_consensus'] + v['high_contested'], open(sys.argv[2], 'w'))
 print('Gate $gate_name: %d high (%d consensus, %d contested), %d medium' % (len(v['high_consensus'])+len(v['high_contested']), len(v['high_consensus']), len(v['high_contested']), len(v['medium'])))
-"
+" "$V" "$FINDINGS.tmp"
 # The downstream slot obeys the same rule as every other: tmp → check → rename, validated or absent.
 if ~/.claude/skills/koji/bin/koji-duet-findings-check "$FINDINGS.tmp"; then mv "$FINDINGS.tmp" "$FINDINGS"
 else rm -f "$FINDINGS.tmp"; printf 'both:unavailable\n' > "$REC"; echo "Gate $gate_name: merged slot failed validation — recording a deferral (reviewer unavailable — merge)"; fi
@@ -489,10 +491,10 @@ TREE_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree"           # the tree
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 RECORD=$(cat "$REC")
 STRATEGY=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 1) || exit 1
-HIGH_COUNT=$(python3 -c "import json; print(sum(1 for f in json.load(open('$FINDINGS')) if f.get('severity')=='high'))")
+HIGH_COUNT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(sum(1 for f in json.load(open(sys.argv[1])) if f.get('severity')=='high'))" "$FINDINGS")
 # Mediums are non-blocking but reported (Step 6). Under `both` they live in the merged verdict, not the HIGH-only slot.
-if [ -s "$V" ]; then MED_COUNT=$(python3 -c "import json; print(len(json.load(open('$V'))['medium']))")
-else MED_COUNT=$(python3 -c "import json; print(sum(1 for f in json.load(open('$FINDINGS')) if f.get('severity')=='medium'))"); fi
+if [ -s "$V" ]; then MED_COUNT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(len(json.load(open(sys.argv[1]))['medium']))" "$V")
+else MED_COUNT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(sum(1 for f in json.load(open(sys.argv[1])) if f.get('severity')=='medium'))" "$FINDINGS"); fi
 
 if [ "$HIGH_COUNT" = "0" ]; then
   if [ "$STRATEGY" = "claude-then-codex" ] && [ "$RECORD" = "claude" ]; then
@@ -558,7 +560,7 @@ fi
 ```bash
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 FINDINGS="$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json"
-HIGH_COUNT=$(python3 -c "import json; print(sum(1 for f in json.load(open('$FINDINGS')) if f.get('severity')=='high'))")
+HIGH_COUNT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(sum(1 for f in json.load(open(sys.argv[1])) if f.get('severity')=='high'))" "$FINDINGS")
 if [ "$HIGH_COUNT" = "0" ]; then
   echo "Gate $gate_name: every HIGH withdrawn at consult — PASS"
   # → the PASS branch of 2d: its snapshot-integrity check, then the snapshot lines.
@@ -630,7 +632,7 @@ RAW="$RUN_DIR/codex-${gate_id}-attempt-${attempt}.raw"
 XC_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-codex.cross.provider"
 P=$(~/.claude/skills/koji/bin/koji-duet-backend provider "$RAW.provider")
 XP=none; [ -e "$XC_REC" ] && XP=$(~/.claude/skills/koji/bin/koji-duet-backend provider "$XC_REC")
-python3 - "$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json" "$XK-ask.json" \
+~/.claude/skills/koji/bin/koji-py - "$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json" "$XK-ask.json" \
   "$(cat "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-backend.txt")" "$P" "$XP" <<'PY'
 import json, sys
 src, out, record, p, xp = sys.argv[1:6]
@@ -648,7 +650,7 @@ for f in json.load(open(src)):
 json.dump(ask, open(out, "w"))
 print("outside-voice consult: %d HIGH(s) to ask %s, %d reconfirmed without a dispatch" % (len(ask), p, kept))
 PY
-if [ "$(python3 -c "import json; print(len(json.load(open('$XK-ask.json'))))")" = "0" ]; then
+if [ "$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$XK-ask.json")" = "0" ]; then
   printf 'none - — not dispatched: no standing HIGH for the outside voice to reconsider\n' > "$XK.provider"
   : > "$XK.raw"; : > "$XK.err"; echo 75 > "$XK.exit"
   echo "SKIP the consult dispatch block — run its collection block now"
@@ -761,8 +763,8 @@ Then count gaps for the Step 6 report:
 
 ```bash
 if [ "$PROMISE_AUDIT_RAN" = "1" ]; then
-  PROMISE_AUDIT_TOTAL=$(python3 -c "import json; print(len(json.load(open('$RUN_DIR/promise-audit.json'))))" 2>/dev/null || echo 0)
-  PROMISE_AUDIT_GAPS=$(python3 -c "import json; print(sum(1 for p in json.load(open('$RUN_DIR/promise-audit.json')) if p.get('evidence') == 'GAP'))" 2>/dev/null || echo 0)
+  PROMISE_AUDIT_TOTAL=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$RUN_DIR/promise-audit.json" 2>/dev/null || echo 0)
+  PROMISE_AUDIT_GAPS=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(sum(1 for p in json.load(open(sys.argv[1])) if p.get('evidence') == 'GAP'))" "$RUN_DIR/promise-audit.json" 2>/dev/null || echo 0)
   echo "Promise audit: $PROMISE_AUDIT_TOTAL promises checked, $PROMISE_AUDIT_GAPS gaps found"
 fi
 ```
@@ -809,10 +811,10 @@ User-visible behavior is one continuous run ending with the verdict. When `/duet
 ```bash
 if [ "$NO_FINAL_REVIEW" != "1" ]; then
   VERDICT_JSON="<Output JSON path captured from /duet-review's Step 6 summary>"
-  GATE=$(python3 -c "
+  GATE=$(~/.claude/skills/koji/bin/koji-py -c "
 import json, sys
 try:
-    v = json.load(open('$VERDICT_JSON'))
+    v = json.load(open(sys.argv[1]))
 except Exception:
     print('NO-VERDICT'); sys.exit(0)
 req  = v.get('cross_review_required')
@@ -823,7 +825,7 @@ done = v.get('cross_review_done')
 if not isinstance(req, bool) or not isinstance(done, bool):
     print('MALFORMED-VERDICT'); sys.exit(0)
 print('GATE-OPEN' if (req and not done) else 'OK')
-" 2>/dev/null || echo "NO-VERDICT")
+" "$VERDICT_JSON" 2>/dev/null || echo "NO-VERDICT")
 
   if [ "$GATE" != "OK" ]; then
     echo "BLOCKED: the embedded /duet-review did not finalize its cross-review gate ($GATE)."
@@ -837,7 +839,7 @@ print('GATE-OPEN' if (req and not done) else 'OK')
   # /duet-review's Step 5, so the tree must still be the one 3b froze. A mismatch
   # means that review was not bound to it (EMBEDDED unset, or a missed latch):
   # it is not a PASS of the tree on disk.
-  EXIT_CODE=$(python3 -c "import json; print(json.load(open('$VERDICT_JSON')).get('exit_code'))" 2>/dev/null)
+  EXIT_CODE=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1])).get('exit_code'))" "$VERDICT_JSON" 2>/dev/null)
   if [ "$EXIT_CODE" = "0" ]; then
     SNAP_RC=0; ~/.claude/skills/koji/bin/koji-tree-snapshot same "$RUN_DIR/final.tree" || SNAP_RC=$?
     if [ "$SNAP_RC" != "0" ]; then
@@ -920,7 +922,7 @@ else
 fi
 ADDS="${ADDS:-0}"; DELS="${DELS:-0}"   # guard empty reads so the arithmetic below is safe
 if [ "$DELS" -gt 0 ]; then
-  RATIO=$(python3 -c "print(f'{$ADDS/$DELS:.1f}:1')")
+  RATIO=$(~/.claude/skills/koji/bin/koji-py -c "print(f'{$ADDS/$DELS:.1f}:1')")
 elif [ "$ADDS" -gt 0 ]; then
   RATIO="∞:1"
 else

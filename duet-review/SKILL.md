@@ -1,4 +1,5 @@
 ---
+name: duet-review
 description: "Two-reviewer adversarial review: Claude + an outside voice (agy → codex) in parallel, synthesize, cross-review on disagreement, prompt on auto-apply. Invocation requires the 'duet' keyword."
 user-invocable: true
 disable-model-invocation: false
@@ -25,6 +26,7 @@ Two-reviewer adversarial code review. **Reviewer A** is Claude (Agent subagent, 
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check --notice
 # Outside-voice preflight: refuses to run when THIS session itself runs inside
 # another agent's harness (codex, or an agy agent — an outside voice cannot be
 # the same model), prints the provider order, and warns on a known-bad codex CLI.
@@ -427,7 +429,7 @@ In fan-out mode, once all five `angle-*.json` exist, **you (the main agent) cons
 Echo a one-line provenance note:
 
 ```bash
-echo "claude.json: consolidated from 5 angles → $(python3 -c "import json; print(len(json.load(open('$RUN_DIR/claude.json'))))") findings"
+echo "claude.json: consolidated from 5 angles → $(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$RUN_DIR/claude.json") findings"
 ```
 
 Then fall through to Step 3 exactly as single mode does — `claude.json` now exists and the Step 3 gate passes.
@@ -458,8 +460,8 @@ STALE=$(~/.claude/skills/koji/bin/koji-tree-snapshot stale "$RUN_DIR")
   ${STALE:+--snapshot-stale} \
   --out    "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts, read from the file below
 
-VERDICT=$(python3 -c "import json; print(json.load(open('$RUN_DIR/verdict.json'))['verdict'])")
-CROSS_REQUIRED=$(python3 -c "import json; print(str(json.load(open('$RUN_DIR/verdict.json'))['cross_review_required']).lower())")
+VERDICT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
+CROSS_REQUIRED=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(str(json.load(open(sys.argv[1]))['cross_review_required']).lower())" "$RUN_DIR/verdict.json")
 echo "First-pass verdict: $VERDICT  (cross_review_required=$CROSS_REQUIRED)"
 ```
 
@@ -476,7 +478,7 @@ The synthesizer sets `cross_review_required = true` whenever ANY reviewer-exclus
 Read `$RUN_DIR/verdict.json` and partition the contested/solo findings by who flagged them:
 
 ```bash
-python3 - <<'PY' "$RUN_DIR/verdict.json" "$RUN_DIR/codex-cross-targets.json" "$RUN_DIR/claude-cross-targets.json"
+~/.claude/skills/koji/bin/koji-py - <<'PY' "$RUN_DIR/verdict.json" "$RUN_DIR/codex-cross-targets.json" "$RUN_DIR/claude-cross-targets.json"
 import json, sys
 src, codex_out, claude_out = sys.argv[1], sys.argv[2], sys.argv[3]
 v = json.load(open(src))
@@ -498,8 +500,8 @@ PY
 Defensive: if the partition above produced zero targets on BOTH sides, skip Step 4b/4c entirely and flip `cross_review_done` directly (no point dispatching two expensive cross-review subprocesses to assess empty arrays). This case shouldn't normally happen — if `cross_review_required=true`, the synthesizer guarantees ≥ 1 solo high/medium finding — but stale verdict state could trigger it.
 
 ```bash
-codex_target_count=$(python3 -c "import json; print(len(json.load(open('$RUN_DIR/codex-cross-targets.json'))))")
-claude_target_count=$(python3 -c "import json; print(len(json.load(open('$RUN_DIR/claude-cross-targets.json'))))")
+codex_target_count=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$RUN_DIR/codex-cross-targets.json")
+claude_target_count=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$RUN_DIR/claude-cross-targets.json")
 if [ "$codex_target_count" = "0" ] && [ "$claude_target_count" = "0" ]; then
   echo "WARN: cross_review_required but both target sets are empty. Marking done and skipping dispatch."
   echo '[]' > "$RUN_DIR/codex.cross.json"
@@ -553,7 +555,7 @@ Both cross legs keep the A/B boundary: Reviewer B assesses only Reviewer A's sol
 [ -s "$RUN_DIR/codex-cross-targets.json" ] || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$RUN_DIR/codex.cross.exit" 79 "cross-review targets missing or empty — not dispatching a cross-review of nothing"
 # An empty list (`[]`: Reviewer A has no solo finding) is not dispatched at full
 # price; 4c keeps the [] (the .skipped marker).
-if [ "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUN_DIR/codex-cross-targets.json")" = 0 ]; then
+if [ "$(~/.claude/skills/koji/bin/koji-py -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUN_DIR/codex-cross-targets.json")" = 0 ]; then
   echo '[]' > "$RUN_DIR/codex.cross.json"; : > "$RUN_DIR/codex.cross.skipped"
   echo "Reviewer A has no solo findings to assess — the outside-voice cross leg is not dispatched"
   exit 0
@@ -656,7 +658,7 @@ STALE=$(~/.claude/skills/koji/bin/koji-tree-snapshot stale "$RUN_DIR")   # same 
   ${STALE:+--snapshot-stale} \
   --out  "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts
 
-FINAL_VERDICT=$(python3 -c "import json; print(json.load(open('$RUN_DIR/verdict.json'))['verdict'])")
+FINAL_VERDICT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
 echo "Post-cross-review verdict: $FINAL_VERDICT"
 ```
 
@@ -673,14 +675,14 @@ If either cross-review times out or returns unparseable JSON, write `[]` for tha
 **Gate:** Step 5 refuses to run if `cross_review_required == true && cross_review_done == false`. Check before proceeding:
 
 ```bash
-GATE=$(python3 -c "
-import json
-v = json.load(open('$RUN_DIR/verdict.json'))
+GATE=$(~/.claude/skills/koji/bin/koji-py -c "
+import json, sys
+v = json.load(open(sys.argv[1]))
 if v['cross_review_required'] and not v['cross_review_done']:
     print('BLOCKED')
 else:
     print('OK')
-")
+" "$RUN_DIR/verdict.json")
 if [ "$GATE" = "BLOCKED" ]; then
   echo "ERROR: cross_review_required is true but cross_review_done is false."
   echo "       Go back to Step 4 — do NOT print a summary or apply fixes yet."

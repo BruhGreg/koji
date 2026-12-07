@@ -185,3 +185,93 @@ test_an_exit0_answer_about_rate_limits_is_malformed_not_quota() {
   printf 'Error budgets beat a fixed rate limit.\n' > "$TMP/nref.txt"
   bash "$CLASSIFY" --refusal "$TMP/nref.txt" && _fail "--refusal: a position read as a refusal" || _ok
 }
+
+# --- a reply whose only fault is its JSON (issue #5 ask 8) ---
+# A Markdown `\|` inside a string is an invalid JSON escape. It used to make the
+# whole reply EMPTY, and the walk dropped real findings.
+
+test_json_invalid_escape_is_repaired() {
+  local out
+  out="$(_run r1 '[{"severity":"medium","description":"cell a \| b"}]' '' 0 \
+          --json-out "$TMP/r1.json" --note-out "$TMP/r1.note")"
+  assert_eq OK "$out" "repaired array"
+  assert_file_contains 'a \\| b' "$TMP/r1.json" "the repaired text is valid JSON"
+  assert_file_contains 'cell a \| b' "$TMP/r1.raw" "the raw reply is left as it was"
+  assert_file_contains "repaired invalid JSON escapes" "$TMP/r1.note"
+}
+
+test_json_repair_keeps_valid_escapes_whole() {
+  # `\\d` is a valid escaped backslash; a repair that doubled its second
+  # backslash would break it (`\\\d`). `\users` is not a \u escape.
+  local out
+  out="$(_run r2 '[{"severity":"low","description":"regex \\d and \\| ok; \| and C:\users broken; \"q\" \u00e9"}]' '' 0 \
+          --json-out "$TMP/r2.json" --note-out "$TMP/r2.note")"
+  assert_eq OK "$out" "mixed valid and invalid escapes"
+  assert_eq 'regex \d and \| ok; \| and C:\users broken; "q" é' \
+    "$("$KOJI/bin/koji-py" -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["description"])' "$TMP/r2.json")" \
+    "every valid escape decodes as written; each lone backslash stays a backslash"
+}
+
+test_json_clean_reply_writes_no_note() {
+  local out
+  out="$(_run r3 '[{"severity":"low","description":"fine"}]' '' 0 --json-out "$TMP/r3.json" --note-out "$TMP/r3.note")"
+  assert_eq OK "$out"
+  assert_eq "" "$(cat "$TMP/r3.note" 2>/dev/null)" "no note for a clean reply"
+}
+
+test_json_unrepairable_findings_say_so() {
+  # An unescaped quote is not guessed at: a wrong repair could change a finding.
+  local out
+  out="$(_run r4 '[{"severity":"high","description":"calls `f("x")` twice"}]' '' 0 \
+          --json-out "$TMP/r4.json" --note-out "$TMP/r4.note")"
+  assert_eq EMPTY "$out" "still not a usable array"
+  assert_file_contains "holds a findings array that did not parse" "$TMP/r4.note"
+}
+
+test_json_prose_with_brackets_after_the_array_is_ok() {
+  local out
+  out="$(_run r5 'Findings:
+```json
+[{"severity":"low","description":"x"}]
+```
+Done [ok]' '' 0 --json-out "$TMP/r5.json" --note-out "$TMP/r5.note")"
+  assert_eq OK "$out" "the first complete array is read; the trailing [ok] is ignored"
+  assert_file_not_contains 'ok]' "$TMP/r5.json" "the trailing prose is not in the array"
+}
+
+test_json_refusal_is_still_quota_not_a_repair() {
+  local out
+  out="$(_run r6 'Error [429]: You have hit your usage limit.' '' 0 --json-out "$TMP/r6.json" --note-out "$TMP/r6.note")"
+  assert_eq QUOTA "$out" "[429] is not an array of objects"
+  assert_eq "" "$(cat "$TMP/r6.note" 2>/dev/null)" "and gets no note"
+}
+
+test_json_empty_brackets_before_the_array_are_not_the_review() {
+  # A `- [ ]` checkbox or a `[]` in the prose before the findings must never be
+  # read as a clean, empty review: that drops the real findings silently.
+  local out
+  out="$(_run r7 'Checklist:
+- [ ] reviewed x
+[{"severity":"high","file":"a.py","line":1,"category":"bug","description":"real"}]' '' 0 --json-out "$TMP/r7.json")"
+  assert_ne OK "$out" "a checkbox before the array is not a clean review"
+  out="$(_run r8 'If clean I would answer []. Findings: [{"severity":"high","file":"a.py","line":1,"category":"bug","description":"real"}]' '' 0 --json-out "$TMP/r8.json")"
+  assert_ne OK "$out" "a literal [] before the array is not a clean review"
+  out="$(_run r9 '[]' '' 0 --json-out "$TMP/r9.json")"
+  assert_eq OK "$out" "a bare [] is still a clean review"
+}
+
+test_json_cut_off_findings_say_so() {
+  local out
+  out="$(_run r10 '[{"severity":"high","file":"a.py","line":1,"category":"bug","description":"cut' '' 0 \
+          --json-out "$TMP/r10.json" --note-out "$TMP/r10.note")"
+  assert_eq EMPTY "$out"
+  assert_file_contains "did not parse (no closing bracket)" "$TMP/r10.note"
+}
+
+test_json_empty_array_is_clean_only_without_findings() {
+  local out
+  out="$(_run r11 'If clean I would answer []. Findings: [{"severity":"high","file":"a.py","line":1' '' 0 --json-out "$TMP/r11.json")"
+  assert_ne OK "$out" "a reply cut off after an earlier [] is not a clean review"
+  out="$(_run r12 'Findings: [] Done [ok]' '' 0 --json-out "$TMP/r12.json")"
+  assert_eq OK "$out" "a clean [] with bracketed prose after it is still clean"
+}

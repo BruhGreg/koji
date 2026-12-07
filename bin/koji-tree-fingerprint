@@ -5,6 +5,7 @@
 #   koji-tree-fingerprint            # uncommitted content: diff vs HEAD + untracked
 #   koji-tree-fingerprint --cached   # the staged set only
 #   koji-tree-fingerprint --state    # default + index, HEAD, branch ref, untracked names
+#   koji-tree-fingerprint --manifest # one "<hash>\t<path>" line per changed or untracked file
 #
 # Prints one digest token (hex, or a decimal cksum on hosts with no hasher) and
 # nothing else. Outside a git repo it prints `nogit` and exits 0 — callers get a
@@ -29,6 +30,7 @@ case "${1:-}" in
   "")        ;;
   --cached)  MODE="cached" ;;
   --state)   MODE="state" ;;
+  --manifest) MODE="manifest" ;;
   --help|-h)
     cat <<'USAGE'
 koji-tree-fingerprint — digest of the working tree's content state.
@@ -39,6 +41,9 @@ Usage:
   koji-tree-fingerprint --cached   the staged set only
   koji-tree-fingerprint --state    the default digest plus the index, HEAD,
                                    the branch ref and untracked file NAMES
+  koji-tree-fingerprint --manifest one "<hash>\t<path>" line per file that differs
+                                   from HEAD or is untracked (read-only; diff two
+                                   manifests to name the files that moved)
 
 Prints one digest token, or `nogit` outside a repo (exit 0 either way).
 Compare two runs to detect that the tree moved while a reviewer read it.
@@ -47,7 +52,7 @@ USAGE
     ;;
   *)
     printf 'ERROR: unknown option: %s\n' "$1" >&2
-    printf 'Usage: koji-tree-fingerprint [--cached|--state]\n' >&2
+    printf 'Usage: koji-tree-fingerprint [--cached|--state|--manifest]\n' >&2
     exit 2
     ;;
 esac
@@ -135,4 +140,45 @@ _stream() {
   rm -f "$list"
 }
 
+# --- manifest: the same file set as the default digest, one line per file, so a
+# caller can diff two runs and NAME what moved (a digest only says "something").
+# Same rules: a link is its target text, an unreadable or special file a marker.
+_manifest() {
+  local list f h
+  list="$(mktemp "${TMPDIR:-/tmp}/koji-fp.XXXXXX")"
+  if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+    git diff HEAD --name-only -z >"$list"
+  else
+    git diff --cached --name-only -z >"$list"
+  fi
+  git ls-files --others --exclude-standard -z >>"$list"
+  # Regular files are hashed in ONE git process (a process per file costs
+  # ~25 ms each: a big dirty tree would eat the caller's 60 s bound).
+  local reg regh; reg="$(mktemp "${TMPDIR:-/tmp}/koji-fp.XXXXXX")"; regh="$(mktemp "${TMPDIR:-/tmp}/koji-fp.XXXXXX")"
+  sort -zu <"$list" | while IFS= read -r -d '' f; do
+    if [ -L "$f" ]; then printf 'link:%s\t%s\n' "$(readlink "$f")" "$f"
+    elif [ -f "$f" ]; then
+      case "$f" in   # --stdin-paths unquotes a leading " and splits on newlines
+        \"*|*$'\n'*) printf '%s\t%s\n' "$(git hash-object --no-filters -- "$f" 2>/dev/null || echo unreadable)" "$f" ;;
+        *) printf '%s\n' "$f" >>"$reg" ;;
+      esac
+    elif [ -e "$f" ]; then printf 'special\t%s\n' "$f"
+    else printf 'deleted\t%s\n' "$f"
+    fi
+  done
+  if [ -s "$reg" ]; then
+    if git hash-object --no-filters --stdin-paths <"$reg" >"$regh" 2>/dev/null \
+       && [ "$(wc -l <"$regh")" = "$(wc -l <"$reg")" ]; then
+      paste "$regh" "$reg"
+    else   # an unreadable file stops the batch: hash one by one
+      while IFS= read -r f; do
+        h=$(git hash-object --no-filters -- "$f" 2>/dev/null) || h="unreadable"
+        printf '%s\t%s\n' "$h" "$f"
+      done <"$reg"
+    fi
+  fi
+  rm -f "$list" "$reg" "$regh"
+}
+
+if [ "$MODE" = "manifest" ]; then _manifest; exit 0; fi
 _stream | _hash

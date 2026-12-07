@@ -1,4 +1,5 @@
 ---
+name: wrap
 description: "End-of-session wrap. Updates lessons, AI handoff, session log, archives old sessions, commits, and generates starter prompt. No prompts."
 user-invocable: true
 disable-model-invocation: false
@@ -14,10 +15,13 @@ allowed-tools:
 
 # Session Wrap
 
+**Language:** write prose, the Starter Prompt and questions in the conversation's language; keep headings, YAML frontmatter, commands and file names unchanged.
+
 Run the preamble to detect project configuration:
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check --notice
 echo "=== koji wrap ==="
 echo "Project: $PROJECT_NAME ($PROJECT_ROOT)"
 echo "Docs: $DOCS_PATH"

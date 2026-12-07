@@ -450,6 +450,7 @@ test_an_agy_write_during_the_attempt_is_noted_once() {
   assert_exit 0 "$RC" "the reply is kept"
   assert_eq 1 "$(grep -c '⚠ working tree changed' "$TMP/run/x.provider")" "one note, not two"
   assert_file_contains "agy: ⚠ working tree changed during the agy attempt" "$TMP/run/x.provider"
+  assert_file_contains "review snapshot may be stale: existing.txt" "$TMP/run/x.provider" "the note names the file"
   git -C "$TMP/repo" checkout -q -- existing.txt
 }
 
@@ -462,6 +463,7 @@ test_an_agy_commit_during_the_attempt_is_noted() {
   # fail quietly, and this test would then pass on the staged file alone.
   assert_ne "$h1" "$(git -C "$TMP/repo" rev-parse HEAD)" "the fake reviewer's commit landed"
   assert_file_contains "agy: ⚠ working tree changed during the agy attempt" "$TMP/run/x.provider"
+  assert_file_contains "stale (HEAD, index or branch changed)" "$TMP/run/x.provider" "no file differs, so the note says what moved instead"
 }
 
 test_the_tree_check_follows_the_project_root_not_the_cwd() {
@@ -470,6 +472,7 @@ test_the_tree_check_follows_the_project_root_not_the_cwd() {
   ( cd / && env FAKE_AGY_MODE=write PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings \
       < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" ) || RC=$?
   assert_file_contains "working tree changed during the agy attempt" "$TMP/run/x.provider" "measured in PROJECT_ROOT"
+  assert_file_contains "stale: existing.txt" "$TMP/run/x.provider" "the manifest is taken in PROJECT_ROOT too"
   git -C "$TMP/repo" checkout -q -- existing.txt
 }
 
@@ -480,7 +483,25 @@ test_a_codex_attempt_gets_the_same_check() {
   assert_exit 0 "$RC" "the reply is kept"
   assert_eq 1 "$(grep -c '⚠ working tree changed' "$TMP/run/x.provider")" "one note"
   assert_file_contains "codex: ⚠ working tree changed during the codex attempt" "$TMP/run/x.provider"
+  assert_file_contains "stale: codex-wrote.txt" "$TMP/run/x.provider" "an untracked file is named"
   rm -f "$TMP/repo/codex-wrote.txt"
+}
+
+# --- a findings reply whose only fault is its JSON escapes (issue #5 ask 8) ------
+test_a_markdown_escape_in_a_finding_is_repaired_not_dropped() {
+  _setup agy codex
+  _run findings FAKE_AGY_REPLY='[{"severity":"medium","file":"a.md","line":2,"category":"docs","description":"table cell a \| b"}]'
+  assert_exit 0 "$RC" "agy's reply is used"
+  assert_contains "agy xhigh — ok" "$(_line1)" "codex never starts"
+  assert_file_contains "agy: repaired invalid JSON escapes in its findings array" "$TMP/run/x.provider"
+  assert_file_contains 'a \| b' "$TMP/run/x.raw" "the reply on stdout is the original, unrepaired"
+}
+
+test_findings_that_do_not_parse_are_named_in_the_record() {
+  _setup agy codex
+  _run findings FAKE_AGY_REPLY='[{"severity":"high","file":"a.py","line":1,"category":"bug","description":"calls `f("x")` twice"}]'
+  assert_contains "answered after agy: reply did not match --expect findings" "$(_line1)" "the walk still moves on"
+  assert_file_contains "agy: its reply holds a findings array that did not parse" "$TMP/run/x.provider" "the findings are not lost silently"
 }
 
 test_an_untouched_tree_gives_no_note() {

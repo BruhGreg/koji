@@ -1,4 +1,5 @@
 ---
+name: triangulate
 description: "Multi-side debate on one question — Claude + an outside voice (agy → codex) argue in parallel, iterate across rounds as needed to converge. You synthesize the call. Web research per voice."
 user-invocable: true
 disable-model-invocation: false
@@ -33,6 +34,7 @@ Don't auto-invoke on generic "let's decide" / "help me think this through" — t
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.

@@ -41,6 +41,11 @@
 # Env overrides (tests): KOJI_USER_SETTINGS, KOJI_MANAGED_DIR, KOJI_CLAUDE_VERSION,
 #                        KOJI_SETTINGS_ROOT
 set -euo pipefail
+# python3 here is the first real Python 3 (koji-py: python3, python or py -3,
+# so Windows works without a python3 on PATH).
+case "$0" in */*) KOJI_PY="${0%/*}" ;; *) KOJI_PY=. ;; esac
+KOJI_PY="$(cd "$KOJI_PY" 2>/dev/null && pwd)/koji-py"
+python3() { "$KOJI_PY" "$@"; }
 
 _emit() { printf '%s=%q\n' "$1" "$2"; }
 
@@ -88,7 +93,7 @@ fi
 
 MODE="${1:-}"
 
-if ! command -v python3 >/dev/null 2>&1; then
+if ! python3 --version >/dev/null 2>&1; then
   # Fail-safe: without a JSON parser we cannot prove bypass is in force, so /wrap
   # runs its promotion filter (the judgment filter still guards against noise).
   _emit EFFECTIVE_MODE unknown
@@ -99,7 +104,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   _emit CLAUDE_VERSION "$VERSION"
   _emit SETTINGS_ROOT "$ROOT"
   _emit APPROXIMATE true
-  echo "koji-permission-mode: python3 not found — effective mode unknown" >&2
+  echo "koji-permission-mode: no Python 3 found — effective mode unknown" >&2
   exit 0
 fi
 

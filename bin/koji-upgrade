@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# koji-upgrade — fast-forward the koji checkout to origin/main and re-run setup.
+# Works from any cwd. Refuses (exit 1, one line) on a non-git dir, local changes
+# to tracked files, or a branch other than main.
+set -uo pipefail
+
+case "$0" in */*) D="${0%/*}" ;; *) D=. ;; esac
+KOJI_DIR="$(cd "$D/.." 2>/dev/null && pwd)" || { echo "koji-upgrade: cannot resolve the koji directory." >&2; exit 1; }
+
+# Its own .git, not just "inside some repo": a dotfiles repo at ~/.claude must never be pulled.
+[ -e "$KOJI_DIR/.git" ] \
+  || { echo "koji-upgrade: $KOJI_DIR is not a git checkout; cannot update."; exit 1; }
+[ -z "$(git -C "$KOJI_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ] \
+  || { echo "koji-upgrade: local changes in $KOJI_DIR; commit or stash them first."; exit 1; }
+BRANCH="$(git -C "$KOJI_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+[ "$BRANCH" = main ] \
+  || { echo "koji-upgrade: $KOJI_DIR is on branch '$BRANCH', not main; cannot update."; exit 1; }
+
+# setup links each skill into the PARENT folder and replaces what is there, so
+# a clone outside a skills folder (~/src/koji) must never run it.
+[ "$(basename "$(dirname "$KOJI_DIR")")" = skills ] \
+  || { echo "koji-upgrade: $KOJI_DIR is not inside a skills folder; not updated. koji belongs in ~/.claude/skills/koji."; exit 1; }
+
+OLD="$(tr -d '[:space:]' < "$KOJI_DIR/VERSION" 2>/dev/null)"
+# Runs inside a skill's preamble (auto_update): only the network step has a
+# deadline. A killed merge or setup could leave koji half updated, and the next
+# check would not see it.
+GIT_TERMINAL_PROMPT=0 "$KOJI_DIR/bin/koji-timeout" 60 git -C "$KOJI_DIR" fetch -q origin main >&2 \
+  && git -C "$KOJI_DIR" merge -q --ff-only FETCH_HEAD >&2 \
+  || { echo "koji-upgrade: git fetch or fast-forward failed (or timed out); koji not updated."; exit 1; }
+"$KOJI_DIR/setup" >&2 \
+  || { echo "koji-upgrade: setup failed after the pull; run $KOJI_DIR/setup by hand."; exit 1; }
+NEW="$(tr -d '[:space:]' < "$KOJI_DIR/VERSION" 2>/dev/null)"
+
+if [ "$OLD" = "$NEW" ]; then
+  echo "koji is already up to date (v$OLD)."
+else
+  echo "koji updated v$OLD → v$NEW. Read this skill's SKILL.md again before you go on."
+fi

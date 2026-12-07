@@ -13,6 +13,8 @@ git clone --depth 1 https://github.com/BruhGreg/koji.git ~/.claude/skills/koji
 cd ~/.claude/skills/koji && ./setup
 ```
 
+`/duet-*` 技能需要 Python 3；在 Windows 上，koji 也會找 `python` 或 `py -3`。每個技能每天檢查一次 koji 新版本，並詢問是否更新。
+
 ## 快速開始
 
 ```bash
@@ -95,7 +97,7 @@ wrap:
   commit_gate: auto          # auto = 有的話跑 `npm run lint:check` | none | "<指令>"
 ```
 
-全域偏好設定（`commit_strategy` — `together` | `split` | `amend-if-same-session` —、`duet_setup` — 你上次選的 duet 設定 —、`outside_order` — 外部聲音用哪個 CLI、依什麼順序：`agy,codex`（預設）、`codex,agy`、`agy` 或 `codex` —、`auto_update`，以及 `session_instructions` — `/kick-off` 在整個工作階段都會遵循的文字，例如回覆風格）放在 `~/.config/koji/config.yaml`。用 `koji-config set <key> "<value>"` 設定。
+全域偏好設定（`commit_strategy` — `together` | `split` | `amend-if-same-session` —、`duet_setup` — 你上次選的 duet 設定 —、`outside_order` — 外部聲音用哪個 CLI、依什麼順序：`agy,codex`（預設）、`codex,agy`、`agy` 或 `codex` —、`auto_update` — `true` 時不詢問直接更新 —、以及 `session_instructions` — `/kick-off` 在整個工作階段都會遵循的文字，例如回覆風格）放在 `~/.config/koji/config.yaml`。用 `koji-config set <key> "<value>"` 設定。
 
 ## 重要功能
 

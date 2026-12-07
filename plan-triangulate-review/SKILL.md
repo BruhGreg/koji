@@ -1,4 +1,5 @@
 ---
+name: plan-triangulate-review
 description: "Autonomous, lean, cross-model hardening of a LOCKED plan: drives gstack's /plan-eng-review inline, and for each genuinely contentious finding runs a Claude + outside-voice (agy → codex) vote on one proposed resolution that auto-locks on consensus. One end-of-run erratum ratifies — and nothing is written until it does. Invocation requires the 'triangulate-review' intent (distinct from bare /triangulate). Requires gstack AND an outside voice (agy or codex)."
 user-invocable: true
 disable-model-invocation: false
@@ -52,6 +53,7 @@ if ! ~/.claude/skills/koji/bin/koji-outside-exec --available >/dev/null 2>&1; th
 fi
 
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.

@@ -7,7 +7,7 @@
 # message (no findings JSON), so that path silently banks a clean review. This
 # helper makes a quota reply its OWN state, distinct from empty findings.
 #
-#   koji-codex-classify <raw> <err> <exit> [--json-out <file>] [--prose]
+#   koji-codex-classify <raw> <err> <exit> [--json-out <file>] [--note-out <file>] [--prose]
 #
 # Prints ONE state token to stdout: OK | QUOTA | TIMEOUT | ERROR | EMPTY
 #   OK      — a valid findings JSON array (a list of objects; may be `[]`); exit 0.
@@ -35,6 +35,11 @@
 #   QUOTA / TIMEOUT / ERROR / EMPTY logic above. No array is extracted and
 #   --json-out is ignored (a prose reply has no findings JSON to write).
 set -euo pipefail
+# python3 here is the first real Python 3 (koji-py: python3, python or py -3,
+# so Windows works without a python3 on PATH).
+case "$0" in */*) KOJI_PY="${0%/*}" ;; *) KOJI_PY=. ;; esac
+KOJI_PY="$(cd "$KOJI_PY" 2>/dev/null && pwd)/koji-py"
+python3() { "$KOJI_PY" "$@"; }
 
 # A quota refusal at exit 0 has a SHAPE: its first non-blank line opens with
 # "Error:", "Error [429]", "Error (" or "You've hit your usage limit". An answer
@@ -55,16 +60,19 @@ ERR="${2:?}"
 EXITF="${3:?}"
 shift 3
 JSON_OUT=""
+NOTE_OUT=""
 PROSE=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --json-out) JSON_OUT="${2:?--json-out needs a path}"; shift 2 ;;
     --prose)    PROSE=1; shift ;;
+    --note-out) NOTE_OUT="${2:?--note-out needs a path}"; shift 2 ;;
     *)          shift ;;
   esac
 done
 
 EXIT="$(cat "$EXITF" 2>/dev/null || echo 1)"
+_note() { [ -z "$NOTE_OUT" ] || printf '%s\n' "$1" >> "$NOTE_OUT" 2>/dev/null || true; }
 
 if [ "$PROSE" = "1" ]; then
   # Prose reply: there is no findings array, so --json-out has nothing to write.
@@ -85,25 +93,67 @@ else
   #    is a list of objects, and a refusal like "Error [429]: You have hit your
   #    usage limit." yields `[429]` — which must fall through to the quota scan,
   #    not read as a clean review.
-  ARRAY="$(python3 -c "
-import re, sys
-raw = open('$RAW').read() if __import__('os').path.exists('$RAW') else ''
-import json
+  #    Exit 2: a lone backslash that starts no JSON escape (a Markdown `\|`, a
+  #    Windows path) broke the parse, and doubling it gave a valid array; the
+  #    repaired text goes to --json-out, the raw reply stays as it was. Exit 3:
+  #    a findings-like array still does not parse, so --note-out says so and the
+  #    findings are read by hand, not lost as a silent EMPTY.
+  PYRC=0
+  ARRAY="$(python3 - "$RAW" <<'PY' 2>/dev/null
+import json, re, sys
+try:
+    raw = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+except OSError:
+    raw = ''
 m = re.search(r'\[.*\]', raw, re.DOTALL)
-if m:
+if not m:
+    if '"severity"' in raw:   # cut off before its closing bracket
+        sys.stdout.write('no closing bracket'); sys.exit(3)
+    sys.exit(1)
+s = m.group(0)
+def objects(v):
+    return isinstance(v, list) and all(isinstance(e, dict) for e in v)
+def first(t):   # the whole slice, else its first complete value (prose after it may hold a `]`)
     try:
-        v = json.loads(m.group(0))
-    except Exception:
-        sys.exit(1)
-    if isinstance(v, list) and all(isinstance(e, dict) for e in v):
-        sys.stdout.write(m.group(0)); sys.exit(0)
+        return json.loads(t), t
+    except ValueError:
+        v, end = json.JSONDecoder().raw_decode(t)
+        return v, t[:end]
+def done(v, text, code):
+    # An empty array is a clean review only when the reply holds no finding:
+    # else it is a `[]` or `- [ ]` in the prose, or a reply cut off after one.
+    if not v and '"severity"' in raw:
+        sys.stdout.write('an empty array, but the reply holds findings'); sys.exit(3)
+    sys.stdout.write(text); sys.exit(code)
+try:
+    v, text = first(s)
+    if objects(v):
+        done(v, text, 0)
+    sys.exit(1)
+except ValueError as e:
+    err = e
+# Valid escapes are matched first and kept whole, so `\\d` stays `\\d`.
+fixed = re.sub(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4})|\\',
+               lambda x: x.group(0) if x.group(1) is not None else '\\\\', s)
+try:
+    v, text = first(fixed)
+    if objects(v):
+        done(v, text, 2)
+except ValueError:
+    pass
+if '"severity"' in s:
+    sys.stdout.write(str(err)); sys.exit(3)
 sys.exit(1)
-" 2>/dev/null)" && HAVE_ARRAY=1 || HAVE_ARRAY=0
+PY
+)" || PYRC=$?
+  case "$PYRC" in 0|2) HAVE_ARRAY=1 ;; *) HAVE_ARRAY=0 ;; esac
 
   if [ "$HAVE_ARRAY" = "1" ] && [ "$EXIT" = "0" ]; then
     [ -n "$JSON_OUT" ] && printf '%s' "$ARRAY" > "$JSON_OUT"
+    [ "$PYRC" = 2 ] && _note "repaired invalid JSON escapes in its findings array"
     echo OK; exit 0
   fi
+  [ "$PYRC" = 3 ] && _note "its reply holds a findings array that did not parse ($ARRAY)"
 fi
 
 # 2. No usable array — is this a quota/rate-limit reply? Scan stdout+stderr,

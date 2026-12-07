@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# koji-update-check — one line at the start of every koji skill.
+#
+#   koji-update-check            default: prints one line when a newer koji exists
+#   koji-update-check --notice   one-line notice only; never asks, never upgrades
+#   koji-update-check --snooze   silence the current remote version for 24 h
+#
+# Silent when current, snoozed, or the fetch failed. ALWAYS exits 0, so a failing
+# check can never fail a skill's preamble. Never prompts, never reads stdin.
+#
+# The cache holds the REMOTE version only (`<epoch> <version>` or `<epoch> FAILED`).
+# Each run compares it with the live local VERSION, so the reminder stops the
+# moment an upgrade lands.
+#
+# Env overrides (for testing):
+#   KOJI_STATE_DIR           state directory (default ~/.config/koji)
+#   KOJI_REMOTE_VERSION_URL  where to fetch the remote VERSION
+set -uo pipefail
+trap 'exit 0' ERR
+exec </dev/null
+
+case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
+KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || exit 0
+KOJI_DIR="$KOJI_BIN/.."
+STATE_DIR="${KOJI_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/koji}"
+CACHE="$STATE_DIR/update-check"
+SNOOZE="$STATE_DIR/update-snoozed"
+URL="${KOJI_REMOTE_VERSION_URL:-https://raw.githubusercontent.com/BruhGreg/koji/main/VERSION}"
+VER_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+OK_TTL=86400
+FAIL_TTL=3600
+SNOOZE_TTL=86400
+
+MODE=default
+case "${1:-}" in
+  "") ;;
+  --notice) MODE=notice ;;
+  --snooze) MODE=snooze ;;
+  *) echo "usage: koji-update-check [--notice|--snooze]" >&2; exit 0 ;;
+esac
+
+if [ "$KOJI_BIN" = "$HOME/.claude/skills/koji/bin" ]; then
+  P="~/.claude/skills/koji/bin"
+else
+  P="$KOJI_BIN"
+fi
+
+LOCAL="$(tr -d '[:space:]' < "$KOJI_DIR/VERSION" 2>/dev/null || true)"
+printf '%s' "$LOCAL" | grep -qE "$VER_RE" || exit 0
+NOW="$(date +%s)"
+
+# Sets REMOTE to a valid version, or "" when unknown/failed. Uses the cache when fresh.
+REMOTE=""
+get_remote() {
+  local ts="" v="" age ttl body
+  if [ -f "$CACHE" ]; then
+    read -r ts v < "$CACHE" || true
+    if printf '%s' "$ts" | grep -qE '^[0-9]+$'; then
+      age=$((NOW - ts))
+      ttl=$OK_TTL; [ "$v" = FAILED ] && ttl=$FAIL_TTL
+      if [ "$age" -ge 0 ] && [ "$age" -lt "$ttl" ]; then
+        if printf '%s' "$v" | grep -qE "$VER_RE"; then REMOTE="$v"; fi
+        if [ "$v" = FAILED ] || [ -n "$REMOTE" ]; then return 0; fi
+      fi
+    fi
+  fi
+  body="$(curl -fsS --max-time 3 "$URL" 2>/dev/null | head -c 200 | tr -d '[:space:]')" || body=""
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  if printf '%s' "$body" | grep -qE "$VER_RE"; then
+    REMOTE="$body"
+    printf '%s %s\n' "$NOW" "$REMOTE" > "$CACHE" 2>/dev/null || true
+  else
+    REMOTE=""
+    printf '%s FAILED\n' "$NOW" > "$CACHE" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# newer A B: true when A > B, component by component.
+newer() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    n = split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+    exit 1 }'
+}
+
+get_remote
+[ -n "$REMOTE" ] || { [ "$MODE" = snooze ] && echo "koji: no update info to snooze."; exit 0; }
+
+if [ "$MODE" = snooze ]; then
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  printf '%s %s\n' "$REMOTE" "$NOW" > "$SNOOZE" 2>/dev/null || true
+  echo "koji: update reminder snoozed for 24 h (remote v$REMOTE)."
+  exit 0
+fi
+
+newer "$REMOTE" "$LOCAL" || exit 0
+
+if [ -f "$SNOOZE" ]; then
+  read -r sv st < "$SNOOZE" || true
+  if [ "${sv:-}" = "$REMOTE" ] && printf '%s' "${st:-}" | grep -qE '^[0-9]+$' \
+     && [ $((NOW - st)) -ge 0 ] && [ $((NOW - st)) -lt "$SNOOZE_TTL" ]; then
+    exit 0
+  fi
+fi
+
+if [ "$MODE" = notice ]; then
+  echo "koji v$REMOTE is available (you have v$LOCAL); update with /kick-off or $P/koji-upgrade."
+  exit 0
+fi
+
+if [ "$("$KOJI_BIN/koji-config" get auto_update 2>/dev/null || true)" = true ]; then
+  # Its stdout carries the refusal or the final line; git and setup chatter (stderr) stays out of the skill.
+  "$KOJI_BIN/koji-upgrade" 2>/dev/null || true
+  exit 0
+fi
+
+echo "koji v$REMOTE is available (you have v$LOCAL). Ask the user: update now ($P/koji-upgrade), not now ($P/koji-update-check --snooze), or always ($P/koji-config set auto_update true, then $P/koji-upgrade)."
+exit 0

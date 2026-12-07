@@ -47,6 +47,9 @@ set -uo pipefail
 # lib and fail with the environment's 125, not crash before it.
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
 KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji-codex-exec: cannot resolve its own directory — no call made" >&2; exit 125; }
+# python3 here is the first real Python 3 (koji-py: python3, python or py -3,
+# so Windows works without a python3 on PATH).
+python3() { "$KOJI_BIN/koji-py" "$@"; }
 # shellcheck source=koji-dispatch-lib
 . "$KOJI_BIN/koji-dispatch-lib" || { echo "koji-codex-exec: cannot load $KOJI_BIN/koji-dispatch-lib — no call made" >&2; exit 125; }
 

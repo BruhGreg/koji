@@ -37,6 +37,11 @@
 #              2    an empty body, or a run dir with no seed record
 #              125  the write failed: the plan is untouched, no temp file is left
 set -uo pipefail
+# python3 here is the first real Python 3 (koji-py: python3, python or py -3,
+# so Windows works without a python3 on PATH).
+case "$0" in */*) KOJI_PY="${0%/*}" ;; *) KOJI_PY=. ;; esac
+KOJI_PY="$(cd "$KOJI_PY" 2>/dev/null && pwd)/koji-py"
+python3() { "$KOJI_PY" "$@"; }
 
 usage() { echo "usage: koji-plan-seed init <plan> <run-dir> | writeback <run-dir> <body-file> <frontmatter-file>" >&2; exit 2; }
 

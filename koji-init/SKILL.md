@@ -1,4 +1,5 @@
 ---
+name: koji-init
 description: "Bootstrap koji session management in the current project. Creates docs scaffolding, templates, and .koji.yaml config."
 user-invocable: true
 disable-model-invocation: false
@@ -13,10 +14,13 @@ allowed-tools:
 
 # Initialize Koji
 
+**Language:** write prose and questions in the conversation's language; keep headings, YAML frontmatter, commands and file names unchanged.
+
 Run the preamble to detect current state:
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check
 echo "=== koji init ==="
 echo "Project: $PROJECT_NAME ($PROJECT_ROOT)"
 echo "Has .koji.yaml: $HAS_PROJECT_CONFIG"

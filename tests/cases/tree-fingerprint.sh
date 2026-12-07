@@ -177,3 +177,50 @@ test_an_untracked_symlink_is_never_followed() {
   rm "$d/zero"; ln -s /dev/null "$d/zero"
   assert_ne "$a" "$( cd "$d" && "$FP" )" "a changed link target moves the digest"
 }
+
+# --- --manifest: names what moved, for koji-outside-exec's ⚠ note ---
+test_manifest_lists_changed_and_untracked_files() {
+  local r="$TMP/mf"; rm -rf "$r"; mkdir -p "$r"; cd "$r" || return
+  git init -q && echo a > a.txt && echo k > keep.txt && git add . \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init
+  assert_eq "" "$("$KOJI/bin/koji-tree-fingerprint" --manifest)" "a clean tree has an empty manifest"
+  echo b >> a.txt; echo n > 'new file.txt'; rm keep.txt
+  local m; m=$("$KOJI/bin/koji-tree-fingerprint" --manifest)
+  assert_contains $'\ta.txt' "$m" "a modified file"
+  assert_contains $'\tnew file.txt' "$m" "an untracked file, name with a space"
+  assert_contains $'deleted\tkeep.txt' "$m" "a deleted file"
+  assert_eq 3 "$(printf '%s\n' "$m" | wc -l | tr -d ' ')" "one line each"
+  cd "$KOJI" || return
+}
+
+test_manifest_is_read_only() {
+  local r="$TMP/mf2"; rm -rf "$r"; mkdir -p "$r"; cd "$r" || return
+  git init -q && echo a > a.txt && git add . && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init
+  echo b >> a.txt
+  local before; before=$(find .git/objects -type f | wc -l)
+  "$KOJI/bin/koji-tree-fingerprint" --manifest >/dev/null
+  assert_eq "$before" "$(find .git/objects -type f | wc -l)" "no object written"
+  cd "$KOJI" || return
+}
+
+test_manifest_survives_an_unreadable_file() {
+  [ "$(id -u)" = 0 ] && return 0   # root reads a mode-000 file: nothing to test
+  local r="$TMP/mf3"; rm -rf "$r"; mkdir -p "$r"; cd "$r" || return
+  git init -q && echo a > a.txt && git add . && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init
+  echo z > z.txt; echo s > secret.txt; chmod 000 secret.txt
+  local m; m=$("$KOJI/bin/koji-tree-fingerprint" --manifest)
+  chmod 644 secret.txt
+  assert_contains $'unreadable\tsecret.txt' "$m" "the unreadable file is marked"
+  assert_contains $'\tz.txt' "$m" "the others keep their own lines"
+  assert_not_contains $'unreadable\tz.txt' "$m" "and their own hashes"
+  cd "$KOJI" || return
+}
+
+test_manifest_hashes_a_quoted_name_as_itself() {
+  local r="$TMP/mf4"; rm -rf "$r"; mkdir -p "$r"; cd "$r" || return
+  git init -q && echo a > a.txt && git add . && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init
+  echo one > README.md; echo two > '"README.md"'
+  local m; m=$("$KOJI/bin/koji-tree-fingerprint" --manifest)
+  assert_contains "$(git hash-object --no-filters -- '"README.md"')"$'\t"README.md"' "$m" "the quoted name gets its own hash"
+  cd "$KOJI" || return
+}

@@ -39,6 +39,9 @@ set -uo pipefail
 
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
 KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji-agy-exec: cannot resolve its own directory — no call made" >&2; exit 125; }
+# python3 here is the first real Python 3 (koji-py: python3, python or py -3,
+# so Windows works without a python3 on PATH).
+python3() { "$KOJI_BIN/koji-py" "$@"; }
 # shellcheck source=koji-dispatch-lib
 . "$KOJI_BIN/koji-dispatch-lib" || { echo "koji-agy-exec: cannot load $KOJI_BIN/koji-dispatch-lib — no call made" >&2; exit 125; }
 
@@ -56,7 +59,7 @@ trap 'rm -rf "$WORK" ${TASK_DIR:+"$TASK_DIR"}' EXIT
 
 koji_buffer_prompt koji-agy-exec "$WORK/body" || exit $?
 
-command -v python3 >/dev/null 2>&1 || { echo "koji-agy-exec: python3 is not on PATH — no call made" >&2; exit 125; }
+python3 --version >/dev/null 2>&1 || { echo "koji-agy-exec: no Python 3 found (python3, python, py -3) — no call made" >&2; exit 125; }
 
 # --- the prompt: boundary first, the caller's prompt, the guard clause last ------
 # Task-neutral on purpose: this wrapper carries plan critiques, review findings,

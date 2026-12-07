@@ -1,4 +1,5 @@
 ---
+name: take-note
 description: "Mid-session progress save. Updates the current session entry in agent-session.md with progress so far, without committing or archiving."
 user-invocable: true
 disable-model-invocation: false
@@ -13,10 +14,13 @@ allowed-tools:
 
 # Take Note
 
+**Language:** write prose and questions in the conversation's language; keep headings, YAML frontmatter, commands and file names unchanged.
+
 Run the preamble to detect project configuration:
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check --notice
 echo "=== koji take-note ==="
 echo "Project: $PROJECT_NAME"
 echo "Session log: $DOCS_PATH/agent-session.md"

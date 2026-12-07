@@ -132,7 +132,7 @@ _usable() {   # _usable <attempt-dir> — the reply meets --expect
       return 0 ;;
     verdict) st=$("$KOJI_BIN/koji-codex-classify" "$d/out" "$d/err" "$d/exit" --prose 2>/dev/null); [ "$st" = OK ] ;;
     *)
-      st=$("$KOJI_BIN/koji-codex-classify" "$d/out" "$d/err" "$d/exit" --json-out "$d/array" 2>/dev/null)
+      st=$("$KOJI_BIN/koji-codex-classify" "$d/out" "$d/err" "$d/exit" --json-out "$d/array" --note-out "$d/classify-note" 2>/dev/null)
       [ "$st" = OK ] || return 1
       case "$EXPECT" in
         findings) "$KOJI_BIN/koji-duet-findings-check" "$d/array" ;;
@@ -168,6 +168,19 @@ _record() {   # _record <line-1> — line 1 plus every note
 # cwd-relative), bounded: the fingerprint reads untracked files, and it must
 # never hold the dispatch past its own wait.
 _fp() { ( cd "$PROJECT_ROOT" && "$KOJI_BIN/koji-timeout" 60 "$KOJI_BIN/koji-tree-fingerprint" --state 2>/dev/null ) || echo unknown; }
+# The manifest names what moved (a digest cannot). Same bounds as _fp; a
+# manifest that fails is removed, and the note then stays without names.
+_mf() { ( cd "$PROJECT_ROOT" && "$KOJI_BIN/koji-timeout" 60 "$KOJI_BIN/koji-tree-fingerprint" --manifest 2>/dev/null ) > "$1" || rm -f "$1"; }
+_changed() {   # _changed <attempt-dir> — ": a, b (+N more)", " (HEAD, index or branch changed)", or nothing
+  local d="$1" paths n
+  [ -f "$d/manifest.before" ] || return 0
+  _mf "$d/manifest.after"; [ -f "$d/manifest.after" ] || return 0
+  paths=$(diff "$d/manifest.before" "$d/manifest.after" | sed -n $'s/^[<>] [^\t]*\t//p' | sort -u)
+  if [ -z "$paths" ]; then printf ' (HEAD, index or branch changed)'; return 0; fi
+  n=$(printf '%s\n' "$paths" | wc -l | tr -d ' ')
+  printf ': %s' "$(printf '%s\n' "$paths" | head -10 | paste -sd ',' - | sed 's/,/, /g')"
+  [ "$n" -le 10 ] || printf ' (+%d more)' "$((n-10))"
+}
 _in_tree() {   # _in_tree <dir> — <dir> is inside the reviewed worktree and not git-ignored
   local d top dtop
   d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
@@ -226,6 +239,7 @@ for p in $CANDIDATES; do
   # codex streams its JSONL events (and raw stderr) next to the attempt's files.
   EVF="$RECORD.$N.$p.events"; [ "$OUTF" = "$d/out" ] && EVF=""
   FP_BEFORE=""; [ "$TREE_CHECK" = 1 ] && FP_BEFORE=$(_fp)
+  [ "$TREE_CHECK" = 1 ] && _mf "$d/manifest.before"
   KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
   rc=$?
   MOVED=0; [ "$TREE_CHECK" = 1 ] && [ "$FP_BEFORE" != "$(_fp)" ] && MOVED=1
@@ -240,7 +254,7 @@ for p in $CANDIDATES; do
   # koji-note/koji-used line here is the adapter's.
   grep -E '^koji-note: ' "$d/err.all" | sed "s/^koji-note: /$p: /" >> "$WORK/notes"
   USED=$(grep -E '^koji-used: ' "$d/err.all" | tail -1 | sed 's/^koji-used: //')
-  [ "$MOVED" = 0 ] || printf '%s: ⚠ working tree changed during the %s attempt (%s or concurrent work) — review snapshot may be stale\n' "$p" "$p" "$p" >> "$WORK/notes"
+  [ "$MOVED" = 0 ] || printf '%s: ⚠ working tree changed during the %s attempt (%s or concurrent work) — review snapshot may be stale%s\n' "$p" "$p" "$p" "$(_changed "$d")" >> "$WORK/notes"
   grep -v -E '^koji-(note|used): ' "$d/err.all" > "$d/err"
   TRIED="${TRIED:+$TRIED }$p"; LAST="$p"
 
@@ -250,7 +264,14 @@ for p in $CANDIDATES; do
       cat "$d/out"; cat "$d/err" >&2
       exit "$rc" ;;
   esac
-  if _usable "$d"; then ANSWER="$p"; ANSWER_USED="$USED"; rm -f "$RECORD_DIR/.outside-timeout-$p"; break; fi
+  USABLE=0; _usable "$d" && USABLE=1
+  # The classifier's note (an escape repair, or findings that did not parse)
+  # goes to the record, with the attempt's reply file when the record keeps it.
+  if [ -s "$d/classify-note" ]; then
+    SEE=""; [ "$OUTF" = "$d/out" ] || SEE=" — see $OUTF"
+    while IFS= read -r line; do printf '%s: %s%s\n' "$p" "$line" "$SEE"; done < "$d/classify-note" >> "$WORK/notes"
+  fi
+  if [ "$USABLE" = 1 ]; then ANSWER="$p"; ANSWER_USED="$USED"; rm -f "$RECORD_DIR/.outside-timeout-$p"; break; fi
   _reason "$d" > "$d/reason"
   SUMMARY="${SUMMARY:+$SUMMARY; }$p: $(cat "$d/reason")"
 done

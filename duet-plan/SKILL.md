@@ -1,4 +1,5 @@
 ---
+name: duet-plan
 description: "Multi-round planning dialogue between Claude and an outside voice (agy → codex). Saves the agreed plan to $DOCS_PATH/plans/, or revises a saved plan in place. Invocation requires the 'duet' keyword."
 user-invocable: true
 disable-model-invocation: false
@@ -25,6 +26,7 @@ Multi-round planning dialogue between Claude and an outside voice. Each round, C
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-update-check
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
@@ -481,7 +483,7 @@ else
   # Strip trailing VERDICT line(s) so the saved file is clean — the same widened
   # shape koji-duet-verdict reads (markdown emphasis, quotes, headings, inline
   # code), so a decorated vote is stripped too.
-  python3 -c 'import re, sys
+  ~/.claude/skills/koji/bin/koji-py -c 'import re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().rstrip("\n").splitlines()
 while lines and (not lines[-1].strip() or re.match(r"^[\s*_>#`-]*VERDICT[\s*_`]*:", lines[-1], re.I)):
     lines.pop()

@@ -1,4 +1,5 @@
 ---
+name: kick-off
 description: "Start a new session with context. Reads the last session entry and AI handoff to bootstrap the agent, or takes a custom focus as argument."
 user-invocable: true
 disable-model-invocation: false
@@ -12,25 +13,17 @@ allowed-tools:
 
 # Kick Off
 
+**Language:** write prose and questions in the conversation's language; keep headings, YAML frontmatter, commands and file names unchanged.
+
 Run the preamble to detect project configuration and environment:
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
-
-# --- Version check ---
-KOJI_VERSION=$(cat "$KOJI_SKILLS/VERSION" 2>/dev/null | tr -d '[:space:]')
-KOJI_REMOTE_VERSION=$(curl -sf --max-time 3 "https://raw.githubusercontent.com/BruhGreg/koji/main/VERSION" 2>/dev/null | tr -d '[:space:]')
+~/.claude/skills/koji/bin/koji-update-check
 
 echo "=== koji kick-off ==="
 echo "Project: $PROJECT_NAME"
-echo "koji: v$KOJI_VERSION"
-
-# Version comparison
-if [ -n "$KOJI_REMOTE_VERSION" ] && [ "$KOJI_VERSION" != "$KOJI_REMOTE_VERSION" ]; then
-  echo "UPDATE_AVAILABLE: v$KOJI_VERSION → v$KOJI_REMOTE_VERSION"
-else
-  echo "koji: up to date"
-fi
+echo "koji: v$(tr -d '[:space:]' < "$KOJI_SKILLS/VERSION" 2>/dev/null)"
 
 echo "Has session log: $HAS_SESSION_LOG"
 echo "Has handoff: $HAS_HANDOFF"
@@ -97,25 +90,6 @@ If `$TODO_NEEDS_MIGRATION` is `true`, the TODO file is inside the docs dir (e.g.
 5. Re-source koji-detect to update `$TODO_PATH`.
 
 If `$TODO_NEEDS_MIGRATION` is `false`, skip silently.
-
-### 0c. Version check
-
-If the preamble shows `UPDATE_AVAILABLE`:
-
-Use AskUserQuestion:
-
-> koji update available: v{old} → v{new}
-
-Options:
-- A) Update now — pulls latest and re-runs setup (~2 seconds)
-- B) Skip this time
-- C) Always update — auto-update on every kick-off
-
-If A: run `cd ~/.claude/skills/koji && git pull origin main && ./setup` then continue.
-If C: run `koji-config set auto_update true` then update.
-If B: continue without updating.
-
-If `koji-config get auto_update` returns `true` and an update is available, update silently without asking — just show: `koji updated: v{old} → v{new}`.
 
 ### 0d. Load-on-Kick-Off migration (v0.4.3)
 

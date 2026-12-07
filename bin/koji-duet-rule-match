@@ -16,6 +16,11 @@
 # the renderer; helpers run via bash directly and are. Values are passed to
 # python as argv (not string-interpolated), closing the prior injection seam.
 set -euo pipefail
+# python3 here is the first real Python 3 (koji-py: python3, python or py -3,
+# so Windows works without a python3 on PATH).
+case "$0" in */*) KOJI_PY="${0%/*}" ;; *) KOJI_PY=. ;; esac
+KOJI_PY="$(cd "$KOJI_PY" 2>/dev/null && pwd)/koji-py"
+python3() { "$KOJI_PY" "$@"; }
 
 # NB: keep the "{check|add}" braces out of any ${var:?...} default — bash closes
 # the expansion at the first "}", which would leak the usage text into the value.
