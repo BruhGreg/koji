@@ -92,6 +92,8 @@ def check_ruling(path: str, i: int, entry: dict) -> None:
             fail(f"{path}[{i}]: {key} must be a non-empty string")
     if entry.get("ruling") not in RULINGS:
         fail(f"{path}[{i}]: ruling must be one of {sorted(RULINGS)}, got {entry.get('ruling')!r}")
+    if entry.get("ruling") == "fix" and not nonempty_str(entry.get("fix")):
+        fail(f"{path}[{i}]: a fix ruling must carry the change in fix")
 
 
 def cap_rare(path: str, data: list) -> None:

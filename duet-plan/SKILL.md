@@ -80,7 +80,7 @@ Who critiques, at what effort, on which Claude model is decided **at the start o
 ## Step 1 — Setup
 
 ```bash
-RUN_DIR=$(mktemp -d -t duet-plan-XXXXXX)
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/duet-plan-XXXXXX")
 SEED_PLAN="${SEED_PLAN:-}"           # "Start from a saved plan" (Arguments): the plan's path, else empty
 TOPIC="<topic from invocation>"      # seeded with no goal in the request: empty — the plan's heading fills it below
 if [ -n "$SEED_PLAN" ]; then
@@ -127,9 +127,9 @@ echo "Run dir: $RUN_DIR"
 echo "Round limit: $ROUND_LIMIT | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "$RUN_DIR/outside-pair" ] && echo " · both outside voices")"
 
 # Keep the machine awake for this unattended run — the background dialogue can
-# span many minutes and rounds. Refcounted + self-cleaning; never touches a
+# span many minutes and rounds. Each run holds its own; never touches a
 # caffeinate the user started. Torn down in Step 5. No /wrap dependency.
-~/.claude/skills/koji/bin/koji-keepawake start || true
+~/.claude/skills/koji/bin/koji-keepawake start "$RUN_DIR/keepawake" || true
 ```
 
 ## Step 2 — Dialogue loop (both agents run in background)
@@ -700,6 +700,7 @@ content-area name collides with an unrelated existing file.
 ## Step 5 — Cleanup
 
 ```bash
+~/.claude/skills/koji/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # release keep-awake started in Step 1, before the run dir goes
 # The keep marker is a file: KEEP=1 set in an earlier block does not reach this
 # fresh shell. A seeded plan git does not hold, or a failed save, sets it.
 if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/keep" ]; then
@@ -708,7 +709,6 @@ else
   rm -rf "$RUN_DIR"
   echo "Process artifacts cleaned up."
 fi
-~/.claude/skills/koji/bin/koji-keepawake stop || true   # release keep-awake started in Step 1
 ```
 
 ## Step 6 — Report

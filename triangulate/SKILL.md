@@ -85,7 +85,7 @@ Flags (all optional — most users never need any):
 ## Step 1 — Setup
 
 ```bash
-RUN_DIR=$(mktemp -d -t triangulate-XXXXXX)
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/triangulate-XXXXXX")
 QUESTION="<question from invocation>"
 echo "$QUESTION" > "$RUN_DIR/question.txt"
 
@@ -615,7 +615,7 @@ EOF
 # The section goes through a temp file (the helper takes <new-section-file>, which
 # also sidesteps BSD awk's "newline in -v" limit). `printf '%s\n'` gives the file
 # the single trailing newline the helper expects.
-NEW_SECTION_FILE=$(mktemp -t triangulate-decsec-XXXXXX)
+NEW_SECTION_FILE=$(mktemp "${TMPDIR:-/tmp}/triangulate-decsec-XXXXXX")
 printf '%s\n' "$NEW_SECTION" > "$NEW_SECTION_FILE"
 # Capture the helper's exit BEFORE removing the temp. The helper (hardened to
 # fail on a botched merge) leaves the target unchanged on error; reporting

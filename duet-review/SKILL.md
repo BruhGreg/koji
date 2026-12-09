@@ -62,7 +62,7 @@ echo "Session: $SESSION_DIR"
 Parse arguments. Auto-detect base if not supplied. Generate a diff to a tempfile:
 
 ```bash
-RUN_DIR=$(mktemp -d -t duet-XXXXXX)
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/duet-XXXXXX")
 DIFF_FILE="$RUN_DIR/diff.patch"
 
 # Intent-set vars (see "Intent, not flags" in Arguments). Initialized here so
@@ -84,6 +84,8 @@ TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
 EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl with its tuple
 [ "$EMBEDDED" = "1" ] || ~/.claude/skills/koji/bin/koji-config set duet_setup "$TUPLE"
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
+# Step 5 runs in a fresh shell: the skip lives in a file. Embedded: /duet-impl's Step 3c owns every fix.
+if [ "$NO_AUTO_APPLY" = "1" ] || [ "$EMBEDDED" = "1" ]; then : > "$RUN_DIR/no-auto-apply"; fi
 # Known issues (see Arguments): an embedded review copies its parent's file
 # verbatim, so the final review reads the same list as every gate did.
 if [ -n "$KNOWN_ISSUES_FROM" ]; then
@@ -160,7 +162,7 @@ if [ "$DIFF_LINES" = "0" ]; then
 fi
 ```
 
-If `DIFF_LINES > 5000`, confirm with the user via `AskUserQuestion` before proceeding (two reviewer passes get expensive — and in fan-out mode the Claude side runs ~5 passes over this diff, so the confirmation matters more).
+If `DIFF_LINES > 5000` and `EMBEDDED` is not `1` (a /duet-impl run never stops mid-way), confirm with the user via `AskUserQuestion` before proceeding (two reviewer passes get expensive — and in fan-out mode the Claude side runs ~5 passes over this diff, so the confirmation matters more).
 
 ---
 
@@ -695,7 +697,7 @@ Forces Step 4 to run when required, preventing stale CONTESTED summaries.
 **Then, and only after that gate has passed, honor `NO_AUTO_APPLY`.** Placement matters: the skip sits *below* the hard cross-review gate above, so it can never short-circuit a pending/required cross-review — a blocked verdict still `exit 1`s at the gate before we ever reach this check.
 
 ```bash
-if [ "$NO_AUTO_APPLY" = "1" ]; then
+if [ -e "$RUN_DIR/no-auto-apply" ]; then   # written by Step 1
   echo "NO_AUTO_APPLY set — skipping the apply prompt; emitting verdict only."
   # No fixes applied: every high_consensus finding stays for manual review.
   # Leave verdict.json untouched (no auto_applied / user_held mutation) and

@@ -1,148 +1,78 @@
 #!/usr/bin/env bash
-# koji-keepawake — opt-in sleep prevention for long, unattended koji skill runs.
+# koji-keepawake — keep the machine awake while a long koji run works, so the
+# owner can walk away. /duet-plan, /duet-impl and /plan-triangulate-review call
+# it; /triangulate and /duet-review are interactive and do not.
 #
-# Used by /duet-plan and /duet-impl, and by the autonomous /plan-triangulate-review
-# skill, to keep the machine awake while background AI dispatches run, so the user
-# can walk away. (Lone /triangulate does NOT call this — it's interactive; see its
-# Step 1.) Spawns
-# `caffeinate -i` (Darwin) / `systemd-inhibit` (Linux) at the start of a run and
-# tears it down at the end.
+#   koji-keepawake start  <record>   hold the machine awake until <record> is gone
+#   koji-keepawake stop   <record>   remove <record>; its hold ends within seconds
+#   koji-keepawake status <record>   exit 0 while that hold is alive
 #
-#   koji-keepawake start   — ensure the system stays awake; bump a refcount
-#   koji-keepawake stop     — drop the refcount; tear down when it hits 0
-#   koji-keepawake status   — report state (exit 0 only if a koji-owned keep-awake is active)
+# <record> is a file in the run's own directory ($RUN_DIR/keepawake). The hold
+# is the platform tool running a wait loop: `caffeinate -i` (Darwin) or
+# `systemd-inhibit` (Linux) keeps the machine awake while the loop runs, and
+# the loop ends when <record> is gone or at the backstop. Nothing is killed and
+# no pid is trusted: stop only removes the record. So a run ends only its own
+# hold, removing the run dir ends it too, and a keep-awake someone else started
+# is never touched. koji never defers to an ambient keep-awake: Claude Code's
+# own caffeinate is activity-scoped (`-t 300`) and lapses during a walk-away.
 #
-# Reference-counted so concurrent koji runs in the same project share ONE
-# keep-awake rather than each spawning its own: whichever starts first spawns,
-# later starts just bump the count (start->2…), and only the final stop (count->0)
-# tears it down. State is keyed per project (git toplevel), so different projects
-# never collide.
-#
-# Ownership is tracked by the spawned PID in a state file. `stop` only ever
-# kills a process THIS tool spawned. Any other keep-awake — the user's, Claude
-# Code's, another tool's — is never recorded in the state file, so it is never
-# touched. koji ALWAYS spawns its own and never defers to an ambient one: it
-# must work on hosts with no ambient keep-awake (CI, headless), and an ambient
-# one can't be trusted to outlast an unattended gap (e.g. Claude Code's own
-# caffeinate is activity-scoped — `-t 300` — and self-expires ~5 min into a
-# walk-away, exactly when a long background run still needs the machine awake).
-# Coexisting caffeinates are harmless: each holds an independent power assertion.
-#
-# `-t <backstop>` is a crash safety net: if a run dies before its `stop`, the
-# keep-awake self-expires (default 4h) instead of leaking forever.
-#
-# State lives OUTSIDE the repo (koji global state dir), keyed per project so
-# concurrent projects don't collide. Env overrides:
-#   KOJI_STATE_DIR            — state directory (default ~/.config/koji)
-#   KOJI_KEEPAWAKE_BACKSTOP   — backstop seconds (default 14400 = 4h)
+# The backstop is the crash net: a run that never stops releases after
+# KOJI_KEEPAWAKE_BACKSTOP seconds, default 86400 (24 h) — a /duet-impl walk can
+# run 10 h, and its final gate can wait about 5 h for quota. The loop checks
+# the record every KOJI_KEEPAWAKE_POLL seconds (default 5). A tool that cannot
+# hold (Linux with no logind, a denied inhibitor) exits at once: start says so.
 
-set -euo pipefail
+set -uo pipefail
 
-BACKSTOP="${KOJI_KEEPAWAKE_BACKSTOP:-14400}"
-STATE_DIR="${KOJI_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/koji}"
-
-# Stable per-project key: git toplevel if available, else cwd.
-PROJ="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P 2>/dev/null || echo global)"
-KEY="$(printf '%s' "$PROJ" | cksum | cut -d' ' -f1)"
-STATE="$STATE_DIR/keepawake-$KEY.state"   # line 1: refcount, line 2: owned pid (empty if none)
-
-mkdir -p "$STATE_DIR" 2>/dev/null || true
-
-COUNT=0
-PID=""
-_read_state() {
-  COUNT=0; PID=""
-  if [ -f "$STATE" ]; then
-    COUNT=$(sed -n '1p' "$STATE" 2>/dev/null || echo 0)
-    PID=$(sed -n '2p' "$STATE" 2>/dev/null || echo "")
-    case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
-  fi
-}
-_write_state() { printf '%s\n%s\n' "$1" "$2" > "$STATE"; }
-
-# Is pid $1 alive? (false for empty)
-_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
-
-# Spawn the platform keep-awake in the background; sets SPAWNED_PID (empty if
-# unsupported / tool missing). Runs in the current shell so $! is reliable.
-SPAWNED_PID=""
-_spawn() {
-  SPAWNED_PID=""
-  case "$(uname -s)" in
-    Darwin)
-      command -v caffeinate >/dev/null 2>&1 || return 0
-      caffeinate -i -t "$BACKSTOP" >/dev/null 2>&1 &
-      SPAWNED_PID=$!
-      ;;
-    Linux)
-      command -v systemd-inhibit >/dev/null 2>&1 || return 0
-      systemd-inhibit --what=idle:sleep --who=koji \
-        --why="koji autonomous session" sleep "$BACKSTOP" >/dev/null 2>&1 &
-      SPAWNED_PID=$!
-      ;;
-  esac
-}
+BACKSTOP="${KOJI_KEEPAWAKE_BACKSTOP:-86400}"
+POLL="${KOJI_KEEPAWAKE_POLL:-5}"
+REC="${2:-}"
+[ -n "$REC" ] || { echo "Usage: koji-keepawake {start|stop|status} <record file>" >&2; exit 2; }
 
 case "${1:-}" in
   start)
-    _read_state
-    # Self-heal: a prior run that died before its `stop` leaves stale state. Reset
-    # the refcount when the recorded pid is dead OR empty. Empty-with-COUNT>0 is the
-    # pre-0.6.8 deferred state (old versions detected an ambient caffeinate and wrote
-    # COUNT>0 / PID=""); without treating it as stale, that state takes the
-    # "already held" branch below and NEVER spawns koji's own keep-awake — defeating
-    # the always-spawn fix for exactly the users who hit the original bug.
-    if [ "$COUNT" -gt 0 ] && { [ -z "$PID" ] || ! _alive "$PID"; }; then
-      COUNT=0; PID=""
+    case "$(uname -s)" in
+      Darwin) TOOL=caffeinate ;;
+      Linux)  TOOL=systemd-inhibit ;;
+      *)      TOOL="" ;;
+    esac
+    if [ -z "$TOOL" ] || ! command -v "$TOOL" >/dev/null 2>&1; then
+      echo "keep-awake: no sleep-prevention tool on this platform — continuing without it"; exit 0
     fi
-    if [ "$COUNT" -eq 0 ]; then
-      # Always spawn koji's OWN keep-awake; never defer to an ambient one (see
-      # header). Coexisting caffeinates are harmless — independent power
-      # assertions — and `stop` only ever kills the PID we record here.
-      _spawn
-      PID="$SPAWNED_PID"
-      if [ -n "$PID" ]; then
-        echo "keep-awake: started (pid $PID, ${BACKSTOP}s backstop)"
-      else
-        echo "keep-awake: no sleep-prevention tool on this platform — continuing without it"
-      fi
+    # The record exists before the loop first looks for it: no record, no hold.
+    if ! { : > "$REC"; } 2>/dev/null; then
+      echo "keep-awake: not started — cannot write $REC" >&2; exit 1
+    fi
+    WAIT='SECONDS=0; while [ -e "$1" ] && [ "$SECONDS" -lt "$2" ]; do sleep "$3"; done'
+    if [ "$TOOL" = caffeinate ]; then
+      caffeinate -i bash -c "$WAIT" koji-keepawake "$REC" "$BACKSTOP" "$POLL" </dev/null >/dev/null 2>&1 &
     else
-      echo "keep-awake: already held (refcount $COUNT) — reusing"
+      systemd-inhibit --what=idle:sleep --who=koji --why="koji autonomous session" \
+        bash -c "$WAIT" koji-keepawake "$REC" "$BACKSTOP" "$POLL" </dev/null >/dev/null 2>&1 &
     fi
-    _write_state "$((COUNT + 1))" "$PID"
+    P=$!
+    echo "$P" > "$REC"   # for status only: stop needs just the file
+    sleep 1
+    if ! kill -0 "$P" 2>/dev/null; then
+      rm -f "$REC"; echo "keep-awake: not held — $TOOL exited at once" >&2; exit 1
+    fi
+    echo "keep-awake: started (pid $P, ${BACKSTOP}s backstop)"
     ;;
 
   stop)
-    _read_state
-    NEW=$((COUNT - 1))
-    [ "$NEW" -lt 0 ] && NEW=0
-    if [ "$NEW" -eq 0 ]; then
-      if _alive "$PID"; then
-        kill "$PID" 2>/dev/null || true
-        echo "keep-awake: stopped (pid $PID)"
-      else
-        echo "keep-awake: released"
-      fi
-      rm -f "$STATE" 2>/dev/null || true
-    else
-      _write_state "$NEW" "$PID"
-      echo "keep-awake: released one hold (refcount now $NEW)"
-    fi
+    if [ -e "$REC" ]; then rm -f "$REC"; echo "keep-awake: released (the hold ends within ${POLL}s)"
+    else echo "keep-awake: released"; fi
     ;;
 
   status)
-    _read_state
-    if [ "$COUNT" -gt 0 ] && _alive "$PID"; then
-      echo "keep-awake: koji-owned active (pid $PID, refcount $COUNT)"
-      exit 0
-    else
-      echo "keep-awake: inactive"
-      exit 1
-    fi
+    P=$(head -n 1 "$REC" 2>/dev/null)
+    case "$P" in ''|*[!0-9]*) echo "keep-awake: inactive"; exit 1 ;; esac
+    if kill -0 "$P" 2>/dev/null; then echo "keep-awake: active (pid $P)"; exit 0; fi
+    echo "keep-awake: inactive"; exit 1
     ;;
 
   *)
-    echo "Usage: koji-keepawake {start|stop|status}" >&2
+    echo "Usage: koji-keepawake {start|stop|status} <record file>" >&2
     exit 2
     ;;
 esac

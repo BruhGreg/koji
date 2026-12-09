@@ -91,8 +91,9 @@ Before any model spend or keep-awake, show a one-time estimate and get one opt-i
 ## Step 2 — Start the review (keep-awake, run dir, then drive plan-eng-review inline)
 
 ```bash
-~/.claude/skills/koji/bin/koji-keepawake start || true   # once; torn down once in Step 8
-RUN_DIR=$(mktemp -d -t ptr-XXXXXX)   # per-finding debate artifacts
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ptr-XXXXXX")   # per-finding debate artifacts
+echo "Run dir: $RUN_DIR"   # every later block re-substitutes it
+~/.claude/skills/koji/bin/koji-keepawake start "$RUN_DIR/keepawake" || true   # once; torn down once in Step 8
 # Persist the RESOLVED codex settings; every dispatch runs in a fresh shell and
 # restores them from here. Agent sets EFFORT=high TIMEOUT=900 BEFORE this block
 # when the user picked "Lighter".
@@ -102,7 +103,7 @@ FINDING_N=0                           # incremented per DEBATED finding (file na
 
 Keep these running counters in your head for the report + log: **`TRIAGED`** (every finding surfaced, any bucket), **`DEBATED`** (went to a vote), **`STILL_SPLIT`** (hit the round cap), **`UNRESOLVED`** (still-splits you left open at escalation — usually 0, since escalation resolves them).
 
-**Create the progress task list** — `TaskCreate` one task per review section (Architecture / Code-Quality / Tests / Performance) + a final "Erratum + ratification" task; keep it current as you walk.
+**Create the progress task list** (when `TaskCreate` is available) — `TaskCreate` one task per review section (Architecture / Code-Quality / Tests / Performance) + a final "Erratum + ratification" task; keep it current as you walk.
 
 **Then invoke `/plan-eng-review` via the Skill tool and run its review SECTIONS inline.** The contract:
 
@@ -306,7 +307,7 @@ fi
 ## Step 8 — Cleanup + report
 
 ```bash
-~/.claude/skills/koji/bin/koji-keepawake stop || true   # once, on EVERY exit path (ratify, discard, BLOCKED, escalation)
+~/.claude/skills/koji/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # once, on EVERY exit path (ratify, discard, BLOCKED, escalation)
 # The report's "Outside:" line — who voted, from the vote records, read before
 # they are deleted (`read`, not awk — render-safe). find, not a glob: zsh aborts
 # the block on a glob with no match (a run that debated nothing), which would

@@ -41,7 +41,9 @@
 # either is inside, the check is skipped and the record says so.
 #
 # Exit codes, so that none of the failure modes can read as a clean review:
-#   0    a usable reply is on stdout (that attempt's stdout and stderr only)
+#   0    a usable reply is on stdout (that attempt's stdout and stderr only).
+#        Under findings, cross and consult it is the array the classifier took
+#        from the reply, escapes repaired; the raw reply stays in the .out file.
 #   78   harness mismatch — before any provider is looked at
 #   79   the CALLER is broken (bad args, missing record, empty or stuck stdin)
 #   125  the environment is broken (temp dir)
@@ -134,6 +136,10 @@ _usable() {   # _usable <attempt-dir> — the reply meets --expect
     *)
       st=$("$KOJI_BIN/koji-codex-classify" "$d/out" "$d/err" "$d/exit" --json-out "$d/array" --note-out "$d/classify-note" 2>/dev/null)
       [ "$st" = OK ] || return 1
+      # The caller gets this copy, escapes repaired: the check below rewrites
+      # $d/array (the likelihood cap), and the caller's own check must see the
+      # reply as given, so it applies the cap and says so.
+      cp "$d/array" "$d/reply" 2>/dev/null || return 1
       case "$EXPECT" in
         findings) "$KOJI_BIN/koji-duet-findings-check" "$d/array" ;;
         cross)    "$KOJI_BIN/koji-duet-findings-check" --cross "$d/array" ;;
@@ -281,7 +287,8 @@ if [ -n "$ANSWER" ]; then
   MODEL_USED=""; case "$ANSWER_USED" in *" "*) MODEL_USED=" (${ANSWER_USED#* })" ;; esac
   if [ -n "$SUMMARY" ]; then _record "$ANSWER $EFF_USED — answered after $SUMMARY$MODEL_USED"
   else _record "$ANSWER $EFF_USED — ok$MODEL_USED"; fi
-  cat "$WORK/$ANSWER/out"; cat "$WORK/$ANSWER/err" >&2
+  if [ -s "$WORK/$ANSWER/reply" ]; then cat "$WORK/$ANSWER/reply"; else cat "$WORK/$ANSWER/out"; fi
+  cat "$WORK/$ANSWER/err" >&2
   exit 0
 fi
 

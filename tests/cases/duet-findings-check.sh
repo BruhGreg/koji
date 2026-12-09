@@ -107,4 +107,6 @@ test_arbiter_schema() {
   assert_eq 0 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"accept","reason":"needs a caller we do not ship"}]')"
   assert_eq 1 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"maybe","reason":"x"}]')" "unknown ruling"
   assert_eq 1 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"fix"}]')" "a ruling needs its reason"
+  assert_eq 1 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"fix","reason":"one line"}]')" "a fix ruling carries its change"
+  assert_eq 0 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"fix","reason":"one line","fix":"guard it"}]')"
 }

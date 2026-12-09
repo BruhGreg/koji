@@ -494,7 +494,26 @@ test_a_markdown_escape_in_a_finding_is_repaired_not_dropped() {
   assert_exit 0 "$RC" "agy's reply is used"
   assert_contains "agy xhigh — ok" "$(_line1)" "codex never starts"
   assert_file_contains "agy: repaired invalid JSON escapes in its findings array" "$TMP/run/x.provider"
-  assert_file_contains 'a \| b' "$TMP/run/x.raw" "the reply on stdout is the original, unrepaired"
+  assert_eq 'table cell a \| b' "$(_field description)" "stdout is the repaired array, and it parses"
+  assert_file_contains 'a \| b' "$TMP/run/x.provider.1.agy.out" "the raw reply stays next to the record"
+}
+_field() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[0][sys.argv[2]])' "$TMP/run/x.raw" "$1" 2>&1; }
+
+test_a_backtick_escape_from_a_live_run_parses_on_stdout() {
+  # 2026-12-08: agy wrote \` inside a quoted doc comment; the caller's json.load failed.
+  _setup agy codex
+  _run findings FAKE_AGY_REPLY='[{"severity":"high","file":"a.rs","line":3,"category":"bug","description":"answers \`cancelled\` keeps"}]'
+  assert_exit 0 "$RC"
+  assert_eq 'answers \`cancelled\` keeps' "$(_field description)" "stdout parses as JSON"
+}
+
+test_a_rare_high_reaches_stdout_uncapped() {
+  # The walk's own check caps a copy; the caller's check must see the reply as
+  # given, so it applies the cap itself and logs it.
+  _setup agy codex
+  _run findings FAKE_AGY_REPLY='[{"severity":"high","likelihood":"rare","file":"a.py","line":1,"category":"bug","description":"x"}]'
+  assert_exit 0 "$RC"
+  assert_eq high "$(_field severity)" "the reviewer's severity reaches the caller"
 }
 
 test_findings_that_do_not_parse_are_named_in_the_record() {

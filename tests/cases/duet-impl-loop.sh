@@ -53,6 +53,46 @@ test_gate_retry_writes_the_fix_review_inputs() {
   assert_file_contains "retry budget exhausted, consulting" "$TMP/out"
 }
 
+_after() {   # _after <gate_id> — "After the consult" for that gate's deferred HIGH
+  ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/gate-$1-attempt-0.tree" >/dev/null )
+  "$KL" start "$TMP/run" "gate-$1" gate 0
+  printf '[{"severity":"high","file":"a.txt","line":1,"category":"bug","description":"still wrong"}]' > "$TMP/run/findings-$1-attempt-0.json"
+  ( export KOJI RUN_DIR="$TMP/run" PROJECT_ROOT="$P" gate_id="$1" gate_name="$1" SEGMENT_START_SHA="$START"
+    cd "$P" && bash "$TMP/after.sh" ) > "$TMP/out" 2>&1
+}
+
+test_a_deferred_high_gets_its_consult_guidance_but_not_in_step_3c() {
+  _repo; _cut "### 2d. Decide PASS / FIX / DEFER" 2 "$TMP/after.sh"
+  for g in g1 final-fixes-api-123 final-fixes-1; do
+    printf '[{"fingerprint":"a.txt:1:bug","verdict":"RECONFIRM","guidance":"guard the empty line"},{"fingerprint":"b.txt:2:race","verdict":"RECONFIRM","guidance":"not deferred here"}]' \
+      > "$TMP/run/gate-$g-attempt-0-consult-codex.json"
+  done
+  _after g1
+  assert_file_contains "recording 1 unresolved high finding(s) as deferred" "$TMP/out"
+  assert_file_contains "  - a.txt:1:bug: guard the empty line" "$TMP/out"
+  assert_file_not_contains "not deferred here" "$TMP/out" "only this gate's deferred HIGHs"
+  [ -s "$TMP/run/gate-g1-snapshot.txt" ]; assert_exit 0 $? "the snapshot is written"
+  _after final-fixes-api-123
+  assert_file_contains "guard the empty line" "$TMP/out" "a checkpoint whose name starts like Step 3c's"
+  _after final-fixes-1
+  assert_file_contains "recording 1 unresolved high finding(s) as deferred" "$TMP/out"
+  assert_file_not_contains "consult guidance" "$TMP/out" "Step 3c's arbiter rules there"
+  rm "$TMP/run/gate-g1-attempt-0-consult-codex.json"   # a failed consult: reconfirmed, no guidance
+  _after g1
+  assert_file_not_contains "consult guidance" "$TMP/out" "no guidance, nothing to apply"
+}
+
+test_an_embedded_review_never_asks_to_apply() {
+  # /duet-review's Step 5 runs in a fresh shell, hours after Step 1 wrote the marker.
+  _repo; SKILL="$KOJI/duet-review/SKILL.md" _cut "**Then, and only after that gate has passed" 1 "$TMP/r5.sh"
+  : > "$TMP/run/no-auto-apply"
+  _run "$TMP/r5.sh"
+  assert_file_contains "skipping the apply prompt" "$TMP/out"
+  rm "$TMP/run/no-auto-apply"
+  _run "$TMP/r5.sh"
+  assert_file_not_contains "skipping the apply prompt" "$TMP/out"
+}
+
 test_fix_review_prompt_holds_only_the_fix_and_the_earlier_findings() {
   _repo; _cut "### 2c. Gate review at this gate (background)" 1 "$TMP/2c.sh"
   printf 'line two\n' >> "$P/a.txt"
@@ -134,6 +174,7 @@ test_final_open_findings_rulings_and_record() {
   _run "$TMP/3c-3.sh"
   assert_file_contains "- [accept] medium c.txt:3:perf: m1 (cold path)" "$TMP/out"
   assert_file_contains "- [fix] high d.txt:4:bug: h3 (one line)" "$TMP/out"
+  assert_file_not_contains "Unattended run" "$TMP/out" "an attended run is asked"
   CHOICE=apply _run "$TMP/3c-4.sh"
   assert_file_contains "accepted risk" "$TMP/run/final-fixes.md"
   assert_file_contains "applied, not reviewed" "$TMP/run/final-fixes.md"
@@ -141,6 +182,20 @@ test_final_open_findings_rulings_and_record() {
   [ ! -e "$TMP/run/deferred-findings.md" ]; assert_exit 0 $? "gate deferrals stay HIGH-only"
   CHOICE=as-is _run "$TMP/3c-4.sh"
   assert_eq "REJECT" "$(cat "$TMP/run/final-result")" "an unapplied HIGH stays open"
+}
+
+test_final_unattended_run_takes_option_one_and_says_so() {
+  _final_fixture
+  _run "$TMP/3c-1.sh"
+  _reviewed 1
+  printf '[{"severity":"high","file":"d.txt","line":4,"category":"bug","description":"h3"}]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  printf '[{"fingerprint":"d.txt:4:bug","ruling":"fix","reason":"one line","fix":"guard it"}]' > "$TMP/run/arbiter-1.json"
+  : > "$TMP/run/unattended"
+  _run "$TMP/3c-3.sh"
+  assert_file_contains "Unattended run: do not ask — take option 1, then Record with CHOICE=apply" "$TMP/out"
+  CHOICE=apply _run "$TMP/3c-4.sh"
+  assert_eq "PASS after 1 fix round(s) (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
 }
 
 test_final_stale_review_fixes_nothing() {
@@ -204,6 +259,27 @@ test_final_unreviewed_fixes_stay_open_as_a_high() {
   assert_file_contains "the review of the fixes did not run" "$TMP/run/final-open-1.json"
   CHOICE=as-is _run "$TMP/3c-4.sh"
   assert_eq "REJECT" "$(cat "$TMP/run/final-result")" "never a PASS on unreviewed fixes"
+  printf '[{"fingerprint":"final fixes 1:0:unreviewed","ruling":"accept","reason":"small fixes"},{"fingerprint":"c.txt:3:perf","ruling":"accept","reason":"cold path"}]' \
+    > "$TMP/run/arbiter-1.json"
+  _run "$TMP/3c-3.sh"
+  CHOICE=apply _run "$TMP/3c-4.sh"
+  assert_eq "PASS after 1 fix round(s)" "$(cat "$TMP/run/final-result")" "the owner saw the arbiter accept them"
+  : > "$TMP/run/unattended"
+  CHOICE=apply _run "$TMP/3c-4.sh"
+  assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "no one chose to ship them"
+}
+
+test_final_a_failed_step_stops_the_record() {
+  _final_fixture
+  _run "$TMP/3c-1.sh"; _run "$TMP/3c-2.sh"
+  printf '{not json' > "$TMP/run/arbiter-1.json"
+  : > "$TMP/run/unattended"
+  _run "$TMP/3c-3.sh"
+  assert_ne 0 "$RC" "a failed merge is not hidden by the unattended line"
+  rm "$TMP/run/final-open-1.json"
+  CHOICE=apply _run "$TMP/3c-4.sh"
+  assert_ne 0 "$RC" "no open-findings file for the round: no verdict"
+  [ ! -e "$TMP/run/final-result" ]; assert_exit 0 $? "nothing recorded"
 }
 
 test_final_tree_moved_after_the_fix_review_stays_open() {

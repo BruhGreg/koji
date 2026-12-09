@@ -61,8 +61,9 @@ The plan file path comes from the user's invocation. Examples:
 - **Retry budget per gate** → `RETRIES`. Each gate gets 1 fix-and-retry attempt by default, and that re-review reads only the fix (2c). If the user wants a different budget ("no retries", "fail fast", "2 retries"), set `RETRIES` to that number.
 - **Outside-voice quota back-off** → `QUOTA_BACKOFF` (interval seconds, default 900) / `QUOTA_MAX_WAITS` (cap, default 20 ≈ 5h). These govern **only the final gate** — the embedded `/duet-review` — which backs off and auto-resumes when the 5-hour window restores. At gates 1..N-1 an outside-voice quota reply (or a start failure) — after every provider in the order failed — does **not** wait: the gate falls to the other family per the strategy — a fresh-context Claude substitute under `codex`, Claude alone under `both`, the Claude verdict alone at a `claude-then-codex` confirm — and the next gate tries the outside voice again (Step 2c). Tune via intent ("retry every 10 minutes", "give up after an hour", "wait all night") — carry the phrase into the final `/duet-review` invocation.
 - **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick gates" → high, "claude reviewer on sonnet") are set (a phrase that names a provider — "use codex", "agy only" — sets the global `outside_order` instead, and the reply says so); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
+- **Unattended** → `UNATTENDED`. If the user will be away and wants no question after the start ("unattended", "no prompts after the start"), set `UNATTENDED=1`: Step 3c then applies the arbiter's fix rulings and Step 5 only lists its proposals, both without asking, and the result says so.
 
-**Stuck gates never block (default, no toggle).** When a gate can't clear after `RETRIES` + the consult round, the unresolved HIGH is recorded as a **deferral** — appended to `$RUN_DIR/deferred-findings.md` and the Step 6 report — and the walk proceeds. The deferred code stays in the cumulative diff, so the end-of-run `/duet-review` re-examines it. This is the only posture at gates 1..N-1: they never freeze on a modal prompt, so the walk itself can run unattended. (The final `/duet-review` and Step 5's conventions capture may still ask — those are policy prompts under the autonomy principle, not gate decisions.) Nothing is silently dropped — every deferral is a documented decision surfaced at end-of-run.
+**Stuck gates never block (default, no toggle).** When a gate can't clear after `RETRIES` + the consult round, the unresolved HIGH is recorded as a **deferral** — appended to `$RUN_DIR/deferred-findings.md` and the Step 6 report — and the walk proceeds. The deferred code stays in the cumulative diff, so the end-of-run `/duet-review` re-examines it. This is the only posture at gates 1..N-1: they never freeze on a modal prompt, so the walk itself can run unattended. (Only Step 3c and Step 5's conventions capture may still ask, at the end of the run — policy prompts under the autonomy principle, not gate decisions — and not when the run is `UNATTENDED`.) Nothing is silently dropped — every deferral is a documented decision surfaced at end-of-run.
 
 ## Duet setup
 
@@ -112,7 +113,7 @@ PLAN_FILE="<resolved-path>"
 
 # Capture starting SHA (for diff computation later)
 START_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits yet"; exit 1; }
-RUN_DIR=$(mktemp -d -t duet-impl-XXXXXX)
+RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/duet-impl-XXXXXX")
 # Fail fast: every gate freezes the tree it reviews. If that cannot work here
 # (an unreadable file, a nested repo with no commit), no gate could ever pass —
 # stop now with git's reason instead of paying for reviews that cannot count.
@@ -133,6 +134,7 @@ CLAUDE_EFFORT=$("$KDS" field "$TUPLE" 3)   # koji-reviewer-<effort> agent for th
 CLAUDE_MODEL=$("$KDS" field "$TUPLE" 4)    # Agent `model` param; inherit → omit
 RETRIES="${RETRIES:-1}"
 printf '%s\n' "$RETRIES" > "$RUN_DIR/retries"   # koji-loop reads it at each gate (2c): every block is a fresh shell
+if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # Steps 3c and 5 read it, hours later
 # Gate leg for gates 1..N-1 (gate N is the embedded /duet-review, handed the same tuple).
 GATE_LEG=$(~/.claude/skills/koji/bin/koji-duet-backend impl-gate "$RUN_DIR/duet-setup") || exit 1   # codex | claude | both
 # Intent-set vars (see "Intent, not flags" above). Initialized here so the
@@ -155,21 +157,22 @@ Then **read the plan** (via the `Read` tool), identify the natural checkpoint bo
 
 The user can redirect before any work starts. Each checkpoint becomes a "segment" used by Step 2 — checkpoint name + the plan text governing that segment's scope. Note that the FINAL segment's review is the `/duet-review` itself (Step 3 below), so Step 2 walks only the foundation gate + the `1/N … (N-1)/N` gate reviews — Step 2 does NOT execute a gate review at position `N/N`.
 
-**Create the progress task list.** With the checkpoints fixed, call `TaskCreate` to lay out the walk as a task list — one task per segment in plan order, named for its checkpoint (e.g. `Foundation: types + scaffolding`, `Segment 2: handlers`), plus a final task for the `/duet-review` pass. This is required, not optional: it is the live checklist the user watches while the implementation runs. Step 2 keeps it current.
+**Create the progress task list** (when `TaskCreate` is available; without it, skip the list: the gate records stand in). With the checkpoints fixed, call `TaskCreate` to lay out the walk as a task list — one task per segment in plan order, named for its checkpoint (e.g. `Foundation: types + scaffolding`, `Segment 2: handlers`), plus a final task for the `/duet-review` pass. Step 2 keeps it current.
 
 ## Step 2 — Walk gate-reviewed checkpoints
 
-**Keep the machine awake for the walk** (once, before the per-checkpoint loop): the gate reviews dispatch as background tasks across many turns, so the user can step away. Refcounted + self-cleaning; never touches a caffeinate the user started. Torn down in Step 6. No `/wrap` dependency.
+**Keep the machine awake for the walk** (once, before the per-checkpoint loop): the gate reviews dispatch as background tasks across many turns, so the user can step away. Each run holds its own; never touches a caffeinate the user started. Torn down in Step 6. No `/wrap` dependency.
 
 ```bash
-~/.claude/skills/koji/bin/koji-keepawake start || true
+: "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
+~/.claude/skills/koji/bin/koji-keepawake start "$RUN_DIR/keepawake" || true
 ```
 
 For each checkpoint that has a gate review attached (foundation gate + the `1/N … (N-1)/N` post-foundation positions), in order:
 
 > NOTE: the `N/N` position is the final `/duet-review`, handled by Step 3 — **do not** schedule a gate review at end-of-plan. Step 2 stops one position short of the end.
 
-**Keep the task list current.** As you walk each checkpoint: `TaskUpdate` its task to `in_progress` when its segment work begins (2b), and to `completed` when its gate review passes (2d PASS). Mark the final `/duet-review` task `completed` once Step 3's verdict is in. The user is watching this checklist — it must track the real state of the walk.
+**Keep the task list current** (when Step 1 made one). As you walk each checkpoint: `TaskUpdate` its task to `in_progress` when its segment work begins (2b), and to `completed` when its gate review passes (2d PASS). Mark the final `/duet-review` task `completed` once Step 3's verdict is in. The user is watching this checklist — it must track the real state of the walk.
 
 ### 2a. Skip earlier gates when resuming (`FROM_GATE`)
 
@@ -618,13 +621,34 @@ else
   # — a wider review, never a narrower one.
   if [ -n "$PREV_GATE_SHA" ]; then printf '%s\n' "$PREV_GATE_SHA" > "$RUN_DIR/gate-${gate_id}-snapshot.txt"
   else echo "⚠ gate $gate_name: no deferred snapshot — the next gate diffs from START_SHA (a wider review)"; fi
+  # After the snapshot, a consult's guidance rides in the next diff, like a docstring fix.
+  # Not at Step 3c's gates: its arbiter rules there, and an edit reads as an unreviewed tree.
+  case "$gate_id" in final-fixes-[0-9]) ;; *)
+    ~/.claude/skills/koji/bin/koji-py - "$FINDINGS" "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-consult" "$gate_name" <<'PY'
+import json, sys
+fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+high = {fp(f) for f in json.load(open(sys.argv[1])) if f.get('severity') == 'high'}
+todo = []
+for leg in ('codex', 'claude'):   # a family with no reply reconfirms without guidance
+    try:
+        todo += [r for r in json.load(open('%s-%s.json' % (sys.argv[2], leg))) if r.get('verdict') == 'RECONFIRM'
+                 and r.get('fingerprint') in high and str(r.get('guidance') or '').strip()]
+    except (OSError, ValueError):
+        pass
+if todo:
+    print("Gate %s: apply this consult guidance now (Edit tool), rerun the segment's checks, and mark each"
+          " consult line (applied). Skip it when no later review reads it (the last gate under NO_FINAL_REVIEW):" % sys.argv[3])
+    for r in todo:
+        print('  - %s: %s' % (r['fingerprint'], r['guidance']))
+PY
+  ;; esac
   continue   # to next segment
 fi
 ```
 
 The **reviewer-unavailable** terminals from 2c (a Claude leg with no validated array twice under a single-family record; `both:unavailable`; a failed merge) never reach this block: they record a deferral with the stated reason and proceed to the next gate — including the snapshot lines above, so the following gate still diffs segment-locally. Gates 1..N-1 never wait on quota (2c substitutes or degrades), so there is no quota-cap terminal at a gate.
 
-**Docstring/comment findings are corrected on the spot.** A `medium` `style` finding whose description names the "code, not its history" rule (`gate-review-prompt.md`) is applied by the implementer as a comment-only edit — its `suggested_fix.details` — in the PASS branch as well, **after** that branch has run (an edit before its snapshot-integrity check reads as a tree change; after the snapshot, the edit rides in the next segment's diff): no attempt consumed, no re-review of this gate, since the edit is mechanical and changes no behaviour. It still counts in `MED_COUNT` for the report.
+**Docstring/comment findings are corrected on the spot.** A `medium` `style` finding whose description names the "code, not its history" rule (`gate-review-prompt.md`) is applied by the implementer as a comment-only edit — its `suggested_fix.details` — in the PASS branch as well, **after** that branch has run (an edit before its snapshot-integrity check reads as a tree change; after the snapshot, the edit rides in the next segment's diff): no attempt consumed, no re-review of this gate, since the edit is mechanical and changes no behaviour. It still counts in `MED_COUNT` for the report. Not at Step 3c's `final-fixes-<N>` gates: no segment follows them, and the arbiter rules on the finding.
 
 **Deferral artifact (`$RUN_DIR/deferred-findings.md`).** Written with the Write tool — create-with-header on the first deferral of the run, append a `## Gate:` block on each subsequent one (text formatting, so prose-templated, not a helper). Record the finding + *why the retries couldn't resolve it* + the gate:
 
@@ -641,7 +665,7 @@ in the cumulative diff — the end-of-run /duet-review re-examines it.
 - Findings (<HIGH_COUNT>):
   - `<file>:<line>` [<category>] <description>
     fix: <suggested_fix.details>
-    consult: <RECONFIRM guidance, when a consult round ran>
+    consult: <RECONFIRM guidance, when a consult round ran>[ (applied)]
 ```
 
 When retrying (the `if` branch above), apply each high finding before looping back to 2c: read `$FINDINGS` and, for every finding with `severity == high`, invoke the Edit tool with that finding's `suggested_fix.details` to apply the fix — same mechanism as `/duet-review` Step 5d. This is a tool action, not a shell call; there is no batch helper. Any docstring or comment the fix touches follows the same "code, not its history" rule as 2b — re-read it before moving on.
@@ -833,7 +857,6 @@ Hand it the right **scope** and **depth** in the invocation phrase:
 - **Setup → pass the tuple.** Phrase it as *"duet setup: `<tuple>`"*, read from `$RUN_DIR/duet-setup`. The loaded `/duet-review` validates it and uses it verbatim — no setup prompt, no save; its Reviewer B is the outside voice (agy → codex) under every strategy but `claude`, because the final gate is the cross-model one. Quota-intent words (e.g. "retry every 10 minutes") travel too, since that skill's back-off governs the final gate.
 
 - **Known issues → pass the file.** When `$RUN_DIR/known-issues.md` exists, add *"known issues: `<that path>`"*. The loaded `/duet-review` copies it verbatim into its own run dir, so the final review reads the same list as every gate. Without it, say nothing: the final review must not write a new list.
-- **No auto-apply.** Add *"no auto-apply"*: Step 3c owns every fix, so no per-finding apply prompt appears mid-run, and the tree stays the one 3b froze.
 - **Depth → follows the tuple.** This is the *comprehensive* final review: with Claude effort `max` the loaded skill runs the 5-angle fan-out itself (`REVIEW_MODE=fanout`); under `inherit` at `/effort max` likewise. In exactly those two cases also say "full review / all angles", so a phrase-level override can never drop it to a single pass. With Claude effort `high` or `xhigh` say nothing about depth — the phrase "full review" is a fan-out override in that skill and would silently 5× the cost the user just declined.
 
 User-visible behavior is one continuous run ending with the verdict. When `/duet-review` finishes, **capture the `Output JSON:` path** from its Step 6 summary (its `verdict.json`) — Step 5 reads the final review's `codebase-fit` findings from that file.
@@ -985,7 +1008,7 @@ echo "Step 3c round $N: $OPEN open finding(s)$([ "$OPEN" = 0 ] && echo ' — run
 
 ```bash
 N=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" final round) || exit 1
-~/.claude/skills/koji/bin/koji-py - "$RUN_DIR/final-open-$N.json" "$RUN_DIR/arbiter-$N.json" <<'PY'
+~/.claude/skills/koji/bin/koji-py - "$RUN_DIR/final-open-$N.json" "$RUN_DIR/arbiter-$N.json" "$RUN_DIR/unattended" <<'PY'
 import json, os, sys
 items = json.load(open(sys.argv[1]))
 rul = {r['fingerprint']: r for r in json.load(open(sys.argv[2]))} if os.path.exists(sys.argv[2]) else {}
@@ -997,10 +1020,12 @@ json.dump(items, open(sys.argv[1], 'w'), indent=1)
 for f in items:
     print('- [%s] %s %s: %s%s' % (f.get('ruling', 'no ruling'), f['severity'], f['fingerprint'],
           f['description'], ' (%s)' % f['reason'] if f.get('reason') else ''))
+if os.path.exists(sys.argv[3]):
+    print('Unattended run: do not ask — take option 1, then Record with CHOICE=apply')
 PY
 ```
 
-Ask once with `AskUserQuestion`: *"The final review's fix round is done: <K> finding(s) are open. The arbiter's rulings are below. How do you want to finish?"*, with the table above in the body. Options:
+Unless the block printed *Unattended run*, ask once with `AskUserQuestion`: *"The final review's fix round is done: <K> finding(s) are open. The arbiter's rulings are below. How do you want to finish?"*, with the table above in the body. Options:
 
 1. **"Apply the fix rulings and finish" (Recommended)**: apply each `fix` ruling's change with the Edit tool, with no further review, then record.
 2. **"One more fix round"**: `~/.claude/skills/koji/bin/koji-loop next "$RUN_DIR" final`, then go back to 1.
@@ -1013,16 +1038,15 @@ N=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" final round) || exit 1
 ~/.claude/skills/koji/bin/koji-py - "$RUN_DIR" "$N" "$CHOICE" <<'PY'
 import json, os, sys
 run, n, choice = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+unattended = os.path.exists(os.path.join(run, 'unattended'))
 lines, open_high = [], 0
 for k in range(1, n + 1):
-    path = os.path.join(run, 'final-open-%d.json' % k)
-    if not os.path.exists(path):
-        continue
-    for x in json.load(open(path)):
+    for x in json.load(open(os.path.join(run, 'final-open-%d.json' % k))):   # step 3 writes one each round
         r = x.get('ruling', 'no ruling')
         if k < n and r not in ('accept', 'covered'):
             continue   # sent into round k+1, fixed and reviewed there
-        state = ('applied, not reviewed' if (choice == 'apply' and r == 'fix') else
+        state = ('open' if unattended and x.get('category') == 'unreviewed' else   # no one chose to ship them
+                 'applied, not reviewed' if (choice == 'apply' and r == 'fix') else
                  'accepted risk' if r == 'accept' else 'covered' if r == 'covered' else 'open')
         open_high += state == 'open' and x.get('severity') == 'high'
         lines.append('- round %d `%s` [%s] %s: %s%s' % (k, x['fingerprint'], x.get('severity'), state,
@@ -1032,6 +1056,8 @@ if not (fixed or lines):
     print('Final result: the final review verdict stands (nothing was fixed or open)')
     sys.exit(0)
 result = 'REJECT' if open_high else ('PASS after %d fix round(s)' % fixed if fixed else 'PASS')
+if unattended:
+    result += ' (unattended: no question asked)'
 with open(os.path.join(run, 'final-fixes.md'), 'w', encoding='utf-8') as f:
     f.write('# Final review: %s\n\n%s\n' % (result, '\n'.join(lines) or '(nothing open)'))
 open(os.path.join(run, 'final-result'), 'w').write(result + '\n')
@@ -1088,7 +1114,7 @@ The `codebase-fit` findings raised across this run's gate reviews and the final 
 1. Collect every `codebase-fit` finding from the run: the gate `findings-*.json` files in `$RUN_DIR`, plus the `codebase-fit` entries in the final `/duet-review`'s `verdict.json` — the `Output JSON:` path captured in Step 3. If `NO_FINAL_REVIEW` was set there is no `verdict.json`; use the gate findings alone.
 2. Judge each: is it a *recurring, reusable* convention — would it apply beyond this diff — and is it **not already** recorded in `CODEBASE_CONVENTIONS.md` **or in any doc it lists under `sources:`**? Drop one-off nits, taste, and anything the hub or a linked source already covers.
 3. If none survive, skip silently — no prompt.
-4. For each surviving finding, decide its **home**: if it belongs in a project convention doc listed under `sources:` (e.g. a naming rule that fits `CONTRIBUTING.md`), it is a **suggestion for the user to add there** — koji never edits a source doc itself. Otherwise it is a **hub entry** for `CODEBASE_CONVENTIONS.md` under one of its three sections. Fire **one** `AskUserQuestion` listing every proposal — each tagged with its home (the `sources:` doc, or the hub section), the one-line rule, and the `file:line` exemplar it cites. The user may accept all, a subset, or decline.
+4. For each surviving finding, decide its **home**: if it belongs in a project convention doc listed under `sources:` (e.g. a naming rule that fits `CONTRIBUTING.md`), it is a **suggestion for the user to add there** — koji never edits a source doc itself. Otherwise it is a **hub entry** for `CODEBASE_CONVENTIONS.md` under one of its three sections. Fire **one** `AskUserQuestion` listing every proposal — each tagged with its home (the `sources:` doc, or the hub section), the one-line rule, and the `file:line` exemplar it cites. The user may accept all, a subset, or decline. In an unattended run (`$RUN_DIR/unattended` exists), do not ask: print each proposal as a suggestion and add nothing.
 5. On acceptance:
    - **Hub entries** — append under their section in `CODEBASE_CONVENTIONS.md`. If an entry cites a canonical exemplar file not yet in the doc's `covers:` frontmatter, add that file to `covers:` **in the same edit** — `covers:` must always equal the set of cited exemplar files. The edit lands in the working tree; `/wrap` commits it.
    - **Source-doc suggestions** — do **not** edit the source doc. Surface each as a one-line suggestion (e.g. *"consider adding to `CONTRIBUTING.md`: …"*) for the user to apply by hand.
@@ -1100,7 +1126,7 @@ This is the flywheel: `CODEBASE_CONVENTIONS.md` grows from what review actually 
 Before printing, compute the code-delta ratio from the **final-review snapshot**. The add/delete counts come from `koji-diff-numstat <start-sha>`, which runs `git diff --numstat "$START_SHA" --` and sums the numeric add/delete columns (machine-readable, locale-independent, and immune to content lines that happen to begin with `--`). Step 3 writes those counts to `$RUN_DIR/final-diff.numstat` at the review point — BEFORE Step 4 reconciliation and Step 5 convention-doc edits — so the ratio reflects the reviewed code, not the later bookkeeping edits. Read from that snapshot when it exists; fall back to a fresh live `koji-diff-numstat "$START_SHA"` only when no snapshot was produced (e.g. `NO_FINAL_REVIEW` with the promise audit also skipped, so neither Step 3 path ran). Either way, capture the helper's exit via command substitution — process substitution would swallow it — so a numstat failure degrades the ratio visibly instead of silently:
 
 ```bash
-~/.claude/skills/koji/bin/koji-keepawake stop || true   # run concluding — release keep-awake started in Step 2
+~/.claude/skills/koji/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # run concluding — release keep-awake started in Step 2
 if [ -s "$RUN_DIR/final-diff.numstat" ]; then           # -s not -f: an empty snapshot (Step-3 write failed; the `> file` redirect truncates even on helper error) falls through to the live fallback instead of reading a bogus "0 0"
   read -r ADDS DELS < "$RUN_DIR/final-diff.numstat"   # final-review snapshot (Step 3)
 else
@@ -1135,7 +1161,7 @@ Promise audit: <PROMISE_AUDIT_TOTAL> promises checked, <PROMISE_AUDIT_GAPS> gaps
   §<plan-location>: <promise> — no evidence in diff
   §<plan-location>: <promise> — no evidence in diff
 Deferred: <N> unresolved high finding(s) — see <RUN_DIR>/deferred-findings.md
-  Gate <g>: <file>:<line> [<cat>] <desc>  (why: <reason>)
+  Gate <g>: <file>:<line> [<cat>] <desc>  (why: <reason>[; guidance applied])
 Final review: <verdict from /duet-review> [→ <final-result>, see <RUN_DIR>/final-fixes.md]
 Run dir:   <RUN_DIR> (kept for inspection)
 ```
