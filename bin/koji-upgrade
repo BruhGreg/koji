@@ -35,5 +35,5 @@ NEW="$(tr -d '[:space:]' < "$KOJI_DIR/VERSION" 2>/dev/null)"
 if [ "$OLD" = "$NEW" ]; then
   echo "koji is already up to date (v$OLD)."
 else
-  echo "koji updated v$OLD → v$NEW. Read this skill's SKILL.md again before you go on."
+  echo "koji updated v$OLD → v$NEW. Read this skill's SKILL.md again before you go on. Release notes: https://github.com/BruhGreg/koji/releases"
 fi

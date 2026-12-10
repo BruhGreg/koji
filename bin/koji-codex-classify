@@ -7,7 +7,7 @@
 # message (no findings JSON), so that path silently banks a clean review. This
 # helper makes a quota reply its OWN state, distinct from empty findings.
 #
-#   koji-codex-classify <raw> <err> <exit> [--json-out <file>] [--note-out <file>] [--prose]
+#   koji-codex-classify <raw> <err> <exit-file|code> [--json-out <file>] [--note-out <file>] [--prose]
 #
 # Prints ONE state token to stdout: OK | QUOTA | TIMEOUT | ERROR | EMPTY
 #   OK      — a valid findings JSON array (a list of objects; may be `[]`); exit 0.
@@ -55,7 +55,7 @@ if [ "${1:-}" = "--refusal" ]; then
   exit $?
 fi
 
-RAW="${1:?Usage: koji-codex-classify <raw> <err> <exit> [--json-out <file>] [--prose] | --refusal <reply-file>}"
+RAW="${1:?Usage: koji-codex-classify <raw> <err> <exit-file|code> [--json-out <file>] [--prose] | --refusal <reply-file>}"
 ERR="${2:?}"
 EXITF="${3:?}"
 shift 3
@@ -71,7 +71,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-EXIT="$(cat "$EXITF" 2>/dev/null || echo 1)"
+# <exit-file|code>: the skills pass the dispatch's status FILE, and a missing
+# file is 1 (no status, no review). A hand call may pass the bare code instead.
+if [ -e "$EXITF" ]; then   # -e, not -f: a caller may pass a stream
+  EXIT="$(cat "$EXITF" 2>/dev/null || echo 1)"
+else
+  case "$EXITF" in ''|*[!0-9]*) EXIT=1 ;; *) EXIT="$EXITF" ;; esac
+fi
 _note() { [ -z "$NOTE_OUT" ] || printf '%s\n' "$1" >> "$NOTE_OUT" 2>/dev/null || true; }
 
 if [ "$PROSE" = "1" ]; then

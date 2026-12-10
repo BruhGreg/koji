@@ -70,3 +70,53 @@ test_kickoff_focus_caps_the_last_block_at_20_lines() {
   assert_contains "line-19" "$out" "line 20 of the block"
   assert_not_contains "line-20" "$out" "line 21 of the block"
 }
+
+# --- --lessons-relevant: the cap says when it cuts ---
+
+_lessons() {   # _lessons <count>: that many dated one-line lessons, newest first, all naming "canvas"
+  local n="$1" i
+  : > "$DOCS_PATH/lessons.md"
+  for i in $(seq 1 "$n"); do
+    printf '2026-%02d-%02d [ui] canvas lesson number %d\n\n' $(( 12 - (i - 1) / 28 )) $(( 28 - (i - 1) % 28 )) "$i" >> "$DOCS_PATH/lessons.md"
+  done
+}
+
+test_lessons_cap_says_how_many_older_matches_it_dropped() {
+  _lessons 45
+  local out; out=$("$DS" --lessons-relevant --focus "canvas zoom" --limit 40)
+  assert_eq 40 "$(printf '%s\n' "$out" | grep -c '^2026-')" "the newest 40"
+  assert_contains "> Note: 5 more candidate lesson(s) are not shown" "$out"
+  assert_contains "lesson number 40" "$out"
+  assert_not_contains "lesson number 41" "$out" "the oldest are the ones cut"
+}
+
+test_lessons_under_the_cap_print_no_note() {
+  _lessons 10
+  local out; out=$("$DS" --lessons-relevant --focus "canvas zoom" --limit 40)
+  assert_eq 10 "$(printf '%s\n' "$out" | grep -c '^2026-')"
+  assert_not_contains "Note:" "$out"
+  out=$("$DS" --lessons-relevant --focus "" --limit 40)
+  assert_not_contains "Note:" "$out" "the cold start is a top-10 by design, not a cut"
+}
+
+test_kick_off_prints_the_lessons_it_asked_for() {
+  # The block used to end on an assignment: the agent got nothing, the note included.
+  _lessons 45
+  printf '# Agent Session Log\n' > "$SESSION"
+  python3 -I - "$KOJI/kick-off/SKILL.md" "$TMP/lessons-block.sh" <<'PY'
+import sys, textwrap
+s = open(sys.argv[1], encoding="utf-8").read()
+i = s.index("**Lessons (focus-filtered).**"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("```", j)
+open(sys.argv[2], "w").write(textwrap.dedent(s[j:k]).replace("~/.claude/skills/koji/", '"$KOJI"/'))
+PY
+  local out; out=$(export KOJI; USER_FOCUS="canvas zoom" HAS_TODO=false bash "$TMP/lessons-block.sh" 2>&1)
+  assert_contains "canvas lesson number 1" "$out" "the candidates reach the agent"
+  assert_contains "> Note: 5 more candidate lesson(s) are not shown" "$out" "and so does the note"
+  assert_not_contains "LESSONS_EXIT" "$out" "a clean run prints no status line"
+  mkdir -p "$TMP/stub/bin"
+  printf '#!/usr/bin/env bash\ncase "$1" in --kickoff-focus) exit 3 ;; *) exit 4 ;; esac\n' > "$TMP/stub/bin/koji-doc-status"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/stub/bin/koji-plans-research"
+  chmod +x "$TMP/stub/bin/"*
+  out=$(export KOJI="$TMP/stub"; USER_FOCUS="canvas" HAS_TODO=false bash "$TMP/lessons-block.sh" 2>&1)
+  assert_contains "FOCUS_EXIT=3 LESSONS_EXIT=4" "$out" "a failed helper shows its status"
+}

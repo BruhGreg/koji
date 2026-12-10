@@ -29,7 +29,7 @@ The run's copy lives at **`$RUN_DIR/duet-setup`** (one line). Every Bash block t
 1. **Baseline** = `koji-config get duet_setup` if it validates, else `koji-duet-setup defaults`. An invalid saved pick is ignored with one stderr line.
 2. **Phrase overlay** — koji reads intent, not flags. Fields the invocation phrase states ("with both reviewers", "outside at max", "claude reviewer on sonnet", "quick gates") form an overlay with empty unspecified fields; `EFFECTIVE=$(koji-duet-setup merge BASELINE OVERLAY)`. An effort stated once applies to both families unless the phrase splits it. A phrase that names **one provider** ("use codex", "codex first", "agy only") is not a tuple field: it sets the global `outside_order` (see "The outside voice"), and the reply says so. A pair phrase ("agy and codex", "both outside voices") does not set it: in `/duet-plan` it turns on the second outside critic for that run (see the `/duet-plan` note under Strategies).
 3. **Embedded call** — `/duet-impl` hands the tuple to its final `/duet-review` in the `Skill` invocation phrase (`duet setup: <tuple>`). The embedded review validates it, uses it verbatim, never prompts, never saves.
-4. **Phrase fixed the strategy** → use `EFFECTIVE`; no prompt.
+4. **Phrase fixed the strategy, or an unattended run** (`UNATTENDED=1`) → use `EFFECTIVE`; no prompt. Unattended, print `Duet setup: <summary> (not asked)`.
 5. **A saved pick existed** → one `AskUserQuestion`, one question: *"Duet setup: `<summary of EFFECTIVE>` — reuse?"* Options **Reuse** / **Change**. The line shows the effective tuple, phrase overlays included, so an explicit field is never silently lost. `/duet-plan` only, when agy and codex are both installed and the strategy has an outside voice: a third option, **Reuse, with both outside voices** (this run only, never saved).
 6. **No saved pick, or Change** → the dialog below. Answers overlay `EFFECTIVE`.
 7. **`AskUserQuestion` not callable** (headless runtime) → `EFFECTIVE`; print `Duet setup: <summary> (no prompt available)`.
@@ -200,7 +200,7 @@ A failed check — no array, not a list, an entry without a valid severity, a ve
 
 - `/duet-impl` gate → that family is unavailable for the attempt: single-family strategies record a deferral (`reviewer unavailable — malformed reply ×2`) and proceed to the next gate; `both` continues on the other family alone (record `both:claude-only` / `both:codex-only`) or, with neither, records the deferral.
 - `/duet-review` B → `CODEX_UNAVAILABLE=1` (the degraded path); the `[]` written to the slot there is the degraded-run placeholder the Step 6 banner declares, not a finding count. Reviewer A angles → `[]` for that angle with a note (a fan-out degrades, never hangs).
-- `/duet-plan` → the round records `VERDICT: DISAGREE: reviewer returned no VERDICT after retry` (cannot lock) and the deadlock prompt is surfaced.
+- `/duet-plan` → the round records `VERDICT: DISAGREE: reviewer returned no VERDICT after retry` (cannot lock) and the run goes to its Deadlock section.
 
 ## Harness mismatch — terminal, and the one failure substitution may NOT cover
 

@@ -35,6 +35,7 @@ test_current_is_silent() {
 test_newer_remote_asks() {
   _new 0.11.3 0.12.0; _run
   assert_contains "koji v0.12.0 is available (you have v0.11.3). Ask the user:" "$OUT"
+  assert_contains "Release notes: https://github.com/BruhGreg/koji/releases" "$OUT" "the installed copy holds no notes"
   assert_eq 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" "one line"
   assert_exit 0 "$RC"
 }
@@ -85,6 +86,8 @@ test_notice_never_asks_or_upgrades() {
   _new 0.11.3 0.12.0; export STUB_AUTO=true
   _run --notice
   assert_contains "koji v0.12.0 is available (you have v0.11.3); update with /kick-off or" "$OUT"
+  assert_contains "Release notes: https://github.com/BruhGreg/koji/releases" "$OUT" "notice mode links them too"
+  assert_eq 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" "one line"
   assert_not_contains "Ask the user" "$OUT"
   assert_not_contains "STUB-UPGRADE-RAN" "$OUT"
 }
@@ -138,7 +141,7 @@ test_upgrade_happy_path() {
   ( cd "$TMP/ok/other" && echo 0.2.0 > VERSION && git add -A \
     && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m bump && git push -q origin main 2>/dev/null )
   out="$("$UPD/bin/koji-upgrade" 2>/dev/null)" || rc=$?
-  assert_eq "koji updated v0.1.0 → v0.2.0. Read this skill's SKILL.md again before you go on." "$out"
+  assert_eq "koji updated v0.1.0 → v0.2.0. Read this skill's SKILL.md again before you go on. Release notes: https://github.com/BruhGreg/koji/releases" "$out"
 }
 
 test_upgrade_refuses_a_folder_inside_another_repo() {

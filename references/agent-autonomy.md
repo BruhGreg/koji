@@ -20,7 +20,7 @@ Shared across all `/duet-*` skills. The duet skills execute autonomously. Humans
 
 ### /duet-plan (Phase 3, future)
 
-Multi-round Claude ↔ outside-voice dialogue with consensus detection. Default round limit: 5. From round 3 a critic's non-blocking points are notes, not blocks; round 4 opens with a fresh reader looking for a simpler root design; after round 4 the owner is asked once (lock now, or one last round). On deadlock, surface the disagreement summary with options to break the tie. Within rounds, agents debate freely without consulting the user.
+Multi-round Claude ↔ outside-voice dialogue with consensus detection. Default round limit: 5. From round 3 a critic's non-blocking points are notes, not blocks; round 4 opens with a fresh reader looking for a simpler root design; after round 4 the owner is asked once (lock now, or one last round). On deadlock, surface the disagreement summary with options to break the tie; an unattended run asks nothing and locks the drafter's last plan, marked as locked without consensus. Within rounds, agents debate freely without consulting the user.
 
 ### /duet-impl (Phase 2, future)
 

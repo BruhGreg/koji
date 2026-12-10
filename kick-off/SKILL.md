@@ -119,17 +119,25 @@ The sentinel lives at `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.co
 
 ```bash
 mkdir -p "$SESSION_DIR"
-if [ ! -f "$SESSION_START_FILE" ]; then
-  # --verify so empty repos skip cleanly. Without it, `git rev-parse HEAD`
-  # writes the literal "HEAD" to stdout (swallowed by 2>/dev/null) — the
-  # sentinel would later mask the entire first session's diff.
-  if HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null); then
+# --verify so empty repos skip cleanly. Without it, `git rev-parse HEAD`
+# writes the literal "HEAD" to stdout (swallowed by 2>/dev/null) — the
+# sentinel would later mask the entire first session's diff.
+if HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null); then
+  OLD_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
+  if [ -z "$OLD_START" ]; then
     printf '%s\n' "$HEAD_SHA" > "$SESSION_START_FILE"
+  elif ! git merge-base --is-ancestor "$OLD_START" HEAD 2>/dev/null \
+      && ! git merge-base --is-ancestor HEAD "$OLD_START" 2>/dev/null; then
+    # A rebase or an amend left the marked commit off this branch (or gc
+    # removed it): its range would list commits of other sessions. A marker
+    # that is only ahead of HEAD (an older checkout) is kept.
+    printf '%s\n' "$HEAD_SHA" > "$SESSION_START_FILE"
+    echo "Session start reset to HEAD: the old marker ($OLD_START) is not in this branch's history."
   fi
 fi
 ```
 
-**First-write-wins:** if the file already exists (a previous `/kick-off` was not followed by `/wrap`), do NOT overwrite — the real session start is preserved across accidental re-kick-offs. `/wrap` deletes the file at end-of-session, so the next `/kick-off` creates a fresh marker.
+**First-write-wins:** if the file already exists (a previous `/kick-off` was not followed by `/wrap`), do NOT overwrite — the real session start is preserved across accidental re-kick-offs. The one exception is in the block: a marker that is on neither side of HEAD's history is reset, with one line. `/wrap` deletes the file at end-of-session, so the next `/kick-off` creates a fresh marker.
 
 **Empty-repo behavior:** if the project has no commits yet (no HEAD), the sentinel is NOT written this kick-off — the next `/kick-off` after the first commit will write it cleanly. /wrap in the meantime degrades to working-tree-only diff (Pass A weakens, other passes unaffected).
 
@@ -392,6 +400,8 @@ Read these files and internalize the content — do NOT dump them back to the us
    FOCUS="$FOCUS $PLAN_SLUGS"
    LESSONS=$(~/.claude/skills/koji/bin/koji-doc-status --lessons-relevant --focus "$FOCUS" --limit 40 2>/dev/null)
    LESSONS_EXIT=$?
+   printf '%s\n' "$LESSONS"   # the block's only output: a later block cannot read the variable
+   [ "$FOCUS_EXIT" = 0 ] && [ "$LESSONS_EXIT" = 0 ] || echo "FOCUS_EXIT=$FOCUS_EXIT LESSONS_EXIT=$LESSONS_EXIT"
    ```
 
    These are **candidate** lessons — recall is intentionally wide (any focus-token hit, plus a recent baseline). Judge which actually bear on the focus; ignore the rest. Internalize the ones that matter. **If `$FOCUS_EXIT` is non-zero (focus extraction failed), OR `$LESSONS_EXIT` is non-zero, OR `$LESSONS` is empty when focus signals exist**, fall back to reading the top of `lessons.md` directly (first 10 entries) so kick-off still works without focus context — AND surface one line in the kick-off brief naming the degradation, e.g. `> Note: lessons helper degraded (exit $LESSONS_EXIT) — using recency fallback instead of focus ranking.` (or, when `$FOCUS_EXIT` is the nonzero one, `> Note: focus extraction degraded (exit $FOCUS_EXIT) — session-notes/TODO focus may be missing; using recency fallback.`). A nonzero `$FOCUS_EXIT` matters because it means session notes / TODO focus existed but couldn't be read, so the lessons ranking silently lost its focus signal — exactly the silent-degrade shape that kept a BSD-awk bug invisible across multiple versions; visibility is cheap insurance. Cold-start (no focus signals — fresh session with no args, empty Notes, no TODO) returns top 10 by recency automatically and is the documented happy path — no warn needed.

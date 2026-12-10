@@ -104,3 +104,165 @@ test_bad_calls() {
   rc=0; "$KL" start "$r" ../x gate 2>/dev/null || rc=$?; assert_exit 79 "$rc" "a name cannot leave the run dir"
   rc=0; "$KL" get "$TMP/missing" x round 2>/dev/null || rc=$?; assert_exit 79 "$rc" "no run dir"
 }
+
+# --- v0.12.2: a drafter's sentence above the section, sizes, the unattended checkpoint, open notes ---
+
+test_split_takes_a_sentence_above_the_section() {
+  local r="$TMP/s3"; mkdir -p "$r"
+  printf '%s\n' 'I have verified the load-bearing claims.' '' '## Responses' '- point 1: accepted' '' \
+    '# The plan' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-2-claude.md"
+  assert_eq "" "$("$KL" split "$r" 2)" "a clean split says nothing"
+  assert_eq "# The plan" "$(head -n1 "$r/round-2-claude.md")" "the plan starts at its title"
+  assert_not_contains "load-bearing" "$(cat "$r/round-2-claude.md")" "the sentence leaves the plan too"
+  assert_contains "load-bearing" "$(cat "$r/ledger.md")" "and is kept in the ledger"
+  assert_contains "point 1: accepted" "$(cat "$r/ledger.md")"
+  assert_eq "" "$("$KL" split "$r" 2)" "a second split is silent"
+  assert_eq 1 "$(grep -c '### Round 2' "$r/ledger.md")" "and adds nothing"
+}
+
+test_split_leaves_a_section_under_another_heading_and_says_so() {
+  local r="$TMP/s4" out; mkdir -p "$r"
+  printf '# The plan\n\n## Responses\n\n- point 1: accepted\n\n## Steps\n\n1. do it\n\nVERDICT: AGREE\n' > "$r/round-2-claude.md"
+  cp "$r/round-2-claude.md" "$r/before"
+  out=$("$KL" split "$r" 2); assert_exit 0 $?
+  assert_contains "no leading '## Responses' section" "$out" "round 2 with no replies is worth a line"
+  cmp -s "$r/before" "$r/round-2-claude.md"; assert_exit 0 $? "the draft is untouched"
+  assert_eq 0 "$([ -f "$r/ledger.md" ] && echo 1 || echo 0)" "no ledger entry"
+  # Repaired by hand, the same round splits: a failed split leaves no marker.
+  printf '## Responses\n\n- point 1: accepted\n\n# The plan\n\n## Steps\n\n1. do it\n\nVERDICT: AGREE\n' > "$r/round-2-claude.md"
+  assert_eq "" "$("$KL" split "$r" 2)"
+  assert_contains "point 1: accepted" "$(cat "$r/ledger.md")"
+}
+
+test_sizes_one_line_with_growth_since_round_one() {
+  local r="$TMP/z1"; mkdir -p "$r"
+  assert_eq "" "$("$KL" sizes "$r")" "no draft, no line"
+  head -c 4096 /dev/zero | tr '\0' 'a' > "$r/round-1-claude.md"
+  assert_eq "Plan size: r1 4 KB" "$("$KL" sizes "$r")" "one round has no growth to show"
+  head -c 6144 /dev/zero | tr '\0' 'a' > "$r/round-2-claude.md"
+  head -c 9216 /dev/zero | tr '\0' 'a' > "$r/round-3-claude.md"
+  assert_eq "Plan size: r1 4 KB, r2 6 KB, r3 9 KB (2.3x round 1)" "$("$KL" sizes "$r")"
+  : > "$r/round-1-claude.md"
+  assert_eq "Plan size: r1 0 KB, r2 6 KB, r3 9 KB" "$("$KL" sizes "$r")" "an empty round 1 gives no ratio, and no crash"
+}
+
+test_an_unattended_plan_run_has_no_checkpoint() {
+  local r="$TMP/u1" rc err; mkdir -p "$r"; : > "$r/unattended"
+  "$KL" start "$r" plan plan
+  "$KL" next "$r" plan >/dev/null; "$KL" next "$r" plan >/dev/null; "$KL" next "$r" plan >/dev/null
+  rc=0; err=$("$KL" next "$r" plan 2>&1 >/dev/null) || rc=$?
+  assert_exit 0 "$rc" "round 4 ended: no question, on to round 5"
+  assert_contains "the checkpoint is not asked; round 5 is the last" "$err"
+  assert_eq 5 "$("$KL" get "$r" plan round)"
+  rc=0; "$KL" next "$r" plan >/dev/null 2>&1 || rc=$?; assert_exit 1 "$rc" "the limit still ends the loop"
+}
+
+_notes_run() {   # a run dir with a round-3 draft and an empty body file
+  N="$TMP/n$1"; rm -rf "$N"; mkdir -p "$N/outside2"
+  printf '# Plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$N/round-3-claude.md"
+  printf '\n# Plan\n\nStep one.\n' > "$N/body"
+}
+
+test_notes_quote_each_open_critique_whole() {
+  _notes_run 1
+  printf '%s\n' '## Findings' '' '1. Step 2 has no owner. Fix: name one.' '2. The marker `<!-- gate: mid -->` sits too early.' '' \
+    'VERDICT: PARTIAL: name the owner of step 2' > "$N/round-3-codex.md"
+  "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $?
+  local b; b=$(cat "$N/body")
+  assert_contains "- reviewer: name the owner of step 2" "$b" "the one-line note stays"
+  assert_contains "### Open critique: reviewer" "$b"
+  assert_contains "> 1. Step 2 has no owner. Fix: name one." "$b" "the fix a critique names is kept"
+  assert_contains "> ## Findings" "$b" "a critique's heading is inside the quote, not a plan section"
+  assert_not_contains "VERDICT" "$b" "no vote in the saved plan"
+  assert_not_contains "<!-- gate" "$b" "a cited marker cannot add a gate"
+  assert_contains '<\!-- gate: mid -->' "$b"
+}
+
+test_notes_skip_a_vote_only_slot_a_copy_and_the_drafter_s_body() {
+  _notes_run 2
+  printf 'VERDICT: DISAGREE: reviewer returned no VERDICT after retry\n' > "$N/round-3-codex.md"
+  printf 'Same text.\n\nVERDICT: PARTIAL: a\n' > "$N/round-3-claude-critique.md"
+  printf 'Same text.\n\nVERDICT: DISAGREE: b\n' > "$N/outside2/round-3.md"
+  printf '# Plan\n\nStep one.\n\nVERDICT: PARTIAL: my own doubt\n' > "$N/round-3-claude.md"
+  "$KL" notes "$N" 3 "$N/body"
+  local b; b=$(cat "$N/body")
+  assert_contains "- reviewer: reviewer returned no VERDICT after retry" "$b"
+  assert_not_contains "### Open critique: reviewer" "$b" "a slot with only a vote has nothing to quote"
+  assert_contains "### Open critique: Claude critic" "$b"
+  assert_not_contains "### Open critique: second outside critic" "$b" "the same critique is quoted once"
+  assert_contains "- second outside critic: b" "$b" "its note line stays"
+  assert_contains "- drafter: my own doubt" "$b"
+  assert_not_contains "### Open critique: drafter" "$b" "the drafter's body is the plan"
+}
+
+test_notes_add_nothing_when_every_voice_agrees() {
+  _notes_run 3
+  printf 'Fine.\n\nVERDICT: AGREE\n' > "$N/round-3-codex.md"
+  cp "$N/body" "$N/before"
+  "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $?
+  cmp -s "$N/before" "$N/body"; assert_exit 0 $? "no open point, no section"
+  local rc=0; "$KL" notes "$N" 3 "$N/no-such-body" 2>/dev/null || rc=$?
+  assert_exit 79 "$rc" "a missing body file is a broken call"
+}
+
+test_split_refuses_a_draft_with_no_plan() {
+  local r="$TMP/s5" rc out; mkdir -p "$r"
+  printf '## Responses\n\n- point 1: accepted\n\nVERDICT: AGREE\n' > "$r/round-2-claude.md"
+  cp "$r/round-2-claude.md" "$r/before"
+  rc=0; out=$("$KL" split "$r" 2 2>&1) || rc=$?
+  assert_exit 79 "$rc" "a critic must not get a vote with no plan"
+  assert_contains "holds no plan after '## Responses'" "$out"
+  cmp -s "$r/before" "$r/round-2-claude.md"; assert_exit 0 $? "the draft is untouched"
+  [ ! -e "$r/.split-2" ] && [ ! -e "$r/ledger.md" ]; assert_exit 0 $? "no marker, no ledger: a new draft splits"
+}
+
+test_notes_survive_a_stray_byte() {
+  _notes_run 4
+  printf 'Step 2 has no owner \377.\n\nVERDICT: PARTIAL: owner\n' > "$N/round-3-codex.md"
+  "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $? "a bad byte in a critique must not fail the save"
+  assert_contains "- reviewer: owner" "$(cat "$N/body")"
+}
+
+test_split_leaves_a_draft_whose_section_is_the_plan_s_own() {
+  local r="$TMP/s6" out; mkdir -p "$r"
+  # A title underlined with === is the first heading: the plan's own `## Responses` stays.
+  printf '%s\n' 'API plan' '========' 'The contract.' '' '## Responses' '200 and 404.' '' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-3-claude.md"
+  cp "$r/round-3-claude.md" "$r/before"
+  out=$("$KL" split "$r" 3)
+  assert_contains "no leading '## Responses' section" "$out"
+  cmp -s "$r/before" "$r/round-3-claude.md"; assert_exit 0 $? "an underlined title is a heading: the draft is untouched"
+  # So does a long opening: that is a plan's own text, not a drafter's sentence.
+  { local i; for i in 1 2 3 4 5 6 7 8 9 10 11; do echo "Intro line $i."; done
+    printf '%s\n' '' '## Responses' '200 and 404.' '' '## Steps' '1. do it' '' 'VERDICT: AGREE'; } > "$r/round-4-claude.md"
+  cp "$r/round-4-claude.md" "$r/before"
+  out=$("$KL" split "$r" 4)
+  assert_contains "no leading '## Responses' section" "$out"
+  cmp -s "$r/before" "$r/round-4-claude.md"; assert_exit 0 $? "eleven lines above the section: untouched"
+  # After the replies, a plan may open with an underlined title, even one that starts with #.
+  printf '%s\n' '## Responses' '- Accepted.' '' '#123 API contract' '====' 'Return 409 on conflict.' '' '## Steps' '1. Deploy.' 'VERDICT: AGREE' > "$r/round-5-claude.md"
+  assert_eq "" "$("$KL" split "$r" 5)"
+  assert_eq "#123 API contract" "$(head -n1 "$r/round-5-claude.md")" "the title stays with the plan"
+  assert_contains "Return 409 on conflict." "$(cat "$r/round-5-claude.md")"
+  # A fenced block with a list-item opener under the section does not stop the round.
+  printf '%s\n' '## Responses' '- ```sh' '  make check' '  ```' '' '# Rollout' '1. Deploy.' 'VERDICT: AGREE' > "$r/round-6-claude.md"
+  assert_eq "" "$("$KL" split "$r" 6)"
+  assert_eq "# Rollout" "$(head -n1 "$r/round-6-claude.md")"
+}
+
+test_split_refuses_a_draft_that_is_only_headings_and_a_vote() {
+  local r="$TMP/s7" rc; mkdir -p "$r"
+  printf '%s\n' '## Responses' '- Accepted.' '' '## Verdict' 'VERDICT: AGREE' > "$r/round-2-claude.md"
+  cp "$r/round-2-claude.md" "$r/before"
+  rc=0; "$KL" split "$r" 2 >/dev/null 2>&1 || rc=$?
+  assert_exit 79 "$rc" "a heading is not a plan"
+  cmp -s "$r/before" "$r/round-2-claude.md"; assert_exit 0 $? "untouched"
+  [ ! -e "$r/.split-2" ]; assert_exit 0 $? "no marker"
+}
+
+test_notes_escape_a_gate_marker_in_a_verdict_reason() {
+  _notes_run 5
+  printf 'Body.\n\nVERDICT: PARTIAL: move <!-- gate: verify --> up\n' > "$N/round-3-codex.md"
+  "$KL" notes "$N" 3 "$N/body"
+  assert_not_contains "<!-- gate" "$(cat "$N/body")" "a reason line cannot add a gate either"
+  assert_contains '- reviewer: move <\!-- gate: verify --> up' "$(cat "$N/body")"
+}

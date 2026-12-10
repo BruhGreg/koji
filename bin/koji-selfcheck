@@ -126,6 +126,8 @@ case "$SKILL" in
     ;;
   duet-impl)
     MARKERS=(
+      # Each block is a fresh shell: the mode must be set where the marker is written.
+      "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
       "Verify the embedded review actually ran its cross-review"
       "caller-side structural backstop"
       "recorded deferral, not a blocking prompt"
@@ -173,10 +175,21 @@ case "$SKILL" in
       'koji-loop lockable "$RUN_DIR" plan'
       'koji-loop next "$RUN_DIR" plan'
       "Checkpoint (2d-0 printed CHECKPOINT)"
+      # An unattended run asks nothing: the deadlock block decides, Step 3 keeps
+      # each open critique, and no critic is handed a missing draft.
+      "Unattended run: do not ask — take option 1"
+      "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
+      'koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE"'
+      "not dispatching a critique of nothing"
+      # The drafter writes its round file: a plan copied out of a notification
+      # loses its gate markers.
+      "The drafter writes the round file itself"
     )
     # 2a drafter + 2b Claude leg + 2d-1 step back + 2d drafter.
     COUNTED=(
       4 'Call the `Agent` tool'
+      # 2d-0 and the Deadlock block (two deadlock routes skip 2d-0).
+      2 'koji-loop sizes "$RUN_DIR"'
       2 'fresh Agent context, never a fork'
       1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
       1 'koji-outside-preflight || exit $?'

@@ -21,6 +21,20 @@ _run() {
   bash "$CLASSIFY" "$TMP/$n.raw" "$TMP/$n.err" "$TMP/$n.exit" "$@"
 }
 
+# --- the third argument: the status FILE, or a bare code from a hand call ---
+
+test_a_bare_exit_code_is_read_as_the_code() {
+  printf '%s' '[{"severity":"high","category":"correctness"}]' > "$TMP/b1.raw"; : > "$TMP/b1.err"
+  assert_eq OK "$(bash "$CLASSIFY" "$TMP/b1.raw" "$TMP/b1.err" 0)" "0 is exit 0, not a missing file"
+  : > "$TMP/b2.raw"
+  assert_eq TIMEOUT "$(bash "$CLASSIFY" "$TMP/b2.raw" "$TMP/b1.err" 124)" "124 is a timeout"
+  assert_eq ERROR "$(bash "$CLASSIFY" "$TMP/b1.raw" "$TMP/b1.err" "$TMP/no-such.exit")" "a missing status file is still 1"
+  assert_eq OK "$(bash "$CLASSIFY" "$TMP/b1.raw" "$TMP/b1.err" <(printf 0))" "a status stream is read, as before"
+  printf '1' > "$TMP/0"
+  assert_eq ERROR "$(cd "$TMP" && bash "$CLASSIFY" b1.raw b1.err 0)" "a file named 0 wins over the number"
+  rm -f "$TMP/0"
+}
+
 # --- JSON mode (must be unchanged by the --prose addition) ---
 
 test_json_valid_array_is_ok() {

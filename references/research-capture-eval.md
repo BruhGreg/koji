@@ -38,7 +38,7 @@ Stay silent — no prompt, no mention — when the research was:
 - Already captured in the code, commits, or the plan that resulted
 
 The calibration target is `.koji/research/line-routing-investigation.md`
-(in the Simit project, as of 2026-05-16) — that's what "substantial" looks
+(in one project, as of 2026-05-16) — that's what "substantial" looks
 like: ~150 lines, 9+ file refs, three options with tradeoffs, an explicit
 validation plan, and a section on why the hypothesis might be wrong.
 

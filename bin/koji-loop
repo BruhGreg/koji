@@ -7,6 +7,8 @@
 #   koji-loop next   <run-dir> <name>
 #   koji-loop lockable <run-dir> <name> <verdict>
 #   koji-loop split  <run-dir> <round>
+#   koji-loop sizes  <run-dir>
+#   koji-loop notes  <run-dir> <round> <body-file>
 #
 # Kinds (the classic rule: a small round count fixed up front, the bar rises,
 # the owner decides past it):
@@ -18,7 +20,8 @@
 #          bar, and the round opens with a fresh reader looking for a simpler
 #          root design instead of another patch). next: 0 = go on, 2 =
 #          checkpoint (round limit-1 ended, limit ≥ 4: ask the owner once), 1 =
-#          the limit round ended.
+#          the limit round ended. An unattended run (<run-dir>/unattended) has
+#          no checkpoint: next says so on stderr and returns 0.
 #   final  the fix rounds after /duet-impl's final review. round from 1, mode
 #          fix, no limit: a round past the first only runs when the owner picks it.
 # start is idempotent: an existing loop is kept as it is.
@@ -27,43 +30,139 @@
 # split     /duet-plan: move the drafter's "## Responses" section out of
 #           round-<N>-claude.md into ledger.md (the settled points every later
 #           reviewer reads), so it never reaches the saved plan. Only from round
-#           2 (round 1 answers no critique), and only a section that opens the
-#           file, where the drafter template puts it.
+#           2 (round 1 answers no critique), and only when it is the draft's
+#           FIRST heading: lines above it (a drafter's opening sentence) go to
+#           the ledger with it, and a `## Responses` under another heading is
+#           the plan's own. Once per round (<run-dir>/.split-<N>); a draft with
+#           no such section gets one note and can be split again once repaired.
+#           A draft with no plan after the section fails, untouched.
+# sizes     /duet-plan: one line with each round's draft size and its growth
+#           since round 1. Nothing when no draft exists.
+# notes     /duet-plan Step 3: append `## Open notes` to <body-file> — one line
+#           per voice whose last verdict in <round> is PARTIAL or DISAGREE,
+#           then each such critic's whole critique as a quote, so a lock keeps
+#           the fixes a critique names and not only its verdict line.
 #
 # State: <run-dir>/loop/<name>/{kind,limit,round,mode}.
 # Exit 3: no such loop (start it first). Exit 79: a broken call.
 set -uo pipefail
 
 die() { echo "koji-loop: $*" >&2; exit 79; }
-usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] | get <run-dir> <name> round|mode|limit | next <run-dir> <name> | lockable <run-dir> <name> <verdict> | split <run-dir> <round>"; }
+usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] | get <run-dir> <name> round|mode|limit | next <run-dir> <name> | lockable <run-dir> <name> <verdict> | split <run-dir> <round> | sizes <run-dir> | notes <run-dir> <round> <body-file>"; }
 
 [ $# -ge 2 ] || usage
 CMD="$1"; RUN="$2"
 [ -d "$RUN" ] || die "no run dir: $RUN"
 
+kpy() {   # the first real Python 3, next to this script
+  local d; case "$0" in */*) d="${0%/*}" ;; *) d=. ;; esac
+  "$(cd "$d" 2>/dev/null && pwd)/koji-py" "$@"
+}
+
 if [ "$CMD" = split ]; then
   [ $# -eq 3 ] || usage
   case "$3" in ''|*[!0-9]*) die "round must be a number: $3" ;; esac
   F="$RUN/round-$3-claude.md"
-  [ "$3" -ge 2 ] && [ -f "$F" ] || exit 0
-  case "$0" in */*) KPY="${0%/*}" ;; *) KPY=. ;; esac
-  KPY="$(cd "$KPY" 2>/dev/null && pwd)/koji-py"
-  "$KPY" - "$F" "$RUN/ledger.md" "$3" <<'PY' || die "cannot split $F"
+  [ "$3" -ge 2 ] && [ -f "$F" ] && [ ! -e "$RUN/.split-$3" ] || exit 0
+  kpy - "$F" "$RUN/ledger.md" "$3" "$RUN/.split-$3" <<'PY' || die "cannot split $F"
 import re, sys
-path, ledger, rnd = sys.argv[1], sys.argv[2], sys.argv[3]
+path, ledger, rnd, done = sys.argv[1:5]
 lines = open(path, encoding='utf-8').read().split('\n')
-start = next((i for i, l in enumerate(lines) if l.strip()), None)
-if start is None or not re.match(r'^##\s+Responses\s*$', lines[start], re.I):
+VERDICT = r'^[\s*_>#`-]*VERDICT[\s*_`]*:'
+ATX = r'^(#{1,6})\s'
+# Headings as (line, level): `#` lines, and a title underlined with ===.
+heads = []
+for i, l in enumerate(lines):
+    m = re.match(ATX, l)
+    if m:
+        heads.append((i, len(m.group(1))))
+    elif i and lines[i - 1].strip() and not re.match(ATX, lines[i - 1]) and re.match(r'^ {0,3}=+\s*$', l):
+        heads.append((i - 1, 1))
+start = heads[0][0] if heads else None
+# More than a few lines above the section is a plan's own text, not a drafter's
+# opening sentence: leave that draft alone.
+if start is None or not re.match(r'^##\s+Responses\s*$', lines[start], re.I) \
+        or sum(1 for l in lines[:start] if l.strip()) > 10:
+    print(f"koji-loop: round {rnd}'s draft has no leading '## Responses' section; nothing went to the ledger")
     sys.exit(0)
-end = next((i for i in range(start + 1, len(lines))
-            if re.match(r'^#{1,2}\s', lines[i]) or re.match(r'^[\s*_>#`-]*VERDICT[\s*_`]*:', lines[i], re.I)),
-           len(lines))
-body = '\n'.join(lines[start + 1:end]).strip('\n')
-if body.strip():
+end = min([i for i, level in heads if i > start and level <= 2]
+          + [i for i in range(start + 1, len(lines)) if re.match(VERDICT, lines[i], re.I)]
+          + [len(lines)])
+# A plan is more than headings and a vote.
+if not any(l.strip() and not re.match(VERDICT, l, re.I) and not re.match(ATX, l) and not re.match(r'^ {0,3}[=-]+\s*$', l)
+           for l in lines[end:]):
+    print(f"koji-loop: round {rnd}'s draft holds no plan after '## Responses'; nothing was moved", file=sys.stderr)
+    sys.exit(1)
+parts = ['\n'.join(lines[:start]).strip('\n'), '\n'.join(lines[start + 1:end]).strip('\n')]
+text = '\n\n'.join(t for t in parts if t.strip())
+if text:
     with open(ledger, 'a', encoding='utf-8') as f:
-        f.write(f'### Round {rnd}\n{body}\n\n')
-rest = lines[:start] + lines[end:]
-open(path, 'w', encoding='utf-8').write('\n'.join(rest).lstrip('\n'))
+        f.write(f'### Round {rnd}\n{text}\n\n')
+open(path, 'w', encoding='utf-8').write('\n'.join(lines[end:]).lstrip('\n'))
+open(done, 'w').close()
+PY
+  exit 0
+fi
+
+if [ "$CMD" = sizes ]; then
+  [ $# -eq 2 ] || usage
+  OUT=""; N=1; FIRST=0; LAST=0
+  while [ -f "$RUN/round-$N-claude.md" ]; do
+    B=$(wc -c < "$RUN/round-$N-claude.md" | tr -d '[:space:]')
+    [ "$N" = 1 ] && FIRST="$B"
+    LAST="$B"
+    OUT="${OUT}${OUT:+, }r$N $(( (B + 512) / 1024 )) KB"
+    N=$((N + 1))
+  done
+  [ -n "$OUT" ] || exit 0
+  if [ "$N" -gt 2 ] && [ "$FIRST" -gt 0 ]; then
+    T=$(( (LAST * 10 + FIRST / 2) / FIRST ))   # tenths, from bytes
+    OUT="$OUT ($((T / 10)).$((T % 10))x round 1)"
+  fi
+  echo "Plan size: $OUT"
+  exit 0
+fi
+
+if [ "$CMD" = notes ]; then
+  [ $# -eq 4 ] || usage
+  case "$3" in ''|*[!0-9]*) die "round must be a number: $3" ;; esac
+  [ -f "$4" ] || die "no body file: $4"
+  kpy - "$RUN" "$3" "$4" <<'PY' || die "cannot add the open notes to $4"
+import re, sys
+run, rnd, body = sys.argv[1:4]
+VERDICT = r'^[\s*_>#`-]*VERDICT[\s*_`]*:'
+voices = [('reviewer', f'{run}/round-{rnd}-codex.md'),
+          ('Claude critic', f'{run}/round-{rnd}-claude-critique.md'),
+          ('second outside critic', f'{run}/outside2/round-{rnd}.md'),
+          ('drafter', f'{run}/round-{rnd}-claude.md')]
+notes, quotes, seen = [], [], {''}
+for name, path in voices:
+    try:
+        lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
+    except OSError:
+        continue
+    # The last VERDICT line, in any shape koji-duet-verdict reads.
+    vl = [l for l in lines if re.match(VERDICT, l, re.I)]
+    m = re.match(r'^[^:]*:[\s*_`]*(PARTIAL|DISAGREE)\b[\s*_`]*([:\-—–(.]?)\s*(.*?)[\s*_`]*$', vl[-1] if vl else '', re.I)
+    if not m:
+        continue
+    why = m.group(3)[:-1] if m.group(2) == '(' and m.group(3).endswith(')') else m.group(3)
+    why = why.strip() if re.search(r'\w', why) else ''
+    # No live `<!--` in the plan: /duet-impl reads a gate marker anywhere.
+    notes.append('- %s: %s' % (name, (why or 'no reason on its verdict line').replace('<!--', '<\\!--')))
+    if name == 'drafter':
+        continue   # its body is the plan
+    # The critique whole, as a quote: no vote line, no live `<!--`. A slot that holds
+    # only a vote, or a copy of a critique already quoted, adds nothing.
+    text = '\n'.join(l for l in lines if not re.match(VERDICT, l, re.I)).strip()
+    if text in seen:
+        continue
+    seen.add(text)
+    quote = '\n'.join(('> ' + l).rstrip() for l in text.replace('<!--', '<\\!--').split('\n'))
+    quotes.append('\n### Open critique: %s\n\n%s\n' % (name, quote))
+if notes:
+    with open(body, 'a', encoding='utf-8') as f:
+        f.write('\n## Open notes\n\n' + '\n'.join(notes) + '\n' + ''.join(quotes))
 PY
   exit 0
 fi
@@ -111,7 +210,10 @@ case "$CMD" in
         if [ "$N" = 4 ]; then put mode step-back; elif [ "$N" -ge 3 ]; then put mode bar; fi
         echo "$N"
         [ "$R" -ge "$L" ] && exit 1
-        [ "$L" -ge 4 ] && [ "$R" -eq $((L - 1)) ] && exit 2
+        if [ "$L" -ge 4 ] && [ "$R" -eq $((L - 1)) ]; then
+          [ -f "$RUN/unattended" ] || exit 2
+          echo "koji-loop: unattended run: the checkpoint is not asked; round $N is the last" >&2
+        fi
         exit 0 ;;
       final)
         put round $((R + 1)); echo $((R + 1)) ;;

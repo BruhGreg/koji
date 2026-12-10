@@ -29,7 +29,7 @@ Walks a saved plan from `/duet-plan` (or any structured plan). **Total reviewer 
 
 ```bash
 source <(~/.claude/skills/koji/bin/koji-detect)
-~/.claude/skills/koji/bin/koji-update-check
+~/.claude/skills/koji/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
 # Outside-voice preflight, for EVERY strategy: refuses to run when THIS session
 # itself runs inside another agent's harness (codex or agy — an outside voice
 # cannot be the same model), prints the provider order, and warns on a
@@ -61,13 +61,13 @@ The plan file path comes from the user's invocation. Examples:
 - **Retry budget per gate** → `RETRIES`. Each gate gets 1 fix-and-retry attempt by default, and that re-review reads only the fix (2c). If the user wants a different budget ("no retries", "fail fast", "2 retries"), set `RETRIES` to that number.
 - **Outside-voice quota back-off** → `QUOTA_BACKOFF` (interval seconds, default 900) / `QUOTA_MAX_WAITS` (cap, default 20 ≈ 5h). These govern **only the final gate** — the embedded `/duet-review` — which backs off and auto-resumes when the 5-hour window restores. At gates 1..N-1 an outside-voice quota reply (or a start failure) — after every provider in the order failed — does **not** wait: the gate falls to the other family per the strategy — a fresh-context Claude substitute under `codex`, Claude alone under `both`, the Claude verdict alone at a `claude-then-codex` confirm — and the next gate tries the outside voice again (Step 2c). Tune via intent ("retry every 10 minutes", "give up after an hour", "wait all night") — carry the phrase into the final `/duet-review` invocation.
 - **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick gates" → high, "claude reviewer on sonnet") are set (a phrase that names a provider — "use codex", "agy only" — sets the global `outside_order` instead, and the reply says so); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
-- **Unattended** → `UNATTENDED`. If the user will be away and wants no question after the start ("unattended", "no prompts after the start"), set `UNATTENDED=1`: Step 3c then applies the arbiter's fix rulings and Step 5 only lists its proposals, both without asking, and the result says so.
+- **Unattended** → `UNATTENDED`. If the user will be away and wants no question ("unattended", "no prompts"), set `UNATTENDED=1` in the Preamble block and in Step 1's block: the run then asks nothing — no update or setup question, Step 3c applies the arbiter's fix rulings and Step 5 only lists its proposals — and the result says so.
 
 **Stuck gates never block (default, no toggle).** When a gate can't clear after `RETRIES` + the consult round, the unresolved HIGH is recorded as a **deferral** — appended to `$RUN_DIR/deferred-findings.md` and the Step 6 report — and the walk proceeds. The deferred code stays in the cumulative diff, so the end-of-run `/duet-review` re-examines it. This is the only posture at gates 1..N-1: they never freeze on a modal prompt, so the walk itself can run unattended. (Only Step 3c and Step 5's conventions capture may still ask, at the end of the run — policy prompts under the autonomy principle, not gate decisions — and not when the run is `UNATTENDED`.) Nothing is silently dropped — every deferral is a documented decision surfaced at end-of-run.
 
 ## Duet setup
 
-Who reviews each gate, at what effort, on which Claude model is decided **at the start of this run** — one question, remembered — never from `.koji.yaml`. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open, ask (*reuse* the last setup, or the three-question dialog) → `EFFECTIVE`. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the same tuple):
+Who reviews each gate, at what effort, on which Claude model is decided **at the start of this run** — one question, remembered — never from `.koji.yaml`. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the three-question dialog) → `EFFECTIVE`. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the same tuple):
 
 - **`codex`** (default) — the outside voice reviews the gate (agy, then codex: `outside_order`); an outside-voice quota/error — every provider failed — substitutes a fresh-context Claude for that gate.
 - **`claude`** — a **fresh-context Claude subagent** (never a fork) reviews the gate. No outside voice until the final review, which is Claude-B too — same-model caveat in the report.
@@ -146,7 +146,7 @@ NO_PROMISE_AUDIT="${NO_PROMISE_AUDIT:-}"    # skip the promise audit (Step 3a)
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"        # outside-voice quota back-off interval (s) — final gate (/duet-review) only
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"     # cap on quota back-off retries — final gate only (~5h)
 B_RETRIED="${B_RETRIED:-0}"                  # Claude-leg malformed-reply retry used at this gate attempt (0/1)
-echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$TUPLE") | Gate leg: $GATE_LEG"
+echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended") | Gate leg: $GATE_LEG"
 ```
 
 **Known issues.** If the plan or the user names issues as already known and accepted, write them now to `$RUN_DIR/known-issues.md` with the Write tool, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Every gate prompt, the consult and the final review read that one file; deferred gate findings never go in it.

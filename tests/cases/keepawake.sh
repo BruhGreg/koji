@@ -7,6 +7,7 @@
 # assertion is taken. A fake uname picks the platform.
 
 KA="$KOJI/bin/koji-keepawake"
+export KOJI_STATE_DIR="$TMP/state"   # never the owner's real config: theirs may say keepawake off
 
 _setup() {
   rm -rf "$TMP/fake" "$TMP/fail" "$TMP/darwin" "$TMP/linux" "$TMP/a" "$TMP/b"
@@ -34,6 +35,22 @@ _gone() {   # an empty pid is never "gone": the start it came from failed
   local i; for i in $(seq 1 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1
 }
 _tool() { cat "$TMP/fake/last-tool" 2>/dev/null; }   # start waits a second: the fake has written it
+
+test_keepawake_off_starts_nothing() {
+  _setup
+  KOJI_STATE_DIR="$TMP/off" "$KOJI/bin/koji-config" set keepawake off >/dev/null
+  local out rc=0
+  out=$(KOJI_STATE_DIR="$TMP/off" _ka start "$TMP/a/keepawake") || rc=$?
+  assert_exit 0 "$rc" "off is not a failure"
+  assert_contains "keep-awake: off (koji-config keepawake)" "$out"
+  [ ! -e "$TMP/a/keepawake" ]; assert_exit 0 $? "no record"
+  assert_eq "" "$(_tool)" "the platform tool never ran"
+  assert_eq "keep-awake: released" "$(KOJI_STATE_DIR="$TMP/off" _ka stop "$TMP/a/keepawake")" "stop needs no hold"
+  KOJI_STATE_DIR="$TMP/off" "$KOJI/bin/koji-config" set keepawake on >/dev/null
+  out=$(KOJI_STATE_DIR="$TMP/off" _ka start "$TMP/a/keepawake")
+  assert_contains "keep-awake: started" "$out" "only the exact word off turns it off"
+  _ka stop "$TMP/a/keepawake" >/dev/null
+}
 
 test_start_then_stop_releases_the_hold() {
   _setup

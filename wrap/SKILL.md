@@ -697,14 +697,14 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 ## Step 6 — Starter Prompt & Session Name
 
-**Session name** — derive a short kebab-case name from **the commit message you used in Step 5** (when Step 5 amended, from the amended commit's subject — `git log -1 --format=%s`): take the conventional-commit subject, drop the type+scope prefix (`feat(v0.5.8): `, `fix(koji): `, etc.), then kebab-case the remainder. The commit message has already distilled this session's work; re-deriving from the session log is duplicate work and usually produces a vaguer name.
+**Session name** — derive a short kebab-case name from **the commit message you used in Step 5** (on a split, the work commit's; when Step 5 amended, the amended commit's subject — `git log -1 --format=%s`): take the conventional-commit subject, drop the type, keep a scope that names the work (`item-48`, `auth`) and drop one that is a version or `koji`, then kebab-case the result. The commit message has already distilled this session's work; re-deriving from the session log is duplicate work and usually produces a vaguer name.
 
 Examples:
 - `feat(v0.5.8): /duet-impl — N+1 review-pass formula` → `duet-impl-n-plus-1-review-pass-formula`
 - `fix(v0.6.1): koji-doc-status BSD-awk newline crash` → `koji-doc-status-bsd-awk-newline-crash`
-- `docs(koji): trim AI_HANDOFF` → `trim-ai-handoff`
+- `docs(item-48): the plan locked` → `item-48-the-plan-locked`
 
-**Fallback** — when Step 5 was skipped or aborted (no commit message exists), derive from the session log entry just written (the legacy path). Same kebab-case shape.
+**Fallback** — when Step 5 was skipped or aborted (no commit message exists), or its subject is the generic `docs(koji): update session logs`, derive from the title of the session log entry just written. Same kebab-case shape.
 
 Tell the user:
 

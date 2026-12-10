@@ -50,9 +50,11 @@ Be specific. The reviewer will challenge this plan — bring reasoning, not just
 structure. If you reach for "we'll figure it out later", name it as a
 risk or unknown.
 
-End your response with the VERDICT line — exactly one of `VERDICT: AGREE`
-(ready to lock as written), `VERDICT: PARTIAL: <reason>`, or
-`VERDICT: DISAGREE: <reason>`, as the very last line.
+Write the plan to {out_file} with the Write tool. Its very last line is the
+VERDICT line — exactly one of `VERDICT: AGREE` (ready to lock as written),
+`VERDICT: PARTIAL: <reason>`, or `VERDICT: DISAGREE: <reason>`. Then reply with
+that VERDICT line only. If the write is refused or fails, reply with the full
+plan instead, VERDICT line last.
 ```
 
 ## REVIEWER — every round (outside voice or Claude backend)
@@ -110,37 +112,38 @@ agree, and push back where you disagree (with reasons).
 
 TOPIC: {topic}
 
-Your previous plan:
+Read these files first.
 
----
-{claude_previous}
----
+Your previous plan: {claude_previous}
 
-The previous round's critique (it may come from a different reviewer than the
-one who will read your update — after a rejected lock gate it is the outside voice's):
-
----
+The previous round's critique(s) (one may come from a different reviewer than
+the one who will read your update — after a rejected lock gate it is the outside voice's):
 {codex_critique}
----
 
 {step_back}
 
-Update the plan. Start your response with a `## Responses` section: for each
-reviewer point, accept, partially accept, or reject, with a brief reason (koji
-moves this section to the run's ledger; it never reaches the saved plan). Don't
-reflexively agree — if the reviewer is wrong, say so. Don't reflexively
-defend — if the reviewer is right, fix it.
+Update the plan, and write your whole output to {out_file} with the Write tool,
+in this order:
 
-Then output the FULL updated plan (not a diff). End with the VERDICT line — exactly
-one of `VERDICT: AGREE` (ready to lock as written), `VERDICT: PARTIAL: <reason>`,
-or `VERDICT: DISAGREE: <reason>`, as the very last line.
+1. A `## Responses` section, as the file's first heading: for each reviewer
+   point, accept, partially accept, or reject, with a brief reason (koji moves
+   this section to the run's ledger; it never reaches the saved plan). Don't
+   reflexively agree — if the reviewer is wrong, say so. Don't reflexively
+   defend — if the reviewer is right, fix it.
+2. The FULL updated plan (not a diff).
+3. The VERDICT line as the very last line — exactly one of `VERDICT: AGREE`
+   (ready to lock as written), `VERDICT: PARTIAL: <reason>`, or
+   `VERDICT: DISAGREE: <reason>`.
+
+Then reply with that VERDICT line only. If the write is refused or fails, reply
+with the full output instead, in the same order.
 ```
 
 ## STEP BACK — round 4 (fresh context)
 
-`{step_back}` in the drafter template is empty, except in the round that opens with a step back (2d-1): then it is the lead-in below, then the step-back reply between `---` lines.
+`{step_back}` in the drafter template is empty, except in the round that opens with a step back (2d-1): then it is the lead-in below, then the path of the step-back reply.
 
-> A fresh reader stepped back from the whole loop and proposes the following. Decide first whether its simpler design should replace the patched one: adopt it unless it breaks a stated goal, and say which you chose under `## Responses`.
+> A fresh reader stepped back from the whole loop; its proposal is in the file below. Decide first whether its simpler design should replace the patched one: adopt it unless it breaks a stated goal, and say which you chose under `## Responses`.
 
 The step-back prompt:
 

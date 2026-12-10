@@ -161,6 +161,71 @@ test_open_notes_are_saved_with_the_plan() {
   assert_contains "## Open notes" "$saved"
   assert_contains "- reviewer: name the owner of step 2" "$saved"
   assert_not_contains "VERDICT" "$saved" "no vote in the saved plan"
+  assert_contains "### Open critique: reviewer" "$saved" "Step 5 deletes the run dir: the critique goes with the plan"
+  assert_contains "> Fine overall." "$saved"
+}
+
+test_origin_session_is_the_local_date() {
+  # Two zones 26 hours apart never share a date; `date -u` gave both the same one.
+  local a b
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
+  TZ=AAA-14 _save 1; a=$(grep -h '^origin-session:' "$TMP/c/docs/plans/"*.md)
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
+  TZ=AAA12 _save 1; b=$(grep -h '^origin-session:' "$TMP/c/docs/plans/"*.md)
+  # POSIX zone strings: a zone NAME needs tzdata, and reads as UTC without it.
+  assert_eq "origin-session: $(TZ=AAA-14 date +%Y-%m-%d)" "$a" "UTC+14"
+  assert_eq "origin-session: $(TZ=AAA12 date +%Y-%m-%d)" "$b" "UTC-12"
+  if [ "$a" != "$b" ]; then _ok; else _fail "both zones got $a: the date is not local"; fi
+}
+
+test_an_unattended_deadlock_is_named_in_the_plan() {
+  _case
+  printf '# New plan\n\nStep one.\n\nVERDICT: PARTIAL: my doubt\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'Step 2 has no owner.\n\nVERDICT: DISAGREE: no owner\n' > "$TMP/c/run/round-2-codex.md"
+  printf 'codex\n' > "$TMP/c/run/round-2-backend.txt"
+  : > "$TMP/c/run/no-consensus"
+  _save 3
+  assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
+  local saved; saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+  assert_contains "duet-note: locked without consensus (unattended)" "$saved"
+  assert_not_contains "no outside verdict" "$saved" "the reviewer did answer this round"
+  assert_contains "- reviewer: no owner" "$saved"
+  assert_contains "> Step 2 has no owner." "$saved" "the plan carries what is still open"
+}
+
+test_a_lock_gate_that_never_answered_is_not_claimed() {
+  # 2c armed the gate (it empties the slot), then the quota cap ended the run.
+  _case
+  printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'claude+codex-final\n' > "$TMP/c/run/round-2-backend.txt"
+  : > "$TMP/c/run/no-consensus"
+  _save 3
+  assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
+  local saved; saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+  assert_contains "locked without consensus (unattended), no outside verdict at the lock gate" "$saved"
+  assert_contains "r2=claude" "$saved"
+  assert_not_contains "codex-final" "$saved" "the header claims no gate that never answered"
+  # A gate that did answer keeps its record.
+  _case
+  printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'claude+codex-final\n' > "$TMP/c/run/round-2-backend.txt"
+  printf 'Good.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-codex.md"
+  printf 'codex high — ok\n' > "$TMP/c/run/round-2-codex.md.provider"
+  _save 2
+  saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+  assert_contains "r2=claude+codex-final" "$saved"
+  assert_contains "r2=codex high" "$saved" "the outside record still reads the provider"
+  # ERROR or TIMEOUT at the gate: koji wrote the slot's DISAGREE, no provider answered.
+  _case
+  printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'claude+codex-final\n' > "$TMP/c/run/round-2-backend.txt"
+  printf 'VERDICT: DISAGREE: outside voice ERROR at the lock gate\n' > "$TMP/c/run/round-2-codex.md"
+  printf 'none - — codex: exit 1\n' > "$TMP/c/run/round-2-codex.md.provider"
+  _save 3
+  saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+  assert_not_contains "codex-final" "$saved" "a gate no provider answered is not claimed"
+  assert_contains "r2=none" "$saved"
+  assert_contains "- reviewer: outside voice ERROR at the lock gate" "$saved" "the open note names the failure"
 }
 
 test_open_notes_read_any_verdict_shape() {

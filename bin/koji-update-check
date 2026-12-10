@@ -30,6 +30,9 @@ VER_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 OK_TTL=86400
 FAIL_TTL=3600
 SNOOZE_TTL=86400
+# Where the notes are: the installed copy holds none, and the index never 404s
+# (main gets a new VERSION before its release exists).
+REL="https://github.com/BruhGreg/koji/releases"
 
 MODE=default
 case "${1:-}" in
@@ -105,7 +108,7 @@ if [ -f "$SNOOZE" ]; then
 fi
 
 if [ "$MODE" = notice ]; then
-  echo "koji v$REMOTE is available (you have v$LOCAL); update with /kick-off or $P/koji-upgrade."
+  echo "koji v$REMOTE is available (you have v$LOCAL); update with /kick-off or $P/koji-upgrade. Release notes: $REL"
   exit 0
 fi
 
@@ -115,5 +118,5 @@ if [ "$("$KOJI_BIN/koji-config" get auto_update 2>/dev/null || true)" = true ]; 
   exit 0
 fi
 
-echo "koji v$REMOTE is available (you have v$LOCAL). Ask the user: update now ($P/koji-upgrade), not now ($P/koji-update-check --snooze), or always ($P/koji-config set auto_update true, then $P/koji-upgrade)."
+echo "koji v$REMOTE is available (you have v$LOCAL). Ask the user: update now ($P/koji-upgrade), not now ($P/koji-update-check --snooze), or always ($P/koji-config set auto_update true, then $P/koji-upgrade). Release notes: $REL"
 exit 0

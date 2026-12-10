@@ -2,7 +2,7 @@
 
 Used by `/duet-impl` Step 3a (the cumulative promise audit, between the last gate review and the final `/duet-review`). One Agent (Claude subagent) reads the locked plan + cumulative diff and reports whether each EXPLICIT contract promise made by the plan has shipped.
 
-The audit is contract verification, not quality review. Quality is `/duet-review`'s job — it judges whether the code is good. This audit asks a different question: **for every specific thing the plan said the code would do, did the code do it?** The two are different failure modes; the audit catches the kind that 6 reviewer passes miss (the kind that surfaced as Simit ADR-014: plan §2.8 promised an error kind that the implementation never emitted, and every reviewer read past the gap because they were judging code quality, not auditing the contract).
+The audit is contract verification, not quality review. Quality is `/duet-review`'s job — it judges whether the code is good. This audit asks a different question: **for every specific thing the plan said the code would do, did the code do it?** The two are different failure modes; the audit catches the kind that 6 reviewer passes miss (the kind that surfaced in one project: plan §2.8 promised an error kind that the implementation never emitted, and every reviewer read past the gap because they were judging code quality, not auditing the contract).
 
 ## Auditor prompt
 

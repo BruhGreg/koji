@@ -15,6 +15,7 @@
 # hold, removing the run dir ends it too, and a keep-awake someone else started
 # is never touched. koji never defers to an ambient keep-awake: Claude Code's
 # own caffeinate is activity-scoped (`-t 300`) and lapses during a walk-away.
+# The owner can turn it off: `koji-config set keepawake off` makes start a no-op.
 #
 # The backstop is the crash net: a run that never stops releases after
 # KOJI_KEEPAWAKE_BACKSTOP seconds, default 86400 (24 h) — a /duet-impl walk can
@@ -31,6 +32,12 @@ REC="${2:-}"
 
 case "${1:-}" in
   start)
+    # The owner's off switch (`koji-config set keepawake off`): for a machine
+    # that already holds its own keep-awake. Their choice, never a detection.
+    case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
+    if [ "$("$KOJI_BIN/koji-config" get keepawake 2>/dev/null || true)" = off ]; then
+      echo "keep-awake: off (koji-config keepawake) — not started"; exit 0
+    fi
     case "$(uname -s)" in
       Darwin) TOOL=caffeinate ;;
       Linux)  TOOL=systemd-inhibit ;;
