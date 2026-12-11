@@ -167,3 +167,138 @@ test_provider_contexts_need_an_argument() {
   rc=0; "$BE" b-provider >/dev/null 2>&1 || rc=$?
   assert_exit 2 "$rc" "b-provider without a run dir"
 }
+
+# --- the legs (0.13.0): one leg per line ----------------------------------------------
+# _clis <agy|codex ...> — a PATH with fakes of just those CLIs (command -v is the check)
+_clis() {
+  local d="$TMP/clis-$(printf '%s' "$*" | tr ' ' '-')" c
+  rm -rf "$d"; mkdir -p "$d"
+  for c in "$@"; do printf '#!/bin/sh\nexit 0\n' > "$d/$c"; chmod +x "$d/$c"; done
+  printf '%s' "$d:$(_clean_sys_path)"
+}
+# _legs <PATH> <tuple> <subcommand> — the legs, space-joined; stderr in $TMP/be.err
+_legs() {
+  printf '%s\n' "$2" > "$TMP/duet-setup"
+  PATH="$1" "$BE" "$3" "$TMP/duet-setup" 2>"$TMP/be.err" | paste -sd ' ' -
+}
+
+test_legs_per_strategy_and_voices() {
+  local p s v want
+  p=$(_clis agy codex)
+  while read -r s v want; do
+    assert_eq "$(printf '%s' "$want" | cut -d/ -f1 | tr , ' ')" "$(_legs "$p" "$s|max|xhigh|opus|$v|auto" gate-legs)" "gate-legs $s/$v"
+    assert_eq "$(printf '%s' "$want" | cut -d/ -f2 | tr , ' ')" "$(_legs "$p" "$s|max|xhigh|opus|$v|auto" review-legs)" "review-legs $s/$v"
+    assert_eq "$(printf '%s' "$want" | cut -d/ -f3 | tr , ' ')" "$(_legs "$p" "$s|max|xhigh|opus|$v|auto" outside-legs)" "outside-legs $s/$v"
+  done <<'TABLE'
+codex one outside/outside/outside
+codex both agy,codex/agy,codex/agy,codex
+both one claude,outside/outside/outside
+both both claude,agy,codex/agy,codex/agy,codex
+claude-then-codex one claude/outside/outside
+claude-then-codex both claude/agy,codex/agy,codex
+claude one claude/claude-b/
+claude both claude/claude-b/
+TABLE
+}
+
+test_legs_from_a_4_field_setup_are_one_voice() {
+  assert_eq "claude outside" "$(_legs "$(_clis agy codex)" 'both|max|max|inherit' gate-legs)" "a run started before 0.13.0"
+}
+
+test_both_voices_with_one_cli_falls_back_to_the_walk() {
+  local c
+  for c in agy codex; do
+    assert_eq "outside" "$(_legs "$(_clis "$c")" 'codex|max|xhigh|opus|both|auto' gate-legs)" "only $c installed"
+    assert_eq "1" "$(grep -c . "$TMP/be.err")" "one stderr line"
+    assert_contains "not on PATH" "$(cat "$TMP/be.err")"
+  done
+  assert_eq "claude outside" "$(_legs "$(_clis)" 'both|max|xhigh|opus|both|auto' gate-legs)" "neither: the walk, which exits 127 at dispatch"
+  assert_contains "agy and codex are not on PATH" "$(cat "$TMP/be.err")"
+  assert_eq "claude" "$(_legs "$(_clis agy)" 'claude-then-codex|max|xhigh|opus|both|auto' gate-legs)" "the confirm's legs come later"
+  assert_contains "codex is not on PATH" "$(cat "$TMP/be.err")" "but the start line already says why the pair cannot run"
+  _legs "$(_clis agy codex)" 'claude-then-codex|max|xhigh|opus|both|auto' gate-legs >/dev/null
+  assert_eq "0" "$(grep -c . "$TMP/be.err")" "and says nothing when it can"
+}
+
+test_outside_legs_from_a_phrase() {
+  # /triangulate has no duet setup: the phrase names the voices.
+  assert_eq "agy codex" "$(PATH="$(_clis agy codex)" "$BE" outside-legs --voices both 2>/dev/null | paste -sd ' ' -)"
+  assert_eq "outside"   "$(PATH="$(_clis agy codex)" "$BE" outside-legs --voices one 2>/dev/null)"
+  local rc=0; "$BE" outside-legs --voices three >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "a bad --voices value"
+}
+
+test_legs_are_one_per_line() {
+  # zsh never word-splits a variable, so callers read lines; three legs, three reads.
+  local n=0 leg
+  printf 'both|max|xhigh|opus|both|auto\n' > "$TMP/duet-setup"
+  while IFS= read -r leg; do n=$((n+1)); done < <(PATH="$(_clis agy codex)" "$BE" gate-legs "$TMP/duet-setup")
+  assert_eq 3 "$n"
+}
+
+test_legs_with_lost_setup_are_exit_3() {
+  local c rc
+  for c in outside-legs gate-legs review-legs; do
+    rc=0; "$BE" "$c" "$TMP/no-such-setup" >/dev/null 2>&1 || rc=$?
+    assert_exit 3 "$rc" "$c, missing file"
+    printf 'bogus\n' > "$TMP/bad-setup"
+    rc=0; "$BE" "$c" "$TMP/bad-setup" >/dev/null 2>&1 || rc=$?
+    assert_exit 3 "$rc" "$c, invalid file"
+    rc=0; "$BE" "$c" >/dev/null 2>&1 || rc=$?
+    assert_exit 2 "$rc" "$c, no file"
+  done
+}
+
+# _fan <tuple> <family> — what `fanout` prints
+_fan() { printf '%s\n' "$1" > "$TMP/duet-setup"; "$BE" fanout "$TMP/duet-setup" "$2" 2>/dev/null; }
+
+test_fanout_auto_is_the_old_rule() {
+  assert_eq max     "$(_fan 'codex|max|max|opus|one|auto' claude)"     "claude at max fans out at max"
+  assert_eq session "$(_fan 'codex|max|inherit|opus|one|auto' claude)" "inherit: the session rule decides"
+  assert_eq single  "$(_fan 'codex|max|xhigh|opus|one|auto' claude)"   "xhigh: a single pass"
+  assert_eq single  "$(_fan 'codex|max|max|opus|both|auto' agy)"       "auto never fans out an outside family"
+  assert_eq max     "$(_fan 'codex|max|max|inherit' claude)"           "a 4-field setup is auto"
+}
+
+test_fanout_from_a_list() {
+  local t='codex|max|xhigh|opus|both|claude+agy:high'
+  assert_eq xhigh  "$(_fan "$t" claude)" "claude without an effort takes field 3"
+  assert_eq high   "$(_fan "$t" agy)"    "agy at its own effort"
+  assert_eq single "$(_fan "$t" codex)"  "an unlisted family is single"
+  assert_eq max    "$(_fan 'codex|max|xhigh|opus|both|codex' codex)"      "an outside family without an effort takes field 2"
+  assert_eq inherit "$(_fan 'codex|max|inherit|opus|both|claude' claude)" "listed claude under inherit fans out on general-purpose agents"
+  assert_eq high   "$(_fan 'codex|max|max|opus|both|claude:high' claude)" "claude's own effort beats field 3"
+  assert_eq single "$(_fan 'codex|max|max|opus|both|none' claude)"        "none"
+}
+
+test_fanout_never_for_claude_b_or_an_outside_family_under_claude() {
+  assert_eq single "$(_fan 'claude|max|max|opus|both|claude+agy:high+codex' claude-b)"
+  assert_eq single "$(_fan 'claude|max|max|opus|both|claude+agy:high+codex' agy)"
+  assert_eq single "$(_fan 'claude|max|max|opus|both|claude+agy:high+codex' codex)"
+  assert_eq max    "$(_fan 'claude|max|max|opus|both|claude+agy:high+codex' claude)" "Reviewer A still fans out"
+  assert_eq single "$(_fan 'codex|max|max|opus|both|claude+agy' outside)" "the one-voice leg never fans out"
+  assert_eq single "$(_fan 'codex|max|max|opus|one|claude+agy:high' agy)" "a saved outside entry waits for both voices"
+  assert_eq high   "$(_fan 'codex|max|max|opus|both|claude+agy:high' agy)" "and acts with them"
+}
+
+test_fanout_exit_codes() {
+  local rc=0 out
+  out=$("$BE" fanout "$TMP/no-such-setup" claude 2>/dev/null) || rc=$?
+  assert_exit 3 "$rc" "lost run state"; assert_eq "" "$out"
+  printf 'codex|max|xhigh|opus|one|none\n' > "$TMP/duet-setup"
+  rc=0; "$BE" fanout "$TMP/duet-setup" claude >/dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "no fan-out is not a failure"
+  rc=0; "$BE" fanout "$TMP/duet-setup" gemini >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "unknown family"
+}
+
+test_old_contexts_read_a_6_field_setup_as_before() {
+  # impl-gate, review-b and b-provider stay for skills already running.
+  assert_eq "both"   "$(_bef 'both|max|max|inherit|both|claude+agy' impl-gate)"
+  assert_eq "codex"  "$(_bef 'codex|max|max|inherit|both|none' review-b)"
+  assert_eq "claude" "$(_bef 'claude-then-codex|max|max|inherit|both|auto' plan-round)"
+  local d="$TMP/run-6"; rm -rf "$d"; mkdir -p "$d"
+  printf 'codex|max|max|opus|both|claude+agy:high\n' > "$d/duet-setup"
+  printf 'agy xhigh — ok\n' > "$d/codex.provider"
+  assert_eq agy "$("$BE" b-provider "$d" 2>/dev/null)"
+}

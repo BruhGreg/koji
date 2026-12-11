@@ -1,7 +1,7 @@
-# Claude-side angle synthesis (fan-out mode)
+# Claude's angle synthesis (fan-out)
 
-This is the spec for `/duet-review` **Step 2e**: the **main agent** consolidating the angle
-reviewers' findings (fan-out mode) into ONE Claude finding-set written to `$RUN_DIR/claude.json`.
+This is the spec for `/duet-review` **Step 2e**: the **main agent** consolidating Claude's angle
+reviewers' findings (when Claude fans out) into ONE Claude finding-set written to `$RUN_DIR/claude.json`.
 
 You (the main agent) do this **yourself — not via a subagent** — because you hold the diff and the
 task intent in context, and because adjudicating disagreement and verifying against the code
@@ -11,15 +11,17 @@ job is the part it cannot do.
 
 ## Input / output contract
 
-- **Inputs:** `$RUN_DIR/angle-1.json … angle-5.json` ONLY — each a JSON array of findings in the
-  `reviewer-prompt.md` schema (any may be `[]`). The diff is at `$DIFF_FILE`; have it in context.
-  **Never read or pool `$RUN_DIR/codex.json` here.** That file is the B-side (the outside voice —
-  agy or codex — or a fresh Claude Reviewer B); the Step 3 synthesizer
-  (`koji-duet-synthesize`) is the *only* place A and B meet. Folding B into the A-side does two
-  kinds of damage: it manufactures false consensus (B findings exact-match themselves →
-  spurious `agreed_by:[claude,codex]`), and that fake consensus then **suppresses cross-review** —
-  consensus findings skip Step 4, so contaminating the A-side shrinks the reviewer-exclusive set
-  that should have triggered it. Keep the A-side strictly the five angles.
+- **Inputs:** Claude's validated angle files, `$RUN_DIR/claude-angle-N.json` (`angle-N.json` in a run begun before 0.13.0), ONLY — each a JSON
+  array of findings in the `reviewer-prompt.md` schema (any may be `[]`; a failed angle has no
+  file). The diff is at `$RUN_DIR/diff.patch`; have it in context.
+  **Claude's angles only, never another family's slot.** Never read or pool `outside.json`,
+  `agy*.json`, `codex*.json` or `claude-b*.json` here: the Step 3 synthesizer
+  (`koji-duet-synthesize`) is the *only* place families meet, and an outside family's angles merge
+  there mechanically, by exact fingerprint. Folding another family into Claude's slot does two
+  kinds of damage: it manufactures false consensus (its findings exact-match themselves →
+  a spurious `agreed_by: ["claude", "<family>"]`), and that fake consensus then **suppresses
+  cross-review** — consensus findings skip Step 4, so contaminating Claude's slot shrinks the solo
+  set that should have triggered it. Keep Claude's slot strictly its own angles.
 - **Output:** ONE JSON array, in the **exact same per-finding schema**, written to
   `$RUN_DIR/claude.json` via the Write tool. `[]` is valid. Downstream strictly requires only
   `severity` and `category` per finding, but fill `fingerprint`, `file`, `line`, `description`,
@@ -30,7 +32,7 @@ This is the same file the single-pass path writes directly; once it exists, Step
 
 ## Rules (apply in order)
 
-**A. Gather.** Read all five `angle-*.json`. Pool every finding; remember which angle each came from.
+**A. Gather.** Read every `claude-angle-N.json`. Pool every finding; remember which angle each came from.
 
 **B. Semantically dedup.** Merge findings that describe the **same underlying issue** even when
 file, line, or wording differ — e.g. Angle 1 flags `foo.ts:42` and Angle 3 flags the caller

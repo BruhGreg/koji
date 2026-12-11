@@ -29,8 +29,8 @@
 #   against accidents, not an adversary: the real guarantee is /duet-impl's
 #   tree binding, which refuses a PASS on a tree that moved during its review.
 # - Model rule: agy also serves Claude and GPT models, and koji's outside voice
-#   must never be Claude. Only plain `gemini-<n>…` ids pass. A failed /model
-#   lookup skips agy (75) rather than run an unpinned model.
+#   must never be Claude. Only plain `gemini-<n>…` ids pass (KOJI_AGY_MODEL=<id>
+#   pins one for a call). A failed /model lookup skips agy (75), never unpinned.
 # - Effort clamp: no current agy model offers `max`; koji asks for the highest
 #   level the model offers at or below the request, and says so in a note.
 #   A failed /effort lookup never fails the run.
@@ -157,25 +157,30 @@ print(json.dumps(data))' "$1" 2>/dev/null || printf '{}'
 # /model is tried twice; /effort and /usage once. Both failures exit 75, never
 # 124: a 124 would set koji-outside-exec's timeout breaker, which skips agy for
 # the rest of the run.
-_lookup "$WORK/model.json" /model; LOOKUP_RC=$?
-[ "$LOOKUP_RC" = 0 ] || { _lookup "$WORK/model.json" /model; LOOKUP_RC=$?; }
-if [ "$LOOKUP_RC" = 124 ]; then
-  note "agy skipped — agy's /model lookup took longer than ${CAP}s (tried twice)"
-  echo "koji-agy-exec: agy /model lookup timed out after ${CAP}s (tried twice) — no call made" >&2
-  exit 75
-elif [ "$LOOKUP_RC" != 0 ]; then
-  note "agy skipped — its /model lookup failed (agy never runs without a pinned Gemini model)"
-  echo "koji-agy-exec: agy /model lookup failed — no call made" >&2
-  exit 75
-fi
-MODEL_ID=$(_cmd_data "$WORK/model.json" | python3 -c 'import json,sys
+if [ -n "${KOJI_AGY_MODEL:-}" ]; then
+  MODEL_ID="$KOJI_AGY_MODEL"; MODEL_SRC="KOJI_AGY_MODEL"
+else
+  MODEL_SRC="/model in agy"
+  _lookup "$WORK/model.json" /model; LOOKUP_RC=$?
+  [ "$LOOKUP_RC" = 0 ] || { _lookup "$WORK/model.json" /model; LOOKUP_RC=$?; }
+  if [ "$LOOKUP_RC" = 124 ]; then
+    note "agy skipped — agy's /model lookup took longer than ${CAP}s (tried twice)"
+    echo "koji-agy-exec: agy /model lookup timed out after ${CAP}s (tried twice) — no call made" >&2
+    exit 75
+  elif [ "$LOOKUP_RC" != 0 ]; then
+    note "agy skipped — its /model lookup failed (agy never runs without a pinned Gemini model)"
+    echo "koji-agy-exec: agy /model lookup failed — no call made" >&2
+    exit 75
+  fi
+  MODEL_ID=$(_cmd_data "$WORK/model.json" | python3 -c 'import json,sys
 try:
     print(json.load(sys.stdin).get("id") or "")
 except Exception:
     print("")')
+fi
 case "$MODEL_ID" in
   gemini-[0-9]*) ;;
-  *) note "agy skipped — its model '${MODEL_ID:-unknown}' is not a plain Gemini model (the outside voice must never be Claude or GPT; pick a Gemini model with /model in agy)"
+  *) note "agy skipped — its model '${MODEL_ID:-unknown}' is not a plain Gemini model (the outside voice must never be Claude or GPT; pick a Gemini model with $MODEL_SRC)"
      echo "koji-agy-exec: agy's model '${MODEL_ID:-unknown}' is not a plain Gemini model — no call made" >&2
      exit 75 ;;
 esac
@@ -429,11 +434,15 @@ $(_at_positions find '-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)
 # default mode (headless otherwise runs auto, which approves edits),
 # toolPermission pins the preset over a global always-proceed, and nothing
 # outside the workspace is reachable.
+# The handover file sits in .git, which request-review guards: headless agy
+# would ask to read it and deny itself. One allow rule names that file only.
 SETTINGS_JSON=$(printf '%s' "$DENY_RULES" | python3 -c 'import json,sys
 s = {"permissions": {"deny": [l for l in sys.stdin.read().splitlines() if l.strip()]}}
 if sys.argv[1] != "1":
     s.update({"agentMode": "", "toolPermission": "request-review", "allowNonWorkspaceAccess": False})
-print(json.dumps(s))' "$BYPASS") \
+    if sys.argv[2]:
+        s["permissions"]["allow"] = ["read_file(%s)" % sys.argv[2]]
+print(json.dumps(s))' "$BYPASS" "${TASK_DIR:+$TASK_DIR/task.md}") \
   || { echo "koji-agy-exec: cannot build the agy settings — no call made" >&2; exit 125; }
 BYPASS_ARGS=()
 if [ "$BYPASS" = 1 ]; then BYPASS_ARGS=(--dangerously-skip-permissions)

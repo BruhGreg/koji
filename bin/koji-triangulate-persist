@@ -28,6 +28,21 @@
 #       a file's existing frontmatter verbatim, and any `status:` *change* on an
 #       existing doc must go through koji-plans-research (the sole status mutator).
 #
+#   koji-triangulate-persist positions <run-dir> <round> <heading>
+#       Every voice's position of <round>: `<heading> Claude`, then one
+#       `<heading> Outside voice (<provider>)` per line of <run-dir>/legs
+#       (outside, agy, codex), each followed by its round-<round>-<voice>.md.
+#       <heading> is a run of `#`. Exit 1 and print nothing when the legs file or
+#       a position file is missing, so a save never writes half a section.
+#
+#   koji-triangulate-persist voices <run-dir>
+#       One line per round and leg, `round <n> outside voice: <provider> <effort>`,
+#       for the report — read before the run dir is deleted.
+#
+#       <provider>: a pinned leg (agy, codex) names its own family, also when it
+#       gave no answer; the `outside` walk names who answered, from its record
+#       (none when nobody did). <effort> is the record's, or `-`.
+#
 # Lives in bin/ on purpose: parser-heavy persistence code shouldn't live in a
 # rendered SKILL.md; helpers run via bash directly, so future awk field refs are
 # safe here. decisions-merge reads the new section from a FILE via awk getline
@@ -37,12 +52,68 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: koji-triangulate-persist {slug|decisions-merge|emit-frontmatter} ..." >&2
+  echo "Usage: koji-triangulate-persist {slug|decisions-merge|emit-frontmatter|positions|voices} ..." >&2
+}
+
+# _legs <run-dir> — the run's outside legs into LEGS; exit 1 when unknown.
+_legs() {
+  local l
+  LEGS=()
+  [ -r "$1/legs" ] || { echo "ERROR: $1/legs is missing — the run's outside voices are unknown" >&2; exit 1; }
+  while IFS= read -r l || [ -n "$l" ]; do
+    case "$l" in
+      outside|agy|codex) LEGS+=("$l") ;;
+      '') ;;
+      *) echo "ERROR: unknown leg '$l' in $1/legs" >&2; exit 1 ;;
+    esac
+  done < "$1/legs"
+  [ "${#LEGS[@]}" -gt 0 ] || { echo "ERROR: $1/legs names no leg" >&2; exit 1; }
+}
+# _who <leg> <record> — sets WHO (the provider to name) and EFF (its effort).
+_who() {
+  local p="" e=""
+  if [ -r "$2" ]; then read -r p e _ < "$2" || true; fi
+  case "$p" in agy|codex) EFF="${e:--}" ;; *) p=none; EFF=- ;; esac
+  case "$1" in agy|codex) WHO="$1" ;; *) WHO="$p" ;; esac
 }
 
 cmd="${1:-}"
 
 case "$cmd" in
+  positions)
+    run="${2:?Usage: koji-triangulate-persist positions <run-dir> <round> <heading>}"
+    round="${3:?Usage: koji-triangulate-persist positions <run-dir> <round> <heading>}"
+    h="${4:?Usage: koji-triangulate-persist positions <run-dir> <round> <heading>}"
+    case "$round" in *[!0-9]*) echo "ERROR: positions: round must be a number, got '$round'" >&2; exit 1 ;; esac
+    case "$h" in *[!#]*) echo "ERROR: positions: heading must be a run of '#', got '$h'" >&2; exit 1 ;; esac
+    _legs "$run"
+    # Every file first: a missing one fails before anything is printed.
+    for f in claude "${LEGS[@]}"; do
+      [ -r "$run/round-$round-$f.md" ] || { echo "ERROR: positions: $run/round-$round-$f.md is missing — nothing written" >&2; exit 1; }
+    done
+    printf '%s Claude\n\n%s\n' "$h" "$(cat "$run/round-$round-claude.md")"
+    for leg in "${LEGS[@]}"; do
+      _who "$leg" "$run/round-$round-$leg.md.provider"
+      printf '\n%s Outside voice (%s)\n\n%s\n' "$h" "$WHO" "$(cat "$run/round-$round-$leg.md")"
+    done
+    ;;
+
+  voices)
+    run="${2:?Usage: koji-triangulate-persist voices <run-dir>}"
+    _legs "$run"
+    n=1
+    while :; do
+      seen=0; [ -e "$run/round-$n-claude.md" ] && seen=1
+      for leg in "${LEGS[@]}"; do [ -e "$run/round-$n-$leg.md.provider" ] && seen=1; done
+      [ "$seen" = 1 ] || break
+      for leg in "${LEGS[@]}"; do
+        _who "$leg" "$run/round-$n-$leg.md.provider"
+        printf 'round %s outside voice: %s %s\n' "$n" "$WHO" "$EFF"
+      done
+      n=$((n + 1))
+    done
+    ;;
+
   slug)
     # Port of the inline kebab pipeline (triangulate/SKILL.md):
     #   tr → lowercase; sed → collapse non-alnum runs to "-" and trim ends;

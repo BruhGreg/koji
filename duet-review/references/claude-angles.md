@@ -1,17 +1,19 @@
-# Claude reviewer — angle lenses (fan-out mode)
+# Angle lenses (fan-out)
 
-Each block below is an **angle lens**. In `/duet-review` fan-out mode (Step 2b, fan-out) one lens
-is prepended to the **full text of `reviewer-prompt.md`** for one background angle reviewer. The
+Each block below is an **angle lens**. When a family fans out in `/duet-review` (Claude, or an
+outside family with both outside voices), `koji-angle-prompt` builds each of its five angle
+prompts from the shared framing, ONE lens, and the **full text of `reviewer-prompt.md`**. The
 lens changes ONLY *where the reviewer spends attention*. The output schema, severity guide,
 dead-code carve-outs, codebase-fit rule, and fingerprint canonicalization are governed entirely by
 `reviewer-prompt.md` and are identical across every angle. Each angle still returns the standard
-JSON array; an angle that finds nothing in its lane returns `[]`.
+JSON array; an angle that finds nothing in its lane returns `[]`. The helper cuts each lens at its
+own `## Angle N` heading, so keep one heading per lens.
 
-**Shared framing prepended to every angle** (include this line before the angle-specific block):
+**Shared framing**, before every lens:
 
 > You are ONE of several parallel reviewers, each with a different lens. Do **not** try to cover
 > everything — go deep in your lane and let the other angles cover theirs. A narrow, thorough pass
-> beats a shallow broad one; the main agent consolidates all angles afterward. Overlap with another
+> beats a shallow broad one; all angles are merged afterward. Overlap with another
 > angle is fine (corroboration is signal); a gap in *your* lane is not. Priority categories below
 > are where to spend attention — you may still file a finding outside them if it is clearly real.
 

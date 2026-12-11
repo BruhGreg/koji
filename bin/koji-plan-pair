@@ -12,8 +12,8 @@
 # The second critic is best-effort. The main outside slot (round-N-codex.md and
 # every rule around it) is unchanged; when pair mode is on, each dispatch of the
 # main slot also dispatches the second provider, pinned with --only. Its critique
-# COUNTS only when it classifies OK and its provider differs from the one that
-# answered the main slot (a main walk that fell back to it is a duplicate).
+# COUNTS when it classifies OK. When the main walk fell back to the same provider,
+# it is a duplicate: a second call of one model, which still counts, with a ⚠ note.
 #
 # State is files only — every skill block is a fresh shell:
 #   <run-dir>/outside-pair         the second provider; absent = pair mode off
@@ -24,9 +24,9 @@
 #                                  markers in the record's directory, so the two
 #                                  parallel dispatches never touch each other's.
 #
-# setup    Pair mode on (exit 0, writes outside-pair) or off (exit 1, a ⚠ line).
-#          Off when the run's strategy is `claude` or fewer than two CLIs are
-#          installed. Installs are checked with `command -v` — not
+# setup    Pair mode on (exit 0, writes outside-pair) or off (exit 1, one line
+#          saying why). Off when the run's strategy is `claude` or fewer than
+#          two CLIs are installed. Installs are checked with `command -v` — not
 #          `koji-outside-exec --available`, which lists only providers in
 #          outside_order. The second provider is the installed CLI that is not
 #          the first installed one in the order; the saved order never changes.
@@ -43,7 +43,7 @@
 # collect  After the second slot's notification: its fatal guards (no .exit → 79,
 #          78, 79, as for the main slot), then OK → ok, else skipped.
 # verdict  The barrier and the vote, idempotent. Prints AGREE (pair off, nothing
-#          launched, skipped, a duplicate), the counted critique's verdict, or
+#          launched, skipped), the counted critique's verdict, or
 #          PENDING (exit 2) / MISSING (exit 3: the main slot ran this round and the
 #          second never did — `begin --second-only`).
 # log      Step 3's line for the round — never `: ` inside it, so the YAML value
@@ -70,7 +70,7 @@ case "$CMD" in
     STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$(head -n1 "$RUN/duet-setup" 2>/dev/null)" 1 2>/dev/null) \
       || die "cannot read the run's duet setup ($RUN/duet-setup)"
     if [ "$STRATEGY" = "claude" ]; then
-      echo "⚠ both outside voices asked — the setup has no outside voice (claude only); one outside voice"; exit 1
+      echo "both outside voices are saved, but strategy claude has no outside voice — no second critic this run"; exit 1
     fi
     HAVE=""; for p in agy codex; do command -v "$p" >/dev/null 2>&1 && HAVE="${HAVE:+$HAVE }$p"; done
     case "$HAVE" in
@@ -172,15 +172,10 @@ case "$CMD" in
           ok)
             [ -e "$MAIN_SLOT.exit" ] || { echo PENDING; exit 2; }
             MP=""; read -r MP _ < "$MAIN_SLOT.provider" 2>/dev/null || true
-            if [ "$MP" = "$P2" ]; then
-              printf 'skipped — duplicate of the main slot (it fell back to %s)\n' "$P2" > "$REC"
-              echo "⚠ the second outside critic duplicates the main slot (both answered by $P2) — it does not count this round" >&2
-              echo AGREE
-            else
-              cp "$S2.raw" "$S2" || die "cannot save the second critique"
-              printf 'counted %s\n' "$P2" > "$REC"
-              "$KOJI_BIN/koji-duet-verdict" "$S2"
-            fi ;;
+            [ "$MP" = "$P2" ] && echo "⚠ the second outside critic duplicates the main slot (both answered by $P2) — a second call of one model; its verdict still counts" >&2
+            cp "$S2.raw" "$S2" || die "cannot save the second critique"
+            printf 'counted %s\n' "$P2" > "$REC"
+            "$KOJI_BIN/koji-duet-verdict" "$S2" ;;
           counted*) "$KOJI_BIN/koji-duet-verdict" "$S2" ;;
           *) die "unknown pair record '$STATE' in $REC" ;;
         esac

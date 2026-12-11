@@ -734,3 +734,59 @@ test_a_linked_worktree_keeps_inline_under_the_cap_and_refuses_over_it() {
   assert_file_contains "cannot go by file" "$TMP/run/x.err"
   assert_file_contains "codex: codex skipped" "$TMP/run/x.provider"
 }
+
+# --- --leg: the review legs (0.13.0) -------------------------------------------------------
+_runleg() {   # _runleg <expect> <leg-args...> -- [VAR=value ...]  →  RC, $TMP/run/x.{raw,err,provider}
+  local expect="$1"; shift
+  local legargs=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do legargs+=("$1"); shift; done
+  [ "$#" -gt 0 ] && shift
+  RC=0
+  env "$@" PATH="$PATH_FAKE" "$OUT_EXEC" "${TIMEOUT_S:-30}" xhigh "$TMP/repo" "$TMP/run/x.provider" --expect "$expect" "${legargs[@]}" \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+}
+
+test_leg_outside_walks_the_order_with_the_breaker() {
+  _setup agy codex
+  : > "$TMP/run/.outside-timeout-agy"
+  _runleg findings --leg outside
+  assert_exit 0 "$RC"
+  assert_contains "codex xhigh — ok" "$(_line1)" "the marked provider is skipped"
+  assert_file_contains "agy: timed out earlier in this run — skipped" "$TMP/run/x.provider"
+  if [ -f "$TMP/rec/stream.argv" ]; then _fail "agy ran although the breaker marked it"; else _ok; fi
+}
+
+test_leg_agy_runs_even_when_marked() {
+  # In the pair a breaker skip would drop a whole family: a pinned leg always runs.
+  _setup agy codex
+  : > "$TMP/run/.outside-timeout-agy"
+  _runleg findings --leg agy
+  assert_exit 0 "$RC" "the pinned leg answered"
+  assert_contains "agy xhigh — ok" "$(_line1)"
+  if [ -e "$TMP/run/.outside-timeout-agy" ]; then _fail "a usable reply did not clear the mark"; else _ok; fi
+  if [ -f "$TMP/rec/codex.argv" ]; then _fail "codex ran on agy's leg"; else _ok; fi
+}
+
+test_leg_codex_never_falls_back_to_agy() {
+  _setup agy codex
+  _runleg findings --leg codex -- FAKE_CODEX_MODE=quota
+  assert_ne 0 "$RC" "the pinned provider failed"
+  if [ -f "$TMP/rec/stream.argv" ]; then _fail "agy answered codex's leg"; else _ok; fi
+  assert_contains "none - —" "$(_line1)"
+  assert_eq QUOTA "$(echo "$RC" > "$TMP/run/x.exit"; _state --json-out "$TMP/run/j")" "the quota is the leg's own state"
+}
+
+test_leg_takes_exactly_one_known_value() {
+  _setup agy codex
+  local bad
+  for bad in "" gemini claude; do
+    _runleg findings --leg "$bad"
+    assert_exit 79 "$RC" "--leg [$bad]"
+  done
+  _runleg findings --leg agy --only agy
+  assert_exit 79 "$RC" "--leg and --only together"
+  assert_file_contains "give --leg or --only, not both" "$TMP/run/x.err"
+  _runleg findings --leg
+  assert_exit 79 "$RC" "--leg without a value"
+  if [ -f "$TMP/rec/stream.argv" ] || [ -f "$TMP/rec/codex.argv" ]; then _fail "a refused call reached a provider"; else _ok; fi
+}

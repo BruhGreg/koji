@@ -203,7 +203,7 @@ test_verdict_missing_and_pending() {
   assert_exit 2 "$RC" "answered, but the main slot is not terminal"
 }
 
-test_verdict_counts_a_different_provider_and_skips_a_duplicate() {
+test_verdict_counts_a_different_provider_and_a_duplicate() {
   _run_dir; _main_done 1 agy; _second_done 1 0 "$(printf 'One gap.\nVERDICT: PARTIAL: one gap')"
   printf 'ok\n' > "$TMP/run/round-1-pair.txt"
   _call verdict "$TMP/run" 1
@@ -215,9 +215,11 @@ test_verdict_counts_a_different_provider_and_skips_a_duplicate() {
   _run_dir; _main_done 1 codex; _second_done 1 0 "$(printf 'x\nVERDICT: DISAGREE: y')"
   printf 'ok\n' > "$TMP/run/round-1-pair.txt"
   _call verdict "$TMP/run" 1
-  assert_eq AGREE "$OUT" "the main walk fell back to codex: a duplicate does not count"
-  assert_contains "duplicate" "$(_rec 1)"
+  assert_eq DISAGREE "$OUT" "the main walk fell back to codex: the duplicate's DISAGREE still counts"
+  assert_eq "counted codex" "$(_rec 1)"
   assert_file_contains "⚠ the second outside critic duplicates the main slot" "$TMP/err" "said at once, on stderr"
+  _call verdict "$TMP/run" 1
+  assert_eq DISAGREE "$OUT" "asked again: the same answer"
 }
 
 # --- log ------------------------------------------------------------------------------

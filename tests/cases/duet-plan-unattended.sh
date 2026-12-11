@@ -103,7 +103,7 @@ _check_args() {   # _check_args <skill>: what its preamble gives koji-update-che
 
 test_the_preamble_never_asks_to_update_on_an_unattended_run() {
   local s
-  for s in duet-plan duet-impl; do
+  for s in duet-plan duet-impl triangulate; do
     assert_eq "check --notice" "$(UNATTENDED=1 _check_args "$s")" "$s: a notice, not the question"
     assert_eq "check" "$(unset UNATTENDED; _check_args "$s")" "$s: attended asks as before"
     assert_eq "check" "$(UNATTENDED=0 _check_args "$s")" "$s: 0 is attended"

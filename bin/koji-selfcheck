@@ -35,6 +35,35 @@ KOJI_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # it into install-time lint (setup calls this script with no argument).
 ALL_WITH_MARKERS=(plan-triangulate-review duet-review duet-impl duet-plan triangulate)
 
+# The blocks run in the user's shell — zsh on macOS — which never splits a
+# variable into words (the tests run bash, which does): `${P:+--only "$P"}`
+# reaches the command as the ONE argument `--only agy`, so does `F="--leg $L"`
+# used as `$F`, and `for x in $L` runs once over the whole list (`$D/*.md`
+# globs, so it is fine). A flag with a value is written out in full; a list
+# comes one item per line, read with `while IFS= read -r`.
+_zsplit() {   # _zsplit <file> — the lines of its bash blocks that need a split zsh never does
+  awk 'function code(s,   i, c, q) {   # s without a trailing comment: the first # outside quotes after a blank
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q != "") { if (c == q) q = ""; continue }
+        if (c == "\"" || c == "\047") q = c
+        else if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) return substr(s, 1, i - 1)
+      }
+      return s
+    }
+    /^[[:space:]]*```bash/{b=1;next} /^[[:space:]]*```/{b=0;next}
+    b && !/^[[:space:]]*#/ {
+      line = code($0)
+      if (line ~ /[$][{][A-Za-z_][A-Za-z0-9_]*:?[+][[:space:]]*["\047]?-[^}[:space:]"\047]*["\047]?[[:space:]]/) { print FNR": "$0; next }
+      if (line ~ /(^|[[:space:];&|])[A-Za-z_][A-Za-z0-9_]*=["\047]-[^"\047[:space:]]*[[:space:]]+[$]/) { print FNR": "$0; next }
+      if (match(line, /(^[[:space:]]*|[;&|({][[:space:]]*|[[:space:]](do|then|else)[[:space:]]+)for[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in[[:space:]]/)) {
+        rest = substr(line, RSTART + RLENGTH); gsub(/"[^"]*"/, "", rest); gsub(/\047[^\047]*\047/, "", rest)
+        sub(/;.*/, "", rest)
+        if (rest ~ /[$]([A-Za-z_][A-Za-z0-9_]*|[{][^}]*[}])([[:space:]]|$)/) print FNR": "$0
+      }
+    }' "$1"
+}
+
 if [ -z "${1:-}" ]; then
   rc=0
   for s in "${ALL_WITH_MARKERS[@]}"; do
@@ -45,6 +74,12 @@ if [ -z "${1:-}" ]; then
     s="${f%/SKILL.md}"; s="${s##*/}"
     case " ${ALL_WITH_MARKERS[*]} " in *" $s "*) continue ;; esac
     "$0" "$s" || rc=1
+  done
+  # The shared and per-skill references hold bash blocks the skills copy.
+  for f in "$KOJI_DIR"/references/*.md "$KOJI_DIR"/*/references/*.md; do
+    [ -f "$f" ] || continue
+    Z=$(_zsplit "$f")
+    [ -z "$Z" ] || { printf 'A WORD SPLIT ZSH DOES NOT DO, IN A BASH BLOCK OF %s:\n%s\n' "${f#"$KOJI_DIR"/}" "$Z"; rc=1; }
   done
   exit "$rc"
 fi
@@ -64,6 +99,11 @@ POS=$(awk '/^[[:space:]]*```bash/{b=1;next} /^[[:space:]]*```/{b=0;next} b && !/
 POS_FAIL=0
 if [ -n "$POS" ]; then
   printf 'POSITIONAL REF IN A BASH BLOCK (the renderer strips it):\n%s\n' "$POS"
+  POS_FAIL=1
+fi
+ZSPLIT=$(_zsplit "$FILE")
+if [ -n "$ZSPLIT" ]; then
+  printf 'A WORD SPLIT ZSH DOES NOT DO, IN A BASH BLOCK (an optional flag with its value in one expansion, a flag and its value in one variable, or for … in $VAR):\n%s\n' "$ZSPLIT"
   POS_FAIL=1
 fi
 
@@ -99,29 +139,41 @@ case "$SKILL" in
       "Fan-out priming trap"
       "codex quota is not zero findings"
       "Never substitute a fresh-context Claude reviewer for it"
+      # 2e consolidates Claude's angles; another family's slot meets it only in the synthesizer.
+      "Claude's angles only, never another family's slot"
     )
-    # Reviewer-backend dispatch sites: 2b Reviewer A (single) + 2a Claude leg +
-    # 4b Claude cross leg. The two Claude-backend sites carry the never-a-fork rule.
+    # Claude dispatch sites: 2b (every first-pass Claude call, claude-b included)
+    # and 4b (each Claude cross leg). Both carry the never-a-fork rule.
     COUNTED=(
-      3 'Call the `Agent` tool'
+      2 'Call the `Agent` tool'
       2 'fresh Agent context, never a fork'
-      # Both outside-voice dispatch sites (2a and the 4b cross leg) must route
-      # through the wrapper AND carry the terminal-exit guard. Pin the full
-      # invocation up to the record argument's opening quote, not the bare
-      # program name: the name also appears in prose, and the trailing `"`
-      # forces the 4th (record) argument onto the dispatch line.
+      # Both outside dispatch sites (2a, the 4b cross leg) route through the
+      # wrapper with a record and a leg; 2d's one collection block, which both
+      # use, carries the terminal-exit guard. Pin the full invocation up to the
+      # record argument's opening quote, not the bare program name: the name also
+      # appears in prose, and the trailing `"` forces the 4th (record) argument
+      # onto the dispatch line.
       2 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
+      2 '--leg "$LEG"'
       1 'koji-outside-preflight || exit $?'
-      2 'exit 78 ;;'
-      2 'exit 79 ;;'
-      4 'koji-dispatch-abort'
-      # One provider resolver (Step 3, 4a-bis, 4c, Step 6), never an inline copy.
-      4 'koji-duet-backend b-provider "$RUN_DIR"'
-      # The embedded review's tree binding: Step 1 captures it; each of the three
-      # synthesizer calls re-checks it and passes the latch, unquoted.
+      1 'exit 78 ;;'
+      1 'exit 79 ;;'
+      2 'koji-dispatch-abort'
+      # The families come from the helpers, never re-derived: review-legs once,
+      # fanout at the plan and at an angle's dispatch, every first-pass prompt
+      # from koji-angle-prompt, the ring's targets from the synthesizer, and the
+      # one provider resolver for the one-voice slot (Step 3) and each outside
+      # cross leg (4c).
+      1 'koji-duet-backend review-legs "$RUN_DIR/duet-setup"'
+      2 'koji-duet-backend fanout "$RUN_DIR/duet-setup"'
+      2 'koji-angle-prompt "$RUN_DIR"'
+      1 '--targets "$RUN_DIR/"'
+      2 'koji-duet-backend provider "$RUN_DIR/'
+      # The embedded review's tree binding: Step 1 captures it; both synthesizer
+      # calls (Step 3, 4c) re-check it and pass the latch, unquoted.
       1 'koji-tree-snapshot capture "$RUN_DIR/review.tree"'
-      3 'koji-tree-snapshot stale "$RUN_DIR"'
-      3 '${STALE:+--snapshot-stale}'
+      2 'koji-tree-snapshot stale "$RUN_DIR"'
+      2 '${STALE:+--snapshot-stale}'
     )
     ;;
   duet-impl)
@@ -140,24 +192,32 @@ case "$SKILL" in
       "koji-duet-findings-check --arbiter"
       'koji-loop start "$RUN_DIR" "gate-$FX" gate 0'
     )
-    # Literal call phrase: 2c Claude leg, both-mode cross leg, consult leg, 3a
-    # promise auditor. Never-a-fork rule: the three reviewer legs (not the auditor).
-    # Plus the codex dispatch shape and BOTH terminal arms — pinned by the full
+    # Literal call phrase: 2c Claude leg, Claude cross leg, Claude consult leg,
+    # 3a promise auditor, 3c arbiter. Never-a-fork rule: all but the auditor.
+    # Plus the outside dispatch shape and BOTH terminal arms — pinned by the full
     # invocation, not the bare program name, which also appears in prose.
     COUNTED=(
       5 'Call the `Agent` tool'
       4 'fresh Agent context, never a fork'
       # The gate's attempt lives on disk; 2d advances it in both re-review arms.
       2 'koji-loop next "$RUN_DIR" "gate-$gate_id"'
-      # Three outside-voice dispatch sites (gate first pass, both-mode cross leg,
-      # consult), each with both terminal arms at its collection.
+      # Three outside dispatch sites (gate leg, cross leg, consult), each with
+      # both terminal arms at its collection.
       3 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
       1 'koji-outside-preflight || exit $?'
       3 'exit 78 ;;'
       3 'exit 79 ;;'
-      7 'koji-dispatch-abort'
-      # Consult ownership: only the provider that raised the HIGHs may withdraw them.
-      1 '--expect consult --only "$P"'
+      # Each dispatch site records 79 for an unresolved effort and a missing prompt.
+      6 'koji-dispatch-abort'
+      # The legs come from one table (Step 1 and 2c; the confirm's outside legs),
+      # and each runs as given: the pair pins each family, never a breaker skip.
+      2 'koji-duet-backend gate-legs "$RUN_DIR/duet-setup"'
+      1 'koji-duet-backend outside-legs "$RUN_DIR/duet-setup"'
+      1 '--expect findings --leg "$LEG"'
+      # Consult ownership: only a family in a HIGH's agreed_by is asked (pinned),
+      # and the HIGH goes only when that set is not empty and all of it withdrew.
+      1 '--expect consult --only "$FAM"'
+      1 "if f.get('severity') == 'high' and owners and all("
       # Tree binding: 2c, 3b and the deferred fallback freeze the tree; 2d and
       # 3b-gate compare it.
       3 'koji-tree-snapshot capture'
@@ -184,6 +244,10 @@ case "$SKILL" in
       # The drafter writes its round file: a plan copied out of a notification
       # loses its gate markers.
       "The drafter writes the round file itself"
+      # Pair mode comes from the saved setup (VOICES=both): Step 1 turns it on,
+      # and when it stays off the run's tuple says one voice, so no label claims the pair.
+      'koji-plan-pair setup "$RUN_DIR"'
+      '[ -f "$RUN_DIR/outside-pair" ] || { TUPLE=$("$KDS" merge "$TUPLE"'
     )
     # 2a drafter + 2b Claude leg + 2d-1 step back + 2d drafter.
     COUNTED=(
@@ -202,13 +266,28 @@ case "$SKILL" in
     MARKERS=(
       "Never substitute a fresh-context Claude reviewer for it"
       "restore the pair Step 1 resolved, never re-default it here"
+      # The legs come from the helper (one per line), never re-derived.
+      'koji-duet-backend outside-legs --voices'
+      # Unattended asks nothing, and its fresh-shell cleanup keeps the run dir.
+      "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
+      'if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/unattended" ]'
+      # 2b is a fresh shell: Step 1's stance and project context come from a file,
+      # and round N's earlier positions from the helper — never pasted into the block.
+      '< "$RUN_DIR/outside-context"'
+      'koji-triangulate-persist positions "$RUN_DIR" "$((ROUND - 1))"'
     )
     COUNTED=(
+      # One outside block, run once per leg; the run's agy model reaches it.
       1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
+      1 '--expect prose --leg "$LEG"'
+      1 'KOJI_AGY_MODEL="$AGY_MODEL"'
       1 'koji-outside-preflight || exit $?'
       1 'exit 78'
       2 'exit 79'
-      1 'koji-dispatch-abort'
+      # 2b records 79 for unresolved settings, a missing context, a missing position.
+      3 'koji-dispatch-abort'
+      # Step 5's four writes save every voice's position.
+      4 'koji-triangulate-persist positions "$RUN_DIR" "$ROUND"'
     )
     ;;
 

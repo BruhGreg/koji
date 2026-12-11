@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# koji-angle-prompt — write one /duet-review first-pass prompt to a file.
+#
+#   koji-angle-prompt <run_dir> <leg> <single|N>
+#
+# leg: claude | claude-b | outside | agy | codex (koji-duet-backend's legs).
+# Writes <run_dir>/<leg>.prompt (single) or <run_dir>/<leg>-angle-N.prompt and
+# prints its path. The Agent call or the outside block then reads that file:
+# "Read <file>: it is your whole task" — the orchestrator never copies a prompt.
+#
+# Parts, in this order:
+#   an angle only: the shared framing and lens N of
+#                  duet-review/references/claude-angles.md (lens N is cut at
+#                  its own `## Angle N` heading: a loose pattern once took all five)
+#   duet-review/references/reviewer-prompt.md
+#   the closer, <run_dir>/known-issues.md verbatim when it is not empty, and
+#   the diff, <run_dir>/diff.patch:
+#     outside, agy, codex  inline after a DIFF: line (single `outside` is
+#                          byte for byte the prompt /duet-review 2a built)
+#     claude, claude-b     by path, plus the read-only clause of
+#                          references/reviewer-backend.md (Claude legs hold
+#                          Edit/Write; the outside adapters add their own guard)
+#
+# Exit 0: written. Exit 1: a part is missing (an empty diff included: a review
+# of nothing is never dispatched); nothing is written. Exit 2: usage.
+set -euo pipefail
+
+USAGE="usage: koji-angle-prompt <run_dir> <claude|claude-b|outside|agy|codex> <single|N>"
+[ "$#" -eq 3 ] || { echo "$USAGE" >&2; exit 2; }
+case "$2" in claude|claude-b|outside|agy|codex) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+case "$3" in single|[1-9]) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+BIN="$(cd "$(dirname "$0")" && pwd)"
+
+exec "$BIN/koji-py" - "$BIN/.." "$1" "$2" "$3" <<'PY'
+import os, re, sys
+
+koji, run, leg, which = sys.argv[1:5]
+def die(msg):
+    sys.exit('koji-angle-prompt: ' + msg)
+def read(path, what):
+    try:
+        with open(path, 'rb') as fh:
+            return fh.read()
+    except OSError:
+        die('%s missing at %s' % (what, path))
+def ref(path, what):
+    """A reference file. A Windows checkout (autocrlf) has CRLF, which the patterns never match."""
+    return read(path, what).replace(b'\r\n', b'\n')
+def quote_block(text, after):
+    """The `> ` block right under the line that matches `after` (blank lines between), unquoted."""
+    m = re.search(after + br'[^\n]*\n(?:[ \t]*\n)*((?:>[^\n]*\n)+)', text, re.M)
+    return b'\n'.join(re.sub(br'^> ?', b'', l) for l in m.group(1).rstrip(b'\n').split(b'\n')) if m else None
+
+refs = os.path.join(koji, 'duet-review', 'references')
+rp = ref(os.path.join(refs, 'reviewer-prompt.md'), 'reviewer prompt')
+diff_path = os.path.abspath(os.path.join(run, 'diff.patch'))
+diff = read(diff_path, 'the diff')
+if not diff.strip():
+    die('the diff at %s is empty — not building a review of nothing' % diff_path)
+known_path = os.path.join(run, 'known-issues.md')
+known = read(known_path, 'known issues') if os.path.isfile(known_path) else b''
+
+parts = []
+if which != 'single':
+    angles = ref(os.path.join(refs, 'claude-angles.md'), 'angle lenses')
+    framing = quote_block(angles, br'^\*\*Shared framing')
+    heads = re.findall(br'^## Angle (\d+)\b', angles, re.M)
+    lens = re.search(br'^## Angle %s\b.*?(?=^---[ \t]*$|^## |\Z)' % which.encode(), angles, re.S | re.M)
+    if framing is None or lens is None or heads.count(which.encode()) != 1:
+        die('claude-angles.md has no shared framing or no single "## Angle %s" lens (lenses: %s)'
+            % (which, ', '.join(h.decode() for h in heads) or 'none'))
+    parts += [framing + b'\n\n', lens.group(0).strip(b'\n') + b'\n\n']
+
+# $(cat f) in the shell drops every trailing newline; known issues ride on [ -s ].
+parts.append(rp.rstrip(b'\n') + b'\n\n---\n\n')
+if leg in ('claude', 'claude-b'):
+    backend = ref(os.path.join(koji, 'references', 'reviewer-backend.md'), 'reviewer-backend.md')
+    clause = quote_block(backend, br'^### Read-only clause')
+    if clause is None:
+        die('reviewer-backend.md has no "### Read-only clause" block')
+    parts.append('Now review the diff below. Output ONLY a JSON array. No markdown fences, no preamble, '
+                 'no closing remarks. If no findings, output `[]`.\n\n'.encode())
+    parts.append(known.rstrip(b'\n') + b'\n\n' if known else b'')
+    parts.append(('DIFF FILE PATH: %s\nRead the whole diff from that path with the Read tool, in parts if '
+                  'it is long, before you review.\n\n' % diff_path).encode() + clause + b'\n')
+else:
+    parts.append('Now review the diff below. Output STRICT JSON only — no markdown fences, no preamble, '
+                 'no commentary. If no findings, output [].\n\n'.encode())
+    parts.append(known.rstrip(b'\n') + b'\n\n' if known else b'')
+    parts.append(b'DIFF:\n' + diff.rstrip(b'\n') + b'\n')
+
+dest = os.path.join(run, '%s.prompt' % leg if which == 'single' else '%s-angle-%s.prompt' % (leg, which))
+try:
+    with open(dest + '.tmp', 'wb') as fh:
+        fh.write(b''.join(parts))
+    os.replace(dest + '.tmp', dest)
+except OSError as e:
+    die('cannot write %s: %s' % (dest, e))
+print(dest)
+PY

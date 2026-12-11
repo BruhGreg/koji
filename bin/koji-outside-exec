@@ -4,7 +4,7 @@
 # each provider's adapter until one gives a usable reply, and records who
 # answered.
 #
-#   koji-outside-exec <timeout> <effort> <root> <record> --expect <kind> [--only <provider>]
+#   koji-outside-exec <timeout> <effort> <root> <record> --expect <kind> [--leg <leg> | --only <provider>]
 #                                          # prompt on stdin, reply on stdout
 #   koji-outside-exec --order              # the effective order, space-separated
 #   koji-outside-exec --available          # installed providers in order; exit 1 if none
@@ -19,6 +19,10 @@
 #   prose     a non-blank reply on a clean exit (default)
 # --only pins one provider. The /duet-impl consult uses it: only the provider
 # that raised a HIGH may withdraw it, so it must never fall back to another.
+# --leg names the review leg (koji-duet-backend prints them): `outside` walks
+# the order with the breaker below; `agy` / `codex` pin that provider exactly
+# as --only does — in the pair, a breaker skip would drop a whole family. The
+# flag always takes a value: zsh passes `${X:+--only "$X"}` as ONE argument.
 #
 # The record (<record>, e.g. "$RUN_DIR/codex.provider") is always written:
 #   line 1   <agy|codex|none> <effort|-> — <attempt summary> [(<model>)]
@@ -79,15 +83,15 @@ esac
 # --- front door: guard, arguments, prompt — before any provider -----------------
 koji_harness_guard koji-outside-exec || exit $?
 
-USAGE="usage: koji-outside-exec <timeout> <effort> <root> <record> --expect findings|cross|consult|verdict|prose [--only agy|codex]"
+USAGE="usage: koji-outside-exec <timeout> <effort> <root> <record> --expect findings|cross|consult|verdict|prose [--leg outside|agy|codex | --only agy|codex]"
 [ "$#" -ge 4 ] || { echo "$USAGE" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"; RECORD="$4"; shift 4
-EXPECT=""; ONLY=""
+EXPECT=""; ONLY=""; LEG=""; HAS_ONLY=0; HAS_LEG=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --expect|--only)
+    --expect|--only|--leg)
       [ "$#" -ge 2 ] || { echo "koji-outside-exec: $1 needs a value" >&2; exit 79; }
-      if [ "$1" = --expect ]; then EXPECT="$2"; else ONLY="$2"; fi
+      case "$1" in --expect) EXPECT="$2" ;; --only) ONLY="$2"; HAS_ONLY=1 ;; --leg) LEG="$2"; HAS_LEG=1 ;; esac
       shift 2 ;;
     *) echo "koji-outside-exec: unknown argument '$1'" >&2; echo "$USAGE" >&2; exit 79 ;;
   esac
@@ -97,6 +101,14 @@ done
 [ -n "$EXPECT" ] || { echo "koji-outside-exec: --expect <findings|cross|consult|verdict|prose> is required — the dispatch block must name its output contract" >&2; exit 79; }
 case "$EXPECT" in findings|cross|consult|verdict|prose) ;; *) echo "koji-outside-exec: --expect must be findings|cross|consult|verdict|prose, got '$EXPECT'" >&2; exit 79 ;; esac
 case "$ONLY" in ''|agy|codex) ;; *) echo "koji-outside-exec: --only must be agy or codex, got '$ONLY'" >&2; exit 79 ;; esac
+if [ "$HAS_LEG" = 1 ]; then
+  [ "$HAS_ONLY" = 0 ] || { echo "koji-outside-exec: give --leg or --only, not both" >&2; exit 79; }
+  case "$LEG" in
+    outside) ;;
+    agy|codex) ONLY="$LEG" ;;
+    *) echo "koji-outside-exec: --leg must be outside, agy or codex, got '$LEG'" >&2; exit 79 ;;
+  esac
+fi
 # A dropped record argument shifts --expect into its place; refuse it by shape.
 case "$RECORD" in
   ''|-*) echo "koji-outside-exec: the record path is missing — the dispatch block must pass \"\$X.provider\" as the 4th argument" >&2; exit 79 ;;
@@ -217,8 +229,8 @@ fi
 # Breaker: a provider that timed out earlier in THIS run (same run dir) is
 # SKIPPED for the rest of it. Only moving it last was not enough: with the
 # other provider out of quota, every back-off cycle re-ran the hung one for its
-# full TIMEOUT. --only still runs it (consult ownership); a usable reply from it
-# clears the mark.
+# full TIMEOUT. A pinned call (--leg agy|codex, --only) still runs it; a usable
+# reply from it clears the mark.
 BREAKER_SKIPPED=""
 if [ -z "$ONLY" ]; then
   KEEP=""

@@ -6,18 +6,29 @@ DS="$KOJI/bin/koji-duet-setup"
 _ds() { "$DS" "$@" 2>"$TMP/ds.err"; }
 
 test_defaults() {
-  assert_eq "codex|xhigh|xhigh|inherit" "$(_ds defaults)" "defaults"
+  assert_eq "codex|xhigh|xhigh|inherit|one|auto" "$(_ds defaults)" "defaults"
 }
 
 test_validate_accepts_every_value() {
-  assert_eq "both|max|max|inherit"                 "$(_ds validate 'both|max|max|inherit')"
-  assert_eq "claude-then-codex|xhigh|high|sonnet"  "$(_ds validate 'claude-then-codex|xhigh|high|sonnet')"
-  assert_eq "codex|high|inherit|fable"             "$(_ds validate 'codex|high|inherit|fable')"
-  assert_eq "claude|xhigh|xhigh|opus"              "$(_ds validate 'claude|xhigh|xhigh|opus')"
+  assert_eq "both|max|max|inherit|one|auto"                "$(_ds validate 'both|max|max|inherit')"
+  assert_eq "claude-then-codex|xhigh|high|sonnet|one|auto" "$(_ds validate 'claude-then-codex|xhigh|high|sonnet')"
+  assert_eq "codex|high|inherit|fable|one|auto"            "$(_ds validate 'codex|high|inherit|fable')"
+  assert_eq "claude|xhigh|xhigh|opus|one|auto"             "$(_ds validate 'claude|xhigh|xhigh|opus')"
+  assert_eq "codex|max|xhigh|opus|both|claude+agy:high"    "$(_ds validate 'codex|max|xhigh|opus|both|claude+agy:high')" "the owners' setup"
+  assert_eq "codex|max|xhigh|opus|both|none"               "$(_ds validate 'codex|max|xhigh|opus|both|none')"
+}
+
+test_a_4_field_tuple_reads_as_6() {
+  # Saved and embedded tuples from before 0.13.0 keep working.
+  assert_eq "codex|xhigh|xhigh|inherit|one|auto" "$(_ds validate 'codex|xhigh|xhigh|inherit')"
+  assert_eq "one"  "$(_ds field 'codex|xhigh|xhigh|inherit' 5)"
+  assert_eq "auto" "$(_ds field 'codex|xhigh|xhigh|inherit' 6)"
+  assert_eq "codex|max|max|opus|one|auto" "$(_ds validate 'codex|max|max|opus||')" "empty fields 5-6 take the defaults"
 }
 
 test_validate_normalizes_case_and_whitespace() {
-  assert_eq "both|max|max|inherit" "$(_ds validate ' Both | MAX |max| Inherit ')" "case + spaces"
+  assert_eq "both|max|max|inherit|one|auto" "$(_ds validate ' Both | MAX |max| Inherit ')" "case + spaces"
+  assert_eq "codex|max|xhigh|opus|both|claude:max+agy" "$(_ds validate 'codex|max|xhigh|opus| BOTH | Claude:MAX + AGY ')"
 }
 
 test_validate_rejects_bad_field_count() {
@@ -25,9 +36,13 @@ test_validate_rejects_bad_field_count() {
   out="$(_ds validate 'both|max|max')" || rc=$?
   assert_exit 1 "$rc" "3 fields"
   assert_eq "" "$out" "nothing on stdout"
-  assert_contains "expected 4 fields" "$(cat "$TMP/ds.err")"
+  assert_contains "expected 6 fields" "$(cat "$TMP/ds.err")"
   rc=0; _ds validate 'both|max|max|inherit|extra' >/dev/null || rc=$?
   assert_exit 1 "$rc" "5 fields"
+  rc=0; _ds validate 'both|max|max|inherit|both' >/dev/null || rc=$?
+  assert_exit 1 "$rc" "5 fields, even with a valid VOICES: a miscounted overlay fails loudly"
+  rc=0; _ds validate 'both|max|max|inherit|one|auto|x' >/dev/null || rc=$?
+  assert_exit 1 "$rc" "7 fields"
 }
 
 test_validate_rejects_unknown_values() {
@@ -35,20 +50,75 @@ test_validate_rejects_unknown_values() {
   rc=0; _ds validate 'gemini|max|max|inherit' >/dev/null || rc=$?
   assert_exit 1 "$rc" "strategy"; assert_contains "unknown strategy" "$(cat "$TMP/ds.err")"
   rc=0; _ds validate 'both|medium|max|inherit' >/dev/null || rc=$?
-  assert_exit 1 "$rc" "codex effort"; assert_contains "unknown codex effort" "$(cat "$TMP/ds.err")"
+  assert_exit 1 "$rc" "outside effort"; assert_contains "unknown outside effort" "$(cat "$TMP/ds.err")"
   rc=0; _ds validate 'both|max|low|inherit' >/dev/null || rc=$?
   assert_exit 1 "$rc" "claude effort"
   rc=0; _ds validate 'both|max|max|haiku' >/dev/null || rc=$?
   assert_exit 1 "$rc" "claude model"
+  rc=0; _ds validate 'both|max|max|inherit|three|auto' >/dev/null || rc=$?
+  assert_exit 1 "$rc" "voices"; assert_contains "unknown voices" "$(cat "$TMP/ds.err")"
   # The old v0.8.0 name is not a strategy any more.
   rc=0; _ds validate 'claude-rounds+codex-final|xhigh|xhigh|inherit' >/dev/null || rc=$?
   assert_exit 1 "$rc" "renamed strategy rejected"
 }
 
+test_fanout_grammar() {
+  local rc f
+  assert_eq "claude+agy:high"           "$(_ds field 'codex|max|xhigh|opus|both|agy:high+claude' 6)" "canonical order: claude, agy, codex"
+  assert_eq "claude:inherit+codex"      "$(_ds field 'codex|max|xhigh|opus|both|codex+claude:inherit' 6)" "claude may inherit"
+  assert_eq "claude:high+agy:xhigh+codex:max" "$(_ds field 'codex|max|xhigh|opus|both|codex:max+agy:xhigh+claude:high' 6)"
+  for f in 'agy:inherit' 'codex:medium' 'claude:low' 'agy:' 'gemini' 'auto+claude' 'none+agy' 'claude+' '+claude' 'claude++agy' 'agy+agy' 'claude+claude:max'; do
+    rc=0; _ds validate "codex|max|xhigh|opus|both|$f" >/dev/null || rc=$?
+    assert_exit 1 "$rc" "fan-out [$f] is refused"
+  done
+  assert_contains "names agy twice" "$("$DS" validate 'codex|max|xhigh|opus|both|agy+agy:max' 2>&1)"
+}
+
+test_one_voice_keeps_an_outside_fanout_saved() {
+  local out
+  out="$("$DS" validate 'codex|max|xhigh|opus|one|claude+agy:high' 2>"$TMP/ds.err")"
+  assert_eq "codex|max|xhigh|opus|one|claude+agy:high" "$out" "kept: fanout ignores it under one voice"
+  assert_eq "0" "$(grep -c . "$TMP/ds.err")" "no stderr line"
+  assert_eq "codex|max|xhigh|opus|both|agy+codex:max" "$(_ds validate 'codex|max|xhigh|opus|both|agy+codex:max')" "kept with both voices"
+  assert_contains "fan-out claude ·" "$(_ds summary 'codex|max|xhigh|opus|one|claude+agy:high') ·" "the summary shows only what this run uses"
+  assert_contains "no fan-out" "$(_ds summary 'claude|max|xhigh|opus|both|agy:high')" "an outside entry under strategy claude"
+}
+
 test_merge_overlay_wins_per_field() {
-  assert_eq "both|xhigh|xhigh|inherit" "$(_ds merge 'codex|xhigh|xhigh|inherit' 'both|||')" "strategy only"
-  assert_eq "codex|max|high|sonnet"    "$(_ds merge 'codex|xhigh|xhigh|inherit' '|max|high|sonnet')" "three fields"
-  assert_eq "codex|xhigh|xhigh|inherit" "$(_ds merge 'codex|xhigh|xhigh|inherit' '|||')" "empty overlay"
+  assert_eq "both|xhigh|xhigh|inherit|one|auto"  "$(_ds merge 'codex|xhigh|xhigh|inherit' 'both|||')" "strategy only"
+  assert_eq "codex|max|high|sonnet|one|auto"     "$(_ds merge 'codex|xhigh|xhigh|inherit' '|max|high|sonnet')" "three fields"
+  assert_eq "codex|xhigh|xhigh|inherit|one|auto" "$(_ds merge 'codex|xhigh|xhigh|inherit' '|||')" "empty overlay"
+  assert_eq "codex|xhigh|xhigh|inherit|one|none" "$(_ds merge 'codex|xhigh|xhigh|inherit' '|||||none')" "a fan-out phrase ('quick')"
+}
+
+test_a_4_field_overlay_keeps_a_saved_pair() {
+  local saved='codex|max|xhigh|opus|both|claude+agy:high'
+  assert_eq "both|max|xhigh|opus|both|claude+agy:high" "$(_ds merge "$saved" 'both|||')" "4 fields leave VOICES and FANOUT alone"
+  assert_eq "$saved" "$(_ds merge "$saved" '|||||')" "an empty 6-field overlay too"
+  assert_eq "codex|high|high|opus|both|claude+agy:high" "$(_ds merge "$saved" '|high|high|')" "an effort phrase"
+  # A phrase that names one provider sets VOICES=one; the agy fan-out stays saved
+  # (koji-duet-backend fanout ignores it), so a later pair phrase brings it back.
+  assert_eq "codex|max|xhigh|opus|one|claude+agy:high" "$(_ds merge "$saved" '||||one|')"
+  assert_eq "$saved" "$(_ds merge "$(_ds merge "$saved" '||||one|')" '||||both|')" "the pair comes back whole"
+}
+
+test_a_plus_overlay_adds_to_the_saved_fanout() {
+  local saved='codex|max|xhigh|opus|both|claude:max+agy:high'
+  assert_eq "$saved" "$(_ds merge "$saved" '|||||+claude')" "a bare entry keeps the saved one (no silent downgrade)"
+  assert_eq "codex|max|xhigh|opus|both|claude:high+agy:high" "$(_ds merge "$saved" '|||||+claude:high')" "an effort replaces it"
+  assert_eq "codex|max|xhigh|opus|both|claude+agy:high" "$(_ds merge 'codex|max|xhigh|opus|both|agy:high' '|||||+claude')" "added, in family order"
+  assert_eq "codex|max|xhigh|opus|both|claude" "$(_ds merge 'codex|max|xhigh|opus|both|auto' '|||||+claude')" "auto counts as empty"
+  assert_eq "codex|max|xhigh|opus|both|none" "$(_ds merge "$saved" '|||||none')" "none still replaces"
+  local rc=0; _ds merge "$saved" '|||||+bogus' >/dev/null 2>&1 || rc=$?
+  assert_exit 1 "$rc" "an added entry is validated"
+  local o
+  for o in '++claude' '+claude+' '+claude:max+claude:bogus' '+none' '+auto'; do
+    for saved in 'codex|max|xhigh|opus|both|auto' 'codex|max|xhigh|opus|both|agy:high'; do
+      rc=0; _ds merge "$saved" "|||||$o" >/dev/null || rc=$?
+      assert_exit 1 "$rc" "'$o' on '${saved##*|}' is refused, never dropped in silence"
+      assert_contains "koji-duet-setup:" "$(cat "$TMP/ds.err")"
+    done
+  done
 }
 
 test_merge_rejects_invalid_inputs() {
@@ -59,23 +129,28 @@ test_merge_rejects_invalid_inputs() {
   assert_exit 1 "$rc" "overlay with 3 fields"
   rc=0; _ds merge 'codex|xhigh|xhigh|inherit' '|banana||' >/dev/null || rc=$?
   assert_exit 1 "$rc" "overlay with bad value"
+  rc=0; _ds merge 'codex|xhigh|xhigh|inherit' '|||||agy:low' >/dev/null || rc=$?
+  assert_exit 1 "$rc" "overlay with a bad fan-out"
 }
 
 test_summary() {
   # Order-neutral on purpose: which outside voice runs (agy, codex) is the
-  # outside_order setting, so the summary must not name one.
-  assert_eq "both families · outside max · claude max/inherit"                         "$(_ds summary 'both|max|max|inherit')"
-  assert_eq "Claude reviews, outside voice confirms · outside xhigh · claude high/opus" "$(_ds summary 'claude-then-codex|xhigh|high|opus')"
-  assert_eq "outside voice only · outside xhigh · claude xhigh/inherit"                "$(_ds summary 'codex|xhigh|xhigh|inherit')"
-  assert_eq "Claude only · outside high · claude inherit/sonnet"                       "$(_ds summary 'claude|high|inherit|sonnet')"
+  # outside_order setting, so one voice is never named.
+  assert_eq "both families · outside max (one voice) · claude max/inherit · fan-out auto"                         "$(_ds summary 'both|max|max|inherit')"
+  assert_eq "Claude reviews, outside voice confirms · outside xhigh (one voice) · claude high/opus · fan-out auto" "$(_ds summary 'claude-then-codex|xhigh|high|opus')"
+  assert_eq "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"        "$(_ds summary 'codex|max|xhigh|opus|both|claude+agy:high')"
+  assert_eq "Claude only · outside high · claude inherit/sonnet · no fan-out"                                     "$(_ds summary 'claude|high|inherit|sonnet|both|none')"
 }
 
 test_field() {
-  assert_eq "claude-then-codex" "$(_ds field 'claude-then-codex|max|high|opus' 1)"
-  assert_eq "max"   "$(_ds field 'claude-then-codex|max|high|opus' 2)"
-  assert_eq "high"  "$(_ds field 'claude-then-codex|max|high|opus' 3)"
-  assert_eq "opus"  "$(_ds field 'claude-then-codex|max|high|opus' 4)"
-  local rc=0; _ds field 'both|max|max|inherit' 5 >/dev/null || rc=$?
+  local t='claude-then-codex|max|high|opus|both|agy:high'
+  assert_eq "claude-then-codex" "$(_ds field "$t" 1)"
+  assert_eq "max"      "$(_ds field "$t" 2)"
+  assert_eq "high"     "$(_ds field "$t" 3)"
+  assert_eq "opus"     "$(_ds field "$t" 4)"
+  assert_eq "both"     "$(_ds field "$t" 5)"
+  assert_eq "agy:high" "$(_ds field "$t" 6)"
+  local rc=0; _ds field 'both|max|max|inherit' 7 >/dev/null || rc=$?
   assert_exit 2 "$rc" "index out of range"
 }
 
@@ -86,7 +161,23 @@ test_usage_errors() {
   assert_exit 2 "$rc" "validate without tuple"
 }
 
+test_usage_prints_the_whole_header() {
+  local first last args rc
+  first=$(sed -n 2p "$DS" | sed 's/^# \{0,1\}//')
+  last=$(awk 'NR > 1 && !/^#/ { print prev; exit } { prev = $0 }' "$DS" | sed 's/^# \{0,1\}//')
+  for args in "" "bogus" "merge only-one"; do
+    rc=0
+    # shellcheck disable=SC2086
+    "$DS" $args > "$TMP/usage.out" 2> "$TMP/usage.err" || rc=$?
+    assert_exit 2 "$rc" "usage for '$args'"
+    assert_eq "" "$(cat "$TMP/usage.out")" "help goes to stderr only"
+    assert_eq "$first" "$(head -n1 "$TMP/usage.err")" "starts at the header's first line"
+    assert_eq "$last" "$(tail -n1 "$TMP/usage.err")" "ends at the header's last line"
+    assert_file_not_contains "set -euo pipefail" "$TMP/usage.err"
+  done
+}
+
 test_output_is_one_line() {
   assert_eq "1" "$(_ds validate 'both|max|max|inherit' | wc -l | tr -d ' ')"
-  assert_eq "1" "$(_ds summary 'both|max|max|inherit' | wc -l | tr -d ' ')"
+  assert_eq "1" "$(_ds summary 'codex|max|xhigh|opus|both|claude+agy:high' | wc -l | tr -d ' ')"
 }

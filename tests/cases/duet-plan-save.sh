@@ -138,9 +138,9 @@ test_a_counted_second_critic_is_named_in_the_header() {
   _plain_yaml "$TMP/c/repo/plans/cache.md" && _ok || _fail "a front-matter value holds ': '"
 }
 
-test_a_skipped_or_duplicate_second_critic_keeps_the_yaml_plain() {
+test_a_skipped_second_critic_keeps_the_yaml_plain() {
   local rec
-  for rec in "skipped — codex QUOTA" "skipped — duplicate of the main slot (it fell back to codex)" "skipped — codex timed out earlier in this run"; do
+  for rec in "skipped — codex QUOTA" "skipped — codex ERROR" "skipped — codex timed out earlier in this run"; do
     _case; _pair "$rec"
     printf '# Plan\n\nV1.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
     _save 1

@@ -76,3 +76,25 @@ test_a_patch_without_a_b_prefixes_is_not_called_empty() {
   assert_file_not_contains "is empty" "$TMP/out" "a noprefix patch has content"
   assert_file_not_contains "docs only" "$TMP/out" "no docs-only claim when a path could not be read"
 }
+
+test_a_cross_prompt_holds_the_targets_the_diff_and_known_issues() {
+  _run_dir
+  printf 'KNOWN ISSUES:\n- the cache is cold on start\n' > "$TMP/run/known-issues.md"
+  printf '[{"severity":"medium","file":"src/p.c","line":1,"category":"correctness","description":"never parses"}]' \
+    > "$TMP/run/gate-g1-attempt-0-agy-cross-targets.json"
+  RC=0; "$GP" "$TMP/run" g1 0 parser --cross agy > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  P="$TMP/run/gate-g1-attempt-0-agy.cross.prompt"
+  assert_file_contains 'named "parser"' "$P"
+  assert_file_contains '"description": "never parses"' "$P"
+  assert_file_contains "the cache is cold on start" "$P"
+  assert_file_contains '/* {phase_text} {diff} */' "$P" "the diff is inline, never filled again"
+  assert_file_contains "NEEDS-MORE-CONTEXT" "$P"
+  [ ! -e "$TMP/run/prompt-g1-attempt-0.txt" ]; assert_exit 0 $? "the gate prompt is not touched"
+  printf '[]' > "$TMP/run/gate-g1-attempt-0-agy-cross-targets.json"; rm "$P"
+  RC=0; "$GP" "$TMP/run" g1 0 parser --cross agy > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 1 "$RC"; assert_file_contains "a cross-review of nothing" "$TMP/out"
+  [ ! -e "$P" ]; assert_exit 0 $? "nothing is written for empty targets"
+  RC=0; "$GP" "$TMP/run" g1 0 parser --cross claude-b > /dev/null 2>&1 || RC=$?
+  assert_exit 2 "$RC" "a family the gate does not have"
+}

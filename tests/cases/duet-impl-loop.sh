@@ -27,11 +27,12 @@ _repo() {   # a project with one commit; START is its sha
   printf '1\n' > "$TMP/run/retries"
   printf 'Review this gate.\n' > "$TMP/run/gate-g1-phase.md"   # 2b writes it
 }
-_run() {   # _run <script> — the block's inputs, as an agent re-substitutes them
-  RC=0
+_run() {   # _run <script> [VAR=value ...] — the block's inputs, as an agent re-substitutes them
+  local script="$1"; shift; RC=0
   ( export KOJI RUN_DIR="$TMP/run" PROJECT_ROOT="$P" gate_id=g1 gate_name=g1 SEGMENT_START_SHA="$START" \
       TEST_VERDICT="$TMP/run/verdict.json" CHOICE="${CHOICE:-apply}"
-    cd "$P" && bash "$1" ) > "$TMP/out" 2>&1 || RC=$?
+    [ "$#" = 0 ] || export "$@"
+    cd "$P" && bash "$script" ) > "$TMP/out" 2>&1 || RC=$?
 }
 
 test_gate_retry_writes_the_fix_review_inputs() {
@@ -338,7 +339,9 @@ test_confirm_reentry_takes_an_empty_patch() {
   printf '[]' > "$TMP/run/findings-g1-attempt-0-claude.json"
   _run "$TMP/2c.sh"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
-  assert_file_contains "leg = codex" "$TMP/out" "the confirm runs on the same empty patch"
+  assert_file_contains "legs = outside" "$TMP/out" "the confirm runs on the same empty patch"
+  assert_eq "$(printf 'claude+codex-confirm\noutside')" "$(cat "$TMP/run/gate-g1-attempt-0-backend.txt")" "the token, then the legs"
+  [ -s "$TMP/run/findings-g1-attempt-0-claude.json" ]; assert_exit 0 $? "Claude's slot stays: it is the archive"
 }
 
 test_fix_list_reads_the_verdict_and_the_claude_archive() {
@@ -382,4 +385,412 @@ PY
   printf '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
   _run "$TMP/3c-2.sh"
   assert_file_contains "1 open finding(s)" "$TMP/out" "m1 only: m2 was fixed and its fix reviewed"
+}
+
+# --- the family model (0.13.0): legs, slots, one verdict, consult by agreed_by --------
+C2="### 2c. Gate review at this gate (background)"; D2="### 2d. Decide PASS / FIX / DEFER"
+_g() { printf '%s' "$TMP/run/gate-g1-attempt-0-$1"; }       # a leg's file of attempt 0
+_s() { printf '%s' "$TMP/run/findings-g1-attempt-0-$1"; }   # a family's slot of attempt 0
+_f() {   # _f <sev> <line> <category> [agreed_by,...] — one finding on a.txt
+  printf '{"severity":"%s","file":"a.txt","line":%s,"category":"%s","description":"%s at %s"%s}' "$1" "$2" "$3" "$3" "$2" \
+    "$([ -n "${4:-}" ] && printf ',"agreed_by":["%s"]' "$(printf '%s' "$4" | sed 's/,/","/g')")"
+}
+_fk() {   # a koji tree whose koji-outside-exec is a stub: it logs its arguments and answers $TMP/oe.reply
+  local f; rm -rf "$TMP/fk" "$TMP/oe.args"; mkdir -p "$TMP/fk/bin"
+  for f in "$KOJI"/*; do [ "${f##*/}" = bin ] || ln -s "$f" "$TMP/fk/"; done
+  for f in "$KOJI"/bin/*; do [ "${f##*/}" = koji-outside-exec ] || ln -s "$f" "$TMP/fk/bin/"; done
+  { printf '#!/bin/sh\nT=%s\n' "'$TMP'"; cat <<'SH'
+printf '%s\n' "$*" >> "$T/oe.args"; cat > /dev/null
+p=agy; prev=; for a in "$@"; do case "$prev" in --leg|--only) [ "$a" = outside ] || p=$a ;; esac; prev=$a; done
+printf '%s xhigh — test stub\n' "$p" > "$4"; cat "$T/oe.reply"
+SH
+  } > "$TMP/fk/bin/koji-outside-exec"; chmod +x "$TMP/fk/bin/koji-outside-exec"
+}
+_pyk() {   # _pyk <<'PY' … PY — a koji tree whose koji-py loads that Python first, as a sitecustomize
+  local f; rm -rf "$TMP/pk"; mkdir -p "$TMP/pk/bin" "$TMP/pk/site"
+  for f in "$KOJI"/*; do [ "${f##*/}" = bin ] || ln -s "$f" "$TMP/pk/"; done
+  for f in "$KOJI"/bin/*; do [ "${f##*/}" = koji-py ] || ln -s "$f" "$TMP/pk/bin/"; done
+  cat > "$TMP/pk/site/sitecustomize.py"
+  printf '#!/bin/sh\nPYTHONPATH=%s; export PYTHONPATH; exec %s "$@"\n' "'$TMP/pk/site'" "'$KOJI/bin/koji-py'" > "$TMP/pk/bin/koji-py"
+  chmod +x "$TMP/pk/bin/koji-py"
+}
+_clis() {   # _clis <agy|codex ...> — a PATH with fakes of just those CLIs (command -v is the check)
+  local d="$TMP/clis-$(printf '%s' "$*" | tr ' ' '-')" c
+  rm -rf "$d"; mkdir -p "$d"
+  for c in "$@"; do printf '#!/bin/sh\nexit 0\n' > "$d/$c"; chmod +x "$d/$c"; done
+  printf '%s' "$d:$(_clean_sys_path)"
+}
+_v() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$(_g verdict.json)" "$1"; }
+
+test_the_record_holds_the_gate_legs() {
+  local tuple want
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; printf 'line two\n' >> "$P/a.txt"
+  while read -r tuple want; do
+    printf '%s\n' "$tuple" > "$TMP/run/duet-setup"
+    _run "$TMP/2c.sh" PATH="$(_clis agy codex)"
+    assert_exit 0 "$RC" "$(cat "$TMP/out")"
+    assert_eq "$(printf '%s' "$want" | tr , '\n')" "$(cat "$(_g backend.txt)")" "$tuple"
+  done <<'TABLE'
+codex|high|high|inherit outside
+codex|high|high|inherit|both|auto agy,codex
+both|high|high|inherit|both|auto claude,agy,codex
+both|high|high|inherit claude,outside
+claude-then-codex|high|high|inherit|both|auto claude
+claude|high|high|inherit claude
+TABLE
+  printf 'both|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"
+  _run "$TMP/2c.sh" PATH="$(_clis agy)"
+  assert_eq "$(printf 'claude\noutside')" "$(cat "$(_g backend.txt)")" "no codex on PATH: one outside voice"
+  assert_file_contains "codex is not on PATH" "$TMP/out" "the fallback says why"
+}
+
+test_a_fresh_attempt_deletes_what_an_old_one_left() {
+  local f
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; printf 'line two\n' >> "$P/a.txt"
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'claude\nagy\ncodex\n' > "$(_g backend.txt)"
+  for f in "$(_s agy.json)" "$(_s claude.json)" "$TMP/run/findings-g1-attempt-0.json" "$(_g verdict.json)" \
+           "$(_g agy.unavailable)" "$(_g claude.retried)" "$(_g cross.legs)" "$(_g consult-agy.json)"; do printf '[]' > "$f"; done
+  printf '[]' > "$TMP/run/findings-g1-attempt-1-agy.json"
+  _run "$TMP/2c.sh" PATH="$(_clis agy codex)"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  for f in "$(_s agy.json)" "$(_s claude.json)" "$TMP/run/findings-g1-attempt-0.json" "$(_g verdict.json)" \
+           "$(_g agy.unavailable)" "$(_g claude.retried)" "$(_g cross.legs)" "$(_g consult-agy.json)"; do
+    [ ! -e "$f" ]; assert_exit 0 $? "${f##*/} is gone"
+  done
+  [ -e "$TMP/run/findings-g1-attempt-1-agy.json" ]; assert_exit 0 $? "another attempt's slot stays"
+  [ -s "$TMP/run/gate-g1-attempt-0.tree" ]; assert_exit 0 $? "the attempt's tree is captured again"
+  assert_eq outside "$(cat "$(_g backend.txt)")"
+}
+
+test_an_outside_leg_names_its_slot_and_retries_once() {
+  _repo; _fk; _cut "$C2" 2 "$TMP/leg.sh"; _cut "$C2" 3 "$TMP/collect.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'Review the gate.\n' > "$TMP/run/prompt-g1-attempt-0.txt"
+  printf '[{"file":"a.txt"}]' > "$TMP/oe.reply"   # an array, but not of findings
+  _run "$TMP/leg.sh" KOJI="$TMP/fk" attempt=0 LEG=outside
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "--expect findings --leg outside" "$TMP/oe.args"
+  _run "$TMP/collect.sh" KOJI="$TMP/fk" attempt=0 LEG=outside
+  assert_file_contains "run this leg's dispatch block once more" "$TMP/out"
+  [ -e "$(_g outside.retried)" ] && [ ! -e "$(_s agy.json)" ]; assert_exit 0 $? "a marker per leg, no slot"
+  printf '[%s]' "$(_f medium 2 perf)" > "$TMP/oe.reply"
+  _run "$TMP/leg.sh" KOJI="$TMP/fk" attempt=0 LEG=outside
+  assert_file_contains "re-output ONLY the array" "$(_g outside.prompt)" "the retry asks for the array again"
+  _run "$TMP/collect.sh" KOJI="$TMP/fk" attempt=0 LEG=outside
+  assert_file_contains "outside leg = OK" "$TMP/out"
+  assert_file_contains "perf at 2" "$(_s agy.json)" "an outside leg's slot is named after the provider that answered"
+  # a pinned leg of the pair, malformed twice: unavailable, never []
+  printf '[{"file":"a.txt"}]' > "$TMP/oe.reply"
+  _run "$TMP/leg.sh" KOJI="$TMP/fk" attempt=0 LEG=codex
+  assert_file_contains "--expect findings --leg codex" "$TMP/oe.args"
+  _run "$TMP/collect.sh" KOJI="$TMP/fk" attempt=0 LEG=codex
+  _run "$TMP/leg.sh" KOJI="$TMP/fk" attempt=0 LEG=codex
+  _run "$TMP/collect.sh" KOJI="$TMP/fk" attempt=0 LEG=codex
+  assert_file_contains "codex leg = MALFORMED — unavailable" "$TMP/out"
+  assert_file_contains MALFORMED "$(_g codex.unavailable)"
+  [ ! -e "$(_s codex.json)" ]; assert_exit 0 $? "no slot for a reply that failed twice"
+}
+
+test_an_empty_outside_reply_is_retried_once() {
+  _repo; _fk; _cut "$C2" 2 "$TMP/leg.sh"; _cut "$C2" 3 "$TMP/collect.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'Review the gate.\n' > "$TMP/run/prompt-g1-attempt-0.txt"
+  printf 'Looks fine to me.\n' > "$TMP/oe.reply"   # exit 0 and no array: EMPTY
+  _run "$TMP/leg.sh" KOJI="$TMP/fk" attempt=0 LEG=agy
+  _run "$TMP/collect.sh" KOJI="$TMP/fk" attempt=0 LEG=agy
+  assert_file_contains "run this leg's dispatch block once more" "$TMP/out" "an empty reply is retried, as a malformed one is"
+  [ ! -e "$(_g agy.unavailable)" ] && [ ! -e "$(_s agy.json)" ]; assert_exit 0 $? "not unavailable yet, and never []"
+  _run "$TMP/leg.sh" KOJI="$TMP/fk" attempt=0 LEG=agy
+  _run "$TMP/collect.sh" KOJI="$TMP/fk" attempt=0 LEG=agy
+  assert_file_contains "agy leg = MALFORMED — unavailable" "$TMP/out"
+  [ ! -e "$(_s agy.json)" ]; assert_exit 0 $? "no slot for a reply that was empty twice"
+}
+
+test_one_family_verdict_blocks_on_its_highs() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"; _cut "$D2" 1 "$TMP/2d.sh"
+  printf 'claude|high|high|inherit\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/gate-g1-attempt-0.tree" >/dev/null )
+  printf 'claude\n' > "$(_g backend.txt)"
+  printf '[%s,%s]' "$(_f high 1 bug)" "$(_f medium 2 style)" > "$(_s claude.json)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "1 high (0 consensus, 1 contested), 1 medium, from claude" "$TMP/out"
+  assert_file_contains "go to 2d" "$TMP/out"
+  assert_eq "['claude']" "$(_v "v['reviewers']")"
+  [ ! -e "$(_g cross.legs)" ]; assert_exit 0 $? "one family: no cross-review"
+  _run "$TMP/2d.sh"
+  assert_file_contains "1 high finding(s), attempting fix" "$TMP/out" "a contested HIGH blocks"
+  assert_file_contains "style at 2" "$TMP/run/gate-g1-attempt-1.prior.json" "the style MEDIUM comes from the verdict"
+}
+
+test_the_pair_merges_and_cross_reviews_once() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'diff --git a/a.txt b/a.txt\n+line two\n' > "$TMP/run/diff-g1-attempt-0.patch"
+  printf 'agy\ncodex\n' > "$(_g backend.txt)"
+  printf '[%s,%s]' "$(_f high 1 bug)" "$(_f medium 2 perf)" > "$(_s agy.json)"
+  printf '[%s,%s]' "$(_f high 1 bug)" "$(_f high 3 race)" > "$(_s codex.json)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "cross-review: run one cross leg per family, in parallel: agy codex" "$TMP/out"
+  assert_file_contains "race at 3" "$(_g agy.cross.prompt)" "agy checks codex's solo finding"
+  assert_file_contains "perf at 2" "$(_g codex.cross.prompt)" "codex checks agy's solo finding"
+  assert_file_contains "+line two" "$(_g codex.cross.prompt)"
+  [ ! -e "$TMP/run/findings-g1-attempt-0.json" ]; assert_exit 0 $? "no HIGHs for 2d before the cross legs"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "the agy cross leg has no result yet" "$TMP/out"
+  printf '[{"fingerprint":"a.txt:3:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$(_g agy.cross.json)"
+  printf 'agy xhigh\n' > "$(_g agy.cross.provider)"
+  printf '[{"fingerprint":"a.txt:2:perf","verdict":"DISAGREE","rationale":"no"}]' > "$(_g codex.cross.json)"
+  printf 'codex xhigh\n' > "$(_g codex.cross.provider)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "go to 2d" "$TMP/out"
+  assert_eq "['agy', 'codex'] True" "$(_v "'%s %s' % (v['reviewers'], v['cross_review_done'])")"
+  assert_eq "2" "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$TMP/run/findings-g1-attempt-0.json")" "the shared HIGH and the agreed one"
+  assert_file_contains '"agreed_by": ["agy", "codex"]' "$TMP/run/findings-g1-attempt-0.json" "agreed_by rides along for the consult"
+}
+
+test_a_failed_cross_prompt_is_written_again_on_the_next_merge() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'agy\ncodex\n' > "$(_g backend.txt)"
+  printf '[%s]' "$(_f high 1 bug)" > "$(_s agy.json)"; printf '[]' > "$(_s codex.json)"
+  _run "$TMP/merge.sh" attempt=0   # no diff file: the cross prompt cannot be written
+  [ ! -e "$(_g cross.legs)" ]; assert_exit 0 $? "no cross list before its prompts exist"
+  printf 'diff --git a/a.txt b/a.txt\n+line two\n' > "$TMP/run/diff-g1-attempt-0.patch"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "cross-review: run one cross leg per family, in parallel: codex" "$TMP/out" "the next run starts over"
+  assert_file_contains "bug at 1" "$(_g codex.cross.prompt)"; assert_file_contains "codex" "$(_g cross.legs)"
+}
+
+test_the_cross_list_reads_clean_from_windows_python() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  _pyk <<'PY'
+import builtins
+_open = builtins.open
+def _open_crlf(file, mode='r', buffering=-1, encoding=None, errors=None, newline=None, *a):   # native Windows Python
+    if newline is None and 'b' not in mode and any(c in mode for c in 'wax'):
+        newline = '\r\n'
+    return _open(file, mode, buffering, encoding, errors, newline, *a)
+builtins.open = _open_crlf
+PY
+  "$TMP/pk/bin/koji-py" -c 'import sys; open(sys.argv[1], "w").write("x\n")' "$TMP/crlf"
+  assert_eq 3 "$(wc -c < "$TMP/crlf" | tr -d ' ')" "the stub writes a text line as Windows does: x\\r\\n"
+  printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'diff --git a/a.txt b/a.txt\n+line two\n' > "$TMP/run/diff-g1-attempt-0.patch"
+  printf 'agy\ncodex\n' > "$(_g backend.txt)"
+  printf '[%s]' "$(_f high 1 bug)" > "$(_s agy.json)"; printf '[%s]' "$(_f high 3 race)" > "$(_s codex.json)"
+  _run "$TMP/merge.sh" KOJI="$TMP/pk" attempt=0
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$(printf 'agy\ncodex')" "$(cat "$(_g cross.legs)")" "bash reads the list: no family ends in \\r"
+  printf '[]' > "$(_g agy.cross.json)"; printf 'agy xhigh\n' > "$(_g agy.cross.provider)"
+  printf '[]' > "$(_g codex.cross.json)"; printf 'codex xhigh\n' > "$(_g codex.cross.provider)"
+  _run "$TMP/merge.sh" KOJI="$TMP/pk" attempt=0
+  assert_file_contains "go to 2d" "$TMP/out" "the second pass finds every cross leg"
+}
+
+test_the_merge_sends_an_attempt_from_0_12_to_a_fresh_2c() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  printf 'codex|high|high|inherit|one|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'codex\n' > "$(_g backend.txt)"; printf '[%s]' "$(_f high 1 bug)" > "$TMP/run/findings-g1-attempt-0.json"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "an attempt from before 0.13.0 — start a fresh attempt at 2c" "$TMP/out" "0.12 wrote \$FINDINGS and no verdict"
+  printf 'both:claude-only\n' > "$(_g backend.txt)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "a record from before 0.13.0 — start a fresh attempt at 2c" "$TMP/out"
+}
+
+test_one_unavailable_leg_leaves_the_verdict_to_the_others() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'claude\nagy\ncodex\n' > "$(_g backend.txt)"
+  printf '[%s]' "$(_f high 1 bug)" > "$(_s claude.json)"; printf '[%s]' "$(_f high 1 bug)" > "$(_s codex.json)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "the agy leg has no result yet" "$TMP/out" "a pending leg is not unavailable"
+  printf 'QUOTA\n' > "$(_g agy.unavailable)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "go to 2d" "$TMP/out"
+  assert_eq "['claude', 'codex'] ['agy']" "$(_v "'%s %s' % (v['reviewers'], v['unavailable'])")"
+  assert_eq "$(printf 'claude\nagy\ncodex')" "$(cat "$(_g backend.txt)")" "no substitution while a family answered"
+}
+
+test_no_family_answered_substitutes_once_then_defers() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'agy\ncodex\n' > "$(_g backend.txt)"
+  printf 'QUOTA\n' > "$(_g agy.unavailable)"; printf 'ERROR\n' > "$(_g codex.unavailable)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "reviewed by a fresh-context Claude" "$TMP/out"
+  assert_eq codex-quota-substituted "$(cat "$(_g backend.txt)")"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "the claude leg has no result yet" "$TMP/out" "the substitute is a Claude leg"
+  printf '[]' > "$(_s claude.json)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_eq "['claude'] ['agy', 'codex']" "$(_v "'%s %s' % (v['reviewers'], v['unavailable'])")" "the substitute's verdict names the legs that failed"
+  rm "$(_s claude.json)"; printf 'MALFORMED\n' > "$(_g claude.unavailable)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "record the deferral 'reviewer unavailable — agy: QUOTA codex: ERROR claude: MALFORMED'" "$TMP/out" "never substitute twice; every failed leg is named"
+  printf 'claude\n' > "$(_g backend.txt)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "no family answered" "$TMP/out" "a Claude leg that failed is not substituted"
+}
+
+test_a_confirm_with_the_pair_keeps_claudes_mediums() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "$C2" 6 "$TMP/merge.sh"; _cut "$D2" 1 "$TMP/2d.sh"
+  printf 'line two\n' >> "$P/a.txt"
+  printf 'claude-then-codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"
+  _run "$TMP/2c.sh" PATH="$(_clis agy codex)"
+  assert_file_contains "legs = claude" "$TMP/out"
+  printf '[%s]' "$(_f medium 5 style)" > "$(_s claude.json)"
+  _run "$TMP/merge.sh" attempt=0; assert_file_contains "go to 2d" "$TMP/out"
+  _run "$TMP/2d.sh"
+  assert_file_contains "the outside voice confirms on the same snapshot" "$TMP/out"
+  [ ! -e "$TMP/run/findings-g1-attempt-0.json" ] && [ ! -e "$(_g verdict.json)" ] && [ -s "$(_s claude.json)" ]
+  assert_exit 0 $? "arming drops the HIGHs and the verdict, and keeps Claude's slot as the archive"
+  assert_file_contains '"claude"' "$(_g claude-verdict.json)" "Claude's stage verdict is kept for Step 6's Yield"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "the confirm is armed but not dispatched — run 2c" "$TMP/out" "never a wait for a leg that has no name"
+  _run "$TMP/2c.sh" PATH="$(_clis agy codex)"
+  assert_file_contains "legs = agy codex" "$TMP/out"
+  printf '[%s]' "$(_f medium 6 perf)" > "$(_s agy.json)"; printf '[%s]' "$(_f medium 6 perf)" > "$(_s codex.json)"
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "from agy+codex" "$TMP/out" "the confirm merges the outside slots only"
+  _run "$TMP/2d.sh"
+  assert_file_contains "PASS (2 medium noted)" "$TMP/out" "the verdict's medium and Claude's archived one"
+  assert_file_contains "style at 5" "$(_g fix.json)" "Claude's style MEDIUM is fixed on the spot"
+}
+
+test_a_confirm_with_no_outside_answer_passes_on_the_archive() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"; _cut "$D2" 1 "$TMP/2d.sh"; _cut "## Step 6 — Report" 2 "$TMP/s6.sh"
+  printf 'claude-then-codex|high|high|inherit\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/gate-g1-attempt-0.tree" >/dev/null )
+  printf 'claude+codex-confirm\noutside\n' > "$(_g backend.txt)"
+  printf '[%s]' "$(_f medium 5 style)" > "$(_s claude.json)"; printf 'ERROR\n' > "$(_g outside.unavailable)"
+  printf '{"reviewers":["claude"],"yield":{"claude":{"raised":1,"agreed":0}}}' > "$(_g claude-verdict.json)"   # 2d set it aside when it armed the confirm
+  _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "passes on the Claude verdict alone" "$TMP/out"
+  assert_eq claude+codex-unavailable "$(cat "$(_g backend.txt)")"
+  [ ! -e "$(_g claude-verdict.json)" ]; assert_exit 0 $? "the verdict holds Claude's review now: no second copy"
+  _run "$TMP/merge.sh" attempt=0
+  assert_eq "['claude'] ['outside']" "$(_v "'%s %s' % (v['reviewers'], v['unavailable'])")" "run again, the merge still names the outside leg"
+  _run "$TMP/2d.sh"
+  assert_file_contains "PASS (1 medium noted)" "$TMP/out" "one medium, not counted twice"
+  _run "$TMP/s6.sh"
+  assert_file_contains "Yield:     claude 1 raised, 0 agreed in 1 review(s)" "$TMP/out" "Claude's review counts once"
+}
+
+test_a_high_withdrawn_before_the_confirm_stays_withdrawn() {
+  local A=(gate_id=final-fixes-1 "gate_name=final fixes 1" attempt=0)
+  local F="$TMP/run/findings-final-fixes-1-attempt-0" G="$TMP/run/gate-final-fixes-1-attempt-0"
+  _final_fixture; _cut "$C2" 6 "$TMP/merge.sh"; _cut "$D2" 1 "$TMP/2d.sh"; _cut "$D2" 2 "$TMP/after.sh"
+  printf 'claude-then-codex|high|high|inherit\n' > "$TMP/run/duet-setup"
+  _run "$TMP/3c-1.sh"; _reviewed 1   # Step 3c's one review of the fixes: no retry, a HIGH goes to the consult
+  printf 'claude\n' > "$G-backend.txt"; printf '[%s,%s]' "$(_f high 1 bug)" "$(_f medium 5 style)" > "$F-claude.json"
+  _run "$TMP/merge.sh" "${A[@]}"; _run "$TMP/2d.sh" "${A[@]}"
+  assert_file_contains "retry budget exhausted, consulting" "$TMP/out"
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$G-consult-claude.json"
+  _run "$TMP/after.sh" "${A[@]}"
+  assert_file_contains "every HIGH withdrawn at consult — run 2d's block again" "$TMP/out" "the consult never passes the gate itself: 2d arms the confirm"
+  _run "$TMP/2d.sh" "${A[@]}"
+  assert_file_contains "the outside voice confirms on the same snapshot" "$TMP/out"
+  assert_file_not_contains "bug at 1" "$F-claude.json" "the archive keeps the consult's result"
+  assert_file_contains "style at 5" "$F-claude.json" "and Claude's mediums"
+  printf 'claude+codex-confirm\noutside\n' > "$G-backend.txt"; printf 'ERROR\n' > "$G-outside.unavailable"
+  _run "$TMP/merge.sh" "${A[@]}"; _run "$TMP/2d.sh" "${A[@]}"
+  assert_file_contains "PASS (1 medium noted)" "$TMP/out" "on the archive, the withdrawn HIGH does not stand again"
+  _run "$TMP/3c-2.sh"
+  assert_file_not_contains "bug at 1" "$TMP/run/final-open-1.json" "nor is it open again in Step 3c"
+}
+
+test_the_consult_asks_each_family_in_agreed_by() {
+  _repo; _fk; _cut "$D2" 3 "$TMP/ask.sh"; _cut "$D2" 4 "$TMP/consult.sh"; _cut "$D2" 5 "$TMP/kcollect.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 0
+  printf '[%s,%s,%s]' "$(_f high 1 bug agy,codex)" "$(_f high 2 race claude)" "$(_f high 3 leak)" > "$TMP/run/findings-g1-attempt-0.json"
+  _run "$TMP/ask.sh" attempt=0
+  assert_file_contains "no family to ask" "$TMP/out" "no 0.13 verdict (an attempt from 0.12, roles not families): the HIGHs stand"
+  printf '{"yield": {}}' > "$TMP/run/gate-g1-attempt-0-verdict.json"
+  _run "$TMP/ask.sh" attempt=0
+  assert_file_contains "consult: claude 1 HIGH(s), agy 1 HIGH(s), codex 1 HIGH(s)" "$TMP/out"
+  assert_file_contains "bug at 1" "$(_g consult-ask-agy.json)"; assert_file_not_contains "race at 2" "$(_g consult-ask-agy.json)"
+  assert_file_contains "race at 2" "$(_g consult-ask-claude.json)"
+  assert_eq "" "$(grep -l 'leak at 3' "$TMP/run"/gate-g1-attempt-0-consult-ask-*.json)" "a HIGH with no family is asked of no one"
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":"x"}]' > "$TMP/oe.reply"
+  _run "$TMP/consult.sh" KOJI="$TMP/fk" attempt=0 FAM=codex CONSULT_PROMPT="Reconsider these."
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "--expect consult --only codex" "$TMP/oe.args" "pinned to the family asked"
+  assert_file_contains "Reconsider these." "$(_g consult-codex.prompt)"
+  _run "$TMP/kcollect.sh" KOJI="$TMP/fk" attempt=0 FAM=codex
+  assert_file_contains "WITHDRAW" "$(_g consult-codex.json)" "the reply is filed per family"
+  printf '[%s]' "$(_f high 3 leak)" > "$TMP/run/findings-g1-attempt-0.json"
+  _run "$TMP/ask.sh" attempt=0
+  assert_file_contains "no family to ask" "$TMP/out"
+}
+
+test_a_high_goes_only_when_every_family_in_agreed_by_withdrew_it() {
+  _repo; _cut "$D2" 2 "$TMP/after.sh"
+  ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/gate-g1-attempt-0.tree" >/dev/null )
+  "$KL" start "$TMP/run" gate-g1 gate 0
+  printf '[%s,%s,%s,%s]' "$(_f high 1 bug agy,codex)" "$(_f high 2 race claude)" "$(_f high 3 leak)" \
+    '{"severity":"high","file":"a.txt","line":4,"category":"io","description":"io at 4","agreed_by":[]}' > "$TMP/run/findings-g1-attempt-0.json"
+  local w='"verdict":"WITHDRAW","guidance":""'
+  printf '[{"fingerprint":"a.txt:1:bug",%s},{"fingerprint":"a.txt:3:leak",%s},{"fingerprint":"a.txt:4:io",%s}]' "$w" "$w" "$w" > "$(_g consult-agy.json)"
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"RECONFIRM","guidance":"guard it"}]' > "$(_g consult-codex.json)"
+  printf '[{"fingerprint":"a.txt:2:race",%s}]' "$w" > "$(_g consult-claude.json)"
+  _run "$TMP/after.sh" attempt=0
+  assert_file_contains "withdrawn by claude: a.txt:2:race" "$TMP/out"
+  assert_file_contains "recording 3 unresolved high finding(s)" "$TMP/out" "bug (codex reconfirmed), leak and io (no family)"
+  assert_file_contains "  - a.txt:1:bug: guard it" "$TMP/out" "codex's guidance is read"
+  printf '[{"fingerprint":"a.txt:1:bug",%s}]' "$w" > "$(_g consult-codex.json)"
+  _run "$TMP/after.sh" attempt=0
+  assert_file_contains "withdrawn by agy+codex: a.txt:1:bug" "$TMP/out"
+  assert_file_contains "leak at 3" "$TMP/run/findings-g1-attempt-0.json" "an empty agreed_by never withdraws"
+  assert_file_contains "io at 4" "$TMP/run/findings-g1-attempt-0.json"
+}
+
+test_final_a_withdrawn_high_stays_out_of_the_open_list() {
+  _final_fixture; _cut "$D2" 2 "$TMP/after.sh"
+  _run "$TMP/3c-1.sh"; _reviewed 1
+  printf '[{"severity":"high","file":"d.txt","line":4,"category":"bug","description":"h3","agreed_by":["agy"]}]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  printf '{"verdict":"REJECT","reviewers":["agy"],"yield":{},"high_consensus":[],"high_contested":[{"severity":"high","file":"d.txt","line":4,"category":"bug","description":"h3","agreed_by":["agy"]}],"medium":[{"severity":"medium","file":"f.txt","line":6,"category":"perf","description":"m3"}],"low":[]}' \
+    > "$TMP/run/gate-final-fixes-1-attempt-0-verdict.json"
+  printf '[{"fingerprint":"d.txt:4:bug","verdict":"WITHDRAW","guidance":""}]' > "$TMP/run/gate-final-fixes-1-attempt-0-consult-agy.json"
+  _run "$TMP/after.sh" gate_id=final-fixes-1 gate_name="final fixes 1" attempt=0
+  assert_file_contains "every HIGH withdrawn at consult" "$TMP/out"
+  _run "$TMP/3c-2.sh"
+  assert_file_not_contains '"h3"' "$TMP/run/final-open-1.json" "the verdict's HIGH was withdrawn: it stays out"
+  assert_file_contains '"m3"' "$TMP/run/final-open-1.json" "the verdict's mediums are open"
+}
+
+test_step_6_reads_new_and_old_gates() {
+  _repo; _cut "## Step 6 — Report" 2 "$TMP/s6.sh"
+  printf 'claude\nagy\ncodex\n' > "$TMP/run/gate-n1-attempt-0-backend.txt"
+  printf 'agy xhigh\n' > "$TMP/run/gate-n1-attempt-0-agy.provider"; printf 'codex xhigh\n⚠ codex: a note\n' > "$TMP/run/gate-n1-attempt-0-codex.provider"
+  printf '{"reviewers":["claude","agy","codex"],"yield":{"claude":{"raised":2,"agreed":1},"agy":{"raised":1,"agreed":1}},"medium":[%s]}' "$(_f medium 2 perf)" > "$TMP/run/gate-n1-attempt-0-verdict.json"
+  printf 'codex-error-substituted\n' > "$TMP/run/gate-n2-attempt-0-backend.txt"
+  printf '{"reviewers":["claude"],"yield":{"claude":{"raised":1,"agreed":0}},"medium":[]}' > "$TMP/run/gate-n2-attempt-0-verdict.json"
+  printf 'both:claude-only\n' > "$TMP/run/gate-o1-attempt-0-backend.txt"   # before 0.13.0: slot ids, no yield
+  printf '{"reviewers":["claude","codex"],"medium":[%s]}' "$(_f medium 3 style)" > "$TMP/run/gate-o1-attempt-0-verdict.json"
+  printf 'codex\n' > "$TMP/run/gate-o2-attempt-0-backend.txt"; printf 'agy high\n' > "$TMP/run/codex-o2-attempt-0.raw.provider"
+  printf '[%s,%s]' "$(_f high 1 bug)" "$(_f medium 4 deadcode)" > "$TMP/run/findings-o2-attempt-0.json"
+  _run "$TMP/s6.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "n1=claude+agy+codex[agy xhigh, codex xhigh]" "$TMP/out"
+  assert_file_contains "o1=both:claude-only[none]" "$TMP/out" "an old record prints as it is"
+  assert_file_contains "o2=codex[agy high]" "$TMP/out"
+  assert_file_contains "  ⚠ codex: a note" "$TMP/out"
+  assert_file_contains "same-model review at n2, o1 —" "$TMP/out" "from the verdict, else the old record"
+  assert_file_contains "Yield:     claude 3 raised, 1 agreed in 2 review(s) · agy 1 raised, 1 agreed in 1 review(s)" "$TMP/out"
+  assert_file_contains "n1: 1 (perf ×1); o1: 1 (style ×1); o2: 1 (deadcode ×1)" "$TMP/out"
+  _pyk <<'PY'
+import os, sys
+_listdir = os.listdir
+def _listdir_logged(*a):   # a call the report itself makes, not one inside a module it imports
+    if sys._getframe(1).f_globals.get('__name__') == '__main__':
+        sys.stderr.write('os.listdir\n')
+    return _listdir(*a)
+os.listdir = _listdir_logged
+PY
+  _run "$TMP/s6.sh" KOJI="$TMP/pk"
+  assert_eq 1 "$(grep -c '^os.listdir$' "$TMP/out")" "the run dir is listed once, not once per gate"
 }

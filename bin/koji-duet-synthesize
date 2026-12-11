@@ -2,7 +2,36 @@
 ''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
 # ^ sh runs koji-py (the first real Python 3: python3, python or py -3) on
 # this file; Python reads that line as a string and goes on.
-"""koji-duet-synthesize: merge Claude + codex findings into a verdict JSON.
+"""koji-duet-synthesize: merge the findings of 1-4 review families into a verdict JSON.
+
+THE FAMILY FORM (0.13.0; any of --slot, --unavailable, --cross, --targets selects it):
+
+  koji-duet-synthesize --slot FAMILY=FILE [--slot FAMILY=FILE ...]
+      [--unavailable FAMILY ...] [--cross FAMILY=FILE ...] [--targets PREFIX]
+      [--base REF] [--head SHA] [--cross-review-done] [--snapshot-stale] --out FILE
+
+  FAMILY is claude, claude-b, agy or codex: the family that really answered.
+  --slot         one findings file of FAMILY; repeat it, one file per flag (a
+                 path may hold a comma). Several files of one family (angles)
+                 merge by exact fingerprint: the higher-severity entry keeps its
+                 own fields, plus a non-empty trigger and the more likely
+                 likelihood. A file that cannot be read fails the call: a
+                 missing slot is never "reviewed, found nothing".
+  --unavailable  a family that was planned but has no slot (also `outside`).
+  --cross        FAMILY's cross-review verdicts, applied by fingerprint to solo
+                 findings FAMILY did not raise. FAMILY may have no slot (the
+                 provider that answered a one-voice cross leg).
+  --targets      write PREFIX<family>-cross-targets.json for every family with
+                 a slot: the solo high/medium findings it checks ([] if none).
+  The ring: a solo high/medium finding is checked by the next family after its
+  raiser in claude -> claude-b -> agy -> codex -> claude, among the families
+  with a slot. One family: no cross-review.
+  Output adds reviewers, unavailable, yield {family: {raised, agreed}} and per
+  finding raised_by, agreed_by, severities {family: sev}, cross_review {by,
+  verdict}. Exit 0/1/2 is the verdict; 64 = the call failed, no verdict.
+
+THE OLD FORM (two slots named by role; kept unchanged for skills that were
+already running when koji was upgraded — a later release removes it):
 
 Inputs: two JSON files (one per reviewer), each a list of finding objects
 matching the schema in references/reviewer-prompt.md.
@@ -56,6 +85,7 @@ Cross-review logic:
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -160,7 +190,7 @@ def first_pass_consensus(claude: list, codex: list) -> tuple:
             # check's default): "rare" stays only when both said it.
             if not merged.get("trigger") and xf.get("trigger"):
                 merged["trigger"] = xf["trigger"]
-            lk = [cf.get("likelihood"), xf.get("likelihood")]
+            lk = [v if isinstance(v, str) else None for v in (cf.get("likelihood"), xf.get("likelihood"))]   # a list is unrated, never a crash
             if any(v in LIKELY_RANK for v in lk):
                 merged["likelihood"] = max((v if v in LIKELY_RANK else "plausible" for v in lk), key=LIKELY_RANK.get)
             consensus.append(merged)
@@ -428,5 +458,270 @@ def main() -> int:
     return exit_code
 
 
+# --- the family form --------------------------------------------------------------
+RING = ("claude", "claude-b", "agy", "codex")   # the order families check each other in
+SYNTH_KEYS = ("raised_by", "agreed_by", "severities", "cross_review",
+              "claude_severity", "codex_severity")
+NEW_FLAGS = ("--slot", "--unavailable", "--cross", "--targets")
+EX_FAILED = 64   # never 0-2: those are verdicts
+
+
+class CallFailed(Exception):
+    pass
+
+
+def _ring_after(fam: str) -> list:
+    """Every other family, in ring order, starting after fam."""
+    i = RING.index(fam)
+    return [RING[(i + k) % len(RING)] for k in range(1, len(RING))]
+
+
+def _checker(fam: str, reviewers: list):
+    """The family that cross-checks fam's solo findings, or None."""
+    return next((x for x in _ring_after(fam) if x in reviewers), None)
+
+
+def _in_ring_order(fams) -> list:
+    return [f for f in RING if f in set(fams)]
+
+
+def _nonempty(v) -> bool:
+    return isinstance(v, str) and v.strip() != ""
+
+
+def _merge_same_fp(group: list) -> dict:
+    """One finding from several with the same fingerprint: the highest severity
+    keeps its own fields (the first on a tie), plus a non-empty trigger from the
+    others and the more likely likelihood (unrated counts as plausible)."""
+    best = 0
+    for i, e in enumerate(group):
+        if SEV_RANK.get(e.get("severity"), 0) > SEV_RANK.get(group[best].get("severity"), 0):
+            best = i
+    merged = {k: v for k, v in group[best].items() if k not in SYNTH_KEYS}
+    if not _nonempty(merged.get("trigger")):
+        t = next((e["trigger"] for e in group if _nonempty(e.get("trigger"))), None)
+        if t is not None:
+            merged["trigger"] = t
+    lk = [v if isinstance(v, str) else None for v in (e.get("likelihood") for e in group)]   # a list is unrated, never a crash
+    if any(v in LIKELY_RANK for v in lk):
+        merged["likelihood"] = max((v if v in LIKELY_RANK else "plausible" for v in lk), key=LIKELY_RANK.get)
+    elif not isinstance(merged.get("likelihood", ""), str):
+        del merged["likelihood"]   # never carry a list or object into the verdict
+    return merged
+
+
+def _load_slot(path: str) -> list:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError) as e:
+        raise CallFailed(f"slot file {path} cannot be read ({e}) — a missing slot is not an empty review")
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise CallFailed(f"slot file {path} is not JSON ({e})")
+    if not isinstance(data, list):
+        raise CallFailed(f"slot file {path} is not a JSON array")
+    return [e for e in data if isinstance(e, dict) and "severity" in e and "category" in e]
+
+
+def _load_cross(path: str) -> dict:
+    """{fingerprint: label}; a file that cannot be read only WARNs: its findings stay solo."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"WARN: {path} not loadable ({e}); cross-review ignored", file=sys.stderr)
+        return {}
+    labels = tuple(CROSS_AGREE_SEV) + ("DISAGREE", "NEEDS-MORE-CONTEXT")
+    return {e["fingerprint"]: e["verdict"] for e in (data if isinstance(data, list) else [])
+            if isinstance(e, dict) and _nonempty(e.get("fingerprint")) and e.get("verdict") in labels}
+
+
+def _parse_new(argv: list) -> dict:
+    o = {"slot": [], "unavailable": [], "cross": [], "targets": "", "out": "",
+         "base": "", "head": "", "done": False, "stale": False}
+    valued = {"--slot": "slot", "--unavailable": "unavailable", "--cross": "cross",
+              "--targets": "targets", "--out": "out", "--base": "base", "--head": "head"}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        flag, val = (a.split("=", 1) + [None])[:2] if a.startswith("--") else (a, None)
+        if flag == "--cross-review-done" and val is None:
+            o["done"] = True
+        elif flag == "--snapshot-stale" and val is None:
+            o["stale"] = True
+        elif flag in valued:
+            if val is None:
+                if i + 1 >= len(argv):
+                    raise CallFailed(f"{flag} needs a value")
+                i += 1
+                val = argv[i]
+            key = valued[flag]
+            if key in ("targets", "out") and not val:
+                raise CallFailed(f"{flag} needs a non-empty value")
+            if isinstance(o[key], list):
+                o[key].append(val)
+            else:
+                o[key] = val
+        else:
+            raise CallFailed(f"unknown argument {a!r}")
+        i += 1
+
+    def fam_file(flag, v):
+        fam, sep, path = v.partition("=")
+        if not sep or fam not in RING or not path:
+            raise CallFailed(f"{flag} wants FAMILY=FILE with FAMILY in {', '.join(RING)}, got {v!r}")
+        return fam, path
+    o["slot"] = [fam_file("--slot", v) for v in o["slot"]]
+    o["cross"] = [fam_file("--cross", v) for v in o["cross"]]
+    for v in o["unavailable"]:
+        if v not in RING + ("outside",):
+            raise CallFailed(f"--unavailable wants one of {', '.join(RING + ('outside',))}, got {v!r}")
+    if not o["slot"]:
+        raise CallFailed("at least one --slot FAMILY=FILE is required")
+    if not o["out"]:
+        raise CallFailed("--out FILE is required")
+    both = {f for f, _ in o["slot"]} & set(o["unavailable"])
+    if both:
+        raise CallFailed(f"{', '.join(sorted(both))} has a slot and is marked --unavailable")
+    return o
+
+
+def _write_json(path: str, data, indent=None) -> None:
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=indent)
+        os.replace(tmp, path)
+    except OSError as e:
+        raise CallFailed(f"cannot write {path}: {e}")
+
+
+def main_new(argv: list) -> int:
+    o = _parse_new(argv)
+    files: dict = {}
+    for fam, path in o["slot"]:
+        files.setdefault(fam, []).append(path)
+    reviewers = _in_ring_order(files)
+
+    # First pass: one finding per fingerprint per family, then across families.
+    by_fp: dict = {}          # fp -> [(family, finding)], families in ring order
+    for fam in reviewers:
+        own: dict = {}
+        for path in files[fam]:
+            for e in _load_slot(path):
+                own.setdefault(fingerprint(e), []).append(e)
+        for fp, group in own.items():
+            by_fp.setdefault(fp, []).append((fam, _merge_same_fp(group)))
+    consensus, solo = [], []
+    for fp, group in by_fp.items():
+        f = _merge_same_fp([e for _, e in group])
+        f["fingerprint"] = fp
+        f["raised_by"] = [fam for fam, _ in group]
+        f["agreed_by"] = list(f["raised_by"])
+        f["severities"] = {fam: e.get("severity", "low") for fam, e in group}
+        (consensus if len(group) > 1 else solo).append(f)
+
+    # Cross-review: each solo finding takes the first verdict, in ring order
+    # after its raiser, from a family that did not raise it.
+    cross: dict = {}
+    for fam, path in o["cross"]:
+        cross.setdefault(fam, {}).update(_load_cross(path))
+    promoted, still_solo = [], []
+    for f in solo:
+        raiser = f["raised_by"][0]
+        by = next((x for x in _ring_after(raiser) if f["fingerprint"] in cross.get(x, {})), None)
+        if by is None:
+            still_solo.append(f)
+            continue
+        verdict_label = cross[by][f["fingerprint"]]
+        f["cross_review"] = {"by": by, "verdict": verdict_label}
+        if verdict_label in CROSS_AGREE_SEV:
+            f["severity"] = CROSS_AGREE_SEV[verdict_label]   # AGREE-* is authoritative
+            f["severities"][by] = f["severity"]
+            f["agreed_by"] = _in_ring_order(f["raised_by"] + [by])
+            promoted.append(f)
+        else:
+            still_solo.append(f)
+
+    high_consensus, high_contested, medium, low = [], [], [], []
+    consensus_bucket = {"high": high_consensus, "medium": medium, "low": low}
+    contested_bucket = {"high": high_contested, "medium": medium, "low": low}
+    for f in consensus + promoted:
+        consensus_bucket.get(f.get("severity"), low).append(f)
+    for f in still_solo:
+        contested_bucket.get(f.get("severity"), low).append(f)
+    dedup_buckets([("high_consensus", high_consensus), ("high_contested", high_contested),
+                   ("medium", medium), ("low", low)])
+
+    if high_consensus:
+        verdict, exit_code = "REJECT", 1
+    elif high_contested:
+        verdict, exit_code = "CONTESTED", 2
+    elif medium or low:
+        verdict, exit_code = "PASS-WITH-NOTES", 0
+    else:
+        verdict, exit_code = "PASS", 0
+    targets = {fam: [] for fam in reviewers}
+    if not o["stale"]:
+        for f in still_solo:
+            checker = _checker(f["raised_by"][0], reviewers)
+            if checker and f.get("severity") in ("high", "medium"):
+                targets[checker].append({k: v for k, v in f.items() if k not in SYNTH_KEYS})
+    cross_review_required = any(targets.values())
+    cross_review_done = bool(o["done"])
+    if o["stale"]:   # a review of a tree that moved: REJECT, final, nothing armed
+        verdict, exit_code = "REJECT", 1
+        cross_review_required, cross_review_done = False, True
+
+    every = high_consensus + high_contested + medium + low
+    out = {
+        "verdict": verdict,
+        "base": o["base"],
+        "head": o["head"],
+        "reviewers": reviewers,
+        "unavailable": _in_ring_order(o["unavailable"]) + (["outside"] if "outside" in o["unavailable"] else []),
+        "cross_review_required": cross_review_required,
+        "cross_review_done": cross_review_done,
+        "snapshot_stale": bool(o["stale"]),
+        "totals": {"high_consensus": len(high_consensus), "high_contested": len(high_contested),
+                   "medium": len(medium), "low": len(low)},
+        "yield": {fam: {"raised": sum(1 for f in every if fam in f["raised_by"]),
+                        "agreed": sum(1 for f in every if fam in f["raised_by"] and len(f["agreed_by"]) > 1)}
+                  for fam in reviewers},
+        "high_consensus": high_consensus,
+        "high_contested": high_contested,
+        "medium": medium,
+        "low": low,
+        "auto_applied": [],
+        "user_held": [],
+        "reported_only": [],
+        "exit_code": exit_code,
+    }
+    if o["targets"]:
+        for fam in RING:   # a file per family with a slot; none left over from an earlier call
+            path = f"{o['targets']}{fam}-cross-targets.json"
+            if fam in targets:
+                _write_json(path, targets[fam])
+            elif os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    raise CallFailed(f"cannot remove the stale {path}: {e}")
+    _write_json(o["out"], out, indent=2)
+    print(f"{verdict}-PRELIMINARY" if cross_review_required and not cross_review_done else verdict)
+    return exit_code
+
+
 if __name__ == "__main__":
+    ARGV = sys.argv[1:]
+    if any(a.split("=", 1)[0] in NEW_FLAGS for a in ARGV):
+        try:
+            RC = main_new(ARGV)
+        except CallFailed as e:
+            print(f"koji-duet-synthesize: {e} — no verdict written", file=sys.stderr)
+            RC = EX_FAILED
+        except Exception as e:   # a crash is exit 1 in Python, which a caller reads as REJECT
+            print(f"koji-duet-synthesize: crashed ({type(e).__name__}: {e}) — no verdict written", file=sys.stderr)
+            RC = EX_FAILED
+        sys.exit(RC)
     sys.exit(main())

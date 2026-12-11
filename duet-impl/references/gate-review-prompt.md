@@ -1,6 +1,6 @@
 # Gate Review Prompt (intermediate gates)
 
-Used by `/duet-impl` at each intermediate gate (agent identifies gates from plan structure per `/duet-impl` SKILL.md "Review checkpoint strategy"). The implementer's diff for that gate is reviewed by the gate reviewer(s) the run's duet setup chose — the outside voice (agy → codex), a fresh-context Claude subagent, both in parallel, or Claude with an outside-voice confirmation; see `../../references/reviewer-backend.md`. Every leg fills this same template; the backend never changes the prompt. The FINAL phase (cumulative diff at end of run) uses `/duet-review` instead — two reviewers + cross-review pass.
+Used by `/duet-impl` at each intermediate gate (agent identifies gates from plan structure per `/duet-impl` SKILL.md "Review checkpoint strategy"). The implementer's diff for that gate is reviewed by the gate legs the run's duet setup chose — Claude, the outside voice (agy → codex) or agy and codex, in parallel or as a confirmation; see `../../references/reviewer-backend.md`. Every leg fills this same template; the backend never changes the prompt. The FINAL phase (cumulative diff at end of run) uses `/duet-review` instead.
 
 ## Reviewer prompt
 
@@ -92,6 +92,34 @@ The diff since the previous gate:
 ---
 {diff}
 ---
+```
+
+## Cross-review prompt
+
+`bin/koji-gate-prompt … --cross <family>` fills this for one cross leg: the findings it checks are the solo findings the ring gave that family.
+
+```
+You are checking findings on one phase of a plan, named "{gate_name}". Other reviewers flagged the findings below on this diff, and you did not raise them. For each, return your assessment with one of these labels:
+
+  AGREE-HIGH         | yes, ship-blocking
+  AGREE-MEDIUM       | yes, should fix but not blocking
+  AGREE-LOW          | yes, nit
+  DISAGREE           | false positive — explain why
+  NEEDS-MORE-CONTEXT | can't tell from what was shown
+
+AGREE-HIGH needs a trigger the changed code can reach. A finding whose description starts with Pre-existing: gets AGREE-MEDIUM at most. Do not AGREE with a finding that is in the KNOWN ISSUES block, unless the diff makes it worse: label it DISAGREE and name the known issue.
+
+{known_issues}
+
+The diff under review:
+---
+{diff}
+---
+
+FINDINGS TO ASSESS (JSON):
+{findings}
+
+Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "AGREE-HIGH" | "AGREE-MEDIUM" | "AGREE-LOW" | "DISAGREE" | "NEEDS-MORE-CONTEXT", "rationale": "one line"}. No markdown fences.
 ```
 
 ## Fix review

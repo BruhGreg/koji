@@ -1,10 +1,75 @@
 #!/usr/bin/env bash
-# tests/cases/duet-plan-pair-2c.sh — /duet-plan's consensus check (2c) with the
-# second outside critic, run from the skill's own text: the bash block is cut
-# out of duet-plan/SKILL.md, so the test exercises exactly what an agent runs.
+# tests/cases/duet-plan-pair-2c.sh — /duet-plan's second outside critic, run
+# from the skill's own text: Step 1 turns it on from the setup's VOICES field,
+# and the consensus check (2c) counts it. The bash is cut out of
+# duet-plan/SKILL.md, so the test exercises exactly what an agent runs.
 
 SKILL="$KOJI/duet-plan/SKILL.md"
 PAIR="$KOJI/bin/koji-plan-pair"
+
+# --- Step 1: pair mode from VOICES (field 5), saved with the setup -------------------
+_step1_pair() {   # _step1_pair <tuple> <installed CLIs…> → RC, $TMP/out; the run dir is $TMP/s
+  local tuple="$1" c; shift
+  rm -rf "$TMP/s" "$TMP/fake" "$TMP/state"; mkdir -p "$TMP/s" "$TMP/fake" "$TMP/state"
+  for c in "$@"; do printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/fake/$c"; chmod +x "$TMP/fake/$c"; done
+  "$KOJI/bin/koji-duet-setup" validate "$tuple" > "$TMP/s/duet-setup"
+  # The pair line, then the line that makes the run's tuple say one voice when it is off.
+  { grep -F 'koji-plan-pair setup "$RUN_DIR"' "$SKILL" | head -n1
+    grep -F '[ -f "$RUN_DIR/outside-pair" ] || { TUPLE=' "$SKILL" | head -n1
+  } | sed 's|~/.claude/skills/koji/|"$KOJI"/|g' > "$TMP/pair.sh"
+  RC=0
+  ( export KOJI RUN_DIR="$TMP/s" KDS="$KOJI/bin/koji-duet-setup" TUPLE="$(cat "$TMP/s/duet-setup")" \
+      KOJI_STATE_DIR="$TMP/state" PATH="$TMP/fake:$(_clean_sys_path)"
+    bash "$TMP/pair.sh" ) > "$TMP/out" 2>&1 || RC=$?
+}
+
+test_step_1_turns_pair_mode_on_from_voices_both() {
+  _step1_pair 'codex|high|high|inherit|both|auto' agy codex
+  assert_exit 0 "$RC"
+  assert_eq codex "$(cat "$TMP/s/outside-pair" 2>/dev/null)" "the second critic is the CLI the order does not start with"
+  assert_file_contains "Both outside voices" "$TMP/out"
+  assert_eq 'codex|high|high|inherit|both|auto' "$(cat "$TMP/s/duet-setup")" "the run keeps its pair"
+}
+
+test_step_1_leaves_pair_mode_off_for_one_voice() {
+  local t
+  for t in 'codex|high|high|inherit|one|auto' 'codex|high|high|inherit'; do
+    _step1_pair "$t" agy codex
+    assert_exit 0 "$RC" "$t"
+    if [ -e "$TMP/s/outside-pair" ]; then _fail "$t turned pair mode on"; else _ok; fi
+    assert_eq "" "$(cat "$TMP/out")" "$t: nothing to say"
+  done
+}
+
+test_step_1_says_why_a_saved_pair_cannot_run() {
+  _step1_pair 'codex|high|high|inherit|both|claude+agy:high' agy
+  assert_exit 0 "$RC" "the block goes on"
+  assert_file_contains "only agy is installed" "$TMP/out"
+  if [ -e "$TMP/s/outside-pair" ]; then _fail "pair mode with one CLI"; else _ok; fi
+  # The start line and the saved header summarize the run's tuple: one voice.
+  assert_eq one "$("$KOJI/bin/koji-duet-setup" field "$(cat "$TMP/s/duet-setup")" 5)" "the run's tuple says one voice"
+  assert_eq claude+agy:high "$("$KOJI/bin/koji-duet-setup" field "$(cat "$TMP/s/duet-setup")" 6)" "the rest of the setup is kept"
+  assert_not_contains "agy + codex" "$("$KOJI/bin/koji-duet-setup" summary "$(cat "$TMP/s/duet-setup")")" "no label claims the pair"
+  _step1_pair 'claude|high|high|inherit|both|auto' agy codex
+  assert_exit 0 "$RC"
+  assert_file_contains "strategy claude has no outside voice" "$TMP/out"
+  if [ -e "$TMP/s/outside-pair" ]; then _fail "pair mode under strategy claude"; else _ok; fi
+  assert_eq one "$("$KOJI/bin/koji-duet-setup" field "$(cat "$TMP/s/duet-setup")" 5)" "strategy claude: one voice"
+}
+
+test_the_failure_row_quotes_both_messages_of_setup() {
+  local m
+  for m in "both outside voices asked —" "strategy claude has no outside voice — no second critic this run"; do
+    assert_file_contains "$m" "$PAIR" "koji-plan-pair setup prints it"
+    assert_file_contains "$m" "$SKILL" "the failure-mode row quotes it"
+  done
+}
+
+test_the_per_run_pair_option_is_gone() {
+  assert_file_not_contains "OUTSIDE_PAIR" "$SKILL" "VOICES replaces the per-run variable"
+  assert_file_not_contains "Reuse, with both outside voices" "$SKILL"
+  assert_file_not_contains 'echo " · both outside voices"' "$SKILL" "the summary names the voices now"
+}
 
 _block() {   # 2c's bash block → $TMP/2c.sh, its helpers pointed at this checkout
   python3 -I - "$SKILL" "$TMP/2c.sh" <<'PY'

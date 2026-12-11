@@ -123,3 +123,49 @@ test_selfcheck_fails_on_a_positional_ref_in_any_skill() {
   rc=0; "$TMP/sc/bin/koji-selfcheck" foo >/dev/null 2>&1 || rc=$?
   assert_exit 0 "$rc" "a comment line may name one"
 }
+
+test_selfcheck_fails_on_a_word_split_zsh_does_not_do() {
+  # zsh keeps ${X:+--pin "$X"} as ONE argument and runs `for x in $L` once:
+  # the flag and its value arrive glued, the loop sees one item.
+  mkdir -p "$TMP/sc/bin" "$TMP/sc/foo"; cp "$KOJI/bin/koji-selfcheck" "$TMP/sc/bin/"
+  local rc line
+  while IFS= read -r line; do
+    printf '# foo\n\n```bash\n%s\n```\n' "$line" > "$TMP/sc/foo/SKILL.md"
+    rc=0; "$TMP/sc/bin/koji-selfcheck" foo >"$TMP/sc.out" 2>&1 || rc=$?
+    assert_exit 1 "$rc" "flagged: $line"
+    assert_file_contains "A WORD SPLIT ZSH DOES NOT DO" "$TMP/sc.out"
+  done <<'BAD'
+koji-outside-exec 600 max . p ${PIN:+--only "$PIN"} < f
+x ${P+--only $P}
+for leg in $LEGS; do echo "$leg"; done
+if true; then for leg in $LEGS; do :; done; fi
+true && for y in ${Y}; do :; done
+x ${PIN:+"--only" "$PIN"}
+F="--leg $LEG"; koji-outside-exec 600 max . p $F < f
+BAD
+  while IFS= read -r line; do
+    printf '# foo\n\n```bash\n%s\n```\n' "$line" > "$TMP/sc/foo/SKILL.md"
+    rc=0; "$TMP/sc/bin/koji-selfcheck" foo >/dev/null 2>&1 || rc=$?
+    assert_exit 0 "$rc" "passes: $line"
+  done <<'GOOD'
+koji-duet-synthesize --out v.json ${STALE:+--snapshot-stale}
+x ${X:+--flag=$X}
+N="${N:+$N; }more"
+for f in "$RUN_DIR"/round-*.json; do :; done
+for p in $(koji_outside_order); do :; done
+for leg in claude agy codex; do :; done
+python3 -c "print(sum(1 for f in json.load(open('x'))))" "$F"
+# for leg in $LEGS — a comment
+for f in $DIR/*.md; do :; done
+koji-gate-prompt "$RUN_DIR" g 1 n   # never ${X:+--x "$X"} here
+GOOD
+}
+
+test_selfcheck_lints_the_bash_blocks_of_the_references() {
+  mkdir -p "$TMP/sc/bin" "$TMP/sc/references" "$TMP/sc/foo"; cp "$KOJI/bin/koji-selfcheck" "$TMP/sc/bin/"
+  printf '# foo\n\n```bash\necho ok\n```\n' > "$TMP/sc/foo/SKILL.md"
+  printf '# ref\n\n```bash\nfor leg in $LEGS; do :; done\n```\n' > "$TMP/sc/references/r.md"
+  local rc=0; "$TMP/sc/bin/koji-selfcheck" >"$TMP/sc.out" 2>&1 || rc=$?
+  assert_exit 1 "$rc" "a no-argument run reads references/*.md too"
+  assert_file_contains "IN A BASH BLOCK OF references/r.md" "$TMP/sc.out"
+}

@@ -3,9 +3,28 @@
 #
 # Usage: koji-duet-backend <plan-round|impl-gate|review-b> [setup-file]
 #        koji-duet-backend provider <record> | b-provider <run-dir>   (see below)
+#        koji-duet-backend outside-legs|gate-legs|review-legs|fanout …  (the legs, below)
 #
-# Prints exactly one token on stdout: `codex`, `claude` or `both`. Nothing
-# else — the caller uses it inline (`leg=$(koji-duet-backend impl-gate "$RUN_DIR/duet-setup") || exit 1`).
+# The legs (0.13.0). Each prints ONE LEG PER LINE — zsh never word-splits a
+# variable, so a caller loops with `while IFS= read -r LEG`, never `for x in $L`.
+# A leg is a family: `claude`, `claude-b` (the second Claude under strategy
+# claude), `agy` or `codex` (pinned), or `outside` (the outside_order walk).
+#   outside-legs <setup-file> | outside-legs --voices one|both
+#       one → outside;  both → agy, codex — when both CLIs are on PATH; else
+#       outside plus one stderr line saying why. Strategy claude → nothing.
+#   gate-legs <setup-file>     codex → the outside legs; claude → claude;
+#       both → claude + the outside legs; claude-then-codex → claude (its
+#       confirm runs the outside legs)
+#   review-legs <setup-file>   claude → claude-b; otherwise the outside legs
+#   fanout <setup-file> <family>   how <family> reviews at the final review
+#       (agy/codex: single unless VOICES=both):
+#       single; an effort (max|xhigh|high, or inherit for claude: fan out on
+#       general-purpose agents); or session (auto under inherit: fan out only
+#       when the session is at /effort max). Exit 0 either way.
+#   The setup file is authoritative here too: missing or invalid → exit 3.
+#
+# plan-round, impl-gate and review-b (kept for runs started before 0.13.0)
+# print exactly one token on stdout: `codex`, `claude` or `both`.
 # Exit 0 on success, 2 on usage error (missing or unknown context), 3 when a
 # setup file was given but is missing or invalid.
 #
@@ -64,8 +83,86 @@ provider     who answered, from a provider record: agy | codex | none
              (no record → codex; an empty or unknown token → none)
 b-provider   who filled /duet-review's slot B: agy | codex | claude | none
              (lost duet-setup → exit 3; codex.unavailable → none)
+
+       koji-duet-backend outside-legs <setup-file> | outside-legs --voices one|both
+       koji-duet-backend gate-legs <setup-file>
+       koji-duet-backend review-legs <setup-file>
+       koji-duet-backend fanout <setup-file> <claude|claude-b|agy|codex|outside>
+The leg subcommands print one leg per line (outside, agy, codex, claude,
+claude-b); fanout prints single, an effort, or session.
 USAGE
 }
+
+# --- the legs ---------------------------------------------------------------------
+_tuple() {   # _tuple <setup-file> — the validated tuple; exit 3 when run state is lost
+  [ -r "$1" ] || { printf 'ERROR: duet setup file missing: %s — run state lost\n' "$1" >&2; exit 3; }
+  "$KOJI_BIN/koji-duet-setup" validate "$(head -n1 "$1")" \
+    || { printf 'ERROR: duet setup file invalid: %s — run state lost\n' "$1" >&2; exit 3; }
+}
+_outside_legs() {   # _outside_legs <one|both>
+  local a=0 c=0 why
+  if [ "$1" = both ]; then
+    # command -v per CLI, not koji-outside-exec --available: that lists only
+    # the providers in outside_order.
+    command -v agy >/dev/null 2>&1 && a=1
+    command -v codex >/dev/null 2>&1 && c=1
+    case "$a$c" in
+      11) printf 'agy\ncodex\n'; return 0 ;;
+      01) why="agy is" ;;
+      10) why="codex is" ;;
+      *)  why="agy and codex are" ;;
+    esac
+    printf 'koji-duet-backend: both outside voices asked, but %s not on PATH — one outside voice (the outside_order walk) instead\n' "$why" >&2
+  fi
+  printf 'outside\n'
+}
+case "$CONTEXT" in
+  outside-legs|gate-legs|review-legs)
+    if [ "$CONTEXT" = outside-legs ] && [ "$SETUP_FILE" = --voices ]; then
+      case "${3:-}" in one|both) _outside_legs "$3"; exit 0 ;; esac
+      printf 'ERROR: outside-legs --voices wants one or both\n' >&2; exit 2
+    fi
+    [ -n "$SETUP_FILE" ] || { printf 'ERROR: %s needs the setup file\n' "$CONTEXT" >&2; exit 2; }
+    TUPLE=$(_tuple "$SETUP_FILE") || exit $?
+    STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)
+    VOICES=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)
+    case "$CONTEXT:$STRATEGY" in
+      outside-legs:claude) ;;
+      gate-legs:claude) printf 'claude\n' ;;
+      gate-legs:claude-then-codex) printf 'claude\n'; _outside_legs "$VOICES" >/dev/null ;;   # the confirm's legs: say now when the pair cannot run
+      gate-legs:both) printf 'claude\n'; _outside_legs "$VOICES" ;;
+      review-legs:claude) printf 'claude-b\n' ;;
+      *) _outside_legs "$VOICES" ;;
+    esac
+    exit 0 ;;
+  fanout)
+    FAM="${3:-}"
+    case "$FAM" in claude|claude-b|agy|codex|outside) ;; *) printf 'ERROR: fanout <setup-file> <claude|claude-b|agy|codex|outside>\n' >&2; exit 2 ;; esac
+    [ -n "$SETUP_FILE" ] || { printf 'ERROR: fanout needs the setup file\n' >&2; exit 2; }
+    TUPLE=$(_tuple "$SETUP_FILE") || exit $?
+    STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)
+    FANOUT=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 6)
+    case "$FAM:$STRATEGY" in claude-b:*|outside:*|agy:claude|codex:claude) printf 'single\n'; exit 0 ;; esac
+    case "$FAM:$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)" in agy:one|codex:one) printf 'single\n'; exit 0 ;; esac   # a saved outside entry waits for both voices
+    case "$FANOUT" in
+      none) printf 'single\n' ;;
+      auto)
+        if [ "$FAM" = claude ]; then
+          case "$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3)" in max) printf 'max\n' ;; inherit) printf 'session\n' ;; *) printf 'single\n' ;; esac
+        else printf 'single\n'; fi ;;
+      *)
+        ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$FAM(:|\$)" || true)
+        if [ -z "$ENTRY" ]; then printf 'single\n'
+        else
+          case "$ENTRY" in
+            *:*)    printf '%s\n' "${ENTRY#*:}" ;;
+            claude) "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3 ;;   # max|xhigh|high|inherit
+            *)      "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 2 ;;   # max|xhigh|high
+          esac
+        fi ;;
+    esac
+    exit 0 ;;
+esac
 
 # --- provider contexts: who REALLY filled the outside-voice slot ---------------
 # The strategy says which ROLE reviews; a provider record (written by
@@ -124,14 +221,7 @@ case "$CONTEXT" in
 esac
 
 if [ -n "$SETUP_FILE" ]; then
-  if [ ! -r "$SETUP_FILE" ]; then
-    printf 'ERROR: duet setup file missing: %s — run state lost\n' "$SETUP_FILE" >&2
-    exit 3
-  fi
-  TUPLE="$("$KOJI_BIN/koji-duet-setup" validate "$(head -n1 "$SETUP_FILE")")" || {
-    printf 'ERROR: duet setup file invalid: %s — run state lost\n' "$SETUP_FILE" >&2
-    exit 3
-  }
+  TUPLE="$(_tuple "$SETUP_FILE")" || exit $?
   STRATEGY="$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)"
 else
   STRATEGY="${DUET_STRATEGY:-codex}"

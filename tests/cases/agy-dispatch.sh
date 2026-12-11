@@ -392,6 +392,20 @@ test_a_prompt_over_the_cap_goes_by_file() {
   [ -z "$(find "$TMP/repo/.git" -maxdepth 1 -name 'koji-agy.*' 2>/dev/null)" ] && _ok || _fail "the task dir was not removed"
   assert_file_contains "koji-note: agy reads this" "$TMP/err"
   assert_eq "" "$(git -C "$TMP/repo" status --porcelain)" "git status never sees it"
+  # request-review guards .git: without an allow rule, headless agy denies
+  # itself the read and answers nothing (seen live on a 435 KB review).
+  assert_eq "['read_file($(cat "$TMP/rec/task.path"))']" \
+    "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["permissions"].get("allow"))' "$(_settings)")" \
+    "one allow rule, for the task file only"
+}
+
+test_bypass_needs_no_allow_rule_for_the_task_file() {
+  _setup; _bypass_on
+  python3 -c 'print("HEAD\n" + "x" * 5000)' > "$TMP/prompt"
+  _run xhigh KOJI_AGY_MAX_PROMPT=2000 FAKE_AGY_REPLY='[]'
+  assert_exit 0 "$RC"
+  assert_eq "None" "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["permissions"].get("allow"))' "$(_settings)")" \
+    "bypass approves every tool: no allow list"
 }
 
 test_no_git_directory_means_no_file_handover() {
@@ -606,7 +620,8 @@ s = json.loads(sys.argv[1])
 assert s.get("agentMode") == "", s.get("agentMode")
 assert s.get("toolPermission") == "request-review"
 assert s.get("allowNonWorkspaceAccess") is False
-assert s["permissions"]["deny"]' "$(_settings)" && _ok || _fail "off-mode settings pin agentMode, toolPermission and workspace access"
+assert s["permissions"]["deny"]
+assert "allow" not in s["permissions"], "an inline prompt needs no allow rule"' "$(_settings)" && _ok || _fail "off-mode settings pin agentMode, toolPermission and workspace access"
   assert_file_contains "Shell commands and web tools are not available in this session" "$TMP/rec/stream.stdin"
   assert_file_contains "koji-note: no bypass (koji-config agy_bypass is not yes)" "$TMP/err"
 }
@@ -672,4 +687,41 @@ test_without_bypass_needs_tools_is_no_reply() {
   _setup; _bypass_on
   _run xhigh
   assert_file_not_contains "KOJI-NEEDS-TOOLS" "$TMP/rec/stream.stdin" "bypass on: not part of the clause"
+}
+
+# --- KOJI_AGY_MODEL: a run that names its model ----------------------------------------
+test_a_pinned_model_replaces_the_model_lookup() {
+  _setup
+  _run max KOJI_AGY_MODEL=gemini-4-carbon FAKE_AGY_MODEL=gemini-4-neon-high FAKE_AGY_EFFORTS=low,medium,high
+  assert_exit 0 "$RC"
+  assert_eq 0 "$(_lookups model)" "no /model lookup"
+  assert_contains "--model gemini-4-carbon --effort high" "$(cat "$TMP/rec/stream.argv")" "the pinned model, clamped by its own efforts"
+  assert_contains "--model gemini-4-carbon" "$(cat "$TMP/rec/effort.argv")" "the /effort lookup asks about the pinned model"
+  assert_file_contains "koji-used: high gemini-4-carbon" "$TMP/err" "the record names it"
+}
+
+test_a_pinned_effort_suffix_is_the_base_model() {
+  _setup
+  _run xhigh KOJI_AGY_MODEL=gemini-4-carbon-high
+  assert_contains "--model gemini-4-carbon " "$(cat "$TMP/rec/stream.argv")"
+}
+
+test_a_pinned_non_gemini_model_is_refused() {
+  _setup
+  local m
+  for m in claude-opus-5-5 gpt-oss-120b-medium gemini-pro-orchestrator-neon; do
+    rm -f "$TMP/rec/stream.argv"
+    _run xhigh KOJI_AGY_MODEL="$m"
+    assert_exit 75 "$RC" "$m refused"
+    if [ -f "$TMP/rec/stream.argv" ]; then _fail "$m: a stream run was started"; else _ok; fi
+    assert_file_contains "pick a Gemini model with KOJI_AGY_MODEL" "$TMP/err" "$m: the note names where the model came from"
+  done
+  assert_eq 0 "$(_lookups model)" "a refused pin never falls back to /model"
+}
+
+test_an_empty_pin_is_the_lookup() {
+  _setup
+  _run xhigh KOJI_AGY_MODEL=
+  assert_exit 0 "$RC"
+  assert_eq 1 "$(_lookups model)" "an empty value is no pin"
 }

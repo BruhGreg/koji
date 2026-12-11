@@ -1,0 +1,1115 @@
+== first ==
+exit: 1
+stdout: REJECT-PRELIMINARY
+{
+  "verdict": "REJECT",
+  "base": "main",
+  "head": "abc123",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "codex"
+  },
+  "cross_review_required": true,
+  "cross_review_done": false,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 1,
+    "high_contested": 3,
+    "medium": 5,
+    "low": 2
+  },
+  "high_consensus": [
+    {
+      "fingerprint": "src/a.py:10:correctness",
+      "file": "src/a.py",
+      "line": 10,
+      "category": "correctness",
+      "severity": "high",
+      "description": "A: off-by-one",
+      "likelihood": "expected",
+      "suggested_fix": {
+        "scope": "local",
+        "patch": "x"
+      },
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "trigger": "an empty list"
+    }
+  ],
+  "high_contested": [
+    {
+      "file": "src/a.py",
+      "line": 20,
+      "category": "race",
+      "severity": "high",
+      "description": "A: solo high",
+      "trigger": "two saves",
+      "likelihood": "plausible",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 4,
+      "category": "data-loss",
+      "severity": "high",
+      "description": "B: solo high",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/h.py",
+      "line": 6,
+      "category": "race",
+      "severity": "high",
+      "description": "B: dup, first (low)",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "medium": [
+    {
+      "file": "src/c.py",
+      "line": 3,
+      "category": "perf",
+      "severity": "medium",
+      "description": "A: dup, first (low)",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/d.py",
+      "line": 1,
+      "category": "types",
+      "severity": "medium",
+      "description": "A: consensus medium",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "medium",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/b.py",
+      "line": 5,
+      "category": "security",
+      "severity": "medium",
+      "description": "A: solo medium",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/e.py",
+      "line": 9,
+      "category": "deadcode",
+      "severity": "medium",
+      "description": "A: solo medium that B rates high",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 8,
+      "category": "error-handling",
+      "severity": "medium",
+      "description": "B: solo medium",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "low": [
+    {
+      "file": "src/b.py",
+      "line": 7,
+      "category": "style",
+      "severity": "low",
+      "description": "A: solo low",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/g.py",
+      "line": 2,
+      "category": "style",
+      "severity": "low",
+      "description": "B: solo low",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 1
+}
+== agy ==
+exit: 1
+stdout: REJECT-PRELIMINARY
+{
+  "verdict": "REJECT",
+  "base": "",
+  "head": "",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "agy"
+  },
+  "cross_review_required": true,
+  "cross_review_done": false,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 1,
+    "high_contested": 3,
+    "medium": 5,
+    "low": 2
+  },
+  "high_consensus": [
+    {
+      "fingerprint": "src/a.py:10:correctness",
+      "file": "src/a.py",
+      "line": 10,
+      "category": "correctness",
+      "severity": "high",
+      "description": "A: off-by-one",
+      "likelihood": "expected",
+      "suggested_fix": {
+        "scope": "local",
+        "patch": "x"
+      },
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "trigger": "an empty list"
+    }
+  ],
+  "high_contested": [
+    {
+      "file": "src/a.py",
+      "line": 20,
+      "category": "race",
+      "severity": "high",
+      "description": "A: solo high",
+      "trigger": "two saves",
+      "likelihood": "plausible",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 4,
+      "category": "data-loss",
+      "severity": "high",
+      "description": "B: solo high",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/h.py",
+      "line": 6,
+      "category": "race",
+      "severity": "high",
+      "description": "B: dup, first (low)",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "medium": [
+    {
+      "file": "src/c.py",
+      "line": 3,
+      "category": "perf",
+      "severity": "medium",
+      "description": "A: dup, first (low)",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/d.py",
+      "line": 1,
+      "category": "types",
+      "severity": "medium",
+      "description": "A: consensus medium",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "medium",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/b.py",
+      "line": 5,
+      "category": "security",
+      "severity": "medium",
+      "description": "A: solo medium",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/e.py",
+      "line": 9,
+      "category": "deadcode",
+      "severity": "medium",
+      "description": "A: solo medium that B rates high",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 8,
+      "category": "error-handling",
+      "severity": "medium",
+      "description": "B: solo medium",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "low": [
+    {
+      "file": "src/b.py",
+      "line": 7,
+      "category": "style",
+      "severity": "low",
+      "description": "A: solo low",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/g.py",
+      "line": 2,
+      "category": "style",
+      "severity": "low",
+      "description": "B: solo low",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 1
+}
+== cross ==
+exit: 1
+stdout: REJECT
+{
+  "verdict": "REJECT",
+  "base": "main",
+  "head": "abc123",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "claude"
+  },
+  "cross_review_required": true,
+  "cross_review_done": true,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 3,
+    "high_contested": 1,
+    "medium": 4,
+    "low": 3
+  },
+  "high_consensus": [
+    {
+      "fingerprint": "src/a.py:10:correctness",
+      "file": "src/a.py",
+      "line": 10,
+      "category": "correctness",
+      "severity": "high",
+      "description": "A: off-by-one",
+      "likelihood": "expected",
+      "suggested_fix": {
+        "scope": "local",
+        "patch": "x"
+      },
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "trigger": "an empty list"
+    },
+    {
+      "file": "src/e.py",
+      "line": 9,
+      "category": "deadcode",
+      "severity": "high",
+      "description": "A: solo medium that B rates high",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "medium",
+      "codex_severity": "high",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "AGREE-HIGH"
+      }
+    },
+    {
+      "file": "src/f.py",
+      "line": 8,
+      "category": "error-handling",
+      "severity": "high",
+      "description": "B: solo medium",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "cross_review": {
+        "by": "claude",
+        "verdict": "AGREE-HIGH"
+      }
+    }
+  ],
+  "high_contested": [
+    {
+      "file": "src/f.py",
+      "line": 4,
+      "category": "data-loss",
+      "severity": "high",
+      "description": "B: solo high",
+      "cross_review": {
+        "by": "claude",
+        "verdict": "DISAGREE"
+      },
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "medium": [
+    {
+      "file": "src/c.py",
+      "line": 3,
+      "category": "perf",
+      "severity": "medium",
+      "description": "A: dup, first (low)",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/d.py",
+      "line": 1,
+      "category": "types",
+      "severity": "medium",
+      "description": "A: consensus medium",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "medium",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/a.py",
+      "line": 20,
+      "category": "race",
+      "severity": "medium",
+      "description": "A: solo high",
+      "trigger": "two saves",
+      "likelihood": "plausible",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "AGREE-MEDIUM"
+      }
+    },
+    {
+      "file": "src/b.py",
+      "line": 5,
+      "category": "security",
+      "severity": "medium",
+      "description": "A: solo medium",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "NEEDS-MORE-CONTEXT"
+      },
+      "agreed_by": [
+        "claude"
+      ]
+    }
+  ],
+  "low": [
+    {
+      "file": "src/b.py",
+      "line": 7,
+      "category": "style",
+      "severity": "low",
+      "description": "A: solo low",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "low",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "AGREE-LOW"
+      }
+    },
+    {
+      "file": "src/h.py",
+      "line": 6,
+      "category": "race",
+      "severity": "low",
+      "description": "B: dup, first (low)",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "high",
+      "cross_review": {
+        "by": "claude",
+        "verdict": "AGREE-LOW"
+      }
+    },
+    {
+      "file": "src/g.py",
+      "line": 2,
+      "category": "style",
+      "severity": "low",
+      "description": "B: solo low",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 1
+}
+== half ==
+exit: 1
+stdout: REJECT-PRELIMINARY
+{
+  "verdict": "REJECT",
+  "base": "",
+  "head": "",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "codex"
+  },
+  "cross_review_required": true,
+  "cross_review_done": false,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 2,
+    "high_contested": 2,
+    "medium": 5,
+    "low": 2
+  },
+  "high_consensus": [
+    {
+      "fingerprint": "src/a.py:10:correctness",
+      "file": "src/a.py",
+      "line": 10,
+      "category": "correctness",
+      "severity": "high",
+      "description": "A: off-by-one",
+      "likelihood": "expected",
+      "suggested_fix": {
+        "scope": "local",
+        "patch": "x"
+      },
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "trigger": "an empty list"
+    },
+    {
+      "file": "src/e.py",
+      "line": 9,
+      "category": "deadcode",
+      "severity": "high",
+      "description": "A: solo medium that B rates high",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "medium",
+      "codex_severity": "high",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "AGREE-HIGH"
+      }
+    }
+  ],
+  "high_contested": [
+    {
+      "file": "src/f.py",
+      "line": 4,
+      "category": "data-loss",
+      "severity": "high",
+      "description": "B: solo high",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/h.py",
+      "line": 6,
+      "category": "race",
+      "severity": "high",
+      "description": "B: dup, first (low)",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "medium": [
+    {
+      "file": "src/c.py",
+      "line": 3,
+      "category": "perf",
+      "severity": "medium",
+      "description": "A: dup, first (low)",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/d.py",
+      "line": 1,
+      "category": "types",
+      "severity": "medium",
+      "description": "A: consensus medium",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "medium",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/a.py",
+      "line": 20,
+      "category": "race",
+      "severity": "medium",
+      "description": "A: solo high",
+      "trigger": "two saves",
+      "likelihood": "plausible",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "AGREE-MEDIUM"
+      }
+    },
+    {
+      "file": "src/b.py",
+      "line": 5,
+      "category": "security",
+      "severity": "medium",
+      "description": "A: solo medium",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "NEEDS-MORE-CONTEXT"
+      },
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 8,
+      "category": "error-handling",
+      "severity": "medium",
+      "description": "B: solo medium",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "low": [
+    {
+      "file": "src/b.py",
+      "line": 7,
+      "category": "style",
+      "severity": "low",
+      "description": "A: solo low",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "low",
+      "cross_review": {
+        "by": "codex",
+        "verdict": "AGREE-LOW"
+      }
+    },
+    {
+      "file": "src/g.py",
+      "line": 2,
+      "category": "style",
+      "severity": "low",
+      "description": "B: solo low",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 1
+}
+== stale ==
+exit: 1
+stdout: REJECT
+{
+  "verdict": "REJECT",
+  "base": "",
+  "head": "",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "none"
+  },
+  "cross_review_required": false,
+  "cross_review_done": true,
+  "snapshot_stale": true,
+  "totals": {
+    "high_consensus": 1,
+    "high_contested": 3,
+    "medium": 5,
+    "low": 2
+  },
+  "high_consensus": [
+    {
+      "fingerprint": "src/a.py:10:correctness",
+      "file": "src/a.py",
+      "line": 10,
+      "category": "correctness",
+      "severity": "high",
+      "description": "A: off-by-one",
+      "likelihood": "expected",
+      "suggested_fix": {
+        "scope": "local",
+        "patch": "x"
+      },
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "high",
+      "codex_severity": "medium",
+      "trigger": "an empty list"
+    }
+  ],
+  "high_contested": [
+    {
+      "file": "src/a.py",
+      "line": 20,
+      "category": "race",
+      "severity": "high",
+      "description": "A: solo high",
+      "trigger": "two saves",
+      "likelihood": "plausible",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 4,
+      "category": "data-loss",
+      "severity": "high",
+      "description": "B: solo high",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/h.py",
+      "line": 6,
+      "category": "race",
+      "severity": "high",
+      "description": "B: dup, first (low)",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "medium": [
+    {
+      "file": "src/c.py",
+      "line": 3,
+      "category": "perf",
+      "severity": "medium",
+      "description": "A: dup, first (low)",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "low",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/d.py",
+      "line": 1,
+      "category": "types",
+      "severity": "medium",
+      "description": "A: consensus medium",
+      "agreed_by": [
+        "claude",
+        "codex"
+      ],
+      "claude_severity": "medium",
+      "codex_severity": "low"
+    },
+    {
+      "file": "src/b.py",
+      "line": 5,
+      "category": "security",
+      "severity": "medium",
+      "description": "A: solo medium",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/e.py",
+      "line": 9,
+      "category": "deadcode",
+      "severity": "medium",
+      "description": "A: solo medium that B rates high",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 8,
+      "category": "error-handling",
+      "severity": "medium",
+      "description": "B: solo medium",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "low": [
+    {
+      "file": "src/b.py",
+      "line": 7,
+      "category": "style",
+      "severity": "low",
+      "description": "A: solo low",
+      "agreed_by": [
+        "claude"
+      ]
+    },
+    {
+      "file": "src/g.py",
+      "line": 2,
+      "category": "style",
+      "severity": "low",
+      "description": "B: solo low",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 1
+}
+== empty ==
+exit: 0
+stdout: PASS
+{
+  "verdict": "PASS",
+  "base": "",
+  "head": "",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "codex"
+  },
+  "cross_review_required": false,
+  "cross_review_done": false,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 0,
+    "high_contested": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "high_consensus": [],
+  "high_contested": [],
+  "medium": [],
+  "low": [],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 0
+}
+== missing ==
+exit: 0
+stdout: PASS
+{
+  "verdict": "PASS",
+  "base": "",
+  "head": "",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "codex"
+  },
+  "cross_review_required": false,
+  "cross_review_done": false,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 0,
+    "high_contested": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "high_consensus": [],
+  "high_contested": [],
+  "medium": [],
+  "low": [],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 0
+}
+== obj ==
+exit: 2
+stdout: CONTESTED
+{
+  "verdict": "CONTESTED",
+  "base": "",
+  "head": "",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "codex"
+  },
+  "cross_review_required": true,
+  "cross_review_done": true,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 0,
+    "high_contested": 2,
+    "medium": 2,
+    "low": 3
+  },
+  "high_consensus": [],
+  "high_contested": [
+    {
+      "file": "src/f.py",
+      "line": 4,
+      "category": "data-loss",
+      "severity": "high",
+      "description": "B: solo high",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/h.py",
+      "line": 6,
+      "category": "race",
+      "severity": "high",
+      "description": "B: dup, first (low)",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "medium": [
+    {
+      "file": "src/a.py",
+      "line": 10,
+      "category": "correctness",
+      "severity": "medium",
+      "description": "B: off-by-one",
+      "trigger": "an empty list",
+      "likelihood": "expected",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/f.py",
+      "line": 8,
+      "category": "error-handling",
+      "severity": "medium",
+      "description": "B: solo medium",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "low": [
+    {
+      "file": "src/g.py",
+      "line": 2,
+      "category": "style",
+      "severity": "low",
+      "description": "B: solo low",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/d.py",
+      "line": 1,
+      "category": "types",
+      "severity": "low",
+      "description": "B: consensus medium",
+      "agreed_by": [
+        "codex"
+      ]
+    },
+    {
+      "file": "src/c.py",
+      "line": 3,
+      "category": "perf",
+      "severity": "low",
+      "description": "B: c.py:3 too",
+      "agreed_by": [
+        "codex"
+      ]
+    }
+  ],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 2
+}
+== lows ==
+exit: 0
+stdout: PASS-WITH-NOTES
+{
+  "verdict": "PASS-WITH-NOTES",
+  "base": "",
+  "head": "",
+  "reviewers": [
+    "claude",
+    "codex"
+  ],
+  "reviewer_backends": {
+    "a": "claude",
+    "b": "codex"
+  },
+  "cross_review_required": false,
+  "cross_review_done": false,
+  "snapshot_stale": false,
+  "totals": {
+    "high_consensus": 0,
+    "high_contested": 0,
+    "medium": 0,
+    "low": 1
+  },
+  "high_consensus": [],
+  "high_contested": [],
+  "medium": [],
+  "low": [
+    {
+      "file": "l.py",
+      "line": 1,
+      "category": "style",
+      "severity": "low",
+      "description": "a low only",
+      "agreed_by": [
+        "claude"
+      ]
+    }
+  ],
+  "auto_applied": [],
+  "user_held": [],
+  "reported_only": [],
+  "exit_code": 0
+}
+== badbackend ==
+exit: 2
+stdout: 
+(no verdict file)

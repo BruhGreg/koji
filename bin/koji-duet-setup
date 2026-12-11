@@ -1,35 +1,46 @@
 #!/usr/bin/env bash
 # koji-duet-setup — the duet setup tuple: validate, merge, summarize.
 #
-# The tuple is one string of four `|`-joined fields:
+# The tuple is one string of six `|`-joined fields. A 4-field tuple (saved or
+# embedded before 0.13.0) reads as the first four; validate gives the rest
+# their defaults.
 #
-#   STRATEGY|CODEX_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL      e.g. both|max|max|inherit
+#   STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT
+#   e.g. codex|max|xhigh|opus|both|claude+agy:high
 #
-#   STRATEGY       both | claude-then-codex | codex | claude
-#   CODEX_EFFORT   max | xhigh | high
-#   CLAUDE_EFFORT  max | xhigh | high | inherit
-#   CLAUDE_MODEL   inherit | fable | opus | sonnet
+#   STRATEGY        both | claude-then-codex | codex | claude
+#   OUTSIDE_EFFORT  max | xhigh | high
+#   CLAUDE_EFFORT   max | xhigh | high | inherit
+#   CLAUDE_MODEL    inherit | fable | opus | sonnet
+#   VOICES          one (the agy → codex order walk) | both (agy and codex, each pinned, in parallel)
+#   FANOUT          auto | none | FAMILY[:EFFORT]+…  — the final review's angle reviewers.
+#                   FAMILY claude, agy or codex; EFFORT max|xhigh|high (claude also inherit).
+#                   auto: Claude fans out at max (inherit: at the session's /effort max).
+#                   An outside entry acts only under VOICES=both; it stays saved otherwise.
 #
 # Usage:
-#   koji-duet-setup validate <tuple>        normalized tuple on stdout; exit 1 + reason on stderr when invalid
-#   koji-duet-setup defaults                codex|xhigh|xhigh|inherit
-#   koji-duet-setup merge <base> <overlay>  field-wise: overlay field when non-empty, else base; validated
-#   koji-duet-setup summary <tuple>         one human line, e.g. "both families · outside max · claude max/inherit"
-#   koji-duet-setup field <tuple> <1-4>     one field
+#   koji-duet-setup validate <tuple>        normalized 6-field tuple on stdout; exit 1 + reason on stderr when invalid
+#   koji-duet-setup defaults                codex|xhigh|xhigh|inherit|one|auto
+#   koji-duet-setup merge <base> <overlay>  field-wise: overlay field when non-empty, else base; validated.
+#                                           A FANOUT overlay `+fam[:eff]…` adds to the base list instead.
+#   koji-duet-setup summary <tuple>         one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"
+#   koji-duet-setup field <tuple> <1-6>     one field
 #
 # This is the only place tuple syntax is known. Every consumer (saved pick,
 # embedded phrase, user phrase, dialog answer) runs `validate` before writing
-# the tuple anywhere. Exit 2 on usage error.
+# the tuple anywhere. Defaults for fields 5-6 are applied only by validate, so a
+# 4-field overlay leaves a saved pair alone in merge. Exit 2 on usage error.
 set -euo pipefail
 
 STRATEGIES="both claude-then-codex codex claude"
-CODEX_EFFORTS="max xhigh high"
+OUTSIDE_EFFORTS="max xhigh high"
 CLAUDE_EFFORTS="max xhigh high inherit"
 CLAUDE_MODELS="inherit fable opus sonnet"
-DEFAULTS="codex|xhigh|xhigh|inherit"
+VOICE_COUNTS="one both"
+DEFAULTS="codex|xhigh|xhigh|inherit|one|auto"
 
-_usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2
+_usage() {   # the header comment, however long it grows
+  awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0" >&2
   exit 2
 }
 
@@ -39,29 +50,84 @@ _in() {  # _in <value> <list...>
   return 1
 }
 
-# _split <tuple> — sets F1..F4; fails when the separator count is not 3.
+# _split <tuple> — sets F1..F6; 4 fields leave F5 and F6 empty; any other count fails.
 _split() {
   local t seps
   t="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
   seps="$(printf '%s' "$t" | tr -cd '|' | wc -c | tr -d ' ')"
-  if [ "$seps" != "3" ]; then
-    echo "koji-duet-setup: invalid tuple '$1' — expected 4 fields STRATEGY|CODEX_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL" >&2
-    return 1
-  fi
-  IFS='|' read -r F1 F2 F3 F4 <<< "$t"
+  case "$seps" in
+    3) IFS='|' read -r F1 F2 F3 F4 <<< "$t"; F5=""; F6="" ;;
+    5) IFS='|' read -r F1 F2 F3 F4 F5 F6 <<< "$t" ;;
+    *) echo "koji-duet-setup: invalid tuple '$1' — expected 6 fields STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT (or the first 4)" >&2
+       return 1 ;;
+  esac
+}
+
+# _fanout <value> — the normalized FANOUT on stdout: auto, none, or the families
+# in the order claude, agy, codex. An outside entry stays under one voice:
+# `koji-duet-backend fanout` ignores it there, and a later pair brings it back.
+_fanout() {
+  local v="$1" item fam eff c="" a="" x="" out="" seen=" "
+  local -a items
+  case "$v" in auto|none) printf '%s' "$v"; return 0 ;; esac
+  case "$v" in +*|*+|*++*) echo "koji-duet-setup: fan-out '$v' has an empty entry" >&2; return 1 ;; esac
+  IFS='+' read -r -a items <<< "$v"
+  for item in "${items[@]}"; do
+    fam="${item%%:*}"; eff=""
+    case "$item" in *:*) eff="${item#*:}"; [ -n "$eff" ] || { echo "koji-duet-setup: fan-out '$item' names no effort after ':'" >&2; return 1; } ;; esac
+    case "$fam" in
+      claude) # shellcheck disable=SC2086
+              [ -z "$eff" ] || _in "$eff" $CLAUDE_EFFORTS || { echo "koji-duet-setup: unknown fan-out effort '$eff' for claude (want: $CLAUDE_EFFORTS)" >&2; return 1; } ;;
+      agy|codex) # shellcheck disable=SC2086
+              [ -z "$eff" ] || _in "$eff" $OUTSIDE_EFFORTS || { echo "koji-duet-setup: unknown fan-out effort '$eff' for $fam (want: $OUTSIDE_EFFORTS)" >&2; return 1; } ;;
+      *) echo "koji-duet-setup: unknown fan-out '$item' (want: auto, none, or claude/agy/codex[:effort] joined by +)" >&2; return 1 ;;
+    esac
+    case "$seen" in *" $fam "*) echo "koji-duet-setup: fan-out '$v' names $fam twice" >&2; return 1 ;; esac
+    seen="$seen$fam "
+    case "$fam" in claude) c="$item" ;; agy) a="$item" ;; codex) x="$item" ;; esac
+  done
+  out="$c"
+  for item in "$a" "$x"; do [ -z "$item" ] || out="${out:+$out+}$item"; done
+  printf '%s' "$out"
+}
+
+# _fanout_add <base> <entries> — the base list (auto and none count as empty)
+# plus the entries. An entry with an effort replaces its family's base entry; a
+# bare one keeps it. A merge overlay `+claude` adds Claude and keeps the rest.
+_fanout_add() {
+  local out="" item
+  local -a items
+  case "$2" in auto|none) echo "koji-duet-setup: '+$2' adds no family — name the families to add" >&2; return 1 ;; esac
+  _fanout "$2" > /dev/null || return 1   # an empty entry, an unknown family or effort, a family twice
+  case "$1" in
+    auto|none) ;;
+    *) IFS='+' read -r -a items <<< "$1"
+       for item in "${items[@]}"; do
+         case "+$2+" in *"+${item%%:*}:"*) ;; *) out="${out:+$out+}$item" ;; esac
+       done ;;
+  esac
+  IFS='+' read -r -a items <<< "$2"
+  for item in "${items[@]}"; do
+    case "+$out+" in *"+${item%%:*}+"*|*"+${item%%:*}:"*) ;; *) out="${out:+$out+}$item" ;; esac
+  done
+  printf '%s' "$out"
 }
 
 _validate() {
   _split "$1" || return 1
   # shellcheck disable=SC2086
-  _in "$F1" $STRATEGIES    || { echo "koji-duet-setup: unknown strategy '$F1' (want: $STRATEGIES)" >&2; return 1; }
+  _in "$F1" $STRATEGIES      || { echo "koji-duet-setup: unknown strategy '$F1' (want: $STRATEGIES)" >&2; return 1; }
   # shellcheck disable=SC2086
-  _in "$F2" $CODEX_EFFORTS || { echo "koji-duet-setup: unknown codex effort '$F2' (want: $CODEX_EFFORTS)" >&2; return 1; }
+  _in "$F2" $OUTSIDE_EFFORTS || { echo "koji-duet-setup: unknown outside effort '$F2' (want: $OUTSIDE_EFFORTS)" >&2; return 1; }
   # shellcheck disable=SC2086
-  _in "$F3" $CLAUDE_EFFORTS || { echo "koji-duet-setup: unknown claude effort '$F3' (want: $CLAUDE_EFFORTS)" >&2; return 1; }
+  _in "$F3" $CLAUDE_EFFORTS  || { echo "koji-duet-setup: unknown claude effort '$F3' (want: $CLAUDE_EFFORTS)" >&2; return 1; }
   # shellcheck disable=SC2086
-  _in "$F4" $CLAUDE_MODELS || { echo "koji-duet-setup: unknown claude model '$F4' (want: $CLAUDE_MODELS)" >&2; return 1; }
-  printf '%s|%s|%s|%s\n' "$F1" "$F2" "$F3" "$F4"
+  _in "$F4" $CLAUDE_MODELS   || { echo "koji-duet-setup: unknown claude model '$F4' (want: $CLAUDE_MODELS)" >&2; return 1; }
+  F5="${F5:-one}"
+  # shellcheck disable=SC2086
+  _in "$F5" $VOICE_COUNTS    || { echo "koji-duet-setup: unknown voices '$F5' (want: $VOICE_COUNTS)" >&2; return 1; }
+  F6="$(_fanout "${F6:-auto}")" || return 1
+  printf '%s|%s|%s|%s|%s|%s\n' "$F1" "$F2" "$F3" "$F4" "$F5" "$F6"
 }
 
 _label() {
@@ -84,15 +150,25 @@ case "${1:-}" in
   merge)
     [ $# -eq 3 ] || _usage
     BASE="$(_validate "$2")" || exit 1
-    _split "$BASE"; B1="$F1"; B2="$F2"; B3="$F3"; B4="$F4"
+    _split "$BASE"; B1="$F1"; B2="$F2"; B3="$F3"; B4="$F4"; B5="$F5"; B6="$F6"
     _split "$3" || exit 1
-    _validate "${F1:-$B1}|${F2:-$B2}|${F3:-$B3}|${F4:-$B4}"
+    case "$F6" in +?*) F6="$(_fanout_add "$B6" "${F6#+}")" || exit 1 ;; esac   # `+fam…` adds to the saved list
+    _validate "${F1:-$B1}|${F2:-$B2}|${F3:-$B3}|${F4:-$B4}|${F5:-$B5}|${F6:-$B6}"
     ;;
   summary)
     [ $# -eq 2 ] || _usage
     T="$(_validate "$2")" || exit 1
     _split "$T"
-    printf '%s · outside %s · claude %s/%s\n' "$(_label "$F1")" "$F2" "$F3" "$F4"
+    VOICES=""
+    if [ "$F1" != claude ]; then
+      if [ "$F5" = both ]; then VOICES=" (agy + codex)"; else VOICES=" (one voice)"; fi
+    fi
+    ACTIVE="$F6"   # the entries this setup uses: an outside one needs both voices
+    if [ "$F1" = claude ] || [ "$F5" != both ]; then
+      ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -v -E '^(agy|codex)(:|$)' | paste -s -d '+' - || true)
+    fi
+    case "$ACTIVE" in auto) FAN="fan-out auto" ;; none|"") FAN="no fan-out" ;; *) FAN="fan-out $ACTIVE" ;; esac
+    printf '%s · outside %s%s · claude %s/%s · %s\n' "$(_label "$F1")" "$F2" "$VOICES" "$F3" "$F4" "$FAN"
     ;;
   field)
     [ $# -eq 3 ] || _usage
@@ -103,7 +179,9 @@ case "${1:-}" in
       2) printf '%s\n' "$F2" ;;
       3) printf '%s\n' "$F3" ;;
       4) printf '%s\n' "$F4" ;;
-      *) echo "koji-duet-setup: field index must be 1-4" >&2; exit 2 ;;
+      5) printf '%s\n' "$F5" ;;
+      6) printf '%s\n' "$F6" ;;
+      *) echo "koji-duet-setup: field index must be 1-6" >&2; exit 2 ;;
     esac
     ;;
   *)

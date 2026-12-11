@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # koji-gate-prompt — write one /duet-impl gate review prompt from files.
 #
-#   koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>
+#   koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross <family>]
 #
 # Reads, from <run_dir>:
 #   gate-<gate_id>-phase.md                  the plan text for the gate (required, not empty)
@@ -16,33 +16,73 @@
 # A fix review then gets the template's FIX REVIEW text and the findings, each
 # with its severity.
 #
+# --cross <family> (claude, agy or codex) writes that family's cross leg prompt
+# instead: the template's "## Cross-review prompt" block, filled from
+# gate-<gate_id>-attempt-<n>-<family>-cross-targets.json (required, a non-empty
+# array), the patch and known-issues.md, into
+# gate-<gate_id>-attempt-<n>-<family>.cross.prompt.
+#
 # Exit 0: written (a warning on stderr when the patch is empty or touches
 # docs only). Exit 1: a missing template block or placeholder, an empty phase
-# file, a missing patch, or a write failure; nothing is written.
+# file (or targets file), a missing patch, or a write failure; nothing is
+# written. Exit 2: usage.
 set -euo pipefail
 
-RUN_DIR="${1:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
-GATE_ID="${2:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
-ATTEMPT="${3:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
-GATE_NAME="${4:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
+USAGE="usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross claude|agy|codex]"
+case "$#:${5:-}:${6:-}" in
+  4::) ;;
+  6:--cross:claude|6:--cross:agy|6:--cross:codex) ;;
+  *) echo "$USAGE" >&2; exit 2 ;;
+esac
+for a in "$1" "$2" "$3" "$4"; do [ -n "$a" ] || { echo "$USAGE" >&2; exit 2; }; done
 BIN="$(cd "$(dirname "$0")" && pwd)"
 TEMPLATE="$BIN/../duet-impl/references/gate-review-prompt.md"
 
-exec "$BIN/koji-py" - "$TEMPLATE" "$RUN_DIR" "$GATE_ID" "$ATTEMPT" "$GATE_NAME" <<'PY'
+exec "$BIN/koji-py" - "$TEMPLATE" "$1" "$2" "$3" "$4" "${6:-}" <<'PY'
 import json, os, re, sys
 
-template, run, gid, n, name = sys.argv[1:6]
+template, run, gid, n, name, cross = sys.argv[1:7]
 p = lambda f: os.path.join(run, f)
 def die(msg):
     sys.exit('koji-gate-prompt: ' + msg)
 def read(path):
     with open(path, encoding='utf-8', errors='replace') as fh:
         return fh.read()
+def write(dest, out):
+    try:
+        with open(dest + '.tmp', 'w', encoding='utf-8') as fh:
+            fh.write(out if out.endswith('\n') else out + '\n')
+        os.replace(dest + '.tmp', dest)
+    except OSError as e:
+        die('cannot write %s: %s' % (dest, e))
 
 try:
     t = read(template)
 except OSError:
     die('gate prompt template missing at %s' % template)
+known = read(p('known-issues.md')) if os.path.isfile(p('known-issues.md')) else ''
+known = known.strip('\n') if known.strip() else 'KNOWN ISSUES: (none)'
+patch_file = p('diff-%s-attempt-%s.patch' % (gid, n))
+
+if cross:   # one cross leg: the findings the ring gave this family to check
+    c = re.search(r'^## Cross-review prompt\n.*?^```\n(.*?)^```$', t, re.S | re.M)
+    keys = ('gate_name', 'known_issues', 'diff', 'findings')
+    if not c or any('{%s}' % k not in c.group(1) for k in keys):
+        die('the template has no "## Cross-review prompt" block with every placeholder')
+    tfile = p('gate-%s-attempt-%s-%s-cross-targets.json' % (gid, n, cross))
+    try:
+        targets = json.loads(read(tfile))
+    except (OSError, ValueError):
+        targets = None
+    if not isinstance(targets, list) or not targets:
+        die('%s is missing or empty: a cross-review of nothing is never dispatched' % tfile)
+    if not os.path.isfile(patch_file):
+        die('%s is missing' % patch_file)
+    values = {'gate_name': name, 'known_issues': known, 'diff': read(patch_file).rstrip('\n'),
+              'findings': json.dumps(targets, indent=1, ensure_ascii=False)}
+    write(p('gate-%s-attempt-%s-%s.cross.prompt' % (gid, n, cross)),
+          re.sub(r'\{(%s)\}' % '|'.join(keys), lambda x: values[x.group(1)], c.group(1)))
+    sys.exit(0)
 m = re.search(r'^## Reviewer prompt\n.*?^```\n(.*?)^```$', t, re.S | re.M)
 fix = re.search(r'^FIX REVIEW\..*', t, re.S | re.M)
 if not m or not fix:
@@ -57,17 +97,14 @@ phase_file = p('gate-%s-phase.md' % gid)
 phase = read(phase_file) if os.path.isfile(phase_file) else ''
 if not phase.strip():
     die('%s is missing or empty: write the plan text for this gate there first' % phase_file)
-patch_file = p('diff-%s-attempt-%s.patch' % (gid, n))
 if not os.path.isfile(patch_file):
     die('%s is missing' % patch_file)
 diff = read(patch_file)
-known = read(p('known-issues.md')) if os.path.isfile(p('known-issues.md')) else ''
 note = read(p('gate-%s-note.md' % gid)) if os.path.isfile(p('gate-%s-note.md' % gid)) else ''
 note = ("IMPLEMENTER'S NOTE (the implementer's own words; check them against the diff):\n" + note.strip()
         if note.strip() else "IMPLEMENTER'S NOTE: (none)")
 values = {'gate_name': name, 'phase_text': phase.strip('\n'), 'diff': diff.rstrip('\n'),
-          'known_issues': known.strip('\n') if known.strip() else 'KNOWN ISSUES: (none)',
-          'implementer_note': note}
+          'known_issues': known, 'implementer_note': note}
 out = re.sub(r'\{(%s)\}' % '|'.join(keys), lambda x: values[x.group(1)], body)
 
 base = p('gate-%s-attempt-%s.base' % (gid, n))
@@ -88,11 +125,5 @@ elif files and len(files) == len(re.findall(r'^diff --git ', diff, re.M)) and al
     print('⚠ gate %s: the diff touches docs only (%d file(s)) — if the work is elsewhere, say where in %s'
           % (name, len(files), p('gate-%s-note.md' % gid)), file=sys.stderr)
 
-dest = p('prompt-%s-attempt-%s.txt' % (gid, n))
-try:
-    with open(dest + '.tmp', 'w', encoding='utf-8') as fh:
-        fh.write(out if out.endswith('\n') else out + '\n')
-    os.replace(dest + '.tmp', dest)
-except OSError as e:
-    die('cannot write %s: %s' % (dest, e))
+write(p('prompt-%s-attempt-%s.txt' % (gid, n)), out)
 PY
