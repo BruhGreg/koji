@@ -91,7 +91,7 @@ Before any model spend or keep-awake, show a one-time estimate and get one opt-i
 ## Step 2 — Start the review (keep-awake, run dir, then drive plan-eng-review inline)
 
 ```bash
-RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ptr-XXXXXX")   # per-finding debate artifacts
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX")   # per-finding debate artifacts
 echo "Run dir: $RUN_DIR"   # every later block re-substitutes it
 ~/.claude/skills/koji/bin/koji-keepawake start "$RUN_DIR/keepawake" || true   # once; torn down once in Step 8
 # Persist the RESOLVED codex settings; every dispatch runs in a fresh shell and

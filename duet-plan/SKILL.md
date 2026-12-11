@@ -81,7 +81,7 @@ Who critiques, at what effort, on which Claude model is decided **at the start o
 ## Step 1 — Setup
 
 ```bash
-RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/duet-plan-XXXXXX")
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-plan-XXXXXX")
 SEED_PLAN="${SEED_PLAN:-}"           # "Start from a saved plan" (Arguments): the plan's path, else empty
 TOPIC="<topic from invocation>"      # seeded with no goal in the request: empty — the plan's heading fills it below
 if [ -n "$SEED_PLAN" ]; then

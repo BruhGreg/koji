@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# koji-gate-prompt — write one /duet-impl gate review prompt from files.
+#
+#   koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>
+#
+# Reads, from <run_dir>:
+#   gate-<gate_id>-phase.md                  the plan text for the gate (required, not empty)
+#   diff-<gate_id>-attempt-<n>.patch         the diff under review (required; may be empty)
+#   known-issues.md                          optional; else "KNOWN ISSUES: (none)"
+#   gate-<gate_id>-note.md                   optional; the implementer's note
+#   gate-<gate_id>-attempt-<n>.base          present = a fix review
+#   gate-<gate_id>-attempt-<n>.prior.json    a fix review's list of findings to fix
+# Writes prompt-<gate_id>-attempt-<n>.txt: the "## Reviewer prompt" block of
+# duet-impl/references/gate-review-prompt.md with every placeholder filled in
+# one pass, so placeholder text inside a diff or a note is never filled again.
+# A fix review then gets the template's FIX REVIEW text and the findings, each
+# with its severity.
+#
+# Exit 0: written (a warning on stderr when the patch is empty or touches
+# docs only). Exit 1: a missing template block or placeholder, an empty phase
+# file, a missing patch, or a write failure; nothing is written.
+set -euo pipefail
+
+RUN_DIR="${1:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
+GATE_ID="${2:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
+ATTEMPT="${3:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
+GATE_NAME="${4:?Usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name>}"
+BIN="$(cd "$(dirname "$0")" && pwd)"
+TEMPLATE="$BIN/../duet-impl/references/gate-review-prompt.md"
+
+exec "$BIN/koji-py" - "$TEMPLATE" "$RUN_DIR" "$GATE_ID" "$ATTEMPT" "$GATE_NAME" <<'PY'
+import json, os, re, sys
+
+template, run, gid, n, name = sys.argv[1:6]
+p = lambda f: os.path.join(run, f)
+def die(msg):
+    sys.exit('koji-gate-prompt: ' + msg)
+def read(path):
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        return fh.read()
+
+try:
+    t = read(template)
+except OSError:
+    die('gate prompt template missing at %s' % template)
+m = re.search(r'^## Reviewer prompt\n.*?^```\n(.*?)^```$', t, re.S | re.M)
+fix = re.search(r'^FIX REVIEW\..*', t, re.S | re.M)
+if not m or not fix:
+    die('the template has no "## Reviewer prompt" block or no FIX REVIEW text')
+body = m.group(1)
+keys = ('gate_name', 'phase_text', 'known_issues', 'implementer_note', 'diff')
+for k in keys:
+    if '{%s}' % k not in body:
+        die('the template lacks {%s}' % k)
+
+phase_file = p('gate-%s-phase.md' % gid)
+phase = read(phase_file) if os.path.isfile(phase_file) else ''
+if not phase.strip():
+    die('%s is missing or empty: write the plan text for this gate there first' % phase_file)
+patch_file = p('diff-%s-attempt-%s.patch' % (gid, n))
+if not os.path.isfile(patch_file):
+    die('%s is missing' % patch_file)
+diff = read(patch_file)
+known = read(p('known-issues.md')) if os.path.isfile(p('known-issues.md')) else ''
+note = read(p('gate-%s-note.md' % gid)) if os.path.isfile(p('gate-%s-note.md' % gid)) else ''
+note = ("IMPLEMENTER'S NOTE (the implementer's own words; check them against the diff):\n" + note.strip()
+        if note.strip() else "IMPLEMENTER'S NOTE: (none)")
+values = {'gate_name': name, 'phase_text': phase.strip('\n'), 'diff': diff.rstrip('\n'),
+          'known_issues': known.strip('\n') if known.strip() else 'KNOWN ISSUES: (none)',
+          'implementer_note': note}
+out = re.sub(r'\{(%s)\}' % '|'.join(keys), lambda x: values[x.group(1)], body)
+
+base = p('gate-%s-attempt-%s.base' % (gid, n))
+if os.path.isfile(base) and os.path.getsize(base):
+    try:
+        prior = json.loads(read(p('gate-%s-attempt-%s.prior.json' % (gid, n))))
+    except (OSError, ValueError):
+        die('a fix review without a readable list of the findings to fix')
+    out += '\n' + fix.group(0).rstrip('\n') + '\n'
+    out += ''.join('- [%s] %s:%s:%s: %s\n' % (f.get('severity'), f.get('file'), f.get('line'),
+                                              f.get('category'), f.get('description')) for f in prior)
+
+files = re.findall(r'^diff --git a/(.*?) b/', diff, re.M)
+if not diff.strip():
+    print('⚠ gate %s: the diff under review is empty — if the work is outside git, say where in %s'
+          % (name, p('gate-%s-note.md' % gid)), file=sys.stderr)
+elif files and len(files) == len(re.findall(r'^diff --git ', diff, re.M)) and all(re.search(r'(\.(md|markdown|rst|adoc)$|(^|/)docs?/)', f, re.I) for f in files):
+    print('⚠ gate %s: the diff touches docs only (%d file(s)) — if the work is elsewhere, say where in %s'
+          % (name, len(files), p('gate-%s-note.md' % gid)), file=sys.stderr)
+
+dest = p('prompt-%s-attempt-%s.txt' % (gid, n))
+try:
+    with open(dest + '.tmp', 'w', encoding='utf-8') as fh:
+        fh.write(out if out.endswith('\n') else out + '\n')
+    os.replace(dest + '.tmp', dest)
+except OSError as e:
+    die('cannot write %s: %s' % (dest, e))
+PY

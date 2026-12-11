@@ -120,3 +120,87 @@ PY
   out=$(export KOJI="$TMP/stub"; USER_FOCUS="canvas" HAS_TODO=false bash "$TMP/lessons-block.sh" 2>&1)
   assert_contains "FOCUS_EXIT=3 LESSONS_EXIT=4" "$out" "a failed helper shows its status"
 }
+
+# --- kickoff focus: the first TODO section's items only ---
+
+test_kickoff_focus_takes_the_first_todo_section_items_only() {
+  printf '# Agent Session Log\n' > "$SESSION"
+  cat > "$TMP/todo.md" <<'EOF'
+# Project TODO
+
+> Links and an audit note live here.
+
+Some prose that says slimmed.
+
+## Next
+
+- [ ] fix zebra parser
+- [x] finished ostrich work
+  - [ ] nested kiwi step
+### Grow llama
+
+## Someday
+
+- [ ] walrus
+EOF
+  local out; out="$("$DS" --kickoff-focus "$SESSION" "$TMP/todo.md")"
+  assert_contains "zebra" "$out"
+  assert_contains "llama" "$out"
+  assert_contains "kiwi" "$out" "indented items count"
+  assert_not_contains "audit" "$out" "blockquote"
+  assert_not_contains "slimmed" "$out" "prose"
+  assert_not_contains "walrus" "$out" "later section"
+  assert_not_contains "ostrich" "$out" "checked item"
+}
+
+test_kickoff_focus_skips_a_done_section_and_caps_at_10() {
+  printf '# Agent Session Log\n' > "$SESSION"
+  {
+    printf '## Done\n\n- [ ] olddone\n\n## Next\n\n'
+    for i in $(seq 1 15); do printf -- '- [ ] item-%02d\n' "$i"; done
+  } > "$TMP/todo.md"
+  local out; out="$("$DS" --kickoff-focus "$SESSION" "$TMP/todo.md")"
+  assert_not_contains "olddone" "$out" "Done section"
+  assert_contains "item-10" "$out"
+  assert_not_contains "item-11" "$out" "the cap"
+}
+
+# --- --lessons-relevant: baseline first, then most distinct tokens ---
+
+test_lessons_order_is_baseline_then_distinct_token_count() {
+  cat > "$DOCS_PATH/lessons.md" <<'EOF'
+2026-12-10 [a] newest filler
+
+2026-12-09 [a] second filler
+
+2026-12-08 [a] third filler
+
+2026-12-07 [a] alpha only, newer
+
+2026-12-06 [a] alpha only, older
+
+2026-12-05 [a] alpha and beta together
+EOF
+  local out order; out=$("$DS" --lessons-relevant --focus "[Alpha](x/beta.md)" --limit 5)
+  order=$(printf '%s\n' "$out" | grep '^2026-' | cut -c1-10 | tr '\n' ' ')
+  assert_eq "2026-12-10 2026-12-09 2026-12-08 2026-12-05 2026-12-07 " "$order" "baseline, then two hits, then one hit"
+  assert_contains "> Note: 1 more candidate lesson(s) are not shown" "$out"
+}
+
+test_kickoff_focus_takes_a_flat_todo_and_drops_numbers_from_lessons() {
+  printf '# TODO\n\n- [ ] fix the zebra parser\n- [x] done llama\n' > "$TMP/flat.md"
+  OUT=$("$DS" --kickoff-focus "$SESSION" "$TMP/flat.md")
+  assert_contains "zebra" "$OUT" "a TODO with no section heading still gives its items"
+  assert_not_contains "llama" "$OUT" "a checked item is skipped"
+  _lessons 10
+  OUT=$("$DS" --lessons-relevant --focus "ship parser (due 2026-12-10)" --limit 5)
+  assert_not_contains "Note:" "$OUT" "a date in the focus does not match every dated lesson"
+}
+
+test_kickoff_focus_skips_a_fenced_block_in_todo() {
+  printf '# TODO\n\n## Next\n\n```md\n## Example\n- [ ] not a task\n```\n- [ ] real zebra task\n## Someday\n- [ ] walrus\n' > "$TMP/fenced.md"
+  OUT=$("$DS" --kickoff-focus "$SESSION" "$TMP/fenced.md")
+  assert_contains "real zebra task" "$OUT" "a heading inside a fence does not end the section"
+  assert_not_contains "not a task" "$OUT"
+  assert_not_contains "walrus" "$OUT"
+}

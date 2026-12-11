@@ -62,7 +62,7 @@ echo "Session: $SESSION_DIR"
 Parse arguments. Auto-detect base if not supplied. Generate a diff to a tempfile:
 
 ```bash
-RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/duet-XXXXXX")
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-XXXXXX")
 DIFF_FILE="$RUN_DIR/diff.patch"
 
 # Intent-set vars (see "Intent, not flags" in Arguments). Initialized here so
@@ -126,14 +126,17 @@ if [ "$WORKTREE" = "1" ]; then
     # reviewer starts: its verdict could only be REJECT.
     : > "$RUN_DIR/embedded"
     if REVIEW_TREE=$(~/.claude/skills/koji/bin/koji-tree-snapshot capture "$RUN_DIR/review.tree"); then
-      git diff "$SINCE" "$REVIEW_TREE" -- > "$DIFF_FILE"
+      ~/.claude/skills/koji/bin/koji-review-diff "$SINCE" "$REVIEW_TREE" > "$DIFF_FILE" \
+        || { echo "ERROR: cannot diff $SINCE against the frozen tree (git's reason is above)"; exit 1; }
     else
       echo "ERROR: cannot bind this embedded review to a tree object (git's reason is above) — stopping before any reviewer starts. Fix it and re-run."
       exit 1
     fi
     echo "Scope: working tree since $SINCE (HEAD $HEAD_SHA), bound to tree ${REVIEW_TREE:-<none>}"
   else
-    git diff "$SINCE" -- > "$DIFF_FILE"   # '--' disambiguates ref-vs-path; no 2>/dev/null so real failures surface
+    # koji-review-diff: git diff without the memory notes; git's error surfaces.
+    ~/.claude/skills/koji/bin/koji-review-diff "$SINCE" > "$DIFF_FILE" \
+      || { echo "ERROR: cannot diff the working tree since $SINCE (git's reason is above)"; exit 1; }
     echo "Scope: working tree since $SINCE (HEAD $HEAD_SHA)"
     # Untracked files are NOT in `git diff` until staged — warn so an unstaged
     # new file isn't silently unreviewed. (The embedded review includes them.)
@@ -142,14 +145,15 @@ if [ "$WORKTREE" = "1" ]; then
     fi
   fi
 elif [ "$STAGED" = "1" ]; then
-  git diff --cached > "$DIFF_FILE"
+  ~/.claude/skills/koji/bin/koji-review-diff --cached > "$DIFF_FILE" \
+    || { echo "ERROR: cannot diff the staged changes (git's reason is above)"; exit 1; }
   echo "Scope: staged diff"
 else
   HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits to review"; exit 1; }
   # No 2>/dev/null and an explicit check: a bad or missing base (e.g. the literal
   # `main` fallback on a repo whose trunk is named differently) would otherwise
   # produce an empty diff that reads as "nothing to review" — a silent pass.
-  git diff "$BASE...HEAD" > "$DIFF_FILE" || { echo "ERROR: cannot diff $BASE...HEAD — name the base ('review against <ref>')"; exit 1; }
+  ~/.claude/skills/koji/bin/koji-review-diff "$BASE...HEAD" > "$DIFF_FILE" || { echo "ERROR: cannot diff $BASE...HEAD — name the base ('review against <ref>')"; exit 1; }
   echo "Scope: $BASE..HEAD ($HEAD_SHA)"
 fi
 

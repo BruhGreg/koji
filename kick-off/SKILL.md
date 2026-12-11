@@ -563,19 +563,22 @@ with `status ∈ {fresh, stale, orphan, exempt, untagged, working-doc, missing, 
 - `fresh` → Read the file silently; count as `loaded`.
 - `exempt` → Read the file silently; count as `loaded` (doc declared `covers: none` — intentionally untagged, no drift tracking expected).
 - `untagged` → Read the file silently; count as `untagged` (loaded but no drift signal).
-- `working-doc` → Read the file silently; count as `loaded` (file under `$PLANS_DIR/` or `$RESEARCH_DIR/` — koji working docs, never code-coverage docs; drift bookkeeping doesn't apply).
+- `working-doc` → Read the file silently, unless 2b's auto-load already read it this kick-off; count as `working-doc` (file under `$PLANS_DIR/` or `$RESEARCH_DIR/` — koji working docs, never code-coverage docs; drift bookkeeping doesn't apply).
 
 Use the `Read` tool for each file that should load — internalize content, do NOT dump it back to the user.
 
 **Compute the load size** after reading:
 
 ```bash
-# Total chars across every successfully-read doc. Iterate each loaded path:
-TOTAL_CHARS=$(cat <loaded_paths> | wc -c | tr -d ' ')
+# Every doc read in this step except working docs (the session's own plans and
+# research: on their own line, never in the budget). </dev/null: no path → 0.
+TOTAL_CHARS=$(cat <loaded_paths> </dev/null | wc -c | tr -d ' ')
 TOTAL_TOKENS=$((TOTAL_CHARS / 4))   # standard ~4 chars/token approximation
+WORK_CHARS=$(cat <working_doc_paths> </dev/null | wc -c | tr -d ' ')   # 2b's auto-loaded plans included
+echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS / 4)) tokens, not counted"
 ```
 
-Also build a per-doc size list (path → chars) — keep it sorted by size descending, used if the budget warning fires.
+Also build a per-doc size list (path → chars, working docs left out) — keep it sorted by size descending, used if the budget warning fires.
 
 **Read budget config from `.koji.yaml`** (both keys optional). Keys MUST live inside the top-level `docs:` block to be honored. `budget_silent` accepts `true`/`yes`/`on`/`1` (case-insensitive); anything else is false. Read via the `koji-doc-status` helper — NOT an inline awk. The reader needs a *dynamic* `$0 ~ "..."key"..."` match, and the skill renderer strips awk `$N`/`$0` field refs from this body; inlined, it would syntax-error to empty and the fallbacks below would silently win, ignoring your `.koji.yaml` config (the exact failure mode step 2b's helper-script note warns about):
 
@@ -595,9 +598,10 @@ esac
 **In the brief** (step 3 below), append one line summarizing the doc-load pass — always show size, and always include all four count buckets even when zero (consistent shape makes drift/untagged growth obvious across sessions):
 
 > Docs: <loaded> loaded (~<kchars>k chars / ~<ktokens>k tokens), <stale> stale, <orphan> orphan, <untagged> untagged, <missing> missing
+> Working docs: <n>, ~<ktokens>k tokens, not counted   (only when a working doc was read)
 
 Counts:
-- `loaded` = total successfully-read files (fresh + exempt + untagged + stale-warned + orphan + malformed)
+- `loaded` = total successfully-read files (fresh + exempt + untagged + stale-warned + orphan + malformed), working docs not included
 - `stale` = tagged docs with drift > threshold (loaded unless `stale_action=skip`)
 - `orphan` = tagged docs whose covered paths no longer exist
 - `untagged` = loaded docs with no `covers` frontmatter (no drift signal). Docs declaring `covers: none` are NOT counted here — that sentinel means "intentionally untagged".

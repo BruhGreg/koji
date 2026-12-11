@@ -38,9 +38,10 @@ Draft a plan that includes:
   layering); existing helpers or modules to reuse rather than re-create; rejected
   or legacy patterns to avoid; and any fit unknowns. The Steps below must honor
   this contract.
-- Steps (numbered or bulleted; add `<!-- gate: <name> -->` at natural
-  checkpoints — typically foundation, mid, final, but use whatever names
-  make sense for this work)
+- Steps (numbered or bulleted; give each step its expected size in product
+  files and lines; add `<!-- gate: foundation -->` after the foundation
+  steps, then one `<!-- gate: <name> -->` every two to five later steps,
+  closer for bigger steps; none after the last step, where the final review runs)
 - Key decisions and tradeoffs (alternatives you considered and why you
   rejected them)
 - Risks and unknowns
@@ -76,7 +77,7 @@ The drafter's current plan:
 ---
 
 Your task: find what's missing, wrong, or over-engineered. Specifically check:
-- Missing gates or unrealistic gate boundaries
+- Gates off the rule: foundation, then one every two to five steps, none after the last step
 - Unaddressed risks or hand-waving
 - Scope creep, or scope that's too narrow
 - Technical mistakes or unsafe sequencing

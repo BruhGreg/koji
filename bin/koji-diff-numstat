@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # koji-diff-numstat — sum added/deleted lines of a working-tree diff since a SHA.
 #
-# Runs `git diff --numstat <start-sha> --` and sums column 1 (additions) and
+# Runs `koji-review-diff --numstat <start-sha>` (git diff without memory notes) and sums column 1 (additions) and
 # column 2 (deletions) across all rows, skipping binary files (numstat emits "-"
 # for both columns on a binary). Echoes "<adds> <dels>" (space-separated) on
 # stdout. Used by /duet-impl's Step 6 code-delta ratio.
@@ -23,7 +23,7 @@ START_SHA="${1:?Usage: koji-diff-numstat <start-sha>}"
 # END still prints "0 0", so the caller can't tell "0 delta" from "git failed".
 # Capture first → on git failure, print NOTHING and exit non-zero; only sum +
 # print when git succeeded (a legitimately-empty diff then still prints "0 0").
-DIFF=$(git diff --numstat "$START_SHA" --) || exit $?
+DIFF=$("$(dirname "$0")/koji-review-diff" --numstat "$START_SHA") || exit $?
 
 # numstat columns are tab/space separated: <adds> <dels> <path>. Binary files
 # emit "-" in both numeric columns — skip those rows so they don't poison the

@@ -126,10 +126,14 @@ fi
 command -v agy >/dev/null 2>&1 || { echo "koji-agy-exec: agy is not on PATH — no call made" >&2; exit 75; }
 
 # --- free lookups (answered by the CLI itself, no model call) ------------------
-# stdin detached and capped: a lookup must never be the thing that hangs.
-_lookup() {   # _lookup <out-file> <slash-command> [agy args...]
+# stdin detached and capped: a lookup must never be the thing that hangs. One
+# lookup can take 20 s, so the cap leaves room. `agy models` (a subcommand) is
+# the free way to list models; `agy -p /models` is not a slash command, so agy
+# sends it to the model and it costs tokens.
+CAP="${KOJI_AGY_LOOKUP_CAP:-60}"
+_lookup() {   # _lookup <out-file> <slash-command> [agy args...] — koji-timeout's status
   local out="$1"; shift
-  ( cd "$PROJECT_ROOT" && exec "$KOJI_BIN/koji-timeout" "${KOJI_AGY_LOOKUP_CAP:-20}" agy -p "$@" --output-format json ) \
+  ( cd "$PROJECT_ROOT" && exec "$KOJI_BIN/koji-timeout" "$CAP" agy -p "$@" --output-format json ) \
     < /dev/null > "$out" 2>/dev/null
 }
 # One parser for all three lookups: scan for JSON objects with raw_decode and keep
@@ -150,7 +154,16 @@ while i != -1:
 print(json.dumps(data))' "$1" 2>/dev/null || printf '{}'
 }
 
-if ! _lookup "$WORK/model.json" /model; then
+# /model is tried twice; /effort and /usage once. Both failures exit 75, never
+# 124: a 124 would set koji-outside-exec's timeout breaker, which skips agy for
+# the rest of the run.
+_lookup "$WORK/model.json" /model; LOOKUP_RC=$?
+[ "$LOOKUP_RC" = 0 ] || { _lookup "$WORK/model.json" /model; LOOKUP_RC=$?; }
+if [ "$LOOKUP_RC" = 124 ]; then
+  note "agy skipped — agy's /model lookup took longer than ${CAP}s (tried twice)"
+  echo "koji-agy-exec: agy /model lookup timed out after ${CAP}s (tried twice) — no call made" >&2
+  exit 75
+elif [ "$LOOKUP_RC" != 0 ]; then
   note "agy skipped — its /model lookup failed (agy never runs without a pinned Gemini model)"
   echo "koji-agy-exec: agy /model lookup failed — no call made" >&2
   exit 75
@@ -438,21 +451,36 @@ sys.stdout.write(json.dumps({"event": "user", "message": {"content": t}}) + "\n"
 # every provider's attempt, before and after, whatever the outcome.
 #
 # Files, never a pipe: under pipefail a pipe reports the wrong status, and the
-# parser must see agy's output even when agy exits non-zero.
-( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "$KOJI_BIN/koji-timeout" "$TIMEOUT" \
-    agy --input-format stream-json --output-format stream-json \
-        --model "$BASE" ${EFF_ARGS[@]+"${EFF_ARGS[@]}"} \
-        ${BYPASS_ARGS[@]+"${BYPASS_ARGS[@]}"} --settings "$SETTINGS_JSON" --disable-slash-commands ) \
-  < "$WORK/prompt.ndjson" > "$WORK/out.ndjson" 2> "$WORK/agy.err"
-RC=$?
+# parser must see agy's output even when agy exits non-zero. When
+# KOJI_ATTEMPT_EVENTS is set (koji-outside-exec sets it), agy's stream and raw
+# stderr go next to the record while agy runs (<record>.<n>.agy.events and
+# .stderr, named as koji-codex-exec names them), so a timed-out or killed
+# attempt can be inspected. Otherwise they stay in the work dir.
+EVENTS="$WORK/agy.events"; STEM="$WORK/agy"
+if [ -n "${KOJI_ATTEMPT_EVENTS:-}" ]; then
+  ATT_STEM="${KOJI_ATTEMPT_EVENTS%.events}"
+  if { : > "$KOJI_ATTEMPT_EVENTS" && : > "$ATT_STEM.stderr"; } 2>/dev/null; then
+    EVENTS="$KOJI_ATTEMPT_EVENTS"; STEM="$ATT_STEM"
+  fi
+fi
+RAWERR="$STEM.stderr"
 
-# The LAST result event wins; lines that are not JSON (an update notice) are
-# skipped. The init event's permission_mode and every tool step agy COMPLETED
-# are read too: without bypass, both are checked below.
 # Tools that cannot change the repository or the machine (names from agy 1.5.18's
 # init tool list; a completed step reports `read_file` for view_file).
 READ_TOOLS="read_file view_file grep_search find_by_name list_dir manage_task finish wait wait_5_seconds command_status list_permissions list_resources read_resource"
-python3 -c 'import json,sys
+_agy_call() {   # _agy_call <deadline> — one call; sets RC, STATUS, DENIED, AGY_ERROR, PERM_MODE, WRITE_TOOLS
+  ( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "$KOJI_BIN/koji-timeout" "$1" \
+      agy --input-format stream-json --output-format stream-json \
+          --model "$BASE" ${EFF_ARGS[@]+"${EFF_ARGS[@]}"} \
+          ${BYPASS_ARGS[@]+"${BYPASS_ARGS[@]}"} --settings "$SETTINGS_JSON" --disable-slash-commands ) \
+    < "$WORK/prompt.ndjson" > "$EVENTS" 2> "$RAWERR"
+  RC=$?
+  # The LAST result event wins; lines that are not JSON (an update notice) are
+  # skipped. The init event's permission_mode and every tool step agy COMPLETED
+  # are read too: without bypass, both are checked below. The reply file is
+  # emptied first, so each call is read from its own stream only.
+  : > "$WORK/resp"
+  python3 -c 'import json,sys
 res, mode, used = None, "", set()
 read_only = set(sys.argv[4].split())
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
@@ -476,63 +504,101 @@ denied = ", ".join(sorted({(a or {}).get("action", "?") for a in (res.get("denie
 open(sys.argv[3], "w", encoding="utf-8").write("%s\n%s\n%s\n%s\n%s\n" % (
     res.get("status") or "none", denied, (res.get("error") or "").replace("\n", " "),
     mode, ", ".join(sorted(used - read_only))))' \
-  "$WORK/out.ndjson" "$WORK/resp" "$WORK/meta" "$READ_TOOLS" 2>/dev/null \
-  || printf 'none\n\n\n\n\n' > "$WORK/meta"
-STATUS=$(sed -n 1p "$WORK/meta"); DENIED=$(sed -n 2p "$WORK/meta"); AGY_ERROR=$(sed -n 3p "$WORK/meta")
-PERM_MODE=$(sed -n 4p "$WORK/meta"); WRITE_TOOLS=$(sed -n 5p "$WORK/meta")
+    "$EVENTS" "$WORK/resp" "$WORK/meta" "$READ_TOOLS" 2>/dev/null \
+    || printf 'none\n\n\n\n\n' > "$WORK/meta"
+  STATUS=$(sed -n 1p "$WORK/meta"); DENIED=$(sed -n 2p "$WORK/meta"); AGY_ERROR=$(sed -n 3p "$WORK/meta")
+  PERM_MODE=$(sed -n 4p "$WORK/meta"); WRITE_TOOLS=$(sed -n 5p "$WORK/meta")
+}
 
-case "$RC" in
-  124) echo "koji-agy-exec: agy timed out after ${TIMEOUT}s" >&2; tail -n 20 "$WORK/agy.err" >&2; exit 124 ;;
-  125) echo "koji-agy-exec: the deadline supervisor could not start agy" >&2; tail -n 20 "$WORK/agy.err" >&2; exit 125 ;;
-esac
-# Without bypass the reply is used only if agy really stayed read-only. The
-# permission_mode in init reports the toolPermission preset; it cannot see the
-# agent mode, so the completed tool steps are checked as well — they catch a
-# future agy that ignores agentMode "", allow rules from agy's other scopes, and
-# subagents. The check runs after the fact: the reply is discarded, and the tree
-# binding still covers any repo write.
-if [ "$BYPASS" != 1 ]; then
-  if [ -n "$WRITE_TOOLS" ]; then
-    note "⚠ agy used $WRITE_TOOLS without bypass — its reply is not used"
-    echo "koji-agy-exec: agy used $WRITE_TOOLS although bypass is off — reply discarded" >&2
+_agy_settle() {   # exits on a deadline, a discarded reply or a usable reply; returns when agy gave no usable reply
+  case "$RC" in
+    124) echo "koji-agy-exec: agy timed out after ${TIMEOUT}s" >&2; tail -n 20 "$RAWERR" >&2; exit 124 ;;
+    125) echo "koji-agy-exec: the deadline supervisor could not start agy" >&2; tail -n 20 "$RAWERR" >&2; exit 125 ;;
+  esac
+  # Without bypass the reply is used only if agy really stayed read-only. The
+  # permission_mode in init reports the toolPermission preset; it cannot see the
+  # agent mode, so the completed tool steps are checked as well — they catch a
+  # future agy that ignores agentMode "", allow rules from agy's other scopes, and
+  # subagents. The check runs after the fact: the reply is discarded, and the tree
+  # binding still covers any repo write.
+  if [ "$BYPASS" != 1 ]; then
+    if [ -n "$WRITE_TOOLS" ]; then
+      note "⚠ agy used $WRITE_TOOLS without bypass — its reply is not used"
+      echo "koji-agy-exec: agy used $WRITE_TOOLS although bypass is off — reply discarded" >&2
+      exit 75
+    fi
+    if [ "$RC" = 0 ] && [ "$STATUS" = SUCCESS ] && [ "$PERM_MODE" != request-review ]; then
+      note "⚠ agy ran with permission mode '${PERM_MODE:-none}', not request-review — its reply is not used"
+      echo "koji-agy-exec: agy did not apply koji's no-bypass settings (permission mode ${PERM_MODE:-none}) — reply discarded" >&2
+      exit 75
+    fi
+  fi
+  # Without bypass, agy answers KOJI-NEEDS-TOOLS when the task needs a shell or the
+  # web (live: asked for web research, it otherwise wrote a polite "I cannot" — a
+  # reply a prose site would show as a position). That is no reply: the next
+  # provider answers.
+  if [ "$BYPASS" != 1 ] && awk 'NF{print; exit}' "$WORK/resp" | tr -d ' \t`*_.' | grep -q '^KOJI-NEEDS-TOOLS'; then
+    note "agy needs shell or web tools, which need bypass — the next provider answers"
+    echo "koji-agy-exec: agy replied KOJI-NEEDS-TOOLS (no bypass) — no usable reply" >&2
     exit 75
   fi
-  if [ "$RC" = 0 ] && [ "$STATUS" = SUCCESS ] && [ "$PERM_MODE" != request-review ]; then
-    note "⚠ agy ran with permission mode '${PERM_MODE:-none}', not request-review — its reply is not used"
-    echo "koji-agy-exec: agy did not apply koji's no-bypass settings (permission mode ${PERM_MODE:-none}) — reply discarded" >&2
-    exit 75
+  if [ "$RC" = 0 ] && [ "$STATUS" = SUCCESS ] && grep -q '[^[:space:]]' "$WORK/resp"; then
+    cat "$WORK/resp"
+    exit 0
   fi
-fi
-# Without bypass, agy answers KOJI-NEEDS-TOOLS when the task needs a shell or the
-# web (live: asked for web research, it otherwise wrote a polite "I cannot" — a
-# reply a prose site would show as a position). That is no reply: the next
-# provider answers.
-if [ "$BYPASS" != 1 ] && awk 'NF{print; exit}' "$WORK/resp" | tr -d ' \t`*_.' | grep -q '^KOJI-NEEDS-TOOLS'; then
-  note "agy needs shell or web tools, which need bypass — the next provider answers"
-  echo "koji-agy-exec: agy replied KOJI-NEEDS-TOOLS (no bypass) — no usable reply" >&2
-  exit 75
-fi
-if [ "$RC" = 0 ] && [ "$STATUS" = SUCCESS ] && grep -q '[^[:space:]]' "$WORK/resp"; then
-  cat "$WORK/resp"
-  exit 0
+}
+
+# agy's own quota wording (`exhausted your capacity`, `rate-limit`, 429), read
+# from result.error AND agy's stderr. Word-bounded here, so a trace that
+# mentions a RateLimiter class is not a quota; the shared classifier list stays
+# phrase-only (it also reads review text).
+QUOTA_RE='RESOURCE_EXHAUSTED|\bquota\b|\b429\b|exhausted your capacity|\brate[-_ ]?limit(ed|ing|s)?\b'
+# A transient network error: agy's network wording, and no quota (QUOTA_RE and
+# the shared classifier's phrases), no refused permission and no auth failure.
+# A 401 or 403 counts only as a status token (at the start, after a space, '='
+# or '(', or after "status" or "code" and up to three marks such as '": '), so
+# an IPv6 block such as 2001:4860:403:: or a port does not.
+_transient() {   # 0 when the last call failed on a transient network error
+  python3 -c 'import re,sys
+t = sys.argv[1] + "\n" + open(sys.argv[2], encoding="utf-8", errors="replace").read()[-8000:]
+net = re.search(r"network issue|dial tcp|i/o timeout|DEADLINE_EXCEEDED|connection reset|TLS handshake", t, re.I)
+refused = re.search(r"PERMISSION_DENIED|UNAUTHENTICATED|usage limit|too many requests|no tokens|insufficient_quota"
+                 r"|\b(?:status|code)\b\W{0,3}40[13](?![0-9])|(?:^|(?<=[\s=(]))40[13](?![0-9])", t, re.I)
+sys.exit(0 if net and not refused and not re.search(sys.argv[3], t, re.I) else 1)' "$AGY_ERROR" "$RAWERR" "$QUOTA_RE" 2>/dev/null
+}
+
+START=$SECONDS
+_agy_call "$TIMEOUT"
+_agy_settle
+# No usable reply. A transient network error gets one fresh call when no action
+# was denied and at least 120 s of the deadline are left, counted from the first
+# call; the fresh call gets what is left. The first try's files move aside
+# (.try1.events, .try1.stderr), so the fresh call starts with its own. Without
+# bypass, a try that used a non-read tool never gets here: it was discarded
+# above. Under bypass a shell step is normal, and koji-outside-exec
+# fingerprints the tree around the whole dispatch.
+REMAINING=$((10#$TIMEOUT - (SECONDS - START)))
+if [ -z "$DENIED" ] && [ "$REMAINING" -ge 120 ] && _transient; then
+  mv -f "$EVENTS" "$STEM.try1.events" 2>/dev/null
+  mv -f "$RAWERR" "$STEM.try1.stderr" 2>/dev/null
+  note "agy hit a transient network error — one fresh call"
+  _agy_call "$REMAINING"
+  _agy_settle
 fi
 
 # No usable reply. Everything that explains it goes to stderr, where the
 # classifier looks for quota markers.
 echo "koji-agy-exec: agy gave no usable reply (status ${STATUS:-none}, agy exit $RC${DENIED:+, denied: $DENIED})" >&2
 [ -n "$AGY_ERROR" ] && echo "koji-agy-exec: agy error: $AGY_ERROR" >&2
-tail -n 20 "$WORK/agy.err" >&2
-# agy's own quota wording (`exhausted your capacity`, `rate-limit`, 429), read
-# from result.error AND agy's stderr, becomes one line the classifier's 'quota'
-# marker reads. Word-bounded here, so a trace that mentions a RateLimiter class
-# is not a quota; the shared classifier list stays phrase-only (it also reads
-# review text).
+tail -n 20 "$RAWERR" >&2
+# agy's quota wording (QUOTA_RE) becomes one line the classifier's 'quota'
+# marker reads.
 QUOTA_LINE=$(python3 -c 'import re,sys
 t = sys.argv[1] + "\n" + open(sys.argv[2], encoding="utf-8", errors="replace").read()[-8000:]
-m = re.search(r"RESOURCE_EXHAUSTED|\bquota\b|\b429\b|exhausted your capacity|\brate[-_ ]?limit(ed|ing|s)?\b", t, re.I)
+m = re.search(sys.argv[3], t, re.I)
 if m:
     k = m.group(0).lower()
-    print(next((l.strip() for l in t.splitlines() if k in l.lower()), m.group(0))[:240])' "$AGY_ERROR" "$WORK/agy.err" 2>/dev/null)
+    print(next((l.strip() for l in t.splitlines() if k in l.lower()), m.group(0))[:240])' "$AGY_ERROR" "$RAWERR" "$QUOTA_RE" 2>/dev/null)
 [ -n "$QUOTA_LINE" ] && echo "koji-agy-exec: agy quota exhausted: $QUOTA_LINE" >&2
 # Advisory: name the window when a Gemini quota bucket is empty.
 if _lookup "$WORK/usage.json" /usage; then

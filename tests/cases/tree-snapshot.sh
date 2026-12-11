@@ -184,3 +184,95 @@ test_stale_with_no_record_says_cannot_compare() {
   assert_file_contains "cannot compare" "$TMP/nc.err"
   assert_file_not_contains "the tree changed" "$TMP/nc.err"
 }
+
+# --- memory notes never move the tree ---
+export KOJI_MEMORY_EXCLUDE="docs/memory"
+
+_memrepo() {   # a repo with two committed notes and code
+  local d; d="$(_mkrepo "$1")"
+  mkdir -p "$d/docs/memory"
+  printf 'one\n' > "$d/docs/memory/a.md"
+  printf 'three\n' > "$d/docs/memory/c.md"
+  printf 'code\n' > "$d/code.txt"
+  git -C "$d" add -A
+  git -C "$d" -c commit.gpgsign=false commit -q -m notes
+  printf '%s' "$d"
+}
+
+test_memory_edits_do_not_move_the_tree() {
+  local d; d="$(_memrepo mem1)"
+  ( cd "$d" && "$SNAP" capture "$TMP/m1.tree" ) >/dev/null
+  printf 'edit\n' >> "$d/docs/memory/a.md"
+  printf 'new\n' > "$d/docs/memory/b.md"
+  rm "$d/docs/memory/c.md"
+  _same "$d" "$TMP/m1.tree"
+  assert_exit 0 "$RC" "note edit, add and delete"
+  git -C "$d" add docs/memory/b.md
+  _same "$d" "$TMP/m1.tree"
+  assert_exit 0 "$RC" "a note staged in the real index"
+  printf 'more\n' >> "$d/code.txt"
+  _same "$d" "$TMP/m1.tree"
+  assert_exit 1 "$RC" "a code edit still moves it"
+}
+
+test_memory_is_absent_from_the_tree_diff() {
+  local d; d="$(_memrepo mem2)"
+  printf 'edit\n' >> "$d/docs/memory/a.md"
+  git -C "$d" add docs/memory/a.md
+  printf 'x\n' > "$d/docs/memory/b.md"
+  printf 'y\n' >> "$d/code.txt"
+  local t; t="$( cd "$d" && "$SNAP" capture "$TMP/m2.tree" )"
+  local out; out="$(git -C "$d" diff HEAD "$t" --name-only)"
+  assert_eq "code.txt" "$out" "only code is in the diff"
+}
+
+test_memory_capture_leaves_index_and_tree_alone() {
+  local d; d="$(_memrepo mem3)"
+  printf 'edit\n' >> "$d/docs/memory/a.md"
+  git -C "$d" add docs/memory/a.md
+  printf 'x\n' > "$d/docs/memory/b.md"
+  local s1 n1 s2 n2
+  s1="$(git -C "$d" status --porcelain)"; n1="$(cat "$d"/docs/memory/*.md)"
+  ( cd "$d" && "$SNAP" capture "$TMP/m3.tree" ) >/dev/null
+  s2="$(git -C "$d" status --porcelain)"; n2="$(cat "$d"/docs/memory/*.md)"
+  assert_eq "$s1" "$s2" "git status unchanged"
+  assert_eq "$n1" "$n2" "notes unchanged"
+}
+
+test_memory_no_folder_and_unborn_head() {
+  local d; d="$(_mkrepo mem4)"
+  ( cd "$d" && "$SNAP" capture "$TMP/m4.tree" ) >/dev/null && _ok || _fail "no memory folder"
+  local u="$TMP/mem5"; mkdir -p "$u/docs/memory"; git -C "$u" init -q
+  printf 'n\n' > "$u/docs/memory/a.md"; printf 'c\n' > "$u/c.txt"
+  local t; t="$( cd "$u" && "$SNAP" capture "$TMP/m5.tree" )"
+  assert_eq "c.txt" "$(git -C "$u" ls-tree -r --name-only "$t")" "unborn: notes left out"
+  printf 'm\n' >> "$u/docs/memory/a.md"
+  _same "$u" "$TMP/m5.tree"
+  assert_exit 0 "$RC" "unborn: note edit"
+}
+
+test_memory_literal_pathspecs_env_changes_nothing() {
+  local d; d="$(_memrepo mem6)"
+  ( cd "$d" && GIT_LITERAL_PATHSPECS=1 "$SNAP" capture "$TMP/m6.tree" ) >/dev/null
+  printf 'edit\n' >> "$d/docs/memory/a.md"
+  RC=0; ( cd "$d" && GIT_LITERAL_PATHSPECS=1 "$SNAP" same "$TMP/m6.tree" ) 2>/dev/null || RC=$?
+  assert_exit 0 "$RC" "literal pathspecs"
+}
+
+test_memory_exclude_off_lets_notes_move_the_tree() {
+  local d; d="$(_memrepo mem7)"
+  ( cd "$d" && KOJI_MEMORY_EXCLUDE="" "$SNAP" capture "$TMP/m7.tree" ) >/dev/null
+  printf 'edit\n' >> "$d/docs/memory/a.md"
+  RC=0; ( cd "$d" && KOJI_MEMORY_EXCLUDE="" "$SNAP" same "$TMP/m7.tree" ) 2>/dev/null || RC=$?
+  assert_exit 1 "$RC" "exclude off"
+}
+
+test_a_global_pathspec_mode_does_not_break_the_capture() {
+  local d; d=$(_mkrepo globmode 2>/dev/null) || d=""
+  [ -n "$d" ] || { _ok; return; }
+  local m
+  for m in GIT_GLOB_PATHSPECS GIT_ICASE_PATHSPECS GIT_NOGLOB_PATHSPECS; do
+    RC=0; ( cd "$d" && env "$m=1" "$SNAP" capture "$TMP/g.$m" >/dev/null 2>"$TMP/g.err" ) || RC=$?
+    assert_exit 0 "$RC" "$m=1: $(cat "$TMP/g.err")"
+  done
+}

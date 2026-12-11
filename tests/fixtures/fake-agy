@@ -5,16 +5,25 @@
 #
 # Env:
 #   FAKE_AGY_DIR          where to record what it received (required)
-#   FAKE_AGY_MODE         success|prose|verdict|empty|quota|quota-stderr|trace|error|noresult|banner|hang|write|commit|toolstep|readstep|needtools
+#   FAKE_AGY_MODE         success|prose|verdict|empty|quota|quota-stderr|trace|error|noresult|banner|hang|write|commit|toolstep|readstep|needtools|neterr|neterr-once
+#                         neterr: a network error, agy exit 3; neterr-once: the first
+#                         stream call is neterr, the next ones are success
 #   FAKE_AGY_PERMISSION_MODE  the init event's permission_mode (default: always-proceed
 #                         under --dangerously-skip-permissions, else request-review — as agy)
 #   FAKE_AGY_MODEL        /model id            (default gemini-4-neon-high)
 #   FAKE_AGY_EFFORTS      /effort available    (default low,medium,high,xhigh)
 #   FAKE_AGY_USAGE        Gemini 5h remaining_fraction for /usage (default 0.9)
 #   FAKE_AGY_LOOKUP_FAIL  model|effort|usage — that lookup exits 1
+#   FAKE_AGY_LOOKUP_FAIL_ONCE  model — the first /model lookup exits 1, the next ones answer
+#   FAKE_AGY_LOOKUP_SLOW  model — the /model lookup sleeps 5 s first (pair with KOJI_AGY_LOOKUP_CAP=1)
 #   FAKE_AGY_REPLY        the response text for success/write/commit (default [])
 #   FAKE_AGY_LOOKUP_BANNER  print an update notice before each lookup's JSON
 #   FAKE_AGY_LOOKUP_PRETTY  pretty-print each lookup's JSON over several lines
+#   FAKE_AGY_NET_ERR      neterr's stderr line (default: a dial tcp i/o timeout, DEADLINE_EXCEEDED)
+#   FAKE_AGY_NET_TOOL     a tool step neterr reports as done before it fails
+#   FAKE_AGY_NET_DENIED   neterr's denied_actions as JSON (default [])
+# Counters in FAKE_AGY_DIR: `lookups` gets one line per lookup (model, effort or
+# usage) and `stream.calls` one line per stream call.
 set -u
 D="${FAKE_AGY_DIR:?FAKE_AGY_DIR unset}"
 ARGS="$*"
@@ -29,17 +38,22 @@ _emit() {   # a lookup's JSON on stdin → stdout, optionally after a banner / p
 
 case "$ARGS" in
   "-p /model "*)
+    echo model >> "$D/lookups"
+    [ "${FAKE_AGY_LOOKUP_SLOW:-}" = model ] && sleep 5
     [ "${FAKE_AGY_LOOKUP_FAIL:-}" = model ] && exit 1
+    [ "${FAKE_AGY_LOOKUP_FAIL_ONCE:-}" = model ] && [ "$(grep -c '^model$' "$D/lookups")" = 1 ] && exit 1
     python3 -c 'import json,os; m=os.environ.get("FAKE_AGY_MODEL","gemini-4-neon-high")
 print(json.dumps({"conversation_id":"","status":"SUCCESS","response":m+"\n","command":{"name":"model","data":{"id":m,"effort":"high"}}}))' | _emit
     exit 0 ;;
   "-p /effort "*)
+    echo effort >> "$D/lookups"
     printf '%s\n' "$ARGS" > "$D/effort.argv"
     [ "${FAKE_AGY_LOOKUP_FAIL:-}" = effort ] && exit 1
     python3 -c 'import json,os
 print(json.dumps({"status":"SUCCESS","command":{"name":"effort","data":{"adjustable":True,"available":os.environ.get("FAKE_AGY_EFFORTS","low,medium,high,xhigh").split(",")}}}))' | _emit
     exit 0 ;;
   "-p /usage "*)
+    echo usage >> "$D/lookups"
     [ "${FAKE_AGY_LOOKUP_FAIL:-}" = usage ] && exit 1
     python3 -c 'import json,os; f=float(os.environ.get("FAKE_AGY_USAGE","0.9"))
 print(json.dumps({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":f,"reset_time":"2026-11-27T07:00:00Z"}]}]}}}))' | _emit
@@ -47,6 +61,7 @@ print(json.dumps({"status":"SUCCESS","command":{"name":"usage","data":{"groups":
 esac
 
 # --- stream mode ---
+echo call >> "$D/stream.calls"
 printf '%s\n' "$ARGS" > "$D/stream.argv"
 pwd -P > "$D/stream.cwd"
 cat > "$D/stream.stdin"
@@ -69,6 +84,9 @@ result() {   # result <status> <response> <error> <denied-json>
 print(json.dumps({"event":"result","result":{"status":sys.argv[1],"response":sys.argv[2],"error":sys.argv[3],"denied_actions":json.loads(sys.argv[4])}}))' "$@"
 }
 MODE="${FAKE_AGY_MODE:-success}"
+if [ "$MODE" = neterr-once ]; then
+  if [ "$(grep -c . "$D/stream.calls")" = 1 ]; then MODE=neterr; else MODE=success; fi
+fi
 [ "$MODE" = banner ] && echo "A new version of agy is available (1.6.0) — restart to update"
 PM=request-review
 case " $ARGS " in *" --dangerously-skip-permissions "*) PM=always-proceed ;; esac
@@ -92,7 +110,10 @@ VERDICT: AGREE" "" "[]" ;;
   readstep) step read_file; step grep_search
             result SUCCESS "${FAKE_AGY_REPLY:-[]}" "" "[]" ;;
   needtools) result SUCCESS "KOJI-NEEDS-TOOLS" "" "[]" ;;
-  hang)     sleep 30 ;;
+  neterr)   [ -n "${FAKE_AGY_NET_TOOL:-}" ] && step "$FAKE_AGY_NET_TOOL"
+            echo "${FAKE_AGY_NET_ERR:-rpc error: dial tcp [2001:4860:4847:400::]:443: i/o timeout, status DEADLINE_EXCEEDED}" >&2
+            result ERROR "" "There was a network issue connecting to the server" "${FAKE_AGY_NET_DENIED:-[]}"; exit 3 ;;
+  hang)     echo "fake agy: still working" >&2; sleep 30 ;;
   write)    echo changed >> existing.txt
             result SUCCESS "${FAKE_AGY_REPLY:-[]}" "" "[]" ;;
   commit)   echo changed >> existing.txt

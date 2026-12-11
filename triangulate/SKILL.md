@@ -85,7 +85,7 @@ Flags (all optional — most users never need any):
 ## Step 1 — Setup
 
 ```bash
-RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/triangulate-XXXXXX")
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/triangulate-XXXXXX")
 QUESTION="<question from invocation>"
 echo "$QUESTION" > "$RUN_DIR/question.txt"
 

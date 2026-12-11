@@ -23,7 +23,7 @@ allowed-tools:
 
 Use ONLY when the user explicitly types `/duet-impl`, says "duet impl", "duet-impl", "let's duet implement", or similar — the `duet` keyword is required. Do NOT invoke on casual "let's implement" phrases. On review fail: fix once and review the fix (RETRIES, default 1), then consult the gate reviewer(s) once, then record a deferral and proceed — the loop never blocks on a modal prompt.
 
-Walks a saved plan from `/duet-plan` (or any structured plan). **Total reviewer passes = 1 foundation gate + N post-foundation reviews, where the Nth IS the final `/duet-review`** — never schedule a gate review immediately before the duet-review (it already runs both families + cross-review; a back-to-back gate review is duplicate work). Who reviews each gate — the outside voice (agy → codex), a fresh-context Claude, both, or Claude with an outside-voice confirmation — is the **duet setup** asked at run start. N is typically 1 (small/mechanical) or 2 (medium, default); rarely 3 (large/dense). See **Review checkpoint strategy** below for placement.
+Walks a saved plan from `/duet-plan` (or any structured plan). **Total reviewer passes = 1 foundation gate + N post-foundation reviews, where the Nth IS the final `/duet-review`** — never schedule a gate review immediately before the duet-review (it already runs both families + cross-review; a back-to-back gate review is duplicate work). Who reviews each gate — the outside voice (agy → codex), a fresh-context Claude, both, or Claude with an outside-voice confirmation — is the **duet setup** asked at run start. N follows one rule: one review every two to five steps, closer for bigger steps. See **Review checkpoint strategy** below for placement.
 
 ## Preamble
 
@@ -81,19 +81,11 @@ The outside voice runs at the tuple's codex effort (`max` / `xhigh` / `high`, wh
 Two kinds of review checkpoint, separately budgeted:
 
 1. **Foundation gate** — one gate review after foundation steps land (scaffolding with no standalone behavior: new types, trait-shape changes, mechanical stubs that just make the workspace compile). Validates the base before downstream depends on it. Skip only when the plan has no distinct foundation phase.
-2. **Post-foundation reviews** — `N` reviews distributed across the remaining work at fractional positions `1/N, 2/N, …, N/N`. **The `N/N` position IS the final `/duet-review`** (two reviewers + cross-review); the intermediate `1/N … (N-1)/N` positions are gate reviews. So `N` includes the duet-review in its count, NOT in addition to it.
+2. **Post-foundation reviews** — `N` reviews across the remaining work, **one every two to five steps, closer for bigger steps** (a step's size is its product files and lines; a `/duet-plan` plan states it). **The last one IS the final `/duet-review`** (two reviewers + cross-review); the ones before it are gate reviews. So `N` includes the duet-review in its count, NOT in addition to it. A plan under five steps has the final review only.
 
 **Total reviewer passes = 1 (foundation gate) + N (post-foundation reviews, the last of which is the duet-review).**
 
-Pick `N` by weighting the *post-foundation* work — LoC density, risk inflections, and how much real reasoning each step requires. Mechanical pattern-application counts for less; cross-layer or pattern-establishing steps count for more. Default by size:
-
-| Post-foundation work | `N` | Positions | Total passes (incl. foundation) |
-|---|---|---|---|
-| Small / mostly mechanical (<5 PRs) | 1 | duet-review at end only | 2 |
-| Medium (default) | 2 | gate review at 1/2, duet-review at 2/2 | 3 |
-| Large or dense (>10 PRs, multiple risk inflections) | 3 | gate reviews at 1/3 + 2/3, duet-review at 3/3 | 4 |
-
-**Position is a judgment call, not strict math.** Slide each fractional checkpoint a step or two to land it on a natural seam — right after a pattern is established, right before a cross-layer transition, right before a risk inflection. Mechanical/mindless steps lower the weight; heavy-reasoning steps raise it. For a 12-step plan with `s1+s2` foundation and 10 steps remaining at `N=2`, the mid-term gate review would land at ~`s2 + 5 = s7`, but it's fine to slide to `s6` or `s8` if the natural seam is there.
+**Land each gate on a seam** within that spacing: right after a pattern is established, right before a cross-layer transition, right before a risk inflection. For a 12-step plan with `s1+s2` foundation and 10 small steps left: a gate review after `s7`, the final `/duet-review` after `s12` (`N=2`); with bigger steps, gate reviews after `s5` and `s9` (`N=3`).
 
 **Anti-patterns:**
 
@@ -101,7 +93,7 @@ Pick `N` by weighting the *post-foundation* work — LoC density, risk inflectio
 2. **A gate review immediately before the final `/duet-review`.** The duet-review already runs both reviewers + cross-review; a back-to-back single-review is duplicate work. The final reviewer pass IS the duet-review — there is no separate "Gate N gate review + then duet-review" pattern. Schedule `N` total post-foundation reviews, not `N+1`.
 3. **Treating "gate count" as a flat number.** Don't think "3 gates means 3 gate reviews plus a duet-review at the end." Think "1 foundation gate + N post-foundation reviews, the last of which is the duet-review." Total reviewer passes is the explicit sum.
 
-For plans with `<!-- gate: NAME -->` markers, honor them as explicit boundaries. For plans without markers (the common case), derive boundaries from structure: numbered `### Step N` headings, sectional H2/H3 breaks, or the agent's reading of natural cohesion.
+A `<!-- gate: NAME -->` marker is a place where a gate may land, not a gate that must run: space the gates by the rule above and put them on markers where they fit. When the plan marks more gates than the rule places, say both counts in the Step 1 announcement. When `FROM_GATE` names a marker the rule did not pick, set it to the next picked gate. For plans without markers (the common case), derive boundaries from structure: numbered `### Step N` headings, sectional H2/H3 breaks, or the agent's reading of natural cohesion.
 
 ## Step 1 — Identify checkpoints from the plan
 
@@ -113,7 +105,7 @@ PLAN_FILE="<resolved-path>"
 
 # Capture starting SHA (for diff computation later)
 START_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits yet"; exit 1; }
-RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/duet-impl-XXXXXX")
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-impl-XXXXXX")
 # Fail fast: every gate freezes the tree it reviews. If that cannot work here
 # (an unreadable file, a nested repo with no commit), no gate could ever pass —
 # stop now with git's reason instead of paying for reviews that cannot count.
@@ -146,14 +138,14 @@ NO_PROMISE_AUDIT="${NO_PROMISE_AUDIT:-}"    # skip the promise audit (Step 3a)
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"        # outside-voice quota back-off interval (s) — final gate (/duet-review) only
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"     # cap on quota back-off retries — final gate only (~5h)
 B_RETRIED="${B_RETRIED:-0}"                  # Claude-leg malformed-reply retry used at this gate attempt (0/1)
-echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended") | Gate leg: $GATE_LEG"
+echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended") | Gate leg: $GATE_LEG | Plan gate markers: $(grep -c '<!-- gate:' "$PLAN_FILE")"
 ```
 
 **Known issues.** If the plan or the user names issues as already known and accepted, write them now to `$RUN_DIR/known-issues.md` with the Write tool, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Every gate prompt, the consult and the final review read that one file; deferred gate findings never go in it.
 
 Then **read the plan** (via the `Read` tool), identify the natural checkpoint boundaries per the strategy above, and announce the proposed plan in one sentence before Step 2 begins. State explicitly: foundation gate (yes/no), `N`, the positions, and the total reviewer-pass count. Example:
 
-> "Plan has 2 foundation steps + 11 post-foundation steps. Proposing **foundation gate (gate review after Step 2)** + **`N=2` post-foundation reviews**: mid-term gate review after Step 7, final `/duet-review` after Step 11. **Total: 3 reviewer passes** (1 foundation + 2 post-foundation, the second of which IS the duet-review)."
+> "Plan has 2 foundation steps + 9 post-foundation steps. Proposing **foundation gate (gate review after Step 2)** + **`N=2` post-foundation reviews**: a gate review after Step 6 (the plan's `handlers` marker), final `/duet-review` after Step 11. **Total: 3 reviewer passes** (1 foundation + 2 post-foundation, the second of which IS the duet-review). The plan marks 6 gates; the rule places 2 before the final review."
 
 The user can redirect before any work starts. Each checkpoint becomes a "segment" used by Step 2 — checkpoint name + the plan text governing that segment's scope. Note that the FINAL segment's review is the `/duet-review` itself (Step 3 below), so Step 2 walks only the foundation gate + the `1/N … (N-1)/N` gate reviews — Step 2 does NOT execute a gate review at position `N/N`.
 
@@ -170,7 +162,7 @@ The user can redirect before any work starts. Each checkpoint becomes a "segment
 
 For each checkpoint that has a gate review attached (foundation gate + the `1/N … (N-1)/N` post-foundation positions), in order:
 
-> NOTE: the `N/N` position is the final `/duet-review`, handled by Step 3 — **do not** schedule a gate review at end-of-plan. Step 2 stops one position short of the end.
+> NOTE: the `N/N` position is the final `/duet-review`, handled by Step 3 — **do not** schedule a gate review at end-of-plan. Step 2 stops one position short of the end: after the last gate (at once, when the plan has none), implement the final segment (2b), then go to Step 3.
 
 **Keep the task list current** (when Step 1 made one). As you walk each checkpoint: `TaskUpdate` its task to `in_progress` when its segment work begins (2b), and to `completed` when its gate review passes (2d PASS). Mark the final `/duet-review` task `completed` once Step 3's verdict is in. The user is watching this checklist — it must track the real state of the walk.
 
@@ -204,6 +196,7 @@ Concretely the agent should:
    # The cksum suffix keeps ids unique: "API / UI" and "API---UI" must not share files.
    gate_id="$(printf '%s' "$gate_name" | tr -c 'A-Za-z0-9._-' '-')-$(printf '%s' "$gate_name" | cksum | cut -d' ' -f1)"
    ```
+   With the Write tool, put the gate's plan text in `$RUN_DIR/gate-<gate_id>-phase.md`; every review of this gate reads it. When the diff alone does not show the work (files never run yet, review material outside git, a MEDIUM or LOW fixed by choice), say so in `$RUN_DIR/gate-<gate_id>-note.md`.
 5. **Docstrings and comments describe the code, not its history.** Write them to open-source product standard: what the function, class, or module does, what it needs, what it returns, and any constraint a caller must know. Usage examples are welcome where the language's docstring convention supports them (Dart `///` blocks, Python doctests, Rust `///` examples, Go `Example` functions) — they show how to call the thing, not how it was built. Never include dates, version numbers, plan or gate names, reviewer references, "per X", "see plan Y", or why a decision was made. A "why" that explains a non-obvious constraint in the code itself ("must run before X because Y holds the lock") is about the code and stays. Provenance belongs in the commit message and the session log. **Before staging, re-read every docstring and comment this segment added or changed against that rule and fix them on the spot** — this self-check is the enforcement; the gate reviewer only backstops it at `medium`.
 
 **Stage everything** (`git add -A`) after segment work: an untracked new file is invisible to a plain `git diff` until it is in the index, and Step 3's cumulative diff and `/wrap` read the staged state. 2c does not depend on it — it freezes the whole tree, untracked files included, through a temporary index.
@@ -226,15 +219,13 @@ FINDINGS="$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json"          # the s
 A_SLOT="$RUN_DIR/findings-${gate_id}-attempt-${attempt}-claude.json"   # both: Claude's family slot · claude-then-codex: the archived Claude array
 B_SLOT="$RUN_DIR/findings-${gate_id}-attempt-${attempt}-codex.json"    # both: codex's family slot
 V="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-verdict.json"           # both: the merged verdict
-GATE_PROMPT_TEMPLATE=~/.claude/skills/koji/duet-impl/references/gate-review-prompt.md   # literal: $KOJI_SKILLS is an unexported koji-detect assignment
-[ -s "$GATE_PROMPT_TEMPLATE" ] || { echo "FATAL: gate prompt template missing at $GATE_PROMPT_TEMPLATE" >&2; exit 1; }
 B_RETRIED=0
 case "$(cat "$REC" 2>/dev/null)" in
   claude+codex-confirm)
     # Confirm re-entry (2d armed it): the outside voice must review the SAME snapshot
     # Claude reviewed, and the fallback needs Claude's archived array. Reuse; never
     # recompute — the attempt's .tree included, so 2d's PASS check covers the confirm.
-    [ -s "$SEGMENT_DIFF_FILE" ] && [ -s "$PROMPT_TXT" ] && ~/.claude/skills/koji/bin/koji-duet-findings-check "$A_SLOT" \
+    [ -f "$SEGMENT_DIFF_FILE" ] && [ -s "$PROMPT_TXT" ] && ~/.claude/skills/koji/bin/koji-duet-findings-check "$A_SLOT" \
       || { echo "ERROR: confirm re-entry without the attempt's diff/prompt/validated Claude archive — run state lost"; exit 1; }
     LEG=codex ;;
   *)
@@ -251,38 +242,17 @@ case "$(cat "$REC" 2>/dev/null)" in
       # A fix review reads only the fix: the diff from the tree reviewed before it.
       # Otherwise the frozen tree vs the previous gate's snapshot (2d) or START_SHA — segment-local.
       if [ -s "$BASE_REC" ]; then read -r FROM _ < "$BASE_REC"; else FROM="$SEGMENT_START_SHA"; fi
-      git -C "$PROJECT_ROOT" diff "$FROM" "$TREE" -- > "$SEGMENT_DIFF_FILE"
+      ~/.claude/skills/koji/bin/koji-review-diff -C "$PROJECT_ROOT" "$FROM" "$TREE" > "$SEGMENT_DIFF_FILE" \
+        || { rm -f "$SEGMENT_DIFF_FILE"; echo "ERROR: cannot build the gate's diff (git's reason is above)" >&2; exit 1; }
     else
       rm -f "$TREE_REC"
       echo "⚠ gate $gate_name: cannot freeze the tree for review, twice (git's reason is above) — NO review is dispatched: record the deferral 'reviewed tree not recorded' and go to the next gate"
       exit 0
     fi
-    # Fill the "## Reviewer prompt" template from $GATE_PROMPT_TEMPLATE inline —
-    # {gate_name} → $gate_name, {phase_text} → the plan text for this gate,
-    # {known_issues} → the contents of $RUN_DIR/known-issues.md, or the line
-    # "KNOWN ISSUES: (none)" when it does not exist, {diff} → the contents of
-    # $SEGMENT_DIFF_FILE — into $GATE_PROMPT, then write it ONCE per attempt.
-    # Every leg reads this file; the backend never changes the prompt.
-    # printf is a builtin (no argv ceiling — a gate diff can exceed ARG_MAX).
-    printf '%s\n' "$GATE_PROMPT" > "$PROMPT_TXT"
-    # Guard at the WRITE site, before anything is appended, so every leg is
-    # covered. The codex leg re-checks in its own fresh shell, but the Claude leg
-    # has no such check: an unfilled $GATE_PROMPT writes a lone newline, the
-    # reviewer is handed an empty prompt, honestly answers `[]`,
-    # koji-duet-findings-check accepts `[]`, and the gate passes clean — a false
-    # PASS on the leg the codex-side guard never sees.
-    grep -q '[^[:space:]]' "$PROMPT_TXT" || { echo "FATAL: gate prompt is empty — \$GATE_PROMPT was not filled; not dispatching a review of nothing on any leg" >&2; exit 1; }
-    # A fix review: the template's "Fix review" text and the findings that were
-    # fixed (.prior.json holds exactly those) follow the diff — from code, never
-    # typed into $GATE_PROMPT.
-    if [ -s "$BASE_REC" ]; then
-      { sed -n '/^FIX REVIEW\./,$p' "$GATE_PROMPT_TEMPLATE"
-        ~/.claude/skills/koji/bin/koji-py -c 'import json, sys
-for f in json.load(open(sys.argv[1])):
-    print("- %s:%s:%s: %s" % (f.get("file"), f.get("line"), f.get("category"), f.get("description")))' \
-          "$RUN_DIR/gate-${gate_id}-attempt-${attempt}.prior.json"
-      } >> "$PROMPT_TXT" || { echo "FATAL: cannot add the earlier findings to the fix review" >&2; exit 1; }
-    fi
+    # The prompt, written ONCE per attempt from files (2b's phase and note files,
+    # known issues, the patch; a fix review adds the findings to fix). Every leg
+    # reads it; the backend never changes it. It stops on an empty phase file.
+    ~/.claude/skills/koji/bin/koji-gate-prompt "$RUN_DIR" "$gate_id" "$attempt" "$gate_name" || exit 1
     # The run's setup file is authoritative; a missing file is lost run state (exit 3), never "codex".
     LEG=$(~/.claude/skills/koji/bin/koji-duet-backend impl-gate "$RUN_DIR/duet-setup") || exit 1   # codex | claude | both
     printf '%s\n' "$LEG" > "$REC" ;;
@@ -573,12 +543,27 @@ else
   # High findings present
   if ~/.claude/skills/koji/bin/koji-loop next "$RUN_DIR" "gate-$gate_id" >/dev/null; then
     # The next attempt is a fix review: it diffs from the tree reviewed here and
-    # lists these findings (2c).
+    # lists exactly what this round must fix: the HIGHs and the style MEDIUMs,
+    # from every array that holds them (the merged verdict under `both`, Claude's
+    # archive under a confirm), once each.
     NEXT="$RUN_DIR/gate-${gate_id}-attempt-$((attempt+1))"
-    cp "$TREE_REC" "$NEXT.base" && ~/.claude/skills/koji/bin/koji-py -c 'import json, sys
-json.dump([f for f in json.load(open(sys.argv[1])) if f.get("severity") == "high"], open(sys.argv[2], "w"), indent=1)' "$FINDINGS" "$NEXT.prior.json" \
+    cp "$TREE_REC" "$NEXT.base" && ~/.claude/skills/koji/bin/koji-py - "$FINDINGS" "$V" "$A_SLOT" "$RECORD" "$NEXT.prior.json" <<'PY' \
       || { echo "ERROR: cannot record the fix review's base" >&2; exit 1; }
-    echo "Gate $gate_name: $HIGH_COUNT high finding(s), attempting fix (retry $((attempt+1))/$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" "gate-$gate_id" limit))"
+import json, os, sys
+findings, v, a_slot, record, out = sys.argv[1:6]
+items = json.load(open(findings))
+if os.path.isfile(v) and os.path.getsize(v):
+    items += json.load(open(v)).get('medium', [])
+elif record.startswith('claude+codex-') and os.path.isfile(a_slot):
+    items += json.load(open(a_slot))
+seen, todo = set(), []
+for f in items:
+    fp = '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+    if (f.get('severity') == 'high' or (f.get('severity') == 'medium' and f.get('category') == 'style')) and fp not in seen:
+        seen.add(fp); todo.append(f)
+json.dump(todo, open(out, 'w'), indent=1)
+PY
+    echo "Gate $gate_name: $HIGH_COUNT high finding(s), attempting fix (retry $((attempt+1))/$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" "gate-$gate_id" limit)) — fix each finding in $NEXT.prior.json; a MEDIUM or LOW you also fix by choice goes in $RUN_DIR/gate-${gate_id}-note.md"
     # Apply the fixes (see prose below), then:
     # Loop back to 2c — a fresh attempt: fresh record, fresh snapshot, Claude first again under claude-then-codex.
   else
@@ -590,7 +575,7 @@ json.dump([f for f in json.load(open(sys.argv[1])) if f.get("severity") == "high
 fi
 ```
 
-**After the consult** — the consult results are in (`…-consult-<family>.json`, or a failed reply = everything reconfirmed). Rewrite `$FINDINGS` to the HIGHs that were **not** withdrawn by every family in their routing set (tmp → `~/.claude/skills/koji/bin/koji-duet-findings-check` → `mv`), then:
+**After the consult** — the consult results are in (`…-consult-<family>.json`, or a failed reply = everything reconfirmed). Rewrite `$FINDINGS` without the HIGHs that **every** family in their routing set withdrew — every other finding stays (tmp → `~/.claude/skills/koji/bin/koji-duet-findings-check` → `mv`), then:
 
 ```bash
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
@@ -668,11 +653,11 @@ in the cumulative diff — the end-of-run /duet-review re-examines it.
     consult: <RECONFIRM guidance, when a consult round ran>[ (applied)]
 ```
 
-When retrying (the `if` branch above), apply each high finding before looping back to 2c: read `$FINDINGS` and, for every finding with `severity == high`, invoke the Edit tool with that finding's `suggested_fix.details` to apply the fix — same mechanism as `/duet-review` Step 5d. This is a tool action, not a shell call; there is no batch helper. Any docstring or comment the fix touches follows the same "code, not its history" rule as 2b — re-read it before moving on.
+When retrying (the `if` branch above), apply each finding in the next attempt's `.prior.json` before looping back to 2c: invoke the Edit tool with that finding's `suggested_fix.details` — same mechanism as `/duet-review` Step 5d. This is a tool action, not a shell call; there is no batch helper. Any docstring or comment the fix touches follows the same "code, not its history" rule as 2b — re-read it before moving on.
 
-**Consult round.** Per the autonomy principle, this is the "agents try together" step *before* recording a deferral. Route it by the record: `codex` / `both:codex-only` / `claude+codex-confirm` → the codex leg; `claude` / `both:claude-only` / `codex-quota-substituted` / `codex-error-substituted` → the Claude leg (those two records mean Claude produced the findings — the outside voice never withdraws Claude's HIGH); `both` → **both legs in parallel**, and a HIGH is withdrawn only when **every** family in its `agreed_by` says so. Each leg gets the consult prompt below with the standing HIGHs inlined. The codex leg is the Bash block after it, backgrounded; for Claude, **Call the `Agent` tool** — a **fresh Agent context, never a fork**, dispatch rule, read-only clause. The consult prompt:
+**Consult round.** Per the autonomy principle, this is the "agents try together" step *before* recording a deferral. Route it by the record: `codex` / `both:codex-only` / `claude+codex-confirm` → the codex leg; `claude` / `both:claude-only` / `codex-quota-substituted` / `codex-error-substituted` → the Claude leg (those two records mean Claude produced the findings — the outside voice never withdraws Claude's HIGH); `both` → **both legs in parallel**, and a HIGH is withdrawn only when **every** family in its `agreed_by` says so. Each leg gets the consult prompt below with the standing HIGHs inlined, each with your planned fix under it. The codex leg is the Bash block after it, backgrounded; for Claude, **Call the `Agent` tool** — a **fresh Agent context, never a fork**, dispatch rule, read-only clause. The consult prompt:
 
-> *"You flagged these high findings on gate '$gate_name'. The implementer made $RETRIES fix attempts that you still flagged. For each finding, either RECONFIRM it with specific code-level guidance the implementer can apply, or WITHDRAW it if your earlier finding may have been mistaken given the work as-is. Do not RECONFIRM a finding that is in the KNOWN ISSUES block below, unless the diff makes it worse: WITHDRAW it and name the known issue. Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "RECONFIRM" | "WITHDRAW", "guidance": "one line"}. No markdown fences."*
+> *"You flagged these high findings on gate '$gate_name', and the gate has no fix review left. Under each one is the implementer's planned fix. For each finding, either RECONFIRM it with specific code-level guidance the implementer can apply (what the planned fix must not miss), or WITHDRAW it if your finding may have been mistaken given the work as-is. Do not RECONFIRM a finding that is in the KNOWN ISSUES block below, unless the diff makes it worse: WITHDRAW it and name the known issue. Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "RECONFIRM" | "WITHDRAW", "guidance": "one line"}. No markdown fences."*
 >
 > Then `$RUN_DIR/known-issues.md` verbatim, when it exists — the same file every gate prompt carried.
 
@@ -728,7 +713,7 @@ RAW="$RUN_DIR/codex-${gate_id}-attempt-${attempt}.raw"     # the leg that raised
 EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
   || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$XK.exit" 79 "cannot read the run's duet setup — effort unresolved"
 case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not re-defaulted
-# Fill the consult prompt above, the HIGHs in $XK-ask.json (the partition block) inlined, into $CONSULT_PROMPT.
+# Fill the consult prompt above, the HIGHs in $XK-ask.json (the partition block) inlined with your planned fix under each, into $CONSULT_PROMPT.
 printf '%s\n' "$CONSULT_PROMPT" > "$XK.prompt"
 grep -q '[^[:space:]]' "$XK.prompt" \
   || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$XK.exit" 79 "consult prompt is empty — \$CONSULT_PROMPT was not filled"
@@ -795,7 +780,8 @@ if [ "$NO_PROMISE_AUDIT" = "1" ] || [ "$NO_FINAL_REVIEW" = "1" ]; then
 else
   PROMISE_AUDIT_RAN=1
   # Compute cumulative diff once for both 3a and 3b.
-  git diff "$START_SHA" -- > "$RUN_DIR/final-diff.patch"
+  ~/.claude/skills/koji/bin/koji-review-diff "$START_SHA" > "$RUN_DIR/final-diff.patch" \
+    || { rm -f "$RUN_DIR/final-diff.patch"; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
   # Snapshot the code-delta counts at the final-review point, BEFORE Step 4/5
   # bookkeeping edits, so Step 6's ratio measures the reviewed code. Capture the
   # helper's exit so a failure is observable (don't silently drop the snapshot).
@@ -833,7 +819,8 @@ if [ "$NO_FINAL_REVIEW" = "1" ]; then
   echo "Skipping final /duet-review (NO_FINAL_REVIEW set)"
 else
   # Reuse cumulative diff from 3a if it ran; compute now if not.
-  [ -f "$RUN_DIR/final-diff.patch" ] || git diff "$START_SHA" -- > "$RUN_DIR/final-diff.patch"
+  [ -f "$RUN_DIR/final-diff.patch" ] || ~/.claude/skills/koji/bin/koji-review-diff "$START_SHA" > "$RUN_DIR/final-diff.patch" \
+    || { rm -f "$RUN_DIR/final-diff.patch"; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
   # Snapshot code-delta counts at the final-review point if 3a didn't already
   # (same rationale: measure reviewed code, before Step 4/5 bookkeeping edits).
   [ -f "$RUN_DIR/final-diff.numstat" ] \
@@ -932,11 +919,12 @@ done
 TODO=$(~/.claude/skills/koji/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" <<'PY'
 import json, sys
 verdict, last_open, out, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-if n == 1:   # the final review's HIGHs
+if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed on
     v = json.load(open(verdict))
     if v.get('snapshot_stale'):
         sys.exit('STALE: the final review did not review this tree, so nothing is fixed from it. Re-run the final review.')
-    todo = v.get('high_consensus', []) + v.get('high_contested', [])
+    todo = v.get('high_consensus', []) + v.get('high_contested', []) \
+        + [f for f in v.get('medium', []) if len(f.get('agreed_by') or []) > 1]
 else:        # the owner sent the last round back: all it did not accept or call covered
     todo = [f for f in json.load(open(last_open)) if f.get('ruling') not in ('accept', 'covered')]
 json.dump(todo, open(out, 'w'), indent=1)
@@ -948,12 +936,13 @@ if [ "$TODO" = 0 ]; then
   echo "Step 3c round $N: nothing to fix — go to 3 (open findings)"
 else
   cp "$FROM" "$RUN_DIR/gate-$FX-attempt-0.base" || exit 1
+  printf "Fixes for the final review's findings.\n" > "$RUN_DIR/gate-$FX-phase.md" || exit 1
   ~/.claude/skills/koji/bin/koji-loop start "$RUN_DIR" "gate-$FX" gate 0 || exit 1
   echo "Step 3c round $N: fix $TODO finding(s), then ONE review of the fixes as gate '$FX'"
 fi
 ```
 
-**2. Fix, then review the fixes once.** Apply each finding in `gate-$FX-attempt-0.prior.json` with the Edit tool (its `suggested_fix.details`, or the arbiter's `fix`), as 2d's retry does. Then run 2c → 2d once with `gate_id=$FX`, `gate_name="final fixes $N"`, `SEGMENT_START_SHA=$START_SHA` and the phase text *"Fixes for the final review's findings."* The `.base` file makes it a fix review (the fix diff and the earlier findings); its budget of 0 makes it one review, then the consult and a deferral, never a retry. Then come back here.
+**2. Fix, then review the fixes once.** Apply each finding in `gate-$FX-attempt-0.prior.json` with the Edit tool (its `suggested_fix.details`, or the arbiter's `fix`), as 2d's retry does. Then run 2c → 2d once with `gate_id=$FX`, `gate_name="final fixes $N"` and `SEGMENT_START_SHA=$START_SHA` (step 1 wrote its phase file). The `.base` file makes it a fix review (the fix diff and the findings to fix); its budget of 0 makes it one review, then the consult and a deferral, never a retry. Then come back here.
 
 **3. Open findings.**
 
@@ -977,11 +966,12 @@ import json, os, sys
 verdict, run, fx, n, unreviewed = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 p = lambda name: os.path.join(run, name % fx)
 hm = lambda path: [f for f in json.load(open(path)) if f.get('severity') in ('high', 'medium')]
-items = json.load(open(verdict)).get('medium', []) if n == 1 else []   # a fix round fixes HIGHs only
+items = [f for f in json.load(open(verdict)).get('medium', [])   # round 1 fixed the agreed MEDIUMs
+         if len(f.get('agreed_by') or []) < 2] if n == 1 else []
 fixrev = p('findings-%s-attempt-0.json')
 if unreviewed:
     items.append({'severity': 'high', 'file': 'final fixes %d' % n, 'line': 0, 'category': 'unreviewed',
-                  'description': 'The fixes are not reviewed: %s.' % unreviewed})
+                  'description': 'The fixes are not reviewed: %s. They are listed in %s.' % (unreviewed, p('gate-%s-attempt-0.prior.json'))})
 if os.path.exists(fixrev):   # the review of the fixes: its HIGHs past the consult, and its mediums
     items += hm(fixrev)
 if os.path.exists(p('gate-%s-attempt-0-verdict.json')):   # under `both` its mediums live in the merged verdict
@@ -1123,7 +1113,7 @@ This is the flywheel: `CODEBASE_CONVENTIONS.md` grows from what review actually 
 
 ## Step 6 — Report
 
-Before printing, compute the code-delta ratio from the **final-review snapshot**. The add/delete counts come from `koji-diff-numstat <start-sha>`, which runs `git diff --numstat "$START_SHA" --` and sums the numeric add/delete columns (machine-readable, locale-independent, and immune to content lines that happen to begin with `--`). Step 3 writes those counts to `$RUN_DIR/final-diff.numstat` at the review point — BEFORE Step 4 reconciliation and Step 5 convention-doc edits — so the ratio reflects the reviewed code, not the later bookkeeping edits. Read from that snapshot when it exists; fall back to a fresh live `koji-diff-numstat "$START_SHA"` only when no snapshot was produced (e.g. `NO_FINAL_REVIEW` with the promise audit also skipped, so neither Step 3 path ran). Either way, capture the helper's exit via command substitution — process substitution would swallow it — so a numstat failure degrades the ratio visibly instead of silently:
+Before printing, compute the code-delta ratio from the **final-review snapshot**. The add/delete counts come from `koji-diff-numstat <start-sha>`, which runs `koji-review-diff --numstat "$START_SHA"` (git diff without the memory notes) and sums the numeric add/delete columns (machine-readable, locale-independent, and immune to content lines that happen to begin with `--`). Step 3 writes those counts to `$RUN_DIR/final-diff.numstat` at the review point — BEFORE Step 4 reconciliation and Step 5 convention-doc edits — so the ratio reflects the reviewed code, not the later bookkeeping edits. Read from that snapshot when it exists; fall back to a fresh live `koji-diff-numstat "$START_SHA"` only when no snapshot was produced (e.g. `NO_FINAL_REVIEW` with the promise audit also skipped, so neither Step 3 path ran). Either way, capture the helper's exit via command substitution — process substitution would swallow it — so a numstat failure degrades the ratio visibly instead of silently:
 
 ```bash
 ~/.claude/skills/koji/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # run concluding — release keep-awake started in Step 2

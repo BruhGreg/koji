@@ -25,11 +25,12 @@ _repo() {   # a project with one commit; START is its sha
   START=$(git -C "$P" rev-parse HEAD)
   printf 'codex|high|high|inherit\n' > "$TMP/run/duet-setup"
   printf '1\n' > "$TMP/run/retries"
+  printf 'Review this gate.\n' > "$TMP/run/gate-g1-phase.md"   # 2b writes it
 }
 _run() {   # _run <script> — the block's inputs, as an agent re-substitutes them
   RC=0
   ( export KOJI RUN_DIR="$TMP/run" PROJECT_ROOT="$P" gate_id=g1 gate_name=g1 SEGMENT_START_SHA="$START" \
-      GATE_PROMPT="Review this gate." TEST_VERDICT="$TMP/run/verdict.json" CHOICE="${CHOICE:-apply}"
+      TEST_VERDICT="$TMP/run/verdict.json" CHOICE="${CHOICE:-apply}"
     cd "$P" && bash "$1" ) > "$TMP/out" 2>&1 || RC=$?
 }
 
@@ -39,10 +40,12 @@ test_gate_retry_writes_the_fix_review_inputs() {
   ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/gate-g1-attempt-0.tree" >/dev/null )
   "$KL" start "$TMP/run" gate-g1 gate 1
   printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"
-  printf '[{"severity":"high","file":"a.txt","line":2,"category":"bug","description":"line two is wrong"},{"severity":"medium","file":"a.txt","line":1,"category":"style","description":"not fixed"}]' > "$TMP/run/findings-g1-attempt-0.json"
+  printf '[{"severity":"high","file":"a.txt","line":2,"category":"bug","description":"line two is wrong"},{"severity":"medium","file":"a.txt","line":1,"category":"perf","description":"not fixed"},{"severity":"medium","file":"a.txt","line":1,"category":"style","description":"a comment with history"}]' > "$TMP/run/findings-g1-attempt-0.json"
   _run "$TMP/2d.sh"
   assert_file_contains "attempting fix (retry 1/1)" "$TMP/out"
-  assert_file_not_contains "not fixed" "$TMP/run/gate-g1-attempt-1.prior.json" "only the HIGHs that get fixed"
+  assert_file_contains "gate-g1-attempt-1.prior.json" "$TMP/out" "the echo names the list to fix"
+  assert_file_not_contains "not fixed" "$TMP/run/gate-g1-attempt-1.prior.json" "a perf MEDIUM is not fixed in the round"
+  assert_file_contains "a comment with history" "$TMP/run/gate-g1-attempt-1.prior.json" "a style MEDIUM is fixed with the HIGHs"
   assert_eq 1 "$("$KL" get "$TMP/run" gate-g1 round)" "the attempt advanced on disk"
   assert_eq "$(cat "$TMP/run/gate-g1-attempt-0.tree")" "$(cat "$TMP/run/gate-g1-attempt-1.base")" "the fix review diffs from the reviewed tree"
   assert_file_contains "line two is wrong" "$TMP/run/gate-g1-attempt-1.prior.json"
@@ -108,15 +111,16 @@ test_fix_review_prompt_holds_only_the_fix_and_the_earlier_findings() {
   assert_file_not_contains "+line two" "$TMP/run/diff-g1-attempt-1.patch" "the reviewed change is not shown again"
   assert_file_contains "Review this gate." "$TMP/run/prompt-g1-attempt-1.txt"
   assert_file_contains "FIX REVIEW." "$TMP/run/prompt-g1-attempt-1.txt"
-  assert_file_contains "- a.txt:2:bug: line two is wrong" "$TMP/run/prompt-g1-attempt-1.txt"
-  assert_file_contains "- a.txt:1:style: a medium the owner sent back" "$TMP/run/prompt-g1-attempt-1.txt" "every fixed finding is listed"
+  assert_file_contains "- [high] a.txt:2:bug: line two is wrong" "$TMP/run/prompt-g1-attempt-1.txt"
+  assert_file_contains "- [medium] a.txt:1:style: a medium the owner sent back" "$TMP/run/prompt-g1-attempt-1.txt" "every fixed finding is listed"
   assert_file_not_contains "appends this section" "$TMP/run/prompt-g1-attempt-1.txt" "the note to maintainers stays out"
-  # an unfilled prompt stops a fix review too, before the fix text is added
+  # an empty phase file stops a fix review too, before any leg is chosen
   rm -f "$TMP/run/prompt-g1-attempt-1.txt" "$TMP/run/gate-g1-attempt-1-backend.txt"
-  RC=0; ( export KOJI RUN_DIR="$TMP/run" PROJECT_ROOT="$P" gate_id=g1 gate_name=g1 SEGMENT_START_SHA="$START" GATE_PROMPT=""
-    cd "$P" && bash "$TMP/2c.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  : > "$TMP/run/gate-g1-phase.md"
+  _run "$TMP/2c.sh"
   assert_exit 1 "$RC"
-  assert_file_contains "gate prompt is empty" "$TMP/out"
+  assert_file_contains "missing or empty" "$TMP/out"
+  [ ! -e "$TMP/run/prompt-g1-attempt-1.txt" ]; assert_exit 0 $? "no prompt is written"
 }
 
 test_first_attempt_is_a_full_segment_review() {
@@ -323,4 +327,59 @@ test_final_second_round_takes_what_was_not_accepted() {
   _run "$TMP/3c-1.sh"
   assert_file_contains "round 2: fix 1 finding(s)" "$TMP/out" "the accepted medium stays out"
   assert_eq "$(cat "$TMP/run/gate-final-fixes-1-attempt-0.tree")" "$(cat "$TMP/run/gate-final-fixes-2-attempt-0.base")" "diffs from the last reviewed tree"
+}
+
+test_confirm_reentry_takes_an_empty_patch() {
+  _repo; _cut "### 2c. Gate review at this gate (background)" 1 "$TMP/2c.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'claude+codex-confirm\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"
+  : > "$TMP/run/diff-g1-attempt-0.patch"                     # a segment that changed nothing git sees
+  printf 'Review this gate.\n' > "$TMP/run/prompt-g1-attempt-0.txt"
+  printf '[]' > "$TMP/run/findings-g1-attempt-0-claude.json"
+  _run "$TMP/2c.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "leg = codex" "$TMP/out" "the confirm runs on the same empty patch"
+}
+
+test_fix_list_reads_the_verdict_and_the_claude_archive() {
+  _repo; _cut "### 2d. Decide PASS / FIX / DEFER" 1 "$TMP/2d.sh"
+  ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/gate-g1-attempt-0.tree" >/dev/null )
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  # both: the slot holds the HIGHs, the merged verdict the MEDIUMs
+  printf 'both|high|high|inherit\n' > "$TMP/run/duet-setup"; printf 'both\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"
+  printf '[{"severity":"high","file":"a.txt","line":1,"category":"bug","description":"h1"}]' > "$TMP/run/findings-g1-attempt-0.json"
+  printf '{"medium":[{"severity":"medium","file":"a.txt","line":3,"category":"style","description":"from the verdict"},{"severity":"medium","file":"a.txt","line":4,"category":"perf","description":"left for later"}]}' \
+    > "$TMP/run/gate-g1-attempt-0-verdict.json"
+  _run "$TMP/2d.sh"
+  assert_file_contains "from the verdict" "$TMP/run/gate-g1-attempt-1.prior.json"
+  assert_file_not_contains "left for later" "$TMP/run/gate-g1-attempt-1.prior.json"
+  # a confirm: Claude's archive holds its MEDIUMs; one fingerprint is listed once
+  _repo; ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/gate-g1-attempt-0.tree" >/dev/null )
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'claude-then-codex|high|high|inherit\n' > "$TMP/run/duet-setup"; printf 'claude+codex-confirm\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"
+  printf '[{"severity":"high","file":"a.txt","line":1,"category":"bug","description":"h1"},{"severity":"medium","file":"a.txt","line":3,"category":"style","description":"codex saw it"}]' > "$TMP/run/findings-g1-attempt-0.json"
+  printf '[{"severity":"medium","file":"a.txt","line":3,"category":"style","description":"claude saw it"},{"severity":"medium","file":"a.txt","line":5,"category":"style","description":"only claude"}]' \
+    > "$TMP/run/findings-g1-attempt-0-claude.json"
+  _run "$TMP/2d.sh"
+  assert_eq 3 "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$TMP/run/gate-g1-attempt-1.prior.json")" "h1, a.txt:3 once, a.txt:5"
+  assert_file_contains "only claude" "$TMP/run/gate-g1-attempt-1.prior.json"
+}
+
+test_final_round_one_fixes_the_agreed_mediums_too() {
+  _final_fixture
+  python3 - "$TMP/run/verdict.json" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1]))
+v['medium'].append({"severity": "medium", "file": "e.txt", "line": 5, "category": "perf", "description": "m2", "agreed_by": ["claude", "codex"]})
+json.dump(v, open(sys.argv[1], 'w'))
+PY
+  _run "$TMP/3c-1.sh"
+  assert_file_contains "fix 3 finding(s)" "$TMP/out" "two HIGHs and the agreed MEDIUM"
+  assert_file_contains '"m2"' "$TMP/run/gate-final-fixes-1-attempt-0.prior.json"
+  assert_file_not_contains '"m1"' "$TMP/run/gate-final-fixes-1-attempt-0.prior.json" "one reviewer's MEDIUM goes to the arbiter"
+  assert_file_contains "final review" "$TMP/run/gate-final-fixes-1-phase.md" "step 1 writes the fix review's phase file"
+  _reviewed 1
+  printf '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  assert_file_contains "1 open finding(s)" "$TMP/out" "m1 only: m2 was fixed and its fix reviewed"
 }

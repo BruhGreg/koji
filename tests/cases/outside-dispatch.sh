@@ -74,6 +74,11 @@ case "${FAKE_CODEX_MODE:-ok}" in
     start
     printf '%s\n' '{"type":"item.completed","item":{"id":"item_1","type":"error","message":"model rerouted: gpt-a -> gpt-b (capacity)"}}'
     msg '[]'; done_ ;;
+  # the provider's content filter ends the turn; and a reply that only quotes it
+  filtered) failturn "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request." ;;
+  quotedfilter)
+    start; msg 'The log says: This content was flagged for possible cybersecurity risk.'
+    echo "Error: stream disconnected before completion" >&2; exit 1 ;;
 esac
 EOF
     chmod +x "$TMP/fake/codex" ;;
@@ -331,6 +336,7 @@ test_a_provider_that_timed_out_is_skipped_for_the_rest_of_the_run() {
   TIMEOUT_S=2 _run findings FAKE_AGY_MODE=hang
   assert_contains "codex xhigh — answered after agy: timeout" "$(_line1)" "first dispatch: agy hung, codex answered"
   [ -e "$TMP/run/.outside-timeout-agy" ] && _ok || _fail "no breaker after the timeout"
+  assert_file_contains '"event":"init"' "$TMP/run/x.provider.1.agy.events" "the hung attempt's stream is kept"
   rm -f "$TMP/rec/stream.argv"
   _run findings FAKE_AGY_MODE=hang
   assert_contains "codex xhigh — ok" "$(_line1)" "the next dispatch goes straight to codex"
@@ -650,6 +656,31 @@ test_a_model_reroute_is_noted() {
   assert_exit 0 "$RC"
   assert_eq "codex xhigh — ok" "$(_line1)"
   assert_file_contains "codex: model rerouted: gpt-a -> gpt-b (capacity)" "$TMP/run/x.provider"
+}
+
+test_a_content_filter_refusal_is_named_in_the_record() {
+  # The record says why, so the caller can change the prompt instead of
+  # treating the voice as down. The exit code and the classifier's state stay.
+  _setup codex
+  _run findings FAKE_CODEX_MODE=filtered
+  assert_exit 1 "$RC" "codex's own exit code"
+  assert_eq "none - — codex: refused by the provider's filter" "$(_line1)"
+  assert_file_contains "koji-outside: codex failed: refused by the provider's filter" "$TMP/run/x.err"
+  assert_eq ERROR "$(_state)" "the classifier's state is unchanged"
+  _setup codex
+  _run findings FAKE_CODEX_MODE=quotedfilter
+  assert_eq "none - — codex: error (exit 1)" "$(_line1)" "the phrase in a reply on stdout is not a refusal"
+}
+
+test_an_agy_network_error_gets_one_fresh_call_in_the_record() {
+  _setup agy codex
+  TIMEOUT_S=300 _run findings FAKE_AGY_MODE=neterr-once
+  assert_exit 0 "$RC"
+  assert_contains "agy xhigh — ok (gemini-4-neon)" "$(_line1)" "agy answered on its fresh call"
+  assert_file_contains "agy: agy hit a transient network error — one fresh call" "$TMP/run/x.provider"
+  assert_file_contains "network issue" "$TMP/run/x.provider.1.agy.try1.events" "the first try's stream sits next to the record"
+  assert_file_contains "dial tcp" "$TMP/run/x.provider.1.agy.try1.stderr"
+  if [ -f "$TMP/rec/codex.argv" ]; then _fail "codex was started although agy answered"; else _ok; fi
 }
 
 # --- a prompt over codex's limit goes by file ---------------------------------------

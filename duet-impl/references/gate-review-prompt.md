@@ -86,6 +86,8 @@ The plan text for this phase:
 
 {known_issues}
 
+{implementer_note}
+
 The diff since the previous gate:
 ---
 {diff}
@@ -94,8 +96,8 @@ The diff since the previous gate:
 
 ## Fix review
 
-`/duet-impl` 2c appends this section, then the earlier findings, to a fix review's prompt: the attempt after a fix, and the review of the final review's fixes. It must stay the last section of this file.
+`bin/koji-gate-prompt` appends this section, then the findings to fix, to a fix review's prompt: the attempt after a fix, and the review of the final review's fixes. It must stay the last section of this file.
 
-FIX REVIEW. The diff above is only the fix for your earlier findings on this gate, listed below. Check three things: does each fix work; does a fix add a new defect; does the same need exist on a sibling path the fix missed (another caller or reader of the same state or function: read the repository to find them)? Report only those. Do not report an earlier finding again unless its fix did not work. `[]` is a good answer.
+FIX REVIEW. The diff above is only the fix for the findings listed below; the round had to fix each one. Check three things: is each one fixed, and does its fix work; does a fix add a new defect; does the same need exist on a sibling path the fix missed (another caller or reader of the same state or function: read the repository to find them)? Report only those. A listed finding that is not fixed, or whose fix does not work, is a finding again. `[]` is a good answer.
 
-EARLIER FINDINGS:
+FINDINGS TO FIX:

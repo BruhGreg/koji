@@ -21,8 +21,10 @@ _setup() {
   ( cd "$TMP/repo" && git init -q && printf 'original\n' > existing.txt && git add . \
       && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init )
   rm -f "$TMP/rec/"*
+  rm -rf "$TMP/att"; mkdir -p "$TMP/att"   # KOJI_ATTEMPT_EVENTS files, as koji-outside-exec names them
   export FAKE_AGY_DIR="$TMP/rec"
-  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY
+  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY \
+    FAKE_AGY_LOOKUP_FAIL_ONCE FAKE_AGY_LOOKUP_SLOW FAKE_AGY_NET_ERR FAKE_AGY_NET_TOOL FAKE_AGY_NET_DENIED
   PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
   printf 'REVIEW-PROMPT-HEAD\nReview the diff.\nREVIEW-PROMPT-TAIL\n' > "$TMP/prompt"
 }
@@ -37,6 +39,13 @@ _run() {   # _run <effort> [VAR=value ...]  →  RC, $TMP/out, $TMP/err
 _classify() {   # the state a collection site would see for the last _run
   echo "$RC" > "$TMP/exit"
   "$CLASSIFY" "$TMP/out" "$TMP/err" "$TMP/exit" "$@"
+}
+
+_lookups() {   # _lookups <model|effort|usage> — how many of those lookups the fake answered or failed
+  local n; n=$(grep -c "^$1\$" "$TMP/rec/lookups" 2>/dev/null); echo "${n:-0}"
+}
+_calls() {   # how many main (stream) calls agy got
+  local n; n=$(grep -c . "$TMP/rec/stream.calls" 2>/dev/null); echo "${n:-0}"
 }
 
 test_the_test_path_has_no_real_cli() {
@@ -140,6 +149,7 @@ test_a_failed_effort_lookup_never_fails_the_run() {
   assert_exit 0 "$RC" "the run still happens"
   assert_not_contains "--effort" "$(cat "$TMP/rec/stream.argv")" "no --effort at all, not an empty one"
   assert_file_contains "default effort" "$TMP/err"
+  assert_eq 1 "$(_lookups effort)" "only /model is tried twice"
 }
 
 # --- the model rule: the outside voice is never Claude ----------------------------
@@ -159,6 +169,26 @@ test_a_failed_model_lookup_skips_agy() {
   _run xhigh FAKE_AGY_LOOKUP_FAIL=model
   assert_exit 75 "$RC" "never run unpinned"
   if [ -f "$TMP/rec/stream.argv" ]; then _fail "a stream run was started without a model"; else _ok; fi
+  assert_eq 2 "$(_lookups model)" "the /model lookup is tried twice"
+  assert_file_contains "koji-agy-exec: agy /model lookup failed — no call made" "$TMP/err" "a failure that is no timeout keeps its wording"
+}
+
+test_a_slow_model_lookup_is_named_as_a_timeout() {
+  _setup
+  _run xhigh KOJI_AGY_LOOKUP_CAP=1 FAKE_AGY_LOOKUP_SLOW=model
+  assert_exit 75 "$RC" "75, not 124: a 124 would set koji-outside-exec's timeout breaker"
+  assert_file_contains "koji-note: agy skipped — agy's /model lookup took longer than 1s (tried twice)" "$TMP/err"
+  assert_file_contains "koji-agy-exec: agy /model lookup timed out after 1s" "$TMP/err"
+  assert_eq 2 "$(_lookups model)" "tried twice"
+  if [ -f "$TMP/rec/stream.argv" ]; then _fail "a stream run was started without a model"; else _ok; fi
+}
+
+test_a_model_lookup_that_fails_once_is_tried_again() {
+  _setup
+  _run xhigh FAKE_AGY_LOOKUP_FAIL_ONCE=model
+  assert_exit 0 "$RC" "the second lookup answered"
+  assert_eq 2 "$(_lookups model)"
+  assert_contains "--model gemini-4-neon " "$(cat "$TMP/rec/stream.argv")" "the model is pinned from the second lookup"
 }
 
 # --- nothing usable is never a reply ------------------------------------------------
@@ -203,6 +233,99 @@ test_notes_never_mention_quota_without_a_quota() {
   _setup
   _run max FAKE_AGY_LOOKUP_FAIL=effort
   assert_file_not_contains "quota" "$TMP/err" "clamp/lookup notes are quota-free"
+}
+
+# --- one fresh call on a transient network error; the stream kept by the record -----
+# A fresh call needs at least 120 s of the deadline left, so these runs pass 300.
+test_a_network_error_gets_one_fresh_call() {
+  _setup
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr-once KOJI_ATTEMPT_EVENTS="$TMP/att/x.1.agy.events"
+  assert_exit 0 "$RC" "the fresh call answered"
+  assert_eq "[]" "$(cat "$TMP/out")" "stdout is the fresh call's reply"
+  assert_eq 2 "$(_calls)" "two main calls"
+  assert_file_contains "koji-note: agy hit a transient network error — one fresh call" "$TMP/err"
+  assert_file_contains "network issue" "$TMP/att/x.1.agy.try1.events" "the first try's stream is kept"
+  assert_file_contains "dial tcp" "$TMP/att/x.1.agy.try1.stderr" "and its raw stderr"
+  assert_file_contains '"SUCCESS"' "$TMP/att/x.1.agy.events" "the fresh call has its own stream"
+  assert_file_not_contains "network issue" "$TMP/att/x.1.agy.events" "nothing of the first try in it"
+}
+
+test_a_network_error_every_time_stops_after_two_calls() {
+  _setup
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr
+  assert_exit 75 "$RC"
+  assert_eq 2 "$(_calls)" "exactly one fresh call"
+  assert_file_contains "koji-agy-exec: agy error: There was a network issue" "$TMP/err" "the fresh call's failure is reported"
+  assert_eq ERROR "$(_classify --json-out "$TMP/j")" "a network error is not a quota"
+}
+
+test_a_network_error_with_too_little_time_left_is_not_retried() {
+  _setup
+  TIMEOUT_S=60 _run xhigh FAKE_AGY_MODE=neterr
+  assert_exit 75 "$RC"
+  assert_eq 1 "$(_calls)" "under 120 s left: no fresh call"
+  assert_file_not_contains "one fresh call" "$TMP/err"
+}
+
+test_a_401_inside_an_ipv6_address_still_gets_a_fresh_call() {
+  _setup
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr-once FAKE_AGY_NET_ERR='rpc error: dial tcp [2001:4860:401:403::]:443: i/o timeout'
+  assert_exit 0 "$RC" "an IPv6 block is not an HTTP status"
+  assert_eq 2 "$(_calls)"
+}
+
+test_an_auth_or_quota_error_is_never_retried() {
+  # Each text also carries agy's network wording (result.error): the auth or
+  # quota marker is what stops the fresh call.
+  local e
+  for e in 'status 401 Unauthorized' 'rpc error: code 403' 'HTTP 403 Forbidden' 'PERMISSION_DENIED: verify your account' \
+           'rpc error: UNAUTHENTICATED' 'RESOURCE_EXHAUSTED: you have exhausted your capacity' \
+           'HTTP Too Many Requests' 'usage limit reached' 'status:403' '{"code": 401}'; do
+    _setup
+    TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr FAKE_AGY_NET_ERR="$e"
+    assert_eq 1 "$(_calls)" "$e: one main call"
+  done
+  _setup
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=quota
+  assert_exit 75 "$RC"
+  assert_eq 1 "$(_calls)" "a quota error: one main call"
+}
+
+test_a_network_error_after_a_denied_action_is_not_retried() {
+  _setup
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr FAKE_AGY_NET_DENIED='[{"action":"command","display_name":"Bash"}]'
+  assert_exit 75 "$RC"
+  assert_eq 1 "$(_calls)" "a denied action: no fresh call"
+  assert_file_contains "denied: command" "$TMP/err"
+}
+
+test_with_bypass_a_used_tool_does_not_stop_the_fresh_call() {
+  _setup; _bypass_on
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr-once FAKE_AGY_NET_TOOL=run_command
+  assert_exit 0 "$RC" "under bypass a shell step is normal"
+  assert_eq 2 "$(_calls)"
+}
+
+test_without_bypass_a_used_tool_is_never_retried() {
+  _setup
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr-once FAKE_AGY_NET_TOOL=run_command
+  assert_exit 75 "$RC" "the try is discarded before any fresh call"
+  assert_eq 1 "$(_calls)"
+  assert_file_contains "agy used run_command although bypass is off" "$TMP/err"
+}
+
+test_a_timeout_keeps_the_stream_and_stderr() {
+  _setup
+  TIMEOUT_S=1 _run xhigh FAKE_AGY_MODE=hang KOJI_ATTEMPT_EVENTS="$TMP/att/x.1.agy.events"
+  assert_exit 124 "$RC"
+  assert_file_contains '"event":"init"' "$TMP/att/x.1.agy.events" "what agy wrote before the kill is kept"
+  assert_file_contains "fake agy: still working" "$TMP/att/x.1.agy.stderr"
+}
+
+test_an_unwritable_attempt_path_falls_back_to_the_work_dir() {
+  _setup
+  _run xhigh KOJI_ATTEMPT_EVENTS=/nonexistent-koji-agy/x.1.agy.events
+  assert_exit 0 "$RC" "the reply still comes through"
 }
 
 # --- tree check ---------------------------------------------------------------------

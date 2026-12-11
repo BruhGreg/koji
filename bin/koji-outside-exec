@@ -29,8 +29,10 @@
 #            dispatcher's (⚠ tree moved, skips)
 # Each attempt's raw stdout and stderr stay next to it, numbered per dispatch:
 #   <record>.<n>.<provider>.out / .err   (n = 1, 2, … — a retry never overwrites)
-#   <record>.<n>.codex.events / .stderr  (codex's JSONL events and raw stderr,
-#                                         written while it runs)
+#   <record>.<n>.<provider>.events / .stderr  (the CLI's event stream and raw
+#                                         stderr, written while it runs; when
+#                                         agy makes a fresh call, its first try
+#                                         is kept as .try1.events / .try1.stderr)
 # Collection sites print it; `read -r B _ < record` gives the provider.
 #
 # Every attempt is fingerprinted before and after (koji-tree-fingerprint
@@ -160,6 +162,11 @@ _reason() {   # _reason <attempt-dir> — one short phrase; only a real quota sa
     fi
     echo "reply did not match --expect $EXPECT"; return 0
   fi
+  # A turn the provider's content filter ended. Only stderr is read: a reply
+  # may quote the phrase. The exit code and the classifier's state stay as they are.
+  if grep -qiF 'flagged for possible cybersecurity risk' "$d/err" 2>/dev/null; then
+    echo "refused by the provider's filter"; return 0
+  fi
   st=$("$KOJI_BIN/koji-codex-classify" "$d/out" "$d/err" "$d/exit" 2>/dev/null)
   case "$st" in
     QUOTA)   echo "quota" ;;
@@ -242,7 +249,7 @@ for p in $CANDIDATES; do
   # file, the attempt runs into the private dir instead.
   OUTF="$RECORD.$N.$p.out"; ERRF="$RECORD.$N.$p.err"
   { : > "$OUTF" && : > "$ERRF"; } 2>/dev/null || { OUTF="$d/out"; ERRF="$d/err.all"; }
-  # codex streams its JSONL events (and raw stderr) next to the attempt's files.
+  # Each adapter streams its CLI's events (and raw stderr) next to the attempt's files.
   EVF="$RECORD.$N.$p.events"; [ "$OUTF" = "$d/out" ] && EVF=""
   FP_BEFORE=""; [ "$TREE_CHECK" = 1 ] && FP_BEFORE=$(_fp)
   [ "$TREE_CHECK" = 1 ] && _mf "$d/manifest.before"

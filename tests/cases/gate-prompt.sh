@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# tests/cases/gate-prompt.sh — koji-gate-prompt builds one gate review prompt
+# from the run folder's files, in one pass.
+
+GP="$KOJI/bin/koji-gate-prompt"
+
+_run_dir() {   # a run folder with a phase file and a patch for gate g1, attempt 0
+  R="$TMP/run"; rm -rf "$R"; mkdir -p "$R"
+  printf 'Build the parser.\n' > "$R/gate-g1-phase.md"
+  printf 'diff --git a/src/p.c b/src/p.c\n+int parse(void) { return 0; } /* {phase_text} {diff} */\n' > "$R/diff-g1-attempt-0.patch"
+}
+_gp() { RC=0; "$GP" "$TMP/run" g1 "${1:-0}" "parser" > "$TMP/out" 2>&1 || RC=$?; }
+
+test_fills_every_placeholder_from_files() {
+  _run_dir; _gp
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  P="$TMP/run/prompt-g1-attempt-0.txt"
+  assert_file_contains 'The phase is named: "parser".' "$P"
+  assert_file_contains "Build the parser." "$P"
+  assert_file_contains "KNOWN ISSUES: (none)" "$P"
+  assert_file_contains "IMPLEMENTER'S NOTE: (none)" "$P"
+  assert_file_contains '/* {phase_text} {diff} */' "$P" "placeholder text inside the diff is not filled again"
+  assert_file_not_contains "FIX REVIEW." "$P"
+  assert_file_not_contains "{known_issues}" "$P"
+  assert_file_not_contains "{implementer_note}" "$P"
+}
+
+test_known_issues_and_the_note_appear() {
+  _run_dir
+  printf 'KNOWN ISSUES:\n- the cache is cold on start\n' > "$TMP/run/known-issues.md"
+  printf 'Never executed: src/p.c (needs the device)\n' > "$TMP/run/gate-g1-note.md"
+  _gp
+  P="$TMP/run/prompt-g1-attempt-0.txt"
+  assert_file_contains "the cache is cold on start" "$P"
+  assert_file_contains "IMPLEMENTER'S NOTE (the implementer's own words" "$P"
+  assert_file_contains "Never executed: src/p.c" "$P"
+}
+
+test_a_fix_review_lists_the_findings_with_severity() {
+  _run_dir
+  printf 'tree head\n' > "$TMP/run/gate-g1-attempt-1.base"
+  cp "$TMP/run/diff-g1-attempt-0.patch" "$TMP/run/diff-g1-attempt-1.patch"
+  printf '[{"severity":"high","file":"src/p.c","line":1,"category":"correctness","description":"returns 0 on error"},{"severity":"medium","file":"src/p.c","line":1,"category":"style","description":"comment names the plan"}]' \
+    > "$TMP/run/gate-g1-attempt-1.prior.json"
+  _gp 1
+  P="$TMP/run/prompt-g1-attempt-1.txt"
+  assert_file_contains "FIX REVIEW." "$P"
+  assert_file_contains "FINDINGS TO FIX:" "$P"
+  assert_file_contains "- [high] src/p.c:1:correctness: returns 0 on error" "$P"
+  assert_file_contains "- [medium] src/p.c:1:style: comment names the plan" "$P"
+  assert_file_not_contains "appends this section" "$P" "the note to maintainers stays out"
+  rm "$TMP/run/gate-g1-attempt-1.prior.json"; _gp 1
+  assert_exit 1 "$RC" "a fix review with no list stops"
+}
+
+test_stops_without_a_phase_file_or_a_patch() {
+  _run_dir; : > "$TMP/run/gate-g1-phase.md"; _gp
+  assert_exit 1 "$RC"; assert_file_contains "missing or empty" "$TMP/out"
+  [ ! -e "$TMP/run/prompt-g1-attempt-0.txt" ]; assert_exit 0 $? "nothing is written"
+  _run_dir; rm "$TMP/run/diff-g1-attempt-0.patch"; _gp
+  assert_exit 1 "$RC"; assert_file_contains "diff-g1-attempt-0.patch is missing" "$TMP/out"
+}
+
+test_warns_on_an_empty_or_docs_only_patch() {
+  _run_dir; : > "$TMP/run/diff-g1-attempt-0.patch"; _gp
+  assert_exit 0 "$RC"; assert_file_contains "the diff under review is empty" "$TMP/out"
+  _run_dir; printf 'diff --git a/docs/a.md b/docs/a.md\n+x\ndiff --git a/README.md b/README.md\n+y\n' > "$TMP/run/diff-g1-attempt-0.patch"; _gp
+  assert_exit 0 "$RC"; assert_file_contains "touches docs only (2 file(s))" "$TMP/out"
+  _run_dir; _gp
+  assert_file_not_contains "⚠" "$TMP/out" "a code diff gives no warning"
+}
+
+test_a_patch_without_a_b_prefixes_is_not_called_empty() {
+  _run_dir; printf 'diff --git README.md README.md\n+x\n' > "$TMP/run/diff-g1-attempt-0.patch"; _gp
+  assert_exit 0 "$RC"
+  assert_file_not_contains "is empty" "$TMP/out" "a noprefix patch has content"
+  assert_file_not_contains "docs only" "$TMP/out" "no docs-only claim when a path could not be read"
+}

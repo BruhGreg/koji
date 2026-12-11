@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# koji-memory-path — print the project's memory dir, relative to the git top level.
+#
+# Usage: koji-memory-path
+#
+# Prints "$DOCS_PATH/memory" (from koji-detect, run fresh each time) as a path
+# relative to the git top level, with no trailing slash. It prints nothing, and
+# exits 0, when there is no git repo or the path is empty, ".", absolute,
+# outside the repo, or has a ".." part.
+# Override: KOJI_MEMORY_EXCLUDE is the repo-relative path to use instead. Set
+# but empty means off: print nothing.
+# Callers drop this path from tree snapshots, fingerprints and review diffs, so
+# a note changed in a segment is never reviewed.
+set -uo pipefail
+
+case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
+BIN="$(cd "$BIN" 2>/dev/null && pwd)" || exit 0
+
+TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -n "$TOP" ] || exit 0
+TOP="$(cd "$TOP" 2>/dev/null && pwd -P)" || exit 0
+
+if [ -n "${KOJI_MEMORY_EXCLUDE+x}" ]; then
+  M="$KOJI_MEMORY_EXCLUDE"
+else
+  DP="$( eval "$("$BIN/koji-detect" 2>/dev/null)" 2>/dev/null; printf '%s' "${DOCS_PATH:-}" )"
+  [ -n "$DP" ] || exit 0
+  # Resolve the nearest existing parent with pwd -P, so a symlink still matches.
+  P="$DP/memory"; REST=""
+  while [ ! -d "$P" ] && [ "$P" != "/" ] && [ "$P" != "." ]; do
+    REST="/${P##*/}$REST"; P="${P%/*}"; [ -n "$P" ] || P="/"
+  done
+  P="$(cd "$P" 2>/dev/null && pwd -P)" || exit 0
+  P="${P%/}$REST"
+  case "$P" in "$TOP"/*) M="${P#"$TOP"/}" ;; *) exit 0 ;; esac
+fi
+
+while :; do case "$M" in ./*) M="${M#./}" ;; *) break ;; esac; done   # ./docs/memory → docs/memory
+M="${M%/}"
+case "$M" in ""|.|/*|..|../*|*/..|*/../*|*/.|*/./*|*//*) exit 0 ;; esac
+printf '%s\n' "$M"

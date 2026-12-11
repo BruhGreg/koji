@@ -224,3 +224,40 @@ test_manifest_hashes_a_quoted_name_as_itself() {
   assert_contains "$(git hash-object --no-filters -- '"README.md"')"$'\t"README.md"' "$m" "the quoted name gets its own hash"
   cd "$KOJI" || return
 }
+
+# --- memory notes never move a fingerprint ---
+export KOJI_MEMORY_EXCLUDE="docs/memory"
+
+_all_fp() { ( cd "$1" && "$FP"; "$FP" --cached; "$FP" --state; "$FP" --manifest ) 2>&1; }
+
+_memrepo() {
+  local d; d="$(_mkrepo "$1")"
+  mkdir -p "$d/docs/memory"
+  printf 'one\n' >"$d/docs/memory/a.md"
+  git -C "$d" add -A
+  git -C "$d" -c commit.gpgsign=false commit -q -m notes
+  printf '%s' "$d"
+}
+
+test_memory_notes_do_not_move_any_mode() {
+  local d; d="$(_memrepo mem)"
+  local base; base="$(_all_fp "$d")"
+  printf 'edit\n' >>"$d/docs/memory/a.md"
+  assert_eq "$base" "$(_all_fp "$d")" "note edit"
+  printf 'new\n' >"$d/docs/memory/b.md"
+  assert_eq "$base" "$(_all_fp "$d")" "new note"
+  git -C "$d" add docs/memory
+  assert_eq "$base" "$(_all_fp "$d")" "staged note"
+  assert_eq "$base" "$(cd "$d" && GIT_LITERAL_PATHSPECS=1 _all_fp .)" "literal pathspecs"
+  printf 'code\n' >>"$d/a.txt"
+  assert_ne "$base" "$(_all_fp "$d")" "code edit moves it"
+  assert_ne "$(cd "$d" && "$FP")" "$(cd "$d" && KOJI_MEMORY_EXCLUDE="" "$FP")" "exclude off sees notes"
+}
+
+test_memory_untracked_code_still_counts() {
+  local d; d="$(_memrepo memu)"
+  local base; base="$(_all_fp "$d")"
+  printf 'x\n' >"$d/new.txt"
+  assert_ne "$base" "$(_all_fp "$d")" "untracked code"
+  assert_contains "new.txt" "$(cd "$d" && "$FP" --manifest)" "manifest lists it"
+}

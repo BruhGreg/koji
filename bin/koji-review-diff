@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# koji-review-diff — `git diff` for a review, without the memory notes.
+#
+# Usage: koji-review-diff [-C <dir>] <git-diff-args>...
+#
+# Runs `git [-C dir] diff <args> -- [:(top,exclude)<memory path>]`. The memory
+# path comes from koji-memory-path, run in the target dir. Options, ranges and
+# two tree or commit ids pass through unchanged. It adds its own `--`, so a `--`
+# in the args is refused (exit 2). It prints the diff only when git succeeds;
+# on a git failure it prints nothing to stdout, git's error to stderr, and exits
+# with git's status.
+set -uo pipefail
+
+case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
+BIN="$(cd "$BIN" 2>/dev/null && pwd)" || { echo "koji-review-diff: cannot resolve its own directory" >&2; exit 2; }
+
+DIR=.
+if [ "${1:-}" = "-C" ]; then
+  [ $# -ge 2 ] || { echo "koji-review-diff: -C needs a directory" >&2; exit 2; }
+  DIR="$2"; shift 2
+fi
+for a in "$@"; do
+  [ "$a" = "--" ] && { echo "koji-review-diff: do not pass -- (it adds its own)" >&2; exit 2; }
+done
+
+# The pathspec is ours alone: no inherited global mode applies to it.
+unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+export GIT_LITERAL_PATHSPECS=0
+M="$(cd "$DIR" 2>/dev/null && "$BIN/koji-memory-path")" || M=""
+OUT="$(mktemp "${TMPDIR:-/tmp}/koji-rd.XXXXXX")" || exit 2
+trap 'rm -f "$OUT"' EXIT
+
+# One patch format for every reviewer, whatever the user's diff config
+# (noprefix, mnemonic prefixes, color, an external diff tool).
+FMT="--no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/"
+RC=0
+if [ -n "$M" ]; then
+  git -C "$DIR" diff $FMT "$@" -- ":(top,exclude,literal)$M" >"$OUT" || RC=$?
+else
+  git -C "$DIR" diff $FMT "$@" -- >"$OUT" || RC=$?
+fi
+[ "$RC" = 0 ] || exit "$RC"
+cat "$OUT"
