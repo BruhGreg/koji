@@ -13,7 +13,8 @@
 #                  duet-review/references/claude-angles.md (lens N is cut at
 #                  its own `## Angle N` heading: a loose pattern once took all five)
 #   duet-review/references/reviewer-prompt.md
-#   the closer, <run_dir>/known-issues.md verbatim when it is not empty, and
+#   the closer, <run_dir>/known-issues.md verbatim when it is not empty,
+#   <run_dir>/rules.md (the owner's PROJECT RULES) right after it when it is not empty, and
 #   the diff, <run_dir>/diff.patch:
 #     outside, agy, codex  inline after a DIFF: line (single `outside` is
 #                          byte for byte the prompt /duet-review 2a built)
@@ -59,6 +60,10 @@ if not diff.strip():
     die('the diff at %s is empty — not building a review of nothing' % diff_path)
 known_path = os.path.join(run, 'known-issues.md')
 known = read(known_path, 'known issues') if os.path.isfile(known_path) else b''
+rules_path = os.path.join(run, 'rules.md')
+rules = read(rules_path, 'rules') if os.path.isfile(rules_path) else b''
+if rules.strip():
+    known = (known.rstrip(b'\n') + b'\n\n' if known else b'') + rules.rstrip(b'\n') + b'\n'
 
 parts = []
 if which != 'single':

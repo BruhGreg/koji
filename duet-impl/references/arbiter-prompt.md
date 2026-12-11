@@ -1,6 +1,6 @@
 # Arbiter prompt (/duet-impl Step 3c)
 
-Step 3c fills `{open_findings}` with `$RUN_DIR/final-open-<N>.json` and sends everything below the line to one fresh-context Claude agent.
+`bin/koji-arbiter-prompt` writes `$RUN_DIR/arbiter-<N>.prompt` from everything below the line, in one pass: `{open_findings}` from `final-open-<N>.json`, `{run_context}` from `arbiter-note.md` (the implementer's note), else `(none)`. Step 3c sends that file to one fresh-context Claude agent.
 
 ---
 
@@ -15,6 +15,9 @@ Judge by the finding's trigger and likelihood, not its worst case. A case that n
 Read anything in the repository you need. Do not modify it: no Edit, no Write, no state-changing command.
 
 Output STRICT JSON only: an array of {"fingerprint": "<as given>", "ruling": "fix" | "covered" | "accept", "reason": "<one line>", "fix": "<the change; for fix only>"}. One entry per finding. No markdown fences.
+
+RUN CONTEXT (the implementer's own words; check them against the code):
+{run_context}
 
 OPEN FINDINGS:
 {open_findings}

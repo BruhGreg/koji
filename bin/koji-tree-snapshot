@@ -30,7 +30,8 @@
 # it, and a check leaves your staging exactly as it was. It still writes blob
 # and tree objects, which is harmless. /duet-impl's gates and its embedded final
 # review use it; a standalone /duet-review never binds a tree.
-# Memory notes (koji-memory-path) are reset to HEAD in that copy, so they never
+# Memory notes (koji-memory-path --all: the configured folder, plus docs/memory
+# and .koji/memory when they hold a MEMORY.md) are reset to HEAD in that copy, so they never
 # move the tree.
 # Scope: the whole repo — `git add -A` and `write-tree` are repo-wide from any cwd.
 set -uo pipefail
@@ -47,7 +48,7 @@ _git_err() {   # _git_err <tmp-dir> — git's own reason, so a failure is fixabl
   sed -n '1,3s/^/koji-tree-snapshot: git: /p' "$1/git.err" >&2 2>/dev/null || true
 }
 _now() {   # "<tree> <head>" of the everything-staged state; 1 when git fails
-  local d idx real tree head mem top
+  local d idx real tree head mem top hashead
   d=$(mktemp -d "${TMPDIR:-/tmp}/koji-snap.XXXXXX") || return 1
   idx="$d/index"   # absolute: git resolves a relative GIT_INDEX_FILE from the repo top
   # Start from a copy of the real index, so stat data and intent-to-add entries
@@ -61,14 +62,18 @@ _now() {   # "<tree> <head>" of the everything-staged state; 1 when git fails
   GIT_INDEX_FILE="$idx" git -c core.splitIndex=false add -A >/dev/null 2>"$d/git.err" || { _git_err "$d"; rm -rf "$d"; return 1; }
   # Memory notes never move the tree: reset them to HEAD in the temporary index.
   # Literal pathspecs, so no pathspec magic applies. Run from the top level.
-  mem=$("$BIN/koji-memory-path" 2>/dev/null) || mem=""
+  mem=$("$BIN/koji-memory-path" --all 2>/dev/null) || mem=""
   if [ -n "$mem" ]; then
     top=$(git rev-parse --show-toplevel 2>"$d/git.err") || { _git_err "$d"; rm -rf "$d"; return 1; }
-    if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
-      ( unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; cd "$top" && GIT_LITERAL_PATHSPECS=1 GIT_INDEX_FILE="$idx" git -c core.splitIndex=false reset -q HEAD -- "$mem" >/dev/null 2>"$d/git.err" ) || { _git_err "$d"; rm -rf "$d"; return 1; }
-    else
-      ( unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; cd "$top" && GIT_LITERAL_PATHSPECS=1 GIT_INDEX_FILE="$idx" git -c core.splitIndex=false rm -r -q --cached --ignore-unmatch -- "$mem" >/dev/null 2>"$d/git.err" ) || { _git_err "$d"; rm -rf "$d"; return 1; }
-    fi
+    hashead=0; git rev-parse --verify -q HEAD >/dev/null 2>&1 && hashead=1   # once, not per path
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      if [ "$hashead" = 1 ]; then
+        ( unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; cd "$top" && GIT_LITERAL_PATHSPECS=1 GIT_INDEX_FILE="$idx" git -c core.splitIndex=false reset -q HEAD -- "$m" >/dev/null 2>"$d/git.err" ) || { _git_err "$d"; rm -rf "$d"; return 1; }
+      else
+        ( unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; cd "$top" && GIT_LITERAL_PATHSPECS=1 GIT_INDEX_FILE="$idx" git -c core.splitIndex=false rm -r -q --cached --ignore-unmatch -- "$m" >/dev/null 2>"$d/git.err" ) || { _git_err "$d"; rm -rf "$d"; return 1; }
+      fi
+    done <<< "$mem"
   fi
   tree=$(GIT_INDEX_FILE="$idx" git -c core.splitIndex=false write-tree 2>"$d/git.err") || { _git_err "$d"; rm -rf "$d"; return 1; }
   rm -rf "$d"

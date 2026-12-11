@@ -82,3 +82,103 @@ test_set_status_still_works_alongside() {
   assert_eq in-progress "$("$PR" --get "$f" | cut -f3)"
   assert_eq n "$(_next "$f")"
 }
+
+_status() { "$PR" --get "$1" | cut -f3; }
+_walk() { grep "^walk-$2:" "$1" | head -1; }
+
+test_set_walk_records_the_walk_and_derives_the_status_from_a_block_list() {
+  local f out; f="$(_plan w1 "status: in-progress" "walks:" "  - A" "  - B")"
+  out="$("$PR" --set-walk "$f" A "PASS after 1 fix round(s)")"
+  assert_file_contains "status=in-progress" <(printf '%s\n' "$out") "one walk of two"
+  assert_eq in-progress "$(_status "$f")" "B has no outcome yet"
+  assert_file_contains 'walk-A: "PASS after 1 fix round(s) ' "$f"
+  "$PR" --set-walk "$f" B "PASS" >/dev/null
+  assert_eq completed "$(_status "$f")" "every listed walk passed"
+  "$PR" --set-walk "$f" B "REJECT" >/dev/null
+  assert_eq pending "$(_status "$f")" "a walk that no longer passes reopens the plan"
+  assert_eq 1 "$(grep -c '^walk-B:' "$f")" "one line per walk"
+  assert_eq 1 "$(grep -c '^status:' "$f")"
+  assert_eq "$(printf 'body line with $(not expanded) and `ticks`')" "$(_body "$f" | tail -n1)" "body untouched"
+}
+
+test_set_walk_reads_an_inline_list_and_a_map_and_an_empty_list() {
+  local f
+  f="$(_plan w2 "status: pending" "walks: [A, 'B']")"
+  "$PR" --set-walk "$f" A PASS >/dev/null; assert_eq pending "$(_status "$f")"
+  "$PR" --set-walk "$f" B PASS >/dev/null; assert_eq completed "$(_status "$f")"
+  f="$(_plan w3 "status: pending" "walks:" "  A: Parts 1–4" "  B: Parts 5–7" "next-step: x")"
+  "$PR" --set-walk "$f" A PASS >/dev/null; assert_eq pending "$(_status "$f")" "B is still open"
+  "$PR" --set-walk "$f" B PASS >/dev/null; assert_eq completed "$(_status "$f")"
+  f="$(_plan w4 "status: pending" "walks: []")"
+  "$PR" --set-walk "$f" A PASS >/dev/null
+  assert_eq pending "$(_status "$f")" "no listed walk, so nothing to complete"
+  assert_file_contains 'walk-A: "PASS ' "$f"
+}
+
+test_set_walk_quotes_the_outcome_and_refuses_bad_input() {
+  local f rc=0 v; f="$(_plan w5 "status: pending" "walks: [A]")"
+  v='PASS "x" C:\p # not a comment'
+  "$PR" --set-walk "$f" A "$v" >/dev/null
+  assert_eq 'walk-A: "PASS \"x\" C:\\p # not a comment '"$(date +%Y-%m-%d)"'"' "$(_walk "$f" A)"
+  assert_eq completed "$(_status "$f")"
+  "$PR" --set-walk "$f" 'a b' PASS >/dev/null 2>&1 || rc=$?; assert_exit 2 "$rc" "a bad id"
+  rc=0; "$PR" --set-walk "$f" A $'x\ny' >/dev/null 2>&1 || rc=$?; assert_exit 2 "$rc" "a multi-line outcome"
+  rc=0; "$PR" --set-walk "$f" A "" >/dev/null 2>&1 || rc=$?; assert_exit 2 "$rc" "an empty outcome"
+  rc=0; "$PR" --set-walk "$PLANS_DIR/none.md" A PASS >/dev/null 2>&1 || rc=$?; assert_exit 1 "$rc" "no such plan"
+  rc=0; "$PR" --set-walk "$f" A >/dev/null 2>&1 || rc=$?; assert_exit 1 "$rc" "missing argument"
+}
+
+test_set_status_completed_is_refused_until_every_walk_passes() {
+  local f rc=0; f="$(_plan w6 "status: in-progress" "walks: [A, B]")"
+  "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "no walk has a PASS"
+  assert_eq in-progress "$(_status "$f")" "unchanged"
+  "$PR" --set-walk "$f" A PASS >/dev/null
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "one walk of two"
+  "$PR" --set-walk "$f" B PASS >/dev/null
+  "$PR" --set-status "$f" archived >/dev/null; assert_eq archived "$(_status "$f")" "other statuses are free"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "all walks passed"
+  local g; g="$(_plan w7 "status: in-progress")"
+  rc=0; "$PR" --set-status "$g" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "a plan without walks is unaffected"
+}
+
+test_walks_prints_each_listed_walk_with_its_scope() {
+  local f
+  f="$(_plan x1 "status: pending" "walks:" "  A: Parts 1–4" "  B: 'Parts 5, 6'" "next-step: x")"
+  assert_eq "$(printf 'A\tParts 1–4\nB\tParts 5, 6')" "$("$PR" --walks "$f")" "a map"
+  f="$(_plan x2 "walks: [A, \"B\"]")"
+  assert_eq "$(printf 'A\t\nB\t')" "$("$PR" --walks "$f")" "an inline list"
+  f="$(_plan x3 "walks:" "- A" "  - B   # second" "status: pending")"
+  assert_eq "$(printf 'A\t\nB\t')" "$("$PR" --walks "$f")" "a block list"
+  f="$(_plan x4 "walks: []" "status: pending")"
+  assert_eq "" "$("$PR" --walks "$f")" "an empty list"
+  f="$(_plan x5 "status: pending")"
+  assert_eq "" "$("$PR" --walks "$f")" "no walks key"
+  local rc=0; "$PR" --walks "$TMP/none.md" >/dev/null 2>&1 || rc=$?; assert_exit 1 "$rc"
+}
+
+test_walks_keeps_a_hash_inside_a_quoted_scope_and_strips_a_trailing_comment() {
+  local f
+  f="$(_plan q1 "walks:" "  A: \"resolve #42 before shipping\"" "  B: Parts 1-4  # note" "  C: 'x # y'  # tail" "status: pending")"
+  assert_eq "$(printf 'A\tresolve #42 before shipping\nB\tParts 1-4\nC\tx # y')" "$("$PR" --walks "$f")" "quoted # is data, unquoted # starts a comment"
+}
+
+test_front_matter_reads_reach_200_lines() {
+  local f i lines=("status: pending")
+  for i in $(seq 1 80); do lines+=("k$i: v"); done
+  lines+=("walks: [A]")
+  f="$(_plan far "${lines[@]}")"
+  assert_eq "A" "$("$PR" --walks "$f" | cut -f1)" "walks past line 50"
+  "$PR" --set-status "$f" in-progress >/dev/null
+  assert_eq in-progress "$(_status "$f")" "set-status sees the closing fence past line 50"
+  assert_eq 1 "$(grep -c '^status:' "$f")" "no second status line"
+}
+
+test_walks_unescapes_yaml_quoting_in_a_scope() {
+  local f
+  f="$(_plan e1 "walks:" "  A: 'Fix owner''s parser and ship #42'" '  B: "say \"hi\" #1 \\ x"  # c' "status: pending")"
+  assert_eq "$(printf 'A\tFix owner'"'"'s parser and ship #42\nB\tsay "hi" #1 \\ x')" "$("$PR" --walks "$f")" "doubled quote, escaped quote and backslash"
+}

@@ -16,14 +16,14 @@ fi
 
 # Read a YAML scalar field from the file's frontmatter. Echo empty if absent
 # or not in frontmatter. Stops at the closing `---` (anywhere within the
-# first 50 lines, to keep the read bounded for malformed files).
+# first 200 lines, to keep the read bounded for malformed files).
 _fm_get() {
   local file="$1" key="$2"
   [ -f "$file" ] || return 0
   awk -v key="$key" '
     { sub(/\r$/, "") }
     NR == 1 { if ($0 != "---") exit 0; in_fm = 1; next }
-    NR > 50 { exit 0 }
+    NR > 200 { exit 0 }
     in_fm && /^---[[:space:]]*$/ { exit 0 }
     in_fm && $0 ~ "^"key"[[:space:]]*:" {
       sub("^"key"[[:space:]]*:[[:space:]]*", "")
@@ -57,7 +57,7 @@ _fm_get() {
 }
 
 # Has a COMPLETE YAML frontmatter block (opens AND closes with `---` in
-# first 50 lines). Files that open but don't close → no-FM (cmd_set_status
+# first 200 lines). Files that open but don't close → no-FM (cmd_set_status
 # needs a closing fence). `found` flag handles awk's mid-stream `exit` +
 # `END` interaction safely.
 _has_fm() {
@@ -66,10 +66,114 @@ _has_fm() {
   awk '
     { sub(/\r$/, "") }
     NR == 1 { if ($0 != "---") exit 1; next }
-    NR > 50 { exit 1 }
+    NR > 200 { exit 1 }
     /^---[[:space:]]*$/ { found=1; exit 0 }
     END { exit (found ? 0 : 1) }
   ' "$file" 2>/dev/null
+}
+
+# Encode one line as a double-quoted YAML scalar (`\` and `"` escaped).
+_fm_quote() {
+  local enc="$1"
+  enc="${enc//\\/\\\\}"
+  enc="${enc//\"/\\\"}"
+  printf '"%s"' "$enc"
+}
+
+# Set one top-level frontmatter key to an already-encoded value: replace its
+# line, or insert it before the closing fence. The key and value travel
+# through ENVIRON, not `awk -v`, because -v processes escape sequences and
+# would corrupt a backslash in the text. Keeps the file's line endings.
+_fm_put() {
+  local abs="$1" key="$2" val="$3" crlf="" tmp
+  if head -5 "$abs" 2>/dev/null | grep -q $'\r$'; then
+    crlf=$'\r'
+  fi
+  tmp=$(mktemp "${abs}.XXXXXX")
+  KOJI_FM_KEY="$key" KOJI_FM_VAL="$val" awk -v crlf="$crlf" '
+    BEGIN { in_fm = 0; done = 0; key = ENVIRON["KOJI_FM_KEY"]; val = ENVIRON["KOJI_FM_VAL"]; kl = length(key) }
+    { sub(/\r$/, "") }
+    NR == 1 {
+      if ($0 == "---") { in_fm = 1 }
+      print $0 crlf; next
+    }
+    in_fm && /^---[[:space:]]*$/ {
+      if (!done) { print key ": " val crlf; done = 1 }
+      in_fm = 0
+      print $0 crlf
+      next
+    }
+    in_fm && !done && substr($0, 1, kl) == key && substr($0, kl + 1) ~ /^[[:space:]]*:/ {
+      print key ": " val crlf
+      done = 1
+      next
+    }
+    { print $0 crlf }
+  ' "$abs" > "$tmp"
+  mv "$tmp" "$abs"
+}
+
+# The walks a plan lists under `walks:` in its frontmatter, one `<id>\t<scope>`
+# line each: an inline list (`walks: [A, B]`), a block list (`- A`) or a map
+# (`A: Parts 1-4`). The scope is empty for a list.
+_fm_walks_scoped() {
+  local file="$1"
+  [ -f "$file" ] || return 0
+  awk '
+    { sub(/\r$/, "") }
+    NR == 1 { if ($0 != "---") exit 0; in_fm = 1; next }
+    NR > 200 { exit 0 }
+    in_fm && /^---[[:space:]]*$/ { exit 0 }
+    in_fm && in_w {
+      if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+      if ($0 ~ /^[[:space:]]+[A-Za-z0-9_-]+[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
+        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { line = substr($0, RLENGTH + 1) } else { line = $0 }
+        sub(/^[[:space:]]+/, "", line)
+        sc = ""
+        if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
+          sc = substr(line, RLENGTH + 1); line = substr(line, 1, RLENGTH - 1)
+          sub(/^[[:space:]]+/, "", sc)
+          q = substr(sc, 1, 1)
+          if (q == "\"" || q == "\047") {   # a quoted scope runs to its closing quote: a # inside is data
+            r = substr(sc, 2); sc = ""; L = length(r); i = 1
+            while (i <= L) {   # YAML quoting: a doubled quote in single quotes, backslash-quote and double backslash in double quotes
+              ch = substr(r, i, 1); nx = substr(r, i + 1, 1)
+              if (q == "\047" && ch == q && nx == q) { sc = sc q; i += 2; continue }
+              if (q == "\"" && ch == "\\" && (nx == "\"" || nx == "\\")) { sc = sc nx; i += 2; continue }
+              if (ch == q) break
+              sc = sc ch; i++
+            }
+          } else { sub(/[[:space:]]+#.*$/, "", sc) }
+        } else { sub(/[[:space:]]+#.*$/, "", line) }
+        gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc)
+        if (line ~ /^[A-Za-z0-9_-]+$/) print line "\t" sc
+        next
+      }
+      in_w = 0
+    }
+    in_fm && /^walks[[:space:]]*:/ {
+      rest = $0; sub(/^walks[[:space:]]*:[[:space:]]*/, "", rest); sub(/[[:space:]]+#.*$/, "", rest)
+      if (rest ~ /^\[/) {
+        gsub(/^\[|\][[:space:]]*$/, "", rest)
+        n = split(rest, a, ",")
+        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) print x "\t" }
+      } else if (rest == "") { in_w = 1 }
+    }
+  ' "$file" 2>/dev/null
+}
+
+_fm_walks() { _fm_walks_scoped "$1" | cut -f1; }
+
+# 0 when the plan lists walks and every one's `walk-<id>` value starts with PASS.
+_walks_all_pass() {
+  local file="$1" ids id any=0
+  ids=$(_fm_walks "$file")
+  for id in $ids; do
+    any=1
+    case "$(_fm_get "$file" "walk-$id")" in PASS*) ;; *) return 1 ;; esac
+  done
+  [ "$any" = 1 ]
 }
 
 # Valid-status check: returns 0 if $2 is a valid status for kind $1.
@@ -279,6 +383,13 @@ cmd_set_status() {
     return 2
   fi
 
+  # A plan walked in parts is completed only when every listed walk passed.
+  if [ "$kind" = plan ] && [ "$new_status" = completed ] && [ -n "$(_fm_walks "$abs")" ] && ! _walks_all_pass "$abs"; then
+    printf 'ERROR: %s is walked in parts (walks: %s) and not every walk has a PASS — record each walk with --set-walk\n' \
+      "${abs#"$PROJECT_ROOT/"}" "$(_fm_walks "$abs" | paste -sd, - | sed 's/,/, /g')" >&2
+    return 2
+  fi
+
   local today tmp
   today=$(date +%Y-%m-%d)
   tmp=$(mktemp "${abs}.XXXXXX")
@@ -296,29 +407,10 @@ cmd_set_status() {
   fi
 
   if _has_fm "$abs"; then
-    # Frontmatter exists. Find the `status:` line if present; otherwise insert
-    # after the opening `---`. Preserves CRLF if the original file used it.
-    awk -v new_status="$new_status" -v crlf="$crlf" '
-      BEGIN { in_fm = 0; done = 0 }
-      { sub(/\r$/, "") }
-      NR == 1 {
-        if ($0 == "---") { in_fm = 1; print $0 crlf; next }
-        print $0 crlf; next
-      }
-      in_fm && /^---[[:space:]]*$/ {
-        # Closing fence. If we never found a status line, insert one now.
-        if (!done) { print "status: " new_status crlf; done = 1 }
-        in_fm = 0
-        print $0 crlf
-        next
-      }
-      in_fm && /^status[[:space:]]*:/ && !done {
-        print "status: " new_status crlf
-        done = 1
-        next
-      }
-      { print $0 crlf }
-    ' "$abs" > "$tmp"
+    # Frontmatter exists: replace the `status:` line, or insert it before the
+    # closing fence. _fm_put keeps the file's line endings.
+    rm -f "$tmp"
+    _fm_put "$abs" status "$new_status"
   else
     # No frontmatter. Prepend a minimal block. Honor the file's existing line
     # endings when re-appending the body (cat preserves CRLF/LF as-is).
@@ -329,9 +421,9 @@ cmd_set_status() {
       printf -- '---%s\n%s\n' "$crlf" "$crlf"
       cat "$abs"
     } > "$tmp"
+    mv "$tmp" "$abs"
   fi
 
-  mv "$tmp" "$abs"
   printf 'set %s status=%s\n' "${abs#"$PROJECT_ROOT/"}" "$new_status"
 }
 
@@ -377,39 +469,7 @@ cmd_set_next_step() {
     return 3
   fi
 
-  local enc="$text"
-  enc="${enc//\\/\\\\}"
-  enc="${enc//\"/\\\"}"
-  enc="\"$enc\""
-
-  local crlf="" tmp
-  if head -5 "$abs" 2>/dev/null | grep -q $'\r$'; then
-    crlf=$'\r'
-  fi
-  tmp=$(mktemp "${abs}.XXXXXX")
-
-  KOJI_NEXT_STEP="$enc" awk -v crlf="$crlf" '
-    BEGIN { in_fm = 0; done = 0; val = ENVIRON["KOJI_NEXT_STEP"] }
-    { sub(/\r$/, "") }
-    NR == 1 {
-      if ($0 == "---") { in_fm = 1 }
-      print $0 crlf; next
-    }
-    in_fm && /^---[[:space:]]*$/ {
-      if (!done) { print "next-step: " val crlf; done = 1 }
-      in_fm = 0
-      print $0 crlf
-      next
-    }
-    in_fm && /^next-step[[:space:]]*:/ && !done {
-      print "next-step: " val crlf
-      done = 1
-      next
-    }
-    { print $0 crlf }
-  ' "$abs" > "$tmp"
-
-  mv "$tmp" "$abs"
+  _fm_put "$abs" next-step "$(_fm_quote "$text")"
   printf 'set %s next-step=%s\n' "${abs#"$PROJECT_ROOT/"}" "$text"
 }
 
@@ -464,6 +524,63 @@ cmd_count() {
   cmd_filter "$1" | wc -l | tr -d ' '
 }
 
+
+# --set-walk <plan> <id> <outcome>: record one walk's outcome as `walk-<id>:
+# "<outcome> <date>"`, then derive `status`: completed when the plan lists
+# walks and every one starts with PASS; otherwise pending, when it was completed.
+cmd_set_walk() {
+  local input="$1" id="$2" outcome="$3"
+  case "$id" in
+    ""|*[!A-Za-z0-9_-]*) printf 'ERROR: walk id must match [A-Za-z0-9_-]+: %s\n' "$id" >&2; return 2 ;;
+  esac
+  case "$outcome" in
+    *$'\n'*|*$'\t'*|"") printf 'ERROR: walk outcome must be one non-empty line (no newline/tab)\n' >&2; return 2 ;;
+  esac
+
+  local result rc=0
+  if result=$(_resolve_kind "$input"); then
+    :
+  else
+    rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in
+      1) printf 'ERROR: file not found: %s\n' "$input" >&2 ;;
+      2) printf 'ERROR: file is not under $PLANS_DIR or $RESEARCH_DIR: %s\n' "$input" >&2 ;;
+      3) printf 'ERROR: scaffold file (README.md / .gitkeep) is not a plan/research entry: %s\n' "$input" >&2 ;;
+      4) printf 'ERROR: path may not contain ".." or "." segments: %s\n' "$input" >&2 ;;
+    esac
+    return "$rc"
+  fi
+  local kind="${result%% *}" abs="${result#* }"
+  if [ "$kind" != plan ]; then
+    printf 'ERROR: --set-walk is for plans, not %s\n' "$kind" >&2
+    return 2
+  fi
+  if ! _has_fm "$abs"; then
+    printf 'ERROR: %s has no frontmatter block — add one before setting a walk\n' "${abs#"$PROJECT_ROOT/"}" >&2
+    return 3
+  fi
+
+  local val
+  val="$outcome $(date +%Y-%m-%d)"
+  _fm_put "$abs" "walk-$id" "$(_fm_quote "$val")"
+
+  local status new
+  status=$(_fm_get "$abs" status)
+  if _walks_all_pass "$abs"; then
+    new=completed
+  elif [ "$status" = completed ]; then
+    new=pending
+  else
+    new="$status"
+  fi
+  if [ -n "$new" ] && [ "$new" != "$status" ]; then
+    cmd_set_status "$abs" "$new" >/dev/null || return $?
+  fi
+  printf 'set %s walk-%s=%s status=%s\n' "${abs#"$PROJECT_ROOT/"}" "$id" "$val" "${new:-$(_default_status plan)}"
+}
+
 # --- dispatch ---
 
 case "${1:-}" in
@@ -482,6 +599,15 @@ case "${1:-}" in
     [ $# -ge 3 ] || { echo "ERROR: --set-next-step requires <path> <text>" >&2; exit 1; }
     cmd_set_next_step "$2" "$3"
     ;;
+  --walks)
+    [ $# -ge 2 ] || { echo "ERROR: --walks requires a path" >&2; exit 1; }
+    [ -f "$2" ] || { printf 'ERROR: file not found: %s\n' "$2" >&2; exit 1; }
+    _fm_walks_scoped "$2"
+    ;;
+  --set-walk)
+    [ $# -ge 4 ] || { echo "ERROR: --set-walk requires <path> <walk-id> <outcome>" >&2; exit 1; }
+    cmd_set_walk "$2" "$3" "$4"
+    ;;
   --filter)
     [ $# -ge 2 ] || { echo "ERROR: --filter requires a name (active-plan|active-research|active|invalid)" >&2; exit 1; }
     cmd_filter "$2"
@@ -499,6 +625,8 @@ Usage:
   koji-plans-research --get <path>
   koji-plans-research --set-status <path> <new-status>
   koji-plans-research --set-next-step <path> "<one-line text>"
+  koji-plans-research --walks <path>
+  koji-plans-research --set-walk <path> <walk-id> "<outcome>"
   koji-plans-research --filter <name>
   koji-plans-research --count <name>
 
@@ -511,6 +639,12 @@ Output (--list, --get, --filter) is tab-separated:
 absent). The text must be a single line; it is stored as a double-quoted YAML
 scalar so `#`, `:` and quotes round-trip through --get. Files without a
 frontmatter block are refused (exit 3) — this flag never invents one.
+
+--walks prints the walks a plan lists, one `<id>\t<scope>` line each (any file).
+--set-walk records one walk of a plan that is walked in parts (its frontmatter
+has `walks:`) as `walk-<id>: "<outcome> <date>"`, then derives `status`:
+completed when every listed walk starts with PASS, else pending if it was
+completed. --set-status <plan> completed is refused until then.
 
 Filter names:
   active-plan      plans with status ∈ {pending, in-progress}, excluding invalid

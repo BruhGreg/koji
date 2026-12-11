@@ -81,6 +81,8 @@ it but a reviewer should double-check."
 
 ## Context
 
+Scope of this audit: {walk_scope}
+
 The locked plan:
 ---
 {plan_text}

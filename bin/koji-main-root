@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# koji-main-root — print the MAIN checkout's top level, from any checkout of it.
+#
+# Usage: koji-main-root
+#
+# A main checkout prints its own top level. A linked worktree prints the main
+# checkout (the parent of `--git-common-dir`): that is where Claude Code keeps
+# `.claude/settings.local.json`. A submodule is its own repository, so it prints
+# its own top level (found through --show-superproject-working-tree; the parent
+# of its common dir would land in <super>/.git/modules). Outside git it prints
+# nothing and exits 0.
+#
+# The common dir may be relative, a POSIX absolute path, or a Windows `C:/…`
+# path. The answer is always git's own form, `git -C <root> rev-parse
+# --show-toplevel`: the form koji-detect's PROJECT_ROOT has, so string equality
+# and session hashes agree on every OS (on Windows that is `C:/…`).
+#
+# Env: KOJI_MAIN_ROOT_COMMON replaces the `--git-common-dir` answer (a test seam
+# for the Windows form). KOJI_SETTINGS_ROOT is NOT read here: repo identity must
+# not follow a settings override (koji-permission-mode reads it itself).
+set -uo pipefail
+
+TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -n "$TOP" ] || exit 0
+
+if [ -n "$(git -C "$TOP" rev-parse --show-superproject-working-tree 2>/dev/null)" ]; then
+  printf '%s\n' "$TOP"
+  exit 0
+fi
+
+COMMON="${KOJI_MAIN_ROOT_COMMON:-}"
+[ -n "$COMMON" ] || COMMON="$(git -C "$TOP" rev-parse --git-common-dir 2>/dev/null)" || COMMON=""
+[ -n "$COMMON" ] || { printf '%s\n' "$TOP"; exit 0; }
+
+case "$COMMON" in
+  /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;          # POSIX absolute, Windows C:/ or C:\
+  *) COMMON="$TOP/$COMMON" ;;
+esac
+COMMON="${COMMON//\\//}"
+while [ "${#COMMON}" -gt 1 ] && [ "${COMMON%/}" != "$COMMON" ]; do COMMON="${COMMON%/}"; done
+case "$COMMON" in
+  */*) PARENT="${COMMON%/*}" ;;
+  *)   PARENT="" ;;
+esac
+[ -n "$PARENT" ] || PARENT="/"
+# `/.git` at the filesystem root leaves an empty parent: "/" above. A parent
+# that is not a checkout (a bare repo, a separate git dir) falls back to TOP.
+ROOT="$(git -C "$PARENT" rev-parse --show-toplevel 2>/dev/null)" || ROOT=""
+if [ -n "$ROOT" ]; then
+  # The parent must be a checkout of THIS repository, not an enclosing one.
+  RC="$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null)" || RC=""
+  if [ -n "$RC" ]; then
+    case "$RC" in
+      /*|[A-Za-z]:/*) ;;
+      *) RC="$ROOT/$RC" ;;
+    esac
+    A="$(cd "$RC" 2>/dev/null && pwd -P)" || A="$RC"
+    B="$(cd "$COMMON" 2>/dev/null && pwd -P)" || B="$COMMON"
+    [ "$A" = "$B" ] || ROOT=""
+  fi
+fi
+printf '%s\n' "${ROOT:-$TOP}"

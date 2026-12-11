@@ -59,7 +59,7 @@ cd "$PROJECT_ROOT"
 TAGGED_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --scan-tagged 2>/dev/null || true)
 ```
 
-In `--scan-tagged` mode, `status` is `fresh`, `stale`, `orphan`, `exempt`, or `malformed`. (`working-doc` only appears via explicit-path mode or `--load-on-kickoff` — `--scan-tagged` skips `$PLANS_DIR/`/`$RESEARCH_DIR/` entries.) The helper honors `docs.stale_threshold` from `.koji.yaml` (default `10`). `exempt` = doc declared `covers: none` (intentionally untagged — narrative/ops/process content with no code to track).
+In `--scan-tagged` mode, `status` is `fresh`, `stale`, `orphan`, `exempt`, or `malformed`. (`working-doc` only appears via explicit-path mode or `--load-on-kickoff` — `--scan-tagged` skips `$PLANS_DIR/`/`$RESEARCH_DIR/` entries and `$DOCS_PATH/memory/`.) The helper honors `docs.stale_threshold` from `.koji.yaml` (default `10`). `exempt` = doc declared `covers: none` (intentionally untagged — narrative/ops/process content with no code to track).
 
 **B. All tracked `.md` files** (for the untagged scan — `git ls-files` respects `.gitignore`, so vendored trees like `node_modules/`, `Pods/`, `vendor/` are excluded):
 
@@ -83,7 +83,7 @@ Column 1 of each record is the bullet's resolved `.md` path.
   `README.md`, `LICENSE*.md`, `CHANGELOG*.md`, `CODE_OF_CONDUCT*.md`, `SECURITY.md`, `CONTRIBUTING.md`,
   `CLAUDE.md`, `AGENTS.md`, `AI_HANDOFF.md`, `agent-session.md`, `lessons.md`, `TODO.md`,
   `COMPLETED_TASKS.md`, `SESSION_TEMPLATE.md`.
-  Also exclude anything under `$ARCHIVE_DIR/` (session archives), `$PLANS_DIR/` (working plans), and `$RESEARCH_DIR/` (working research). Working docs use the lighter status workflow handled by `koji-plans-research`; they're not code-coverage docs.
+  Also exclude anything under `$ARCHIVE_DIR/` (session archives), `$PLANS_DIR/` (working plans), `$RESEARCH_DIR/` (working research), and `$DOCS_PATH/memory/` (the project's memory notes). Working docs use the lighter status workflow handled by `koji-plans-research`; they're not code-coverage docs.
 - `UNTAGGED_ALL` = `ALL_MD - TAGGED - META`
 - `UNTAGGED_LOADED` = `UNTAGGED_ALL ∩ LOADED` (high-priority subset)
 - `UNTAGGED_OTHER` = `UNTAGGED_ALL - UNTAGGED_LOADED`

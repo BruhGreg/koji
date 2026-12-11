@@ -7,6 +7,8 @@
 #   gate-<gate_id>-phase.md                  the plan text for the gate (required, not empty)
 #   diff-<gate_id>-attempt-<n>.patch         the diff under review (required; may be empty)
 #   known-issues.md                          optional; else "KNOWN ISSUES: (none)"
+#   rules.md                                 optional; the owner's PROJECT RULES block, placed
+#                                            right after the known issues; empty or absent = nothing added
 #   gate-<gate_id>-note.md                   optional; the implementer's note
 #   gate-<gate_id>-attempt-<n>.base          present = a fix review
 #   gate-<gate_id>-attempt-<n>.prior.json    a fix review's list of findings to fix
@@ -62,6 +64,9 @@ except OSError:
     die('gate prompt template missing at %s' % template)
 known = read(p('known-issues.md')) if os.path.isfile(p('known-issues.md')) else ''
 known = known.strip('\n') if known.strip() else 'KNOWN ISSUES: (none)'
+rules = read(p('rules.md')) if os.path.isfile(p('rules.md')) else ''
+if rules.strip():   # the rules ride right after the known issues, before the note and the diff
+    known += '\n\n' + rules.strip('\n')
 patch_file = p('diff-%s-attempt-%s.patch' % (gid, n))
 
 if cross:   # one cross leg: the findings the ring gave this family to check

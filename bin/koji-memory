@@ -1,0 +1,921 @@
+#!/usr/bin/env bash
+# koji-memory — the project's memory notes, kept in the repo for every agent.
+#
+#   koji-memory kickoff [--adopt]    kick-off step 0j: adopt, link, report (key=value lines)
+#   koji-memory adopt                move Claude's machine-local notes into <docs_dir>/memory
+#   koji-memory link                 point Claude Code's autoMemoryDirectory at the repo folder
+#   koji-memory decline              write `memory: off` to .koji.yaml: stop offering to adopt
+#   koji-memory adopted              exit 0 when the project is adopted, 1 when not
+#   koji-memory check [--secrets]    print "<file>: <problem>" lines
+#   koji-memory changed [ref]        print "A|M|D <file> — <description>"
+#   koji-memory guard-staged         unstage staged notes with a likely secret or an email
+#                                    (all staged notes when the project is not adopted)
+#   koji-memory seen                 record the current HEAD in $SESSION_DIR/memory-seen
+#   koji-memory rules <rev> [max_bytes]   the PROJECT RULES block for reviewers (or nothing)
+#
+# The folder is <main checkout>/<docs_dir>/memory. kickoff, adopt and link work
+# on the main checkout (Claude Code reads settings.local.json there). check,
+# changed, guard-staged, seen and rules run git in the current checkout.
+# "Adopted" means the project .koji.yaml has `memory: repo` AND MEMORY.md exists.
+# Python runs through koji-py. A folder or note that is a symlink, or that
+# resolves outside the checkout, is refused before any write.
+# Without Python 3 only /duet-* may stop: guard-staged has a bash fallback that
+# unstages every staged note (fail closed), kickoff reports "none", the other
+# read commands print nothing, and adopt, link and decline say they need Python 3.
+#
+# Env (tests): HOME, CLAUDE_CONFIG_DIR (Claude's folder is
+#              $CLAUDE_CONFIG_DIR or $HOME/.claude, then projects/<name>/memory),
+#              KOJI_STATE_DIR, CLAUDECODE.
+set -euo pipefail
+
+case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
+BIN="$(cd "$BIN" 2>/dev/null && pwd)" || { echo "koji-memory: cannot resolve its own directory" >&2; exit 2; }
+
+SUB="${1:-}"
+case "$SUB" in
+  kickoff|adopt|link|decline|adopted|check|changed|guard-staged|seen|rules) shift ;;
+  *) echo "usage: koji-memory kickoff [--adopt] | adopt | link | decline | check [--secrets] | changed [ref] | guard-staged | seen | rules <rev> [max_bytes]" >&2; exit 2 ;;
+esac
+
+# Where we are. Outside git there is nothing to do (rules: print nothing).
+MAIN="$("$BIN/koji-main-root" 2>/dev/null || true)"
+if [ -z "$MAIN" ]; then
+  [ "$SUB" = rules ] && exit 0
+  echo "koji-memory: not inside a git repository" >&2; exit 1
+fi
+eval "$("$BIN/koji-detect")"
+KM_CUR="$PROJECT_ROOT"; KM_SESSION_DIR="$SESSION_DIR"; KM_DOCS="$DOCS_DIR"
+if [ "$MAIN" != "$KM_CUR" ]; then
+  KM_DOCS="$(cd "$MAIN" && eval "$("$BIN/koji-detect")" && printf '%s' "$DOCS_DIR")"
+fi
+export KM_MAIN="$MAIN" KM_CUR KM_SESSION_DIR KM_DOCS KM_BIN="$BIN"
+
+# No Python 3: fail closed where a commit depends on it, stay quiet elsewhere.
+if ! "$BIN/koji-py" --version >/dev/null 2>&1; then
+  case "$SUB" in
+    guard-staged)
+      unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+      export GIT_LITERAL_PATHSPECS=1
+      TMPL="$(mktemp "${TMPDIR:-/tmp}/koji-guard.XXXXXX")" || { echo "koji-memory: cannot make a temp file" >&2; exit 1; }
+      trap 'rm -f "$TMPL"' EXIT
+      git -C "$KM_CUR" ls-files -s >/dev/null 2>&1 || { echo "koji-memory: guard-staged: the index is not readable" >&2; exit 1; }
+      HAVE_HEAD=1; git -C "$KM_CUR" rev-parse --verify -q HEAD >/dev/null 2>&1 || HAVE_HEAD=0
+      FOLDERS="$(unset KOJI_MEMORY_EXCLUDE; cd "$KM_CUR" && "$BIN/koji-memory-path" --all 2>/dev/null)" || { echo "koji-memory: cannot list the memory folders" >&2; exit 1; }
+      LEFT=0
+      while IFS= read -r dir; do
+        [ -n "$dir" ] || continue
+        # Every status (a deletion, both halves of a rename), each git exit status checked.
+        git -C "$KM_CUR" -c core.quotepath=false diff --cached --name-only --no-renames -z -- "$dir/" > "$TMPL" || { echo "koji-memory: git failed listing the staged notes" >&2; exit 1; }
+        while IFS= read -r -d '' f; do
+          if [ "$HAVE_HEAD" = 1 ]; then git -C "$KM_CUR" reset -q -- "$f" >/dev/null 2>&1 || true
+          else git -C "$KM_CUR" rm --cached -q -f -- "$f" >/dev/null 2>&1 || true; fi
+          echo "left out: $f (no Python 3 to scan it)"
+        done < "$TMPL"
+        git -C "$KM_CUR" diff --cached --name-only --no-renames -z -- "$dir/" > "$TMPL" || { echo "koji-memory: git failed listing the staged notes" >&2; exit 1; }
+        [ ! -s "$TMPL" ] || LEFT=1
+      done <<< "$FOLDERS"
+      exit "$LEFT" ;;
+    kickoff)
+      echo "koji-memory: no Python 3 — memory skipped" >&2
+      for k in MEM_STATE MEM_DIR MEM_PATH MEM_NOTES MEM_CHANGED MEM_READ MEM_LINE MEM_HOWTO; do
+        v=""; [ "$k" != MEM_STATE ] || v=none; [ "$k" != MEM_READ ] || v=0
+        printf "%s='%s'\n" "$k" "$v"
+      done
+      exit 0 ;;
+    rules|changed|check|seen) exit 0 ;;
+    adopted) exit 1 ;;
+    *) echo "koji-memory: $SUB needs Python 3" >&2; exit 1 ;;
+  esac
+fi
+
+exec "$BIN/koji-py" - "$SUB" "$@" <<'PY'
+import datetime, json, os, re, shutil, subprocess, sys, tempfile
+
+SUB = sys.argv[1]
+ARGS = sys.argv[2:]
+MAIN = os.environ["KM_MAIN"]
+CUR = os.environ["KM_CUR"]
+DOCS = os.environ["KM_DOCS"]
+SESSION_DIR = os.environ["KM_SESSION_DIR"]
+HOME = os.path.expanduser("~")
+TODAY = datetime.date.today().isoformat()
+HEADER = ("PROJECT RULES (the owner's standing rules; a finding that asks for "
+          "what a rule forbids is a false positive):")
+SETTINGS_REL = ".claude/settings.local.json"
+INDEX = "MEMORY.md"
+
+
+class Refuse(Exception):
+    pass
+
+
+def out(s=""):
+    sys.stdout.write(s + "\n")
+
+
+def err(s):
+    sys.stderr.write("koji-memory: " + s + "\n")
+
+
+# ---------------------------------------------------------------- git
+def git(cwd, *a, check=False, text=True, inp=None, lit=True):
+    env = dict(os.environ)
+    for k in ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+        env.pop(k, None)
+    env["GIT_LITERAL_PATHSPECS"] = "1" if lit else "0"   # check-ignore refuses the literal magic
+    r = subprocess.run(["git", "-C", cwd, "-c", "core.quotepath=false"] + list(a),
+                       capture_output=True, env=env, input=inp)
+    if check and r.returncode != 0:
+        raise Refuse("git %s failed: %s" % (a[0], r.stderr.decode("utf-8", "replace").strip()))
+    return r
+
+
+def git_out(cwd, *a):
+    r = git(cwd, *a)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def has_head(cwd):
+    return git(cwd, "rev-parse", "--verify", "-q", "HEAD").returncode == 0
+
+
+def valid_commit(cwd, ref):
+    if not ref or ref.startswith("-"):
+        return False
+    return git(cwd, "rev-parse", "--verify", "-q", ref + "^{commit}").returncode == 0
+
+
+# ---------------------------------------------------------------- paths
+def norm(p):
+    return p.replace(os.sep, "/")
+
+
+def rel_memory():
+    """Repo-relative memory folder (logical), refusing anything outside the checkout."""
+    full = os.path.normpath(os.path.join(MAIN, DOCS, "memory"))
+    rel = norm(os.path.relpath(full, MAIN))
+    if rel == "." or rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+        raise Refuse("the memory folder %s is outside the checkout" % full)
+    return rel
+
+
+def memdir():
+    """Absolute memory folder in the MAIN checkout; refuses symlinks and escapes."""
+    rel = rel_memory()
+    cur = MAIN
+    for part in rel.split("/"):
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            raise Refuse("%s is a symlink" % cur)
+    real = os.path.realpath(cur)
+    root = os.path.realpath(MAIN)
+    if real != root and not real.startswith(root.rstrip(os.sep) + os.sep):
+        raise Refuse("%s resolves outside the checkout" % cur)
+    return cur
+
+
+def cur_memdir():
+    """The same folder in the CURRENT checkout (for read-only commands)."""
+    rel = rel_memory()
+    cur = CUR
+    for part in rel.split("/"):
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            raise Refuse("%s is a symlink" % cur)
+    return cur
+
+
+def claude_folder():
+    name = re.sub(r"[^A-Za-z0-9]", "-", MAIN)
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+    return os.path.join(base, "projects", name, "memory")
+
+
+def note_files(d):
+    """Top-level *.md notes (not the index, not symlinks), sorted."""
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return []
+    res = []
+    for n in names:
+        p = os.path.join(d, n)
+        if n.endswith(".md") and n != INDEX and os.path.isfile(p) and not os.path.islink(p):
+            res.append(n)
+    return res
+
+
+def read(p):
+    with open(p, encoding="utf-8", errors="replace", newline="") as fh:
+        return fh.read().replace("\r\n", "\n")
+
+
+def write_text(p, s):
+    d = os.path.dirname(p) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".km.", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(s)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def memory_key():
+    """The project's `memory:` value (last one wins), or ''."""
+    cfg = os.path.join(MAIN, ".koji.yaml")
+    if not os.path.isfile(cfg):
+        return ""
+    v = ""
+    for ln in read(cfg).split("\n"):
+        m = re.match(r"^memory\s*:\s*(.*)$", ln)
+        if m:
+            v = re.sub(r"\s+#.*$", "", m.group(1).strip()).strip().strip("\"'")
+    return v
+
+
+def set_memory_key(val):
+    """Write `memory: <val>` to the project .koji.yaml (the key writer adopt and decline share)."""
+    cfg = os.path.join(MAIN, ".koji.yaml")
+    if os.path.isfile(cfg):
+        txt = read(cfg)
+        if re.search(r"(?m)^memory\s*:", txt):
+            txt = re.sub(r"(?m)^memory\s*:.*$", "memory: " + val, txt)
+        else:
+            txt = txt + ("" if txt == "" or txt.endswith("\n") else "\n") + "memory: " + val + "\n"
+    else:
+        txt = "memory: " + val + "\n"
+    write_text(cfg, txt)
+
+
+def adopted():
+    if os.path.islink(os.path.join(MAIN, ".koji.yaml")) or memory_key() != "repo":
+        return False
+    try:
+        idx = os.path.join(memdir(), INDEX)
+        return os.path.isfile(idx) and not os.path.islink(idx)
+    except Refuse:
+        return False
+
+
+# ---------------------------------------------------------------- notes
+def front(text):
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return None
+    end = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end = i
+            break
+    if end is None:
+        return None
+
+    def clean(v):
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            return v[1:-1]
+        return v
+
+    d = {}
+    block = None
+    i = 1
+    while i < end:
+        ln = lines[i]
+        m = re.match(r"^([A-Za-z_][\w-]*):[ \t]*(.*)$", ln)
+        if m:
+            k, v = m.group(1), m.group(2)
+            if re.match(r"^[>|][+-]?$", v.strip()):
+                parts = []
+                while i + 1 < end and (lines[i + 1].startswith((" ", "\t")) or not lines[i + 1].strip()):
+                    i += 1
+                    parts.append(lines[i].strip())
+                d[k] = " ".join(p for p in parts if p)
+                block = None
+            elif v.strip() == "":
+                block = k
+                d.setdefault(k, "")
+            else:
+                d[k] = clean(v)
+                block = None
+        elif block and ln[:1] in (" ", "\t"):
+            m2 = re.match(r"^\s+([\w-]+):[ \t]*(.*)$", ln)
+            if m2:
+                d[block + "." + m2.group(1)] = clean(m2.group(2))
+        i += 1
+    return d
+
+
+def note_type(d):
+    return (d.get("type") or d.get("metadata.type") or "").strip()
+
+
+def one_line(s):
+    return re.sub(r"\s+", " ", s or "").strip()
+
+
+SECRET_RES = [
+    ("sk- key", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}")),
+    ("GitHub token", re.compile(r"(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{20,}")),
+    ("GitHub token", re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}")),
+    ("AWS key", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}")),
+    ("Slack token", re.compile(r"(?<![A-Za-z0-9])xox[bp]-[A-Za-z0-9-]{10,}")),
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")),
+]
+# The lookbehind starts a match only at the head of a run, so a long run with no
+# "@" is scanned once (linear). The domain must end in a 2+ letter TLD (version
+# pins like eslint@8.57.0 are not addresses); only the retina-asset form,
+# icon@2x.png, is exempt (sh, md, py and zip are real TLDs; xn-- is punycode).
+EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+)@((?:[A-Za-z0-9-]+\.)+(?:xn--[A-Za-z0-9-]+|[A-Za-z]{2,}))")
+RETINA_RE = re.compile(r"^\d+x\.(png|jpe?g|gif|webp|svg|avif)$", re.I)
+
+
+def secret_kinds(text):
+    kinds = []
+    for kind, rx in SECRET_RES:
+        if rx.search(text) and kind not in kinds:
+            kinds.append(kind)
+    for m in EMAIL_RE.finditer(text):
+        local, dom = m.group(1).lower(), m.group(2).lower()
+        if local in ("git", "noreply") or dom.endswith("users.noreply.github.com"):
+            continue
+        if RETINA_RE.match(dom):
+            continue
+        kinds.append("email address")
+        break
+    return kinds
+
+
+def note_line(fn, text):
+    d = front(text) or {}
+    name = d.get("name") or fn[:-3]
+    desc = one_line(d.get("description"))
+    return "- [%s](%s)%s" % (name, fn, (" — " + desc) if desc else "")
+
+
+# ---------------------------------------------------------------- settings
+def settings_path():
+    return os.path.join(MAIN, SETTINGS_REL.replace("/", os.sep))
+
+
+def settings_value(md):
+    v = md
+    cyg = shutil.which("cygpath")
+    if cyg:
+        r = subprocess.run([cyg, "-m", md], capture_output=True)
+        if r.returncode == 0 and r.stdout.strip():
+            v = r.stdout.decode("utf-8", "replace").strip()
+    return norm(v) if os.sep == "\\" else v
+
+
+def settings_preflight():
+    sp = settings_path()
+    if git(MAIN, "ls-files", "--error-unmatch", "--", SETTINGS_REL).returncode == 0:
+        raise Refuse("%s is tracked by git; refusing to edit it" % sp)
+    if os.path.islink(sp) or os.path.islink(os.path.dirname(sp)):
+        raise Refuse("%s is a symlink" % sp)
+    if os.path.exists(sp):
+        try:
+            with open(sp, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception as e:
+            raise Refuse("%s is not valid JSON (%s)" % (sp, e))
+        if not isinstance(data, dict):
+            raise Refuse("%s is not a JSON object" % sp)
+        return data
+    return {}
+
+
+def linked_ok(md):
+    sp = settings_path()
+    try:
+        with open(sp, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return isinstance(data, dict) and data.get("autoMemoryDirectory") == settings_value(md)
+    except Exception:
+        return False
+
+
+def write_settings(md):
+    """Set autoMemoryDirectory, keeping the other keys. Returns True when it wrote."""
+    data = settings_preflight()
+    want = settings_value(md)
+    changed = data.get("autoMemoryDirectory") != want
+    if changed:
+        data["autoMemoryDirectory"] = want
+        write_text(settings_path(), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    # Keep the file out of git when nothing ignores it.
+    if git(MAIN, "check-ignore", "-q", "--", SETTINGS_REL, lit=False).returncode != 0:
+        ex = git_out(MAIN, "rev-parse", "--git-path", "info/exclude")
+        if ex:
+            ex = ex.strip()
+            if not os.path.isabs(ex):
+                ex = os.path.join(MAIN, ex)
+            cur = read(ex) if os.path.isfile(ex) else ""
+            line = "/" + SETTINGS_REL
+            if line not in cur.split("\n"):
+                os.makedirs(os.path.dirname(ex), exist_ok=True)
+                with open(ex, "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(("" if cur == "" or cur.endswith("\n") else "\n") + line + "\n")
+    return changed
+
+
+# ---------------------------------------------------------------- commands
+def problems(d, only_secrets=False):
+    """List of (file, problem) for the working tree of the CURRENT checkout."""
+    res = []
+    notes = note_files(d)
+    texts = {n: read(os.path.join(d, n)) for n in notes}
+    idx_p = os.path.join(d, INDEX)
+    idx = read(idx_p) if os.path.isfile(idx_p) and not os.path.islink(idx_p) else None
+    files = dict(texts)
+    if idx is not None:
+        files[INDEX] = idx
+    for fn in sorted(files):
+        for kind in secret_kinds(files[fn]):
+            res.append((fn, "possible secret (%s)" % kind))
+    if only_secrets:
+        return res
+    names = set()
+    fronts = {}
+    for n in notes:
+        fm = front(texts[n]) or {}
+        fronts[n] = fm
+        if fm.get("name"):
+            names.add(fm["name"])
+        names.add(n[:-3])
+    for n in notes:
+        fm = fronts[n]
+        if not fm.get("name"):
+            res.append((n, "missing name"))
+        if not fm.get("description"):
+            res.append((n, "missing description"))
+        if not note_type(fm):
+            res.append((n, "missing type"))
+        for m in re.finditer(r"\[\[([^\]\n]+)\]\]", texts[n]):
+            tgt = m.group(1).split("|")[0].strip()
+            if tgt and tgt not in names:
+                res.append((n, "link [[%s]] matches no note" % tgt))
+    if idx is not None:
+        listed = set()
+        for m in re.finditer(r"\]\(([^)\s]+)\)", idx):
+            f = m.group(1)
+            if f.endswith(".md"):
+                listed.add(f)
+                if "/" not in f and not os.path.isfile(os.path.join(d, f)):
+                    res.append((INDEX, "lists %s, which is missing" % f))
+        for n in notes:
+            if n not in listed:
+                res.append((n, "not listed in %s" % INDEX))
+    roots = ("~/", "/Users/", "/home/", "/Volumes/", "/opt/", "/etc/", "/var/", "/tmp/")
+    for fn in sorted(files):
+        seen = set()
+        for m in re.finditer(r"`([^`\n]+)`", files[fn]):
+            tok = m.group(1).strip().split()
+            if not tok:
+                continue
+            p = tok[0].rstrip(".,;:)")
+            if not (p.startswith(roots) or re.match(r"^[A-Za-z]:/", p)):
+                continue
+            if any(c in p for c in "*<>{}$") or p in seen:
+                continue
+            seen.add(p)
+            real = os.path.expanduser(p) if p.startswith("~/") else p
+            if not os.path.exists(real):
+                res.append((fn, "path not found: %s" % p))
+    return res
+
+
+def cmd_check():
+    only = "--secrets" in ARGS
+    d = cur_memdir()
+    for fn, pr in problems(d, only):
+        out("%s: %s" % (fn, pr))
+
+
+def changed_list(ref, count_only=False):
+    """[(status, file, desc)] for notes in the current checkout. count_only skips reading the notes."""
+    rel = rel_memory()
+    d = cur_memdir()
+    res = {}
+    use_ref = ref if (ref and valid_commit(CUR, ref)) else None
+    head = has_head(CUR)
+    base = use_ref or ("HEAD" if head else None)
+    if base:
+        r = git(CUR, "diff", "--name-status", "--no-renames", "-z", base, "--", rel + "/")
+        parts = r.stdout.decode("utf-8", "replace").split("\0") if r.returncode == 0 else []
+        i = 0
+        while i + 1 < len(parts):
+            st, f = parts[i], parts[i + 1]
+            i += 2
+            res[f] = {"A": "A", "D": "D"}.get(st[:1], "M")
+    else:
+        r = git(CUR, "ls-files", "-z", "--cached", "--", rel + "/")
+        for f in r.stdout.decode("utf-8", "replace").split("\0"):
+            if f:
+                res[f] = "A"
+    r = git(CUR, "ls-files", "-z", "--others", "--exclude-standard", "--", rel + "/")
+    for f in r.stdout.decode("utf-8", "replace").split("\0"):
+        if f:
+            res[f] = "A"
+    rows = []
+    for f in sorted(res):
+        if "/" in f[len(rel) + 1:] or not f.endswith(".md") or f.endswith("/" + INDEX):
+            continue
+        fn = f[len(rel) + 1:]
+        p = os.path.join(d, fn)
+        if count_only:
+            rows.append((res[f], fn, ""))
+            continue
+        if res[f] == "D" or not os.path.isfile(p):
+            st = "D"
+            show = git(CUR, "show", "%s:%s" % (base, f)) if base else None
+            text = show.stdout.decode("utf-8", "replace") if show is not None and show.returncode == 0 else ""
+        else:
+            st = res[f]
+            if os.path.islink(p):
+                continue
+            text = read(p)
+        desc = one_line((front(text) or {}).get("description"))
+        if desc and secret_kinds(desc):
+            desc = "(description hidden: possible secret)"
+        rows.append((st, fn, desc))
+    return rows
+
+
+def cmd_changed():
+    ref = ARGS[0] if ARGS else ""
+    for st, fn, desc in changed_list(ref):
+        out("%s %s%s" % (st, fn, (" — " + desc) if desc else ""))
+
+
+def guard_fail(msg):
+    err(msg)
+    sys.exit(1)
+
+
+def staged_under(rel, everything=False):
+    """Staged paths under rel. everything: every status, no rename pairing (blanket mode)."""
+    if everything:
+        r = git(CUR, "diff", "--cached", "--name-only", "--no-renames", "-z", "--", rel + "/")
+    else:
+        r = git(CUR, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT", "--", rel + "/")
+    if r.returncode != 0:
+        guard_fail("guard-staged: git cannot list the staged notes (%s)" % r.stderr.decode("utf-8", "replace").strip())
+    return [f for f in r.stdout.decode("utf-8", "replace").split("\0") if f]
+
+
+def staged_flagged(rel):
+    flagged = []
+    for f in staged_under(rel):
+        b = git(CUR, "show", ":" + f)
+        if b.returncode != 0:
+            guard_fail("guard-staged: cannot read the staged note %s" % f)
+        if secret_kinds(b.stdout.decode("utf-8", "replace")):
+            flagged.append(f)
+    return flagged
+
+
+def unstage(f):
+    if has_head(CUR):
+        git(CUR, "reset", "-q", "--", f)
+    else:
+        git(CUR, "rm", "--cached", "-f", "-q", "--", f)
+
+
+def memory_folders():
+    """Every folder koji-memory-path --all prints, run in the current checkout.
+    KOJI_MEMORY_EXCLUDE steers reviews only: the commit guard never reads it."""
+    env = {k: v for k, v in os.environ.items() if k != "KOJI_MEMORY_EXCLUDE"}
+    r = subprocess.run([os.path.join(os.environ["KM_BIN"], "koji-memory-path"), "--all"],
+                       cwd=CUR, capture_output=True, env=env)
+    if r.returncode != 0:
+        guard_fail("guard-staged: cannot list the memory folders")
+    return [ln for ln in r.stdout.decode("utf-8", "replace").split("\n") if ln]
+
+
+def cmd_guard_staged():
+    if git(CUR, "ls-files", "-s").returncode != 0:
+        guard_fail("guard-staged: the index is not readable")
+    secrets_dir = None
+    if adopted():
+        try:
+            secrets_dir = rel_memory()
+        except Refuse:
+            pass
+    # An adopted project's own folder is always scanned, whatever the review exclusion says.
+    folders = [secrets_dir] if secrets_dir else []
+    folders += [f for f in memory_folders() if f != secrets_dir]
+    bad = False
+    for rel in folders:
+        if rel == secrets_dir:
+            for f in staged_flagged(rel):
+                unstage(f)
+                out("left out: %s" % f)
+            for f in staged_flagged(rel):
+                err("still staged with a likely secret: %s" % f)
+                bad = True
+        else:
+            for f in staged_under(rel, everything=True):
+                unstage(f)
+                out("left out: %s (memory not adopted)" % f)
+            for f in staged_under(rel, everything=True):
+                err("still staged though memory is not adopted: %s" % f)
+                bad = True
+    if bad:
+        sys.exit(1)
+
+
+def cmd_seen():
+    if not has_head(CUR):
+        return
+    rev = git_out(CUR, "rev-parse", "HEAD").strip()
+    os.makedirs(SESSION_DIR, exist_ok=True)
+    write_text(os.path.join(SESSION_DIR, "memory-seen"), rev + "\n")
+
+
+def cat_batch(cwd, oids):
+    """{oid: bytes or None} through one `git cat-file --batch`; only blobs carry bytes."""
+    if not oids:
+        return {}
+    r = git(cwd, "cat-file", "--batch", inp=("\n".join(oids) + "\n").encode("utf-8"))
+    data, pos, res = r.stdout, 0, {}
+    for oid in oids:
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break
+        hdr = data[pos:nl].decode("utf-8", "replace").split(" ")
+        pos = nl + 1
+        if len(hdr) == 3:
+            size = int(hdr[2])
+            res[oid] = data[pos:pos + size] if hdr[1] == "blob" else None
+            pos += size + 1   # skip the payload, whatever its type
+        else:
+            res[oid] = None   # missing
+    return res
+
+
+def cmd_rules():
+    if not ARGS:
+        err("rules needs a revision")
+        sys.exit(2)
+    rev = ARGS[0]
+    try:
+        cap = int(ARGS[1]) if len(ARGS) > 1 else 6000
+    except ValueError:
+        cap = 6000
+    if not adopted():
+        return
+    if not valid_commit(CUR, rev):
+        err("not a commit: %s" % rev)
+        sys.exit(1)
+    rel = rel_memory()
+    r = git(CUR, "ls-tree", "-z", rev, rel + "/")
+    if r.returncode != 0:
+        return
+    paths = []
+    for ent in r.stdout.decode("utf-8", "replace").split("\0"):
+        m = re.match(r"^(\d+) (\w+) (\w+)\t(.*)$", ent)
+        if not m or m.group(2) != "blob" or m.group(1) == "120000":
+            continue
+        path = m.group(4)
+        fn = path[len(rel) + 1:]
+        if "/" in fn or not fn.endswith(".md") or fn == INDEX:
+            continue
+        paths.append((m.group(3), path))
+    blobs = cat_batch(CUR, [oid for oid, _ in paths])
+    lines = []
+    for oid, path in paths:
+        raw = blobs.get(oid)
+        if raw is None:
+            continue
+        text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
+        d = front(text)
+        if not d or note_type(d) not in ("feedback", "project") or secret_kinds(text):
+            continue
+        desc = one_line(d.get("description"))
+        if desc:
+            lines.append("- " + desc)
+    if not lines:
+        return
+    n = len(lines)
+
+    def size(s):
+        return len(s.encode("utf-8")) + 1
+
+    k = n
+    while k >= 0:
+        body = [HEADER] + lines[:k]
+        if k < n:
+            body.append("… and %d more" % (n - k))
+        if sum(size(s) for s in body) <= cap or k == 0:
+            break
+        k -= 1
+    for s in body:
+        out(s)
+
+
+def cmd_adopted():
+    sys.exit(0 if adopted() else 1)
+
+
+def cmd_link():
+    md = memdir()
+    if not adopted():
+        err("this project is not adopted (memory: repo in .koji.yaml and %s/%s)" % (rel_memory(), INDEX))
+        sys.exit(1)
+    out("linked" if write_settings(md) else "already linked")
+
+
+def cmd_adopt(quiet=False):
+    if os.path.realpath(CUR) != os.path.realpath(MAIN):
+        raise Refuse("adopt runs in the main checkout (%s), not a linked worktree" % MAIN)
+    md = memdir()
+    settings_preflight()
+    cf = claude_folder()
+    cidx = os.path.join(cf, INDEX)
+    ridx = os.path.join(md, INDEX)
+    # Symlinks, refused before any write.
+    if os.path.islink(ridx):
+        raise Refuse("%s is a symlink" % ridx)
+    if os.path.islink(os.path.join(MAIN, ".koji.yaml")):
+        raise Refuse("%s is a symlink" % os.path.join(MAIN, ".koji.yaml"))
+    # Claude's folder already IS the repo folder (the owner pointed it there): the notes
+    # are in place, so there is nothing to copy, merge or mark as moved.
+    inplace = os.path.realpath(cf) == os.path.realpath(md)
+    if not inplace:
+        if os.path.islink(cf):
+            raise Refuse("%s is a symlink" % cf)
+        if os.path.islink(cidx):
+            raise Refuse("%s is a symlink" % cidx)
+    copied, same, clashes = 0, 0, []
+    # 1. copy the notes
+    if not inplace and os.path.isdir(cf):
+        for fn in note_files(cf):
+            dst = os.path.join(md, fn)
+            src = os.path.join(cf, fn)
+            if os.path.lexists(dst):
+                if os.path.isfile(dst) and not os.path.islink(dst):
+                    with open(src, "rb") as a, open(dst, "rb") as b:
+                        if a.read() == b.read():
+                            same += 1
+                            continue
+                clashes.append(fn)
+                continue
+            os.makedirs(md, exist_ok=True)
+            shutil.copyfile(src, dst)
+            copied += 1
+    os.makedirs(md, exist_ok=True)
+    # 2. the index, append only
+    have_cidx = not inplace and os.path.isfile(cidx) and not os.path.islink(cidx)
+    ctext = read(cidx) if have_cidx else ""
+    if os.path.isfile(ridx):
+        base = read(ridx)
+        heading = "## From Claude's machine-local index"
+        own = [ln for ln in ctext.split("\n")
+               if ln.strip() and not re.search(r"\]\([^)\s]+\.md\)", ln) and not ln.startswith("> MOVED to ")]
+        if own and heading not in base:
+            base = base.rstrip("\n") + "\n\n%s (%s)\n\n%s\n" % (heading, TODAY, "\n".join(own))
+    elif have_cidx:
+        base = ctext
+    else:
+        base = "# Memory\n"
+    if base and not base.endswith("\n"):
+        base += "\n"
+    listed = set(m.group(1).split("/")[-1] for m in re.finditer(r"\]\(([^)\s]+\.md)\)", base))
+    for fn in note_files(md):
+        if fn not in listed:
+            base += note_line(fn, read(os.path.join(md, fn))) + "\n"
+    write_text(ridx, base)
+    # 3. settings
+    write_settings(md)
+    # 4. the MOVED line, only after the settings are written
+    if have_cidx and not re.match(r"^> MOVED to ", ctext):
+        write_text(cidx, "> MOVED to %s on %s\n%s" % (md, TODAY, ctext))
+    # 5. the key, last
+    set_memory_key("repo")
+    # 6. report
+    say = err if quiet else out
+    say("adopted: %s (%d copied, %d already there, %d clashes)" % (rel_memory(), copied, same, len(clashes)))
+    for fn in clashes:
+        say("clash: %s differs from the repo's copy; kept the repo's, skipped Claude's" % fn)
+    for fn, pr in problems(md):
+        say("%s: %s" % (fn, pr))
+    say("notes are committed with the docs at the next /wrap — never adopt in a public repo")
+
+
+def cmd_decline():
+    if os.path.realpath(CUR) != os.path.realpath(MAIN):
+        raise Refuse("decline runs in the main checkout (%s), not a linked worktree" % MAIN)
+    if os.path.islink(os.path.join(MAIN, ".koji.yaml")):
+        raise Refuse("%s is a symlink" % os.path.join(MAIN, ".koji.yaml"))
+    set_memory_key("off")
+    out("memory: off")
+
+
+def emit(k, v):
+    # %q-style quoting that bash can source: single quotes, with ' escaped.
+    out("%s='%s'" % (k, str(v).replace("'", "'\\''")))
+
+
+def cmd_kickoff():
+    ran = False
+    in_claude = os.environ.get("CLAUDECODE") == "1"
+    refused = False
+    if "--adopt" in ARGS:
+        try:
+            cmd_adopt(quiet=True)
+            ran = True
+        except Refuse as e:
+            err("adopt refused: %s" % e)
+            refused = True
+    try:
+        md = memdir()
+        rel = rel_memory()
+    except Refuse as e:
+        err(str(e))
+        for k in ("MEM_STATE", "MEM_DIR", "MEM_PATH", "MEM_NOTES", "MEM_CHANGED", "MEM_LINE", "MEM_HOWTO"):
+            emit(k, "none" if k == "MEM_STATE" else "")
+        emit("MEM_READ", "0")
+        return
+    state, notes, changed, line, howto = "none", 0, "", "", ""
+    is_ad = adopted()
+    off = memory_key() == "off"
+    linked = False
+    if is_ad:
+        try:
+            if not refused and not linked_ok(md):
+                write_settings(md)
+                ran = True
+        except Refuse as e:
+            err("link refused: %s" % e)
+        linked = linked_ok(md)
+        state = "adopted"
+        notes = len(note_files(md))
+        sf = os.path.join(SESSION_DIR, "memory-seen")
+        if os.path.isfile(sf):
+            ref = read(sf).strip()
+            if valid_commit(CUR, ref):
+                try:
+                    changed = str(len(changed_list(ref, count_only=True)))
+                except Refuse:
+                    changed = ""
+        line = "Memory: %d notes%s — %s" % (
+            notes, (" (%s changed since your last wrap here)" % changed) if changed != "" else "", rel)
+        if not in_claude:
+            howto = ("To save a note: write %s/<slug>.md with front matter (name, description, "
+                     "metadata.type: user|feedback|project|reference), then add one line for it to %s/%s."
+                     % (md, md, INDEX))
+    elif os.path.isfile(os.path.join(md, INDEX)):
+        state = "found"
+        notes = len(note_files(md))
+        if not off:
+            line = 'Memory: %s has notes but is not adopted — say "koji owns the memory"' % rel
+    else:
+        cn = note_files(claude_folder())
+        if cn:
+            state = "local"
+            notes = len(cn)
+            if not off:
+                line = ("Memory: %d notes in Claude's machine-local folder — say "
+                        "\"move memory into the repo\" to keep them in the repo" % notes)
+    emit("MEM_STATE", state)
+    emit("MEM_DIR", rel)
+    emit("MEM_PATH", md)
+    emit("MEM_NOTES", notes)
+    emit("MEM_CHANGED", changed)
+    emit("MEM_READ", "1" if is_ad and (not in_claude or ran or not linked) else "0")
+    emit("MEM_LINE", line)
+    emit("MEM_HOWTO", howto)
+
+
+try:
+    if SUB == "kickoff":
+        cmd_kickoff()
+    elif SUB == "adopt":
+        cmd_adopt()
+    elif SUB == "link":
+        cmd_link()
+    elif SUB == "decline":
+        cmd_decline()
+    elif SUB == "adopted":
+        cmd_adopted()
+    elif SUB == "check":
+        cmd_check()
+    elif SUB == "changed":
+        cmd_changed()
+    elif SUB == "guard-staged":
+        cmd_guard_staged()
+    elif SUB == "seen":
+        cmd_seen()
+    elif SUB == "rules":
+        cmd_rules()
+except Refuse as e:
+    err("refused: %s" % e)
+    sys.exit(1)
+PY

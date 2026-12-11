@@ -122,3 +122,70 @@ test_4a_writes_the_cross_list_only_when_every_prompt_is_written() {
 codex cross" "$(cat "$TMP/run/cross-calls")"
   [ ! -e "$TMP/run/cross-calls.tmp" ] && _ok || _fail "the temporary list is renamed, not left behind"
 }
+
+test_4a_cross_prompt_carries_the_rules_after_known_issues_and_the_disagree_label() {
+  _setup; _cut "### 4a. Write the cross legs" 1 "$TMP/c4a.sh"
+  printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
+  printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/agy-cross-targets.json"
+  printf 'KNOWN ISSUES:\n- slow start\n\n' > "$TMP/run/known-issues.md"
+  _run "$TMP/c4a.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  cp "$TMP/run/agy.cross.prompt" "$TMP/base.prompt"
+  : > "$TMP/run/rules.md"; _run "$TMP/c4a.sh"
+  if cmp -s "$TMP/base.prompt" "$TMP/run/agy.cross.prompt"; then _ok; else _fail "an empty rules.md changed the cross prompt"; fi
+  printf "PROJECT RULES (the owner's standing rules):\n- never add a lockfile\n" > "$TMP/run/rules.md"
+  _run "$TMP/c4a.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  local P="$TMP/run/agy.cross.prompt" k r d
+  assert_file_contains "it asks for what a PROJECT RULE forbids" "$P"
+  k=$(grep -n "slow start" "$P" | cut -d: -f1); r=$(grep -n "never add a lockfile" "$P" | cut -d: -f1); d=$(grep -n "^DIFF:" "$P" | cut -d: -f1)
+  if [ -n "$k" ] && [ "$k" -lt "$r" ] && [ "$r" -lt "$d" ]; then _ok; else _fail "order: known $k rules $r diff $d"; fi
+}
+
+# Step 1's rules lines: cut the block, hand it a stub koji-memory that records the revision it gets.
+_step1() {   # _step1 [VAR=value ...] — a repo with two commits on main plus a branch commit
+  local P="$TMP/proj"; rm -rf "$P" "$TMP/run" "$TMP/rev"; mkdir -p "$P"
+  ( cd "$P" && git init -q -b main && printf 'a\n' > a.txt && git add . \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm one \
+    && git checkout -q -b feat && printf 'b\n' >> a.txt \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qam two && printf 'c\n' >> a.txt && git add a.txt )
+  printf '#!/bin/sh\nprintf "%%s" "$2" > "%s/rev"\nprintf "PROJECT RULES:\\n- a stub rule\\n"\n' "$TMP" > "$TMP/stub-memory"; chmod +x "$TMP/stub-memory"
+  python3 -I - "$SKILL" "$TMP/s1.sh" "$TMP/stub-memory" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+i = s.index("## Step 1 — Scope the diff"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
+b = s[j:k].replace("~/.claude/skills/koji/bin/koji-memory", sys.argv[3]).replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = b.replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto").replace("<depth words: +claude, none, or empty>", "")
+b = b.replace('"$KOJI"/bin/koji-config set duet_setup "$TUPLE"', ':')
+open(sys.argv[2], "w").write(b + "\n")
+PY
+  RC=0
+  ( export KOJI TMPDIR="$TMP"; [ "$#" = 0 ] || export "$@"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
+}
+
+test_step_1_builds_rules_from_the_scope_revision() {
+  _step1 STAGED=1
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$(git -C "$TMP/proj" rev-parse HEAD)" "$(git -C "$TMP/proj" rev-parse "$(cat "$TMP/rev")")" "staged: HEAD"
+  assert_file_contains "a stub rule" "$RUN_DIR/rules.md"
+  _step1 BASE=main
+  assert_eq "$(git -C "$TMP/proj" rev-parse main)" "$(cat "$TMP/rev")" "base..HEAD: the merge base"
+  _step1 WORKTREE=1 SINCE=main
+  assert_eq "main" "$(cat "$TMP/rev")" "worktree: SINCE"
+}
+
+test_step_1_copies_an_embedded_rules_file_and_survives_a_failing_helper() {
+  printf 'PROJECT RULES:\n- from the parent\n' > "$TMP/parent-rules.md"
+  _step1 STAGED=1 RULES_FROM="$TMP/parent-rules.md"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$(cat "$TMP/parent-rules.md")" "$(cat "$RUN_DIR/rules.md")" "copied verbatim"
+  [ ! -e "$TMP/rev" ] && _ok || _fail "koji-memory is not called for an embedded review"
+  _step1 STAGED=1 RULES_FROM="$TMP/nope.md"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  [ -f "$RUN_DIR/rules.md" ] && [ ! -s "$RUN_DIR/rules.md" ] && _ok || _fail "an unreadable parent file leaves an empty rules.md"
+  printf '#!/bin/sh\nexit 1\n' > "$TMP/stub-memory"
+  # a failing helper: rerun the cut block with the stub swapped
+  RC=0; ( export KOJI TMPDIR="$TMP" STAGED=1; cd "$TMP/proj" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  [ -f "$RUN_DIR/rules.md" ] && [ ! -s "$RUN_DIR/rules.md" ] && _ok || _fail "a failing koji-memory leaves an empty rules.md"
+}

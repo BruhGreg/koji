@@ -794,3 +794,114 @@ PY
   _run "$TMP/s6.sh" KOJI="$TMP/pk"
   assert_eq 1 "$(grep -c '^os.listdir$' "$TMP/out")" "the run dir is listed once, not once per gate"
 }
+
+_low() { printf '{"severity":"low","file":"%s","line":%s,"category":"%s","description":"%s"}' "$1" "$2" "$3" "$4"; }
+
+test_final_chosen_lows_come_from_every_verdict_and_the_archive() {
+  _final_fixture
+  python3 - "$TMP/run/verdict.json" "$(_low f1.txt 1 nit from-final)" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1])); v['low'] = [json.loads(sys.argv[2])]; json.dump(v, open(sys.argv[1], 'w'))
+PY
+  _run "$TMP/3c-1.sh"
+  _reviewed 1
+  printf '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  printf '{"medium": [], "low": [%s]}' "$(_low f2.txt 2 nit from-fix-verdict)" > "$TMP/run/gate-final-fixes-1-attempt-0-verdict.json"
+  printf '{"medium": [], "low": [%s]}' "$(_low f3.txt 3 nit from-claude-verdict)" > "$TMP/run/gate-final-fixes-1-attempt-0-claude-verdict.json"
+  printf '[%s,%s]' "$(_low f4.txt 4 nit from-archive)" "$(_low c.txt 3 perf archive-low-of-an-open-medium)" > "$TMP/run/findings-final-fixes-1-attempt-0-claude.json"
+  printf 'f1.txt:1:nit\nf2.txt:2:nit\nf3.txt:3:nit\nf4.txt:4:nit\nc.txt:3:perf\nzz.txt:9:ghost\n' > "$TMP/run/final-lows-1.txt"
+  _run "$TMP/3c-2.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  local O="$TMP/run/final-open-1.json" w
+  for w in from-final from-fix-verdict from-claude-verdict from-archive; do assert_file_contains "$w" "$O"; done
+  assert_file_contains "chosen LOW zz.txt:9:ghost" "$TMP/out" "an unmatched fingerprint is named"
+  assert_file_contains '"m1"' "$O" "the medium keeps its place"
+  assert_file_not_contains "archive-low-of-an-open-medium" "$O" "dedup by severity: the medium beats the low"
+  assert_eq 5 "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$O")" "m1, four lows"
+}
+
+test_final_without_a_lows_file_no_low_reaches_the_open_list() {
+  _final_fixture
+  python3 - "$TMP/run/verdict.json" "$(_low f1.txt 1 nit from-final)" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1])); v['low'] = [json.loads(sys.argv[2])]; json.dump(v, open(sys.argv[1], 'w'))
+PY
+  _run "$TMP/3c-1.sh"; _reviewed 1
+  printf '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  assert_file_not_contains "from-final" "$TMP/run/final-open-1.json"
+}
+
+_step1() {   # _step1 <plan front matter lines…> — Step 1's block, run as an agent runs it; sets RUN1 (the run dir it made)
+  _repo; rm -rf "$TMP/t1"; mkdir -p "$TMP/t1"
+  { printf -- '---\n'; for l in "$@"; do printf '%s\n' "$l"; done; printf -- '---\n\n# Plan\n'; } > "$P/plan.md"
+  python3 -I - "$SKILL" "$TMP/s1.sh" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+i = s.index("## Step 1 — Identify checkpoints"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
+b = s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = b.replace("<resolved-path>", "plan.md").replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto")
+b = b.replace("<final-review depth words: +claude, none, or empty>", "")
+b = b.replace('"$KOJI"/bin/koji-config set duet_setup "$TUPLE"', ':')
+b = b.replace("<walk id the phrase names, or empty>", "${T_WALK:-}").replace("<the scope the phrase gives it, or empty>", "${T_SCOPE:-}")
+open(sys.argv[2], "w").write(b + "\n")
+PY
+  RC=0; ( export KOJI TMPDIR="$TMP/t1"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  RUN1=$(sed -n 's/^Start SHA: [0-9a-f]* | Run dir: \([^ ]*\) |.*$/\1/p' "$TMP/out")
+}
+
+test_step_1_refuses_a_walked_plan_without_a_listed_walk_name() {
+  _step1 "status: pending" "walks:" "  A: Parts 1–4" "  B: Parts 5–7"
+  assert_exit 1 "$RC"
+  assert_file_contains "walked in parts (walks: A, B) — name the walk" "$TMP/out"
+  assert_eq 0 "$(find "$TMP/t1" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "no run dir is made"
+  T_WALK=C _step1 "status: pending" "walks: [A, B]"
+  assert_exit 1 "$RC" "a walk the plan does not list"
+  assert_file_contains "name the walk" "$TMP/out"
+  T_WALK='a b' _step1 "walks: [A]"
+  assert_exit 1 "$RC" "a bad id"
+}
+
+test_step_1_records_the_walk_and_its_scope() {
+  T_WALK=B _step1 "status: pending" "walks:" "  A: Parts 1–4" "  B: Parts 5–7"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$(printf 'B\nParts 5–7')" "$(cat "$RUN1/walk")" "the scope comes from the plan's map"
+  assert_file_contains "Walk B: Parts 5–7 — checkpoints, segments and the promise audit cover only this scope" "$TMP/out"
+  T_WALK=A T_SCOPE="only the parser" _step1 "walks: [A, B]"
+  assert_eq "$(printf 'A\nonly the parser')" "$(cat "$RUN1/walk")" "a plan with no scope for the walk: the phrase's scope is used"
+  T_WALK=B T_SCOPE="only Part 5" _step1 "walks:" "  A: Parts 1–4" "  B: Parts 5–7"
+  assert_eq "$(printf 'B\nParts 5–7')" "$(cat "$RUN1/walk")" "the plan's scope wins over the phrase's"
+  assert_file_contains "walk B: the plan's scope is used — Parts 5–7" "$TMP/out" "the difference is printed"
+  T_WALK=B T_SCOPE="Parts 5–7" _step1 "walks:" "  A: Parts 1–4" "  B: Parts 5–7"
+  assert_file_not_contains "the plan's scope is used" "$TMP/out" "no line when the two agree"
+  T_WALK=Z _step1 "status: pending"
+  assert_exit 0 "$RC" "a walk named for a plan without walks:"
+  assert_eq "Z" "$(head -n1 "$RUN1/walk")"
+  _step1 "status: pending"
+  assert_exit 0 "$RC"; [ ! -e "$RUN1/walk" ] && _ok || _fail "no walk file for a plain run"
+  [ -f "$RUN1/rules.md" ] && _ok || _fail "Step 1 leaves a rules.md (empty when koji-memory has nothing)"
+}
+
+test_step_4_keeps_the_run_records_and_names_the_path() {
+  _repo; mkdir -p "$P/.koji"; printf 'docs_dir: .koji\n' > "$P/.koji.yaml"
+  printf 'PASS\n' > "$TMP/run/final-result"; printf '{"verdict":"PASS"}\n' > "$TMP/verdict.json"
+  python3 -I - "$SKILL" "$TMP/s4.sh" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+i = s.index("## Step 4 — Plan reconciliation"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
+b = s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = b.replace("<plan file name without .md>", "my-plan").replace("<Output JSON path, or leave this argument out>", "$TEST_VERDICT")
+open(sys.argv[2], "w").write(b + "\n")
+PY
+  RC=0; ( export KOJI RUN_DIR="$TMP/run" TEST_VERDICT="$TMP/verdict.json"; cd "$P" && bash "$TMP/s4.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  local K=".koji/runs/$(date +%Y-%m-%d)-duet-impl-my-plan"
+  assert_file_contains "Kept run records: $K" "$TMP/out"
+  assert_eq "$K" "$(cat "$TMP/run/kept-dir")"
+  [ -f "$P/$K/final-result" ] && [ -f "$P/$K/verdict.json" ] && _ok || _fail "records and the final verdict.json are kept"
+  rm -f "$P/.koji.yaml" "$TMP/run/kept-dir"; rm -rf "$P/.koji"
+  RC=0; ( export KOJI RUN_DIR="$TMP/run" TEST_VERDICT="$TMP/verdict.json"; cd "$P" && bash "$TMP/s4.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "a non-koji project: the block never fails"
+  assert_file_contains "Kept run records: none" "$TMP/out"
+  [ ! -e "$TMP/run/kept-dir" ] && _ok || _fail "no kept-dir"
+}

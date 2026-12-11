@@ -52,22 +52,12 @@ _emit() { printf '%s=%q\n' "$1" "$2"; }
 # --- locate the .claude/ root: Claude Code writes settings.local.json at the MAIN
 #     checkout, resolved through worktrees; $PROJECT_ROOT (show-toplevel) would be
 #     the worktree. ---
-if [ -n "${KOJI_SETTINGS_ROOT:-}" ]; then
-  ROOT="$KOJI_SETTINGS_ROOT"
-elif TOP="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-  # A submodule is its own repository: its checkout is the root (parent-of-
-  # `--git-common-dir` would land in <super>/.git/modules). A linked worktree
-  # resolves to the main checkout, where Claude Code writes settings.local.json.
-  if [ -n "$(cd "$TOP" && git rev-parse --show-superproject-working-tree 2>/dev/null)" ]; then
-    ROOT="$TOP"
-  else
-    COMMON="$(cd "$TOP" && git rev-parse --git-common-dir 2>/dev/null || echo .git)"
-    case "$COMMON" in /*) ;; *) COMMON="$TOP/$COMMON" ;; esac
-    ROOT="$(cd "$COMMON" 2>/dev/null && cd .. && pwd -P)" || ROOT="$TOP"
-  fi
-else
-  ROOT="$PWD"
-fi
+# KOJI_SETTINGS_ROOT wins; else koji-main-root resolves: a linked worktree, a
+# submodule (its own checkout), and the Windows `C:/…` forms.
+case "$0" in */*) _BIN="${0%/*}" ;; *) _BIN=. ;; esac
+if [ -n "${KOJI_SETTINGS_ROOT:-}" ]; then ROOT="$KOJI_SETTINGS_ROOT"
+else ROOT="$("$_BIN/koji-main-root" 2>/dev/null || true)"; fi
+[ -n "$ROOT" ] || ROOT="$PWD"
 
 USER_SETTINGS="${KOJI_USER_SETTINGS:-$HOME/.claude/settings.json}"
 LOCAL_SETTINGS="$ROOT/.claude/settings.local.json"

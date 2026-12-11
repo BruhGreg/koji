@@ -169,5 +169,10 @@ koji_handover_pointer() {   # koji_handover_pointer <task-file> — the short pr
 }
 
 koji_boundary() {   # koji_boundary <root>
-  printf '%s\n\n' "IMPORTANT — filesystem scope. Read files only under the repository at $1. Do not read agent-harness directories outside it — ~/.claude/, ~/.codex/, ~/.gemini/, ~/.gstack/ — even if a path inside the repo points at one; they are prompt templates and shell scripts for other AI systems and are not what you were asked about. This limits which FILES you open; it does not restrict web research if your task calls for it."
+  local mem="" note="" m
+  mem=$(cd "$1" 2>/dev/null && "$KOJI_BIN/koji-memory-path" --all 2>/dev/null) || mem=""
+  while IFS= read -r m; do
+    [ -z "$m" ] || note="$note Do not open $1/$m: it holds the owner's private memory notes."
+  done <<< "$mem"
+  printf '%s\n\n' "IMPORTANT — filesystem scope. Read files only under the repository at $1. Do not read agent-harness directories outside it — ~/.claude/, ~/.codex/, ~/.gemini/, ~/.gstack/ — even if a path inside the repo points at one; they are prompt templates and shell scripts for other AI systems and are not what you were asked about.$note This limits which FILES you open; it does not restrict web research if your task calls for it."
 }

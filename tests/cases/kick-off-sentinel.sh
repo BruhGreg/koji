@@ -77,3 +77,24 @@ test_a_marker_ahead_of_head_is_kept() {
   assert_eq "$tip" "$(cat "$TMP/s/start")" "kept"
   assert_eq "" "$OUT"
 }
+
+test_the_session_id_goes_in_its_own_file() {
+  _repo
+  OUT=$( cd "$TMP/r" && CLAUDE_CODE_SESSION_ID=sess-1 SESSION_DIR="$TMP/s" bash "$TMP/0e.sh" 2>&1 )
+  assert_eq "$(_head)" "$(cat "$TMP/s/start")" "the marker keeps one line, the rev"
+  assert_eq 1 "$(wc -l < "$TMP/s/start" | tr -d ' ')" "exactly one line"
+  assert_eq "sess-1" "$(cat "$TMP/s/start-session")"
+  # a reset marker is rewritten, and a missing id removes the stale one
+  echo 2b > "$TMP/r/f"; _g add f; _g commit -q --amend -m c2b
+  OUT=$( cd "$TMP/r" && env -u CLAUDE_CODE_SESSION_ID SESSION_DIR="$TMP/s" bash "$TMP/0e.sh" 2>&1 )
+  [ ! -e "$TMP/s/start-session" ]; assert_exit 0 $? "no id: no stale ownership"
+}
+
+test_a_worktree_writes_its_own_marker_never_the_session_start_file() {
+  _repo
+  _g worktree add -q "$TMP/wt" -b side
+  mkdir -p "$TMP/main-s"; printf 'main-marker\n' > "$TMP/main-s/start"
+  OUT=$( cd "$TMP/wt" && SESSION_DIR="$TMP/wt-s" SESSION_START_FILE="$TMP/main-s/start" bash "$TMP/0e.sh" 2>&1 )
+  assert_eq "main-marker" "$(cat "$TMP/main-s/start")" "the main checkout's marker is untouched"
+  assert_eq "$(git -C "$TMP/wt" rev-parse HEAD)" "$(cat "$TMP/wt-s/start")" "its own marker is written"
+}

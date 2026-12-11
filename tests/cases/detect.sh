@@ -84,3 +84,66 @@ test_commit_gate_none_and_command() {
   assert_eq none "$(_var $'wrap:\n  commit_gate: none' WRAP_COMMIT_GATE)"
   assert_eq "make lint" "$(_var $'wrap:\n  commit_gate: make lint' WRAP_COMMIT_GATE)"
 }
+
+# --- a linked worktree and the main checkout's session marker ---
+_wt() {   # main repo + linked worktree; M, W are their git forms; marker dirs by detect
+  rm -rf "$TMP/dm" "$TMP/dw" "$TMP/dstate"; mkdir -p "$TMP/dm"
+  ( cd "$TMP/dm" && git init -q && echo a > a && git add a \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm one \
+    && git worktree add -q "$TMP/dw" -b side )
+  M=$(cd "$TMP/dm" && git rev-parse --show-toplevel); W=$(cd "$TMP/dw" && git rev-parse --show-toplevel)
+  MS=$(cd "$M" && export KOJI_STATE_DIR="$TMP/dstate" && eval "$("$KOJI/bin/koji-detect")" && printf %s "$SESSION_DIR")
+  WS=$(cd "$W" && export KOJI_STATE_DIR="$TMP/dstate" && eval "$("$KOJI/bin/koji-detect")" && printf %s "$SESSION_DIR")
+}
+_wdet() {   # _wdet <dir> VAR... → each VAR on its own line (CLAUDE_CODE_SESSION_ID from the caller)
+  local d="$1"; shift
+  ( cd "$d" && eval "$(KOJI_STATE_DIR="$TMP/dstate" "$KOJI/bin/koji-detect")"
+    for v in "$@"; do eval "printf '%s\n' \"\${$v:-}\""; done )
+}
+
+test_a_worktree_borrows_the_main_marker_only_for_an_ancestor() {
+  _wt
+  assert_ne "$MS" "$WS" "separate session dirs"
+  mkdir -p "$MS"; git -C "$M" rev-parse HEAD > "$MS/start"
+  out=$(_wdet "$W" SESSION_START_FILE SESSION_START_FROM SESSION_START_OWNED)
+  assert_eq "$MS/start" "$(printf '%s\n' "$out" | sed -n 1p)" "the main marker"
+  assert_eq main "$(printf '%s\n' "$out" | sed -n 2p)"
+  assert_eq 0 "$(printf '%s\n' "$out" | sed -n 3p)" "not owned without a session id"
+  # a marker that is not an ancestor of the worktree's HEAD is not borrowed
+  ( cd "$M" && echo b > b && git add b && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm two )
+  git -C "$M" rev-parse HEAD > "$MS/start"
+  out=$(_wdet "$W" SESSION_START_FILE SESSION_START_FROM SESSION_START_OWNED)
+  assert_eq "$WS/start" "$(printf '%s\n' "$out" | sed -n 1p)" "own marker file"
+  assert_eq own "$(printf '%s\n' "$out" | sed -n 2p)"
+  assert_eq 1 "$(printf '%s\n' "$out" | sed -n 3p)"
+}
+
+test_a_worktree_with_its_own_marker_keeps_it() {
+  _wt
+  mkdir -p "$MS" "$WS"; git -C "$M" rev-parse HEAD > "$MS/start"; git -C "$W" rev-parse HEAD > "$WS/start"
+  out=$(_wdet "$W" SESSION_START_FILE SESSION_START_FROM)
+  assert_eq "$WS/start" "$(printf '%s\n' "$out" | sed -n 1p)"
+  assert_eq own "$(printf '%s\n' "$out" | sed -n 2p)"
+}
+
+test_a_borrowed_marker_is_owned_by_the_same_session() {
+  _wt
+  mkdir -p "$MS"; git -C "$M" rev-parse HEAD > "$MS/start"; printf 'sess-9\n' > "$MS/start-session"
+  out=$(CLAUDE_CODE_SESSION_ID=sess-9 _wdet "$W" SESSION_START_OWNED SESSION_START_FROM)
+  assert_eq 1 "$(printf '%s\n' "$out" | sed -n 1p)" "same session id"
+  assert_eq main "$(printf '%s\n' "$out" | sed -n 2p)"
+  out=$(CLAUDE_CODE_SESSION_ID=other _wdet "$W" SESSION_START_OWNED)
+  assert_eq 0 "$out" "another session"
+  out=$(env -u CLAUDE_CODE_SESSION_ID bash -c "$(declare -f _wdet); TMP='$TMP'; KOJI='$KOJI'; _wdet '$W' SESSION_START_OWNED")
+  assert_eq 0 "$out" "no id at all is never a match"
+}
+
+test_the_main_checkout_is_always_own() {
+  _wt
+  mkdir -p "$MS"; git -C "$M" rev-parse HEAD > "$MS/start"
+  out=$(_wdet "$M" SESSION_START_FILE SESSION_START_FROM SESSION_START_OWNED MAIN_ROOT)
+  assert_eq "$MS/start" "$(printf '%s\n' "$out" | sed -n 1p)"
+  assert_eq own "$(printf '%s\n' "$out" | sed -n 2p)"
+  assert_eq 1 "$(printf '%s\n' "$out" | sed -n 3p)"
+  assert_eq "$M" "$(printf '%s\n' "$out" | sed -n 4p)"
+}

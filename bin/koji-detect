@@ -148,18 +148,56 @@ _emit AGENTS "$AGENTS"
 # can't be committed by accident. /kick-off writes "start" with the session's
 # starting git rev; /wrap reads it and removes it on completion.
 KOJI_STATE_DIR="${KOJI_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/koji}"
-# Hash project root for SESSION_DIR uniqueness. Cascade md5 → md5sum →
+# Hash a project root for SESSION_DIR uniqueness. Cascade md5 → md5sum →
 # shasum → cksum so the hash is never empty (Alpine has none of the first two).
-_SESSION_HASH=$(printf '%s' "$PROJECT_ROOT" | (md5 2>/dev/null || md5sum 2>/dev/null | cut -d' ' -f1) | head -c 8)
-[ -n "$_SESSION_HASH" ] || _SESSION_HASH=$(printf '%s' "$PROJECT_ROOT" | shasum 2>/dev/null | cut -d' ' -f1 | head -c 8)
-[ -n "$_SESSION_HASH" ] || _SESSION_HASH=$(printf '%s' "$PROJECT_ROOT" | cksum 2>/dev/null | cut -d' ' -f1)
-[ -n "$_SESSION_HASH" ] || _SESSION_HASH="nohash"
+_session_hash() {
+  local h
+  h=$(printf '%s' "$1" | (md5 2>/dev/null || md5sum 2>/dev/null | cut -d' ' -f1) | head -c 8)
+  [ -n "$h" ] || h=$(printf '%s' "$1" | shasum 2>/dev/null | cut -d' ' -f1 | head -c 8)
+  [ -n "$h" ] || h=$(printf '%s' "$1" | cksum 2>/dev/null | cut -d' ' -f1)
+  [ -n "$h" ] || h="nohash"
+  printf '%s' "$h"
+}
+_SESSION_HASH="$(_session_hash "$PROJECT_ROOT")"
 SESSION_DIR="$KOJI_STATE_DIR/sessions/$(basename "$PROJECT_ROOT")-$_SESSION_HASH"
+
+# The main checkout (koji-main-root; itself when this is the main checkout, or
+# when git is not available). A linked worktree has its own SESSION_DIR, but a
+# session that started in the main checkout wrote its marker there.
+case "$0" in */*) _KD_BIN="${0%/*}" ;; *) _KD_BIN="$KOJI_SKILLS/bin" ;; esac
+MAIN_ROOT="$("$_KD_BIN/koji-main-root" 2>/dev/null || true)"
+[ -n "$MAIN_ROOT" ] || MAIN_ROOT="$PROJECT_ROOT"
+MAIN_SESSION_DIR="$KOJI_STATE_DIR/sessions/$(basename "$MAIN_ROOT")-$(_session_hash "$MAIN_ROOT")"
+
+# SESSION_START_FILE is this checkout's own marker. In a linked worktree with no
+# marker of its own, it is the main checkout's marker, but only when that marker
+# names an ancestor of HEAD. SESSION_START_OWNED=1 when the marker is the own one,
+# or when it was written by this same Claude session (start-session holds
+# $CLAUDE_CODE_SESSION_ID). A borrowed, not-owned marker may be read for TOUCHED,
+# never amended against or deleted.
 SESSION_START_FILE="$SESSION_DIR/start"
+SESSION_START_FROM="own"
+SESSION_START_OWNED=1
+if [ "$MAIN_ROOT" != "$PROJECT_ROOT" ] && [ ! -f "$SESSION_START_FILE" ] && [ -f "$MAIN_SESSION_DIR/start" ]; then
+  _raw="$(head -1 "$MAIN_SESSION_DIR/start" 2>/dev/null | tr -d '[:space:]' || true)"
+  _rev=""
+  [ -z "$_raw" ] || _rev="$(git -C "$PROJECT_ROOT" rev-parse --verify -q "${_raw}^{commit}" 2>/dev/null || true)"
+  if [ -n "$_rev" ] && git -C "$PROJECT_ROOT" merge-base --is-ancestor "$_rev" HEAD 2>/dev/null; then
+    SESSION_START_FILE="$MAIN_SESSION_DIR/start"
+    SESSION_START_FROM="main"
+    SESSION_START_OWNED=0
+    _sid="$(head -1 "$MAIN_SESSION_DIR/start-session" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [ -n "$_sid" ] && [ "$_sid" = "${CLAUDE_CODE_SESSION_ID:-}" ]; then SESSION_START_OWNED=1; fi
+  fi
+fi
 _emit KOJI_STATE_DIR "$KOJI_STATE_DIR"
 _emit SESSION_HASH "$_SESSION_HASH"
 _emit SESSION_DIR "$SESSION_DIR"
 _emit SESSION_START_FILE "$SESSION_START_FILE"
+_emit SESSION_START_FROM "$SESSION_START_FROM"
+_emit SESSION_START_OWNED "$SESSION_START_OWNED"
+_emit MAIN_ROOT "$MAIN_ROOT"
+_emit MAIN_SESSION_DIR "$MAIN_SESSION_DIR"
 
 # TODO config — resolve file name with auto-detection cascade:
 # 1. Explicit .koji.yaml config (todo.file)

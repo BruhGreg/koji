@@ -459,6 +459,35 @@ count_total_sessions() {
   echo "$count"
 }
 
+# Paths that were in ## Load on Kick-Off in the last N+1 committed versions of
+# agent-session.md but are not in the working tree's section now (an uncommitted
+# drop counts). /wrap uses it so a doc dropped within the last N wraps is not
+# added back (N defaults to 3). One path per line, no duplicates.
+loko_dropped() {
+  local n="${1:-3}"
+  case "$n" in ''|*[!0-9]*) n=3 ;; esac
+  local session_file="$DOCS_PATH/agent-session.md"
+  local session_rel="${session_file#"$PROJECT_ROOT"/}"
+  local commits past now_file
+  commits=$(cd "$PROJECT_ROOT" && git log -n "$((n + 1))" --format=%H -- "$session_rel" 2>/dev/null || true)
+  [ -n "$commits" ] || return 0
+  now_file=$(mktemp)
+  list_loko_bullets | extract_loko_paths | awk '!seen[$0]++' > "$now_file" || true
+  past=$(
+    while IFS= read -r c; do
+      [ -n "$c" ] || continue
+      (cd "$PROJECT_ROOT" && git show "$c:$session_rel" 2>/dev/null) | list_loko_bullets_from_stdin | extract_loko_paths
+    done <<< "$commits" | awk '!seen[$0]++'
+  ) || true
+  if [ -n "$past" ]; then
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      grep -qxF -- "$p" "$now_file" 2>/dev/null || printf '%s\n' "$p"
+    done <<< "$past"
+  fi
+  rm -f "$now_file"
+}
+
 # Emit one row per current LOKO bullet: <path>\t<presence>\t<mentioned>\t<commits_since_add>
 # Field semantics documented in --help.
 loko_history() {
@@ -786,6 +815,8 @@ case "${1:-}" in
         # working doc shouldn't get drift reports for it.
         case "$PROJECT_ROOT/$rel" in
           "${PLANS_DIR:-}"/*|"${RESEARCH_DIR:-}"/*) continue ;;
+          # The memory notes are the owner's rules, not docs of code.
+          "$DOCS_PATH"/memory/*) continue ;;
         esac
         if has_covers_key "$PROJECT_ROOT/$rel"; then
           compute_status "$PROJECT_ROOT/$rel"
@@ -801,6 +832,9 @@ case "${1:-}" in
     ;;
   --loko-history)
     loko_history
+    ;;
+  --loko-dropped)
+    loko_dropped "${2:-3}"
     ;;
   --count-sessions)
     count_total_sessions "$DOCS_PATH/agent-session.md"
@@ -868,6 +902,9 @@ Usage:
   koji-doc-status --load-on-kickoff      # bullets from ## Load on Kick-Off
   koji-doc-status --loko-history         # presence + session-mention age per
                                          # bullet (used by /wrap Pass C)
+  koji-doc-status --loko-dropped [N]     # paths in Load on Kick-Off in the last
+                                         # N+1 committed versions of the session
+                                         # log (default N=3) but not in it now
   koji-doc-status <path> [<path> ...]    # specific doc paths
 
   koji-doc-status --commits <path> [--limit N] [--by-size|--per-path]

@@ -197,3 +197,15 @@ test_upstream_configured_but_head_ahead_is_amendable() {
   assert_eq true "$AMENDABLE" "HEAD ahead of @{u} is not known pushed"
   assert_eq ok "$REASON"
 }
+
+test_a_borrowed_marker_is_not_amendable() {
+  _mkrepo borrowed
+  _sentinel "$(_git rev-parse HEAD)"
+  sleep 1
+  _commit b.txt "second commit"
+  eval "$(cd "$REPO" && SESSION_START_FILE="$SENTINEL" SESSION_START_OWNED=0 "$AM")"
+  assert_eq false "$AMENDABLE"
+  assert_eq borrowed-marker "$REASON"
+  eval "$(cd "$REPO" && SESSION_START_FILE="$SENTINEL" SESSION_START_OWNED=1 "$AM")"
+  assert_eq true "$AMENDABLE" "owned: the same repo is amendable"
+}

@@ -61,6 +61,7 @@ The plan file path comes from the user's invocation. Examples:
 - **Retry budget per gate** → `RETRIES`. Each gate gets 1 fix-and-retry attempt by default, and that re-review reads only the fix (2c). If the user wants a different budget ("no retries", "fail fast", "2 retries"), set `RETRIES` to that number.
 - **Outside-voice quota back-off** → `QUOTA_BACKOFF` (interval seconds, default 900) / `QUOTA_MAX_WAITS` (cap, default 20 ≈ 5h). These govern **only the final gate** — the embedded `/duet-review` — which backs off and auto-resumes when the 5-hour window restores. At gates 1..N-1 an outside-voice quota reply (or a start failure) — after every provider in the order failed — does **not** wait: the families that answered decide; with none, a fresh-context Claude substitutes when Claude did not review, and a `claude-then-codex` confirm passes on Claude's verdict — and the next gate tries the outside voice again (Step 2c). Tune via intent ("retry every 10 minutes", "give up after an hour", "wait all night") — carry the phrase into the final `/duet-review` invocation.
 - **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick gates" → high, "claude reviewer on sonnet", "agy and codex" → `VOICES=both`) are set (a phrase that names one provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
+- **Walk** → `WALK`, `WALK_SCOPE`. A plan whose front matter has `walks:` is walked in parts, one walk per run ("walk A", "do part B"): set `WALK` to the id and, when the phrase gives it, `WALK_SCOPE` (Step 1 uses the plan's `walks:` scope when the map has one, else the phrase's). Step 1 stops when the plan has `walks:` and the phrase names none, or one that is not listed.
 - **Unattended** → `UNATTENDED`. If the user will be away and wants no question ("unattended", "no prompts"), set `UNATTENDED=1` in the Preamble block and in Step 1's block: the run then asks nothing — no update or setup question, Step 3c applies the arbiter's fix rulings and Step 5 only lists its proposals — and the result says so.
 
 **Stuck gates never block (default, no toggle).** When a gate can't clear after `RETRIES` + the consult round, the unresolved HIGH is recorded as a **deferral** — appended to `$RUN_DIR/deferred-findings.md` and the Step 6 report — and the walk proceeds. The deferred code stays in the cumulative diff, so the end-of-run `/duet-review` re-examines it. This is the only posture at gates 1..N-1: they never freeze on a modal prompt, so the walk itself can run unattended. (Only Step 3c and Step 5's conventions capture may still ask, at the end of the run — policy prompts under the autonomy principle, not gate decisions — and not when the run is `UNATTENDED`.) Nothing is silently dropped — every deferral is a documented decision surfaced at end-of-run.
@@ -103,9 +104,27 @@ The agent reads the plan and decides checkpoint placement per the **Review check
 PLAN_FILE="<resolved-path>"
 [ -f "$PLAN_FILE" ] || { echo "ERROR: plan not found: $PLAN_FILE"; exit 1; }
 
+# A plan walked in parts lists them in its front matter (`walks:`); each run walks one, so it needs a name.
+WALK="<walk id the phrase names, or empty>"; WALK_SCOPE="<the scope the phrase gives it, or empty>"
+case "$WALK" in *[!A-Za-z0-9_-]*) echo "ERROR: a walk id is letters, digits, - and _"; exit 1 ;; esac
+PLAN_WALKS=$(~/.claude/skills/koji/bin/koji-plans-research --walks "$PLAN_FILE") || exit 1
+if [ -n "$PLAN_WALKS" ]; then
+  [ -n "$WALK" ] && printf '%s\n' "$PLAN_WALKS" | cut -f1 | grep -qxF -- "$WALK" \
+    || { echo "ERROR: this plan is walked in parts (walks: $(printf '%s\n' "$PLAN_WALKS" | cut -f1 | paste -sd, - | sed 's/,/, /g')) — name the walk"; exit 1; }
+  PLAN_SCOPE=$(printf '%s\n' "$PLAN_WALKS" | while IFS="$(printf '\t')" read -r I S; do [ "$I" != "$WALK" ] || { printf '%s' "$S"; break; }; done)
+  if [ -n "$PLAN_SCOPE" ]; then   # the plan's map wins: a PASS must cover the scope the plan declares
+    [ -z "$WALK_SCOPE" ] || [ "$WALK_SCOPE" = "$PLAN_SCOPE" ] || echo "walk $WALK: the plan's scope is used — $PLAN_SCOPE"
+    WALK_SCOPE=$PLAN_SCOPE
+  fi
+fi
+
 # Capture starting SHA (for diff computation later)
 START_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits yet"; exit 1; }
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-impl-XXXXXX")
+if [ -n "$WALK" ]; then   # Steps 3a and 4 read it: every block is a fresh shell
+  printf '%s\n%s\n' "$WALK" "$WALK_SCOPE" > "$RUN_DIR/walk" || exit 1
+  echo "Walk $WALK: ${WALK_SCOPE:-(no scope given)} — checkpoints, segments and the promise audit cover only this scope"
+fi
 # Fail fast: every gate freezes the tree it reviews. If that cannot work here
 # (an unreadable file, a nested repo with no commit), no gate could ever pass —
 # stop now with git's reason instead of paying for reviews that cannot count.
@@ -129,6 +148,9 @@ CLAUDE_MODEL=$("$KDS" field "$TUPLE" 4)    # Agent `model` param; inherit → om
 RETRIES="${RETRIES:-1}"
 printf '%s\n' "$RETRIES" > "$RUN_DIR/retries"   # koji-loop reads it at each gate (2c): every block is a fresh shell
 if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # Steps 3c and 5 read it, hours later
+# The owner's rules, once per run, from the base revision; every gate prompt and the final review read this file.
+# koji-memory failing, or absent, leaves an empty file: the prompts then add nothing.
+~/.claude/skills/koji/bin/koji-memory rules "$START_SHA" > "$RUN_DIR/rules.md" 2>/dev/null || : > "$RUN_DIR/rules.md"
 # Gate legs for gates 1..N-1 (gate N is the embedded /duet-review, handed the same tuple).
 # Its stderr stays visible: it says why a pair falls back to one voice.
 LEGS=$(~/.claude/skills/koji/bin/koji-duet-backend gate-legs "$RUN_DIR/duet-setup") || exit 1
@@ -722,6 +744,8 @@ When retrying (the `if` branch above), apply each finding in the next attempt's 
 > *"You flagged these high findings on gate '$gate_name', and the gate has no fix review left. Under each one is the implementer's planned fix. For each finding, either RECONFIRM it with specific code-level guidance the implementer can apply (what the planned fix must not miss), or WITHDRAW it if your finding may have been mistaken given the work as-is. Do not RECONFIRM a finding that is in the KNOWN ISSUES block below, unless the diff makes it worse: WITHDRAW it and name the known issue. Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "RECONFIRM" | "WITHDRAW", "guidance": "one line"}. No markdown fences."*
 >
 > Then `$RUN_DIR/known-issues.md` verbatim, when it exists — the same file every gate prompt carried.
+>
+> Then `$RUN_DIR/rules.md` verbatim, when it is not empty — the owner's rules, as every gate prompt carried them.
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
@@ -831,7 +855,7 @@ Call the `Agent` tool with `run_in_background: true`:
 
 - `subagent_type`: `general-purpose` — deliberately not a `koji-reviewer-*` agent: this is an auditor, not a reviewer, and it inherits the session's effort
 - `description`: `Duet-impl promise audit`
-- `prompt`: the "Auditor prompt" template from [references/promise-audit-prompt.md](references/promise-audit-prompt.md), with `{plan_text}` replaced by the locked plan file's full contents and `{diff_text}` replaced by `$RUN_DIR/final-diff.patch` contents.
+- `prompt`: the "Auditor prompt" template from [references/promise-audit-prompt.md](references/promise-audit-prompt.md), with `{plan_text}` replaced by the locked plan file's full contents, `{diff_text}` replaced by `$RUN_DIR/final-diff.patch` contents, and `{walk_scope}` replaced by `This run walks <line 1 of $RUN_DIR/walk> (<line 2>): judge only the promises in it` when that file exists, else `(the whole plan)`.
 - `run_in_background`: `true`
 
 Tell the user: *"Promise audit: auditor reading plan + cumulative diff in the background."* Then return control. When the notification arrives, extract the JSON array from the agent's response and write to `$RUN_DIR/promise-audit.json` via the Write tool. If the response contains no parseable array (timeout, prose-only response, malformed JSON), write `[]` and log: `WARN: promise audit returned no parseable JSON — treating as zero promises found. Run continues.` The audit is a guardrail, not a gate — a flaky audit must not block 3b.
@@ -878,6 +902,7 @@ Hand it the right **scope** and **setup** in the invocation phrase:
 - **Scope → the working tree.** Phrase it as *"review the working tree since `<START_SHA>`"* so `/duet-review` runs in `WORKTREE` mode (`SINCE=$START_SHA`), NOT its default `BASE...HEAD` (which is committed-only and wrong here — `/duet-impl` never commits, so `HEAD == $START_SHA`). `git diff $START_SHA == git diff HEAD ==` the cumulative work. The work was already staged at the top of Step 3, so new files are in scope.
 - **Setup → pass the tuple.** Phrase it as *"duet setup: `<tuple>`"*, the 6-field tuple the block printed: it carries `VOICES` and `FANOUT`, so the loaded `/duet-review` takes its families and its fan-out from it. It validates the tuple and uses it verbatim — no setup prompt, no save; its outside legs review under every strategy but `claude`, because the final gate is the cross-model one. Say nothing about depth: a phrase such as "full review" would override `FANOUT`. Quota-intent words (e.g. "retry every 10 minutes") travel too, since that skill's back-off governs the final gate.
 - **Known issues → pass the file.** When `$RUN_DIR/known-issues.md` exists, add *"known issues: `<that path>`"*. The loaded `/duet-review` copies it verbatim into its own run dir, so the final review reads the same list as every gate. Without it, say nothing: the final review must not write a new list.
+- **Rules → pass the file.** Add *"rules: `$RUN_DIR/rules.md`"* (the file exists even when empty). The loaded `/duet-review` copies it verbatim, so the run has one rules file.
 
 User-visible behavior is one continuous run ending with the verdict. When `/duet-review` finishes, **capture the `Output JSON:` path** from its Step 6 summary (its `verdict.json`) — Step 5 reads the final review's `codebase-fit` findings from that file.
 
@@ -977,7 +1002,7 @@ fi
 
 **2. Fix, then review the fixes once.** Apply each finding in `gate-$FX-attempt-0.prior.json` with the Edit tool (its `suggested_fix.details`, or the arbiter's `fix`), as 2d's retry does. Then run 2c → 2d once with `gate_id=$FX`, `gate_name="final fixes $N"` and `SEGMENT_START_SHA=$START_SHA` (step 1 wrote its phase file). The `.base` file makes it a fix review (the fix diff and the findings to fix); its budget of 0 makes it one review, then the consult and a deferral, never a retry. Then come back here.
 
-**3. Open findings.**
+**3. Open findings.** To send a LOW finding to the arbiter too, list its fingerprints, one per line, in `$RUN_DIR/final-lows-$N.txt`. The block looks each up in the final review's and the fix reviews' `low` lists and Claude's archive, and warns about one it does not find.
 
 ```bash
 VERDICT_JSON="<Output JSON path captured from /duet-review's Step 6 summary>"
@@ -1012,8 +1037,29 @@ if os.path.exists(p('gate-%s-attempt-0-verdict.json')):   # its mediums; never i
 rec = open(p('gate-%s-attempt-0-backend.txt')).read() if os.path.exists(p('gate-%s-attempt-0-backend.txt')) else ''
 if rec.startswith('claude+codex-') and os.path.exists(p('findings-%s-attempt-0-claude.json')):
     items += hm(p('findings-%s-attempt-0-claude.json'))   # Claude's review before the outside voice's confirm
+fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+lows_file = os.path.join(run, 'final-lows-%d.txt' % n)
+want = [l.strip() for l in open(lows_file) if l.strip()] if os.path.exists(lows_file) else []
+if want:   # the implementer's chosen LOWs: the final verdict, every fix review's verdict, Claude's archive
+    pool = [f for f in json.load(open(verdict)).get('low', [])]
+    for k in range(1, n + 1):
+        fk = 'final-fixes-%d' % k
+        for name in ('gate-%s-attempt-0-verdict.json', 'gate-%s-attempt-0-claude-verdict.json'):
+            q = os.path.join(run, name % fk)
+            if os.path.exists(q):
+                pool += json.load(open(q)).get('low', [])
+        q = os.path.join(run, 'findings-%s-attempt-0-claude.json' % fk)
+        if os.path.exists(q):
+            pool += [f for f in json.load(open(q)) if f.get('severity') == 'low']
+    for w in want:
+        hit = next((f for f in pool if fp(f) == w), None)
+        if hit:
+            items.append(hit)
+        else:
+            print('warning: chosen LOW %s is in no verdict or archive of this run' % w, file=sys.stderr)
+rank = {'high': 0, 'medium': 1, 'low': 2}
 seen, keep = set(), []
-items.sort(key=lambda f: f.get('severity') != 'high')   # one fingerprint, two severities: the HIGH stays
+items.sort(key=lambda f: rank.get(f.get('severity'), 3))   # one fingerprint, several severities: the highest stays
 for f in items:
     f['fingerprint'] = '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
     if f['fingerprint'] not in seen:
@@ -1025,7 +1071,7 @@ PY
 echo "Step 3c round $N: $OPEN open finding(s)$([ "$OPEN" = 0 ] && echo ' — run Record with CHOICE=as-is, and Step 3c is done')"
 ```
 
-**4. The arbiter** (only when findings are open). Fill [`references/arbiter-prompt.md`](references/arbiter-prompt.md) with `final-open-$N.json`. **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — as 2c's Claude leg is dispatched (same agent type, model and read-only clause). Write its array to `$RUN_DIR/arbiter-$N.json.tmp`, check it with `~/.claude/skills/koji/bin/koji-duet-findings-check --arbiter`, then `mv` it to `arbiter-$N.json`. A reply that fails the check twice gives no rulings; step 5 still runs. The arbiter only recommends: it is Claude ruling on findings the outside voice may have raised, so the owner decides.
+**4. The arbiter** (only when findings are open). To give it the run's context, write your note on the run (what the owner asked, what you chose not to do, and why) to `$RUN_DIR/arbiter-note.md`; skip it when there is none. Then `~/.claude/skills/koji/bin/koji-arbiter-prompt "$RUN_DIR" "$N"` writes `arbiter-$N.prompt` from [`references/arbiter-prompt.md`](references/arbiter-prompt.md) and `final-open-$N.json`. **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — as 2c's Claude leg is dispatched (same agent type, model and read-only clause), `prompt`: `Read <$RUN_DIR/arbiter-$N.prompt>: it is your whole task.` Write its array to `$RUN_DIR/arbiter-$N.json.tmp`, check it with `~/.claude/skills/koji/bin/koji-duet-findings-check --arbiter`, then `mv` it to `arbiter-$N.json`. A reply that fails the check twice gives no rulings; step 5 still runs. The arbiter only recommends: it is Claude ruling on findings the outside voice may have raised, so the owner decides.
 
 **5. The owner decides.**
 
@@ -1094,7 +1140,14 @@ Auto-fires at end of every run. Keep the plan file in sync with what
 shipped, so `/kick-off` sees the right `status:` and the file records how
 the work landed.
 
-Re-read the source plan and edit it directly:
+Keep the run's records first: a run dir in `$TMPDIR` does not last. Pass the plan's name (with the walk id, when there is one) and the final review's `verdict.json` (the `Output JSON:` path from Step 3b; leave it out when the final review did not run):
+
+```bash
+KEPT=$(~/.claude/skills/koji/bin/koji-run-keep "$RUN_DIR" "<plan file name without .md>" "<Output JSON path, or leave this argument out>") || KEPT=""
+echo "Kept run records: ${KEPT:-none (not a koji project, or git does not ignore the folder; they stay in $RUN_DIR)}"
+```
+
+Every link below cites `$KEPT` when it is not empty, else `$RUN_DIR`. Then re-read the source plan and edit it directly:
 
 The run's verdict is `$RUN_DIR/final-result` when Step 3c wrote one, else the final `/duet-review` verdict.
 
@@ -1106,24 +1159,26 @@ The run's verdict is `$RUN_DIR/final-result` when Step 3c wrote one, else the fi
 - **The run's verdict is REJECT**: leave `status` alone (the implementation is
   not complete). Add `executed: <today>`, `final-review: <verdict>`. Top
   blockquote notes: stages executed but the review surfaced unresolved
-  findings — see the run dir / final-diff for what's outstanding.
+  findings — see `$KEPT` (the kept `verdict.json`, `final-fixes.md`) for what's outstanding.
 - **Step 3 skipped** (`NO_FINAL_REVIEW` set): leave `status` alone, add
   `executed: <today>` + `pending: review`. Blockquote: stages executed,
   review pending.
 
 **Promise audit annotation** — whenever Step 3a ran (`PROMISE_AUDIT_RAN=1`) AND `PROMISE_AUDIT_GAPS > 0`, append one line to the top blockquote (regardless of PASS / REJECT / pending status):
 
-> Promise audit: `$PROMISE_AUDIT_GAPS` gaps in `$PROMISE_AUDIT_TOTAL` promises — see `$RUN_DIR/promise-audit.json`
+> Promise audit: `$PROMISE_AUDIT_GAPS` gaps in `$PROMISE_AUDIT_TOTAL` promises — see `$KEPT/promise-audit.json`
 
 The line is informational, not a status change. A clean PASS with promise gaps still records `status: completed` — the gaps are documented as a known deviation, not a blocker (the user already saw them in Step 6 and chose to ship). Skip the line when the audit didn't run or found zero gaps.
 
 **Deferral annotation** — whenever `$RUN_DIR/deferred-findings.md` exists and is non-empty, append one line to the top blockquote (regardless of status):
 
-> Deferred: `<N>` unresolved HIGH across `<M>` gate(s) — see `$RUN_DIR/deferred-findings.md`
+> Deferred: `<N>` unresolved HIGH across `<M>` gate(s) — see `$KEPT/deferred-findings.md`
 
-When `$RUN_DIR/final-fixes.md` exists, one more line: `> Final review fix round: <final-result> — see $RUN_DIR/final-fixes.md`.
+When `$RUN_DIR/final-fixes.md` exists, one more line: `> Final review fix round: <final-result> — see $KEPT/final-fixes.md`.
 
 Same rule as the promise line: informational, **not a status change**. A clean final `/duet-review` PASS with deferrals still records `status: completed` — the final review is the authority on the cumulative diff (which still contains the deferred code), and the deferrals are documented known-deviations the user triages on return.
+
+**A walk** (`$RUN_DIR/walk` exists): never set the plan-wide `status`, `implemented` or `final-review`. Record the verdict with `~/.claude/skills/koji/bin/koji-plans-research --set-walk "$PLAN_FILE" <walk id> "<PASS, REJECT, or pending: review>"`: it derives `status` itself (completed only when every listed walk has a PASS). Write the tally, verdict and the annotation lines above in one blockquote headed `> Walk <id> (<scope>):`, and on a re-run replace only that walk's blockquote.
 
 On a re-run, replace any prior `/duet-impl` annotation. The edit lands in
 the working tree; `/wrap` commits it.
@@ -1241,6 +1296,7 @@ Deferred: <N> unresolved high finding(s) — see <RUN_DIR>/deferred-findings.md
   Gate <g>: <file>:<line> [<cat>] <desc>  (why: <reason>[; guidance applied])
 Final review: <verdict from /duet-review> [→ <final-result>, see <RUN_DIR>/final-fixes.md]
 Run dir:   <RUN_DIR> (kept for inspection)
+Kept:      <the path in $RUN_DIR/kept-dir, when that file exists>
 ```
 
 The `Promise audit:` line prints only when Step 3a ran (`PROMISE_AUDIT_RAN=1`). When zero gaps, print just the one-line summary; when ≥ 1 gap, indent one bulleted line per gap below it (read each gap's `promise` and `plan_location` from `$RUN_DIR/promise-audit.json`). Promise gaps are NOT a status change — they appear alongside the verdict so the user sees both signals and decides whether to ship as-is.

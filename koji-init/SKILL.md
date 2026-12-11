@@ -269,6 +269,23 @@ wrap:
 
 Set `docs_dir` to the value determined by the workflow: `.koji` for fresh installs and relocations, `docs` if the user chose to keep files in `docs/`.
 
+### 4b. Project memory
+
+`.koji.yaml` is written, so the memory can be adopted now (the key goes into it). Re-source the detection, then ask once with AskUserQuestion:
+
+```bash
+source <(~/.claude/skills/koji/bin/koji-detect)
+~/.claude/skills/koji/bin/koji-memory kickoff 2>/dev/null | grep -E '^MEM_(STATE|NOTES)='
+```
+
+> Keep this project's memory in the repo (`$DOCS_DIR/memory/`, for every agent)? The notes are committed with the docs.
+
+Options:
+- **Yes (private repo)** — run `~/.claude/skills/koji/bin/koji-memory adopt`; it copies Claude's machine-local notes, links this machine, and writes `memory: repo` last.
+- **No** — the answer for a public repo. Run `~/.claude/skills/koji/bin/koji-memory decline`; it writes `memory: off`, so /kick-off stops offering.
+
+Skip the question when `MEM_STATE` is `adopted` or the project already says `memory: off`. When AskUserQuestion is not callable, ask nothing and do not adopt.
+
 ### 5. Wire CLAUDE.md
 
 Check if `CLAUDE.md` exists in the project root.

@@ -115,23 +115,28 @@ The migrator moves any `## Load on Kick-Off` section from `AI_HANDOFF.md` into `
 
 Write a session-start sentinel so `/wrap` can find "files touched this session" deterministically. Do NOT rely on `HEAD@{1}` — that's reflog movement (branch switches, rebases, amends all break it), not a session boundary.
 
-The sentinel lives at `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.config/koji/sessions/<project>-<hash>/start`). Global state, NEVER in the repo, so it can't be committed by accident.
+The sentinel lives at `$SESSION_DIR/start` (`~/.config/koji/sessions/<project>-<hash>/start`). Global state, NEVER in the repo, so it can't be committed by accident. This step reads and writes that own file only, never `$SESSION_START_FILE` (which in a linked worktree may be the main checkout's marker). With each write it records the Claude session in `start-session`, so a later `/wrap` can tell its own marker from another session's.
 
 ```bash
 mkdir -p "$SESSION_DIR"
+START="$SESSION_DIR/start"
+_mark() {   # one line in the marker; the session id (when set) in its own file
+  printf '%s\n' "$HEAD_SHA" > "$START"
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then printf '%s\n' "$CLAUDE_CODE_SESSION_ID" > "$SESSION_DIR/start-session"; else rm -f "$SESSION_DIR/start-session"; fi
+}
 # --verify so empty repos skip cleanly. Without it, `git rev-parse HEAD`
 # writes the literal "HEAD" to stdout (swallowed by 2>/dev/null) — the
 # sentinel would later mask the entire first session's diff.
 if HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null); then
-  OLD_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
+  OLD_START=$(cat "$START" 2>/dev/null || true)
   if [ -z "$OLD_START" ]; then
-    printf '%s\n' "$HEAD_SHA" > "$SESSION_START_FILE"
+    _mark
   elif ! git merge-base --is-ancestor "$OLD_START" HEAD 2>/dev/null \
       && ! git merge-base --is-ancestor HEAD "$OLD_START" 2>/dev/null; then
     # A rebase or an amend left the marked commit off this branch (or gc
     # removed it): its range would list commits of other sessions. A marker
     # that is only ahead of HEAD (an older checkout) is kept.
-    printf '%s\n' "$HEAD_SHA" > "$SESSION_START_FILE"
+    _mark
     echo "Session start reset to HEAD: the old marker ($OLD_START) is not in this branch's history."
   fi
 fi
@@ -353,6 +358,18 @@ Tell the user: `Removed inert bypass key from <file(s)>. To actually run in bypa
 
 Tell the user: `Won't ask again FOR THIS PROJECT. Re-enable with: koji-config set bypass_migration_declined_$SESSION_HASH false`.
 
+### 0j. Project memory (v0.14.0)
+
+koji keeps the project's memory in the repo (`<docs dir>/memory/`), for every agent. This step reports it, links this machine to it, and adopts it when the user asks.
+
+```bash
+source <(~/.claude/skills/koji/bin/koji-detect)
+source <(~/.claude/skills/koji/bin/koji-memory kickoff)
+printf 'MEM_STATE=%s\nMEM_READ=%s\nMEM_PATH=%s\nMEM_CHANGED=%s\nMEM_LINE=%s\nMEM_HOWTO=%s\n' "$MEM_STATE" "$MEM_READ" "$MEM_PATH" "$MEM_CHANGED" "$MEM_LINE" "$MEM_HOWTO"
+```
+
+If the user's phrase asks to keep memory in the repo ("move memory into the repo", "koji owns the memory"), run `koji-memory kickoff --adopt` instead. Never adopt unasked. Steps 2 and 3 use `MEM_READ` and `MEM_LINE`.
+
 ### 1. Check for user-provided focus
 
 If the user typed text after `/kick-off` (e.g., `/kick-off build the news landing page`), use that as the **session focus** — skip reading the last session's starter prompt and use the user's intent instead. Still read handoff and lessons for context.
@@ -406,6 +423,7 @@ Read these files and internalize the content — do NOT dump them back to the us
 
    These are **candidate** lessons — recall is intentionally wide (any focus-token hit, plus a recent baseline). Judge which actually bear on the focus; ignore the rest. Internalize the ones that matter. **If `$FOCUS_EXIT` is non-zero (focus extraction failed), OR `$LESSONS_EXIT` is non-zero, OR `$LESSONS` is empty when focus signals exist**, fall back to reading the top of `lessons.md` directly (first 10 entries) so kick-off still works without focus context — AND surface one line in the kick-off brief naming the degradation, e.g. `> Note: lessons helper degraded (exit $LESSONS_EXIT) — using recency fallback instead of focus ranking.` (or, when `$FOCUS_EXIT` is the nonzero one, `> Note: focus extraction degraded (exit $FOCUS_EXIT) — session-notes/TODO focus may be missing; using recency fallback.`). A nonzero `$FOCUS_EXIT` matters because it means session notes / TODO focus existed but couldn't be read, so the lessons ranking silently lost its focus signal — exactly the silent-degrade shape that kept a BSD-awk bug invisible across multiple versions; visibility is cheap insurance. Cold-start (no focus signals — fresh session with no args, empty Notes, no TODO) returns top 10 by recency automatically and is the documented happy path — no warn needed.
 4. `$DOCS_PATH/agent-session.md` — read the **last** session entry for continuity (what was done, notes for next session)
+5. `$MEM_PATH/MEMORY.md` — only when 0j printed `MEM_READ=1` (the project's memory index; Claude Code loads it by itself otherwise)
 
 ### 2b. Gather extended context (tiered)
 
@@ -686,6 +704,7 @@ Output a concise briefing (not a wall of text):
 > [If tier 2: Context loaded: read plan X, 2 related archived sessions]
 > [If tier 3: Codebase: React 18 + Express, 12 source dirs]
 > [If uncommitted > 0: Note: N uncommitted changes from previous session]
+> [If `MEM_LINE` from 0j is not empty: print it as is]
 >
 > **Focus:** [user's arg if provided, OR the "Notes for Next Session" from the last entry]
 

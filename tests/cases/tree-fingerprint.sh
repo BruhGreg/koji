@@ -261,3 +261,19 @@ test_memory_untracked_code_still_counts() {
   assert_ne "$base" "$(_all_fp "$d")" "untracked code"
   assert_contains "new.txt" "$(cd "$d" && "$FP" --manifest)" "manifest lists it"
 }
+
+test_the_usual_memory_homes_never_move_a_fingerprint() {
+  local d; d="$(_mkrepo homes)"
+  mkdir -p "$d/docs/memory" "$d/.koji/memory"
+  printf 'one\n' >"$d/docs/memory/a.md"; printf 'one\n' >"$d/.koji/memory/b.md"
+  printf '# M\n' >"$d/docs/memory/MEMORY.md"; printf '# M\n' >"$d/.koji/memory/MEMORY.md"
+  printf 'docs_dir: elsewhere\n' >"$d/.koji.yaml"   # the docs dir moved: the old homes hold MEMORY.md at HEAD
+  git -C "$d" add -A; git -C "$d" -c commit.gpgsign=false commit -q -m notes
+  unset KOJI_MEMORY_EXCLUDE
+  local base; base="$(_all_fp "$d")"
+  printf 'edit\n' >>"$d/docs/memory/a.md"; rm "$d/.koji/memory/b.md"; printf 'new\n' >"$d/.koji/memory/c.md"
+  assert_eq "$base" "$(_all_fp "$d")" "notes in the usual homes"
+  printf 'code\n' >>"$d/a.txt"
+  assert_ne "$base" "$(_all_fp "$d")" "code edit moves it"
+  export KOJI_MEMORY_EXCLUDE="docs/memory"
+}

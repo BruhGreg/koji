@@ -67,13 +67,16 @@ if [ -z "$ROOT" ]; then
 fi
 cd "$ROOT"
 
-# Memory notes (koji-memory-path) never count. X holds the exclude pathspec;
+# Memory notes (koji-memory-path --all: the configured folder, docs/memory and
+# .koji/memory) never count. X holds the exclude pathspec;
 # an exclude-only pathspec needs ":/" to mean "everything else".
 unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 export GIT_LITERAL_PATHSPECS=0
-_M=""; [ -n "$_BIN" ] && _M="$("$_BIN/koji-memory-path" 2>/dev/null || true)"
+_M=""; [ -n "$_BIN" ] && _M="$("$_BIN/koji-memory-path" --all 2>/dev/null || true)"
 X=(":/")
-[ -n "$_M" ] && X=(":/" ":(top,exclude,literal)$_M")
+while IFS= read -r _m; do
+  [ -n "$_m" ] && X+=(":(top,exclude,literal)$_m")
+done <<< "$_M"
 
 # --- hasher: md5 → md5sum → shasum → cksum (koji-detect's SESSION_HASH cascade).
 # Resolved with `command -v` BEFORE any bytes flow, not by chaining `md5 ||

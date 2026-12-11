@@ -26,7 +26,25 @@ done
 # The pathspec is ours alone: no inherited global mode applies to it.
 unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 export GIT_LITERAL_PATHSPECS=0
-M="$(cd "$DIR" 2>/dev/null && "$BIN/koji-memory-path")" || M=""
+# The configured memory folder, and docs/memory and .koji/memory too: after a
+# docs-dir move the old notes must not show up as deleted lines.
+# The diff's own revisions count too: notes at the base of a move are still notes.
+REFARGS=(); POS=()
+for a in "$@"; do case "$a" in -*) ;; *) POS+=("$a") ;; esac; done
+for a in ${POS[@]+"${POS[@]}"}; do
+  case "$a" in
+    *...*) l="${a%%...*}"; r="${a#*...}"; [ -n "$l" ] || l=HEAD; [ -n "$r" ] || r=HEAD
+           mb="$(git -C "$DIR" merge-base "$l" "$r" 2>/dev/null || true)"
+           REFARGS+=(--ref "$l" --ref "$r"); [ -z "$mb" ] || REFARGS+=(--ref "$mb") ;;
+    *..*)  l="${a%%..*}"; r="${a#*..}"; [ -n "$l" ] || l=HEAD; [ -n "$r" ] || r=HEAD
+           REFARGS+=(--ref "$l" --ref "$r") ;;
+    *)     REFARGS+=(--ref "$a") ;;
+  esac
+done
+EX=()
+while IFS= read -r m; do
+  [ -n "$m" ] && EX+=(":(top,exclude,literal)$m")
+done < <(cd "$DIR" 2>/dev/null && "$BIN/koji-memory-path" --all ${REFARGS[@]+"${REFARGS[@]}"} 2>/dev/null)
 OUT="$(mktemp "${TMPDIR:-/tmp}/koji-rd.XXXXXX")" || exit 2
 trap 'rm -f "$OUT"' EXIT
 
@@ -34,8 +52,8 @@ trap 'rm -f "$OUT"' EXIT
 # (noprefix, mnemonic prefixes, color, an external diff tool).
 FMT="--no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/"
 RC=0
-if [ -n "$M" ]; then
-  git -C "$DIR" diff $FMT "$@" -- ":(top,exclude,literal)$M" >"$OUT" || RC=$?
+if [ "${#EX[@]}" -gt 0 ]; then
+  git -C "$DIR" diff $FMT "$@" -- "${EX[@]}" >"$OUT" || RC=$?
 else
   git -C "$DIR" diff $FMT "$@" -- >"$OUT" || RC=$?
 fi

@@ -276,3 +276,19 @@ test_a_global_pathspec_mode_does_not_break_the_capture() {
     assert_exit 0 "$RC" "$m=1: $(cat "$TMP/g.err")"
   done
 }
+
+test_the_usual_memory_homes_never_move_the_tree() {
+  local d; d="$(_mkrepo homes)"
+  mkdir -p "$d/docs/memory" "$d/.koji/memory"
+  printf 'one\n' > "$d/docs/memory/a.md"; printf 'one\n' > "$d/.koji/memory/b.md"
+  printf '# M\n' > "$d/docs/memory/MEMORY.md"; printf '# M\n' > "$d/.koji/memory/MEMORY.md"
+  printf 'docs_dir: elsewhere\n' > "$d/.koji.yaml"   # the docs dir moved: the old homes hold MEMORY.md at HEAD
+  git -C "$d" add -A; git -C "$d" -c commit.gpgsign=false commit -q -m notes
+  ( cd "$d" && env -u KOJI_MEMORY_EXCLUDE "$SNAP" capture "$TMP/h.tree" ) >/dev/null
+  printf 'edit\n' >> "$d/docs/memory/a.md"; rm "$d/.koji/memory/b.md"; printf 'new\n' > "$d/.koji/memory/c.md"
+  RC=0; ( cd "$d" && env -u KOJI_MEMORY_EXCLUDE "$SNAP" same "$TMP/h.tree" ) 2>/dev/null || RC=$?
+  assert_exit 0 "$RC" "notes in docs/memory and .koji/memory"
+  printf 'code\n' >> "$d/a.txt"
+  RC=0; ( cd "$d" && env -u KOJI_MEMORY_EXCLUDE "$SNAP" same "$TMP/h.tree" ) 2>/dev/null || RC=$?
+  assert_exit 1 "$RC" "code still moves it"
+}

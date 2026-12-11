@@ -98,3 +98,43 @@ test_a_cross_prompt_holds_the_targets_the_diff_and_known_issues() {
   RC=0; "$GP" "$TMP/run" g1 0 parser --cross claude-b > /dev/null 2>&1 || RC=$?
   assert_exit 2 "$RC" "a family the gate does not have"
 }
+
+_RULES='PROJECT RULES (the owner'"'"'s standing rules; a finding that asks for what a rule forbids is a false positive):
+- never add a lockfile'
+
+test_rules_ride_after_known_issues_and_before_the_note_and_the_diff() {
+  _run_dir
+  printf 'KNOWN ISSUES:\n- the cache is cold on start\n' > "$TMP/run/known-issues.md"
+  printf 'a note\n' > "$TMP/run/gate-g1-note.md"
+  printf '%s\n' "$_RULES" > "$TMP/run/rules.md"
+  _gp
+  P="$TMP/run/prompt-g1-attempt-0.txt"
+  assert_file_contains "- never add a lockfile" "$P"
+  local k r n d
+  k=$(grep -n "the cache is cold" "$P" | head -1 | cut -d: -f1); r=$(grep -n "never add a lockfile" "$P" | head -1 | cut -d: -f1)
+  n=$(grep -n "IMPLEMENTER'S NOTE" "$P" | head -1 | cut -d: -f1); d=$(grep -n "^diff --git" "$P" | head -1 | cut -d: -f1)
+  if [ "$k" -lt "$r" ] && [ "$r" -lt "$n" ] && [ "$n" -lt "$d" ]; then _ok; else _fail "order: known $k rules $r note $n diff $d"; fi
+  # the rules also reach a cross prompt, and its DISAGREE label names them
+  printf '[{"severity":"medium","file":"src/p.c","line":1,"category":"correctness","description":"x"}]' \
+    > "$TMP/run/gate-g1-attempt-0-agy-cross-targets.json"
+  "$GP" "$TMP/run" g1 0 parser --cross agy > "$TMP/out" 2>&1
+  C="$TMP/run/gate-g1-attempt-0-agy.cross.prompt"
+  assert_file_contains "- never add a lockfile" "$C"
+  assert_file_contains "it asks for what a PROJECT RULE forbids" "$C"
+  k=$(grep -n "the cache is cold" "$C" | head -1 | cut -d: -f1); r=$(grep -n "never add a lockfile" "$C" | head -1 | cut -d: -f1)
+  d=$(grep -n "^The diff under review" "$C" | head -1 | cut -d: -f1)
+  if [ "$k" -lt "$r" ] && [ "$r" -lt "$d" ]; then _ok; else _fail "cross order: known $k rules $r diff $d"; fi
+}
+
+test_an_empty_or_missing_rules_file_changes_nothing() {
+  _run_dir
+  printf 'KNOWN ISSUES:\n- slow\n' > "$TMP/run/known-issues.md"
+  printf '[{"severity":"medium","file":"a","line":1,"category":"x","description":"x"}]' > "$TMP/run/gate-g1-attempt-0-codex-cross-targets.json"
+  _gp; "$GP" "$TMP/run" g1 0 parser --cross codex >/dev/null 2>&1
+  cp "$TMP/run/prompt-g1-attempt-0.txt" "$TMP/a1"; cp "$TMP/run/gate-g1-attempt-0-codex.cross.prompt" "$TMP/a2"
+  : > "$TMP/run/rules.md"; _gp; "$GP" "$TMP/run" g1 0 parser --cross codex >/dev/null 2>&1
+  if cmp -s "$TMP/a1" "$TMP/run/prompt-g1-attempt-0.txt" && cmp -s "$TMP/a2" "$TMP/run/gate-g1-attempt-0-codex.cross.prompt"; then _ok; else _fail "an empty rules.md changed a prompt"; fi
+  printf '\n\n' > "$TMP/run/rules.md"; _gp
+  if cmp -s "$TMP/a1" "$TMP/run/prompt-g1-attempt-0.txt"; then _ok; else _fail "a blank rules.md changed the prompt"; fi
+  assert_file_not_contains "PROJECT RULES (the" "$TMP/a1"
+}

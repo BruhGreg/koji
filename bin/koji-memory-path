@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # koji-memory-path — print the project's memory dir, relative to the git top level.
 #
-# Usage: koji-memory-path
+# Usage: koji-memory-path [--all] [--ref <rev>]...
 #
 # Prints "$DOCS_PATH/memory" (from koji-detect, run fresh each time) as a path
 # relative to the git top level, with no trailing slash. It prints nothing, and
@@ -9,9 +9,22 @@
 # outside the repo, or has a ".." part.
 # Override: KOJI_MEMORY_EXCLUDE is the repo-relative path to use instead. Set
 # but empty means off: print nothing.
+# One rule: a folder (the configured one, and with --all docs/memory and
+# .koji/memory too) is printed only when it holds a MEMORY.md in the working
+# tree, the index, HEAD or any --ref <rev> (repeatable); else it is a product
+# folder. --all prints one path per line. A non-empty KOJI_MEMORY_EXCLUDE is
+# printed unconditionally and alone. Off prints nothing.
 # Callers drop this path from tree snapshots, fingerprints and review diffs, so
 # a note changed in a segment is never reviewed.
 set -uo pipefail
+ALL=0; REFS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --all) ALL=1 ;;
+    --ref) [ $# -ge 2 ] && { REFS+=("$2"); shift; } ;;
+  esac
+  shift
+done
 
 case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
 BIN="$(cd "$BIN" 2>/dev/null && pwd)" || exit 0
@@ -20,22 +33,65 @@ TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -n "$TOP" ] || exit 0
 TOP="$(cd "$TOP" 2>/dev/null && pwd -P)" || exit 0
 
+_norm() {   # a repo-relative path, or nothing when it is not a plain one
+  local m="$1"
+  while :; do case "$m" in ./*) m="${m#./}" ;; *) break ;; esac; done   # ./docs/memory → docs/memory
+  m="${m%/}"
+  case "$m" in ""|.|/*|..|../*|*/..|*/../*|*/.|*/./*|*//*) return 0 ;; esac
+  printf '%s\n' "$m"
+}
+
+M=""
 if [ -n "${KOJI_MEMORY_EXCLUDE+x}" ]; then
   M="$KOJI_MEMORY_EXCLUDE"
+  [ -n "$M" ] || exit 0   # set but empty: off, also for --all
 else
   DP="$( eval "$("$BIN/koji-detect" 2>/dev/null)" 2>/dev/null; printf '%s' "${DOCS_PATH:-}" )"
-  [ -n "$DP" ] || exit 0
-  # Resolve the nearest existing parent with pwd -P, so a symlink still matches.
-  P="$DP/memory"; REST=""
-  while [ ! -d "$P" ] && [ "$P" != "/" ] && [ "$P" != "." ]; do
-    REST="/${P##*/}$REST"; P="${P%/*}"; [ -n "$P" ] || P="/"
-  done
-  P="$(cd "$P" 2>/dev/null && pwd -P)" || exit 0
-  P="${P%/}$REST"
-  case "$P" in "$TOP"/*) M="${P#"$TOP"/}" ;; *) exit 0 ;; esac
+  if [ -n "$DP" ]; then
+    # Resolve the nearest existing parent with pwd -P, so a symlink still matches.
+    P="$DP/memory"; REST=""
+    while [ ! -d "$P" ] && [ "$P" != "/" ] && [ "$P" != "." ]; do
+      REST="/${P##*/}$REST"; P="${P%/*}"; [ -n "$P" ] || P="/"
+    done
+    if P="$(cd "$P" 2>/dev/null && pwd -P)"; then
+      P="${P%/}$REST"
+      case "$P" in "$TOP"/*) M="${P#"$TOP"/}" ;; esac
+    fi
+  fi
 fi
+M="$(_norm "$M")"
 
-while :; do case "$M" in ./*) M="${M#./}" ;; *) break ;; esac; done   # ./docs/memory → docs/memory
-M="${M%/}"
-case "$M" in ""|.|/*|..|../*|*/..|*/../*|*/.|*/./*|*//*) exit 0 ;; esac
-printf '%s\n' "$M"
+_holds() {   # _holds <folder> — it has a MEMORY.md somewhere we can see
+  local x="$1" r l
+  [ -e "$TOP/$x/MEMORY.md" ] && return 0
+  l="$(git -C "$TOP" ls-files -- "$x/MEMORY.md" 2>/dev/null)" || return 0   # an unreadable index: assume memory
+  [ -n "$l" ] && return 0
+  git -C "$TOP" cat-file -e "HEAD:$x/MEMORY.md" 2>/dev/null && return 0
+  for r in ${REFS[@]+"${REFS[@]}"}; do
+    git -C "$TOP" cat-file -e "$r:$x/MEMORY.md" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+if [ -n "${KOJI_MEMORY_EXCLUDE:-}" ]; then   # an explicit path: unconditional, alone
+  [ -z "$M" ] || printf '%s\n' "$M"
+  exit 0
+fi
+[ -z "$M" ] || ! _holds "$M" || printf '%s\n' "$M"
+if [ "$ALL" = 1 ]; then
+  # The docs_dir each --ref revision declared: a docs-dir move leaves notes there.
+  CAND=(docs/memory .koji/memory)
+  for r in ${REFS[@]+"${REFS[@]}"}; do
+    dd="$(git -C "$TOP" show "$r:.koji.yaml" 2>/dev/null | sed -n 's/^docs_dir[[:space:]]*:[[:space:]]*//p' | tail -1)"
+    dd="$(printf '%s' "$dd" | sed -E "s/[[:space:]]+#.*$//; s/^[\"']//; s/[\"'][[:space:]]*$//; s/[[:space:]]+$//")"
+    [ -n "$dd" ] || continue
+    c="$(_norm "$dd/memory")"; [ -n "$c" ] && CAND+=("$c")
+  done
+  for x in ${CAND[@]+"${CAND[@]}"}; do
+    [ "$x" = "$M" ] && continue
+    case " ${DONE:-} " in *" $x "*) continue ;; esac
+    DONE="${DONE:-} $x"
+    ! _holds "$x" || printf '%s\n' "$x"
+  done
+fi
+exit 0

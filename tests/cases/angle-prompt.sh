@@ -166,3 +166,25 @@ test_crlf_references_build_the_same_prompt() {
   assert_exit 0 "$rc" "$(cat "$TMP/crlf.err")"
   cmp -s "$TMP/lf.prompt" "$TMP/run/claude-angle-3.prompt" && _ok || _fail "a CRLF checkout builds the LF prompt"
 }
+
+test_rules_follow_known_issues_before_the_diff_and_an_empty_file_changes_nothing() {
+  _run_dir
+  local leg f
+  for leg in outside claude; do
+    "$AP" "$TMP/run" "$leg" single >/dev/null; cp "$TMP/run/$leg.prompt" "$TMP/base-$leg"
+    : > "$TMP/run/rules.md"; "$AP" "$TMP/run" "$leg" single >/dev/null
+    if cmp -s "$TMP/base-$leg" "$TMP/run/$leg.prompt"; then _ok; else _fail "$leg: an empty rules.md changed the prompt"; fi
+  done
+  printf 'PROJECT RULES (the owner'"'"'s standing rules; a finding that asks for what a rule forbids is a false positive):\n- never add a lockfile\n' > "$TMP/run/rules.md"
+  for leg in outside claude; do
+    f="$("$AP" "$TMP/run" "$leg" 2)"
+    assert_file_contains "- never add a lockfile" "$f" "$leg"
+    local k r d
+    k=$(grep -n "x.py: slow" "$f" | cut -d: -f1); r=$(grep -n "never add a lockfile" "$f" | cut -d: -f1)
+    d=$(grep -n "^DIFF" "$f" | cut -d: -f1)
+    if [ "$k" -lt "$r" ] && [ "$r" -lt "$d" ]; then _ok; else _fail "$leg order: known $k rules $r diff $d"; fi
+  done
+  rm "$TMP/run/known-issues.md"
+  f="$("$AP" "$TMP/run" codex single)"
+  assert_file_contains "- never add a lockfile" "$f" "rules without known issues"
+}

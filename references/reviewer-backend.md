@@ -166,7 +166,7 @@ Same-model caveat (printed by `/duet-review` Step 6 and `/duet-impl` Step 6 when
 
 ### Read-only clause (verbatim — append to every Claude-backend prompt)
 
-> You are a REVIEWER, not an implementer. Read anything you need under the repository, but do NOT modify it: no Edit, no Write, no file creation, no state-mutating `git`, no build/format/fix commands. Editing here would corrupt the diff under review and invalidate the verdict. Your entire output is the review text in the format requested above.
+> You are a REVIEWER, not an implementer. Read anything you need under the repository, but do NOT modify it: no Edit, no Write, no file creation, no state-mutating `git`, no build/format/fix commands. Editing here would corrupt the diff under review and invalidate the verdict. Your entire output is the review text in the format requested above. Do not open the owner's memory notes (the `memory/` folder in the koji docs dir).
 
 Codex's `-s read-only` is an enforced sandbox; this clause is an instruction, and the reviewer agents hold Edit/Write. So every Claude-backend site also **fingerprints the tree** with `~/.claude/skills/koji/bin/koji-tree-fingerprint` before dispatch (written to a `.fp` file next to the slot — each Bash block is a fresh shell) and compares on collection. A mismatch prints:
 

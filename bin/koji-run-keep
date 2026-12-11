@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# koji-run-keep — keep a /duet-impl run's small records where the plan can link to them.
+#
+#   koji-run-keep <run_dir> <plan-slug> [extra file ...]
+#
+# Copies the run's record files (deferred-findings.md, final-fixes.md,
+# final-result, promise-audit.json, final-open-*.json, arbiter-*.json,
+# arbiter-note.md, final-lows-*.txt, gate-*-verdict.json, gate-*-backend.txt,
+# known-issues.md, rules.md, duet-setup, walk) and the extra files given into
+# $DOCS_PATH/runs/<YYYY-MM-DD>-duet-impl-<slug>/ (a taken name gets -2, -3, ...;
+# the slug is cut to [a-z0-9-]). Prints that folder, relative to the checkout,
+# and writes it to <run_dir>/kept-dir.
+#
+# It keeps nothing, prints nothing and exits 0 when:
+#   - the project is not a koji project (no project .koji.yaml, no agent-session.md);
+#   - the runs folder or the destination is a symlink, or resolves outside the checkout;
+#   - git does not ignore the destination (it creates $DOCS_PATH/runs/.gitignore
+#     holding `*` when missing, and never edits one that exists).
+# The reason goes to stderr. A failed copy is a warning, never an exit code:
+# the run's report must not stop on a record that could not be kept.
+# Exit 2: usage.
+set -euo pipefail
+
+USAGE="usage: koji-run-keep <run_dir> <plan-slug> [extra file ...]"
+[ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
+RUN="$1"; SLUG_IN="$2"; shift 2
+[ -d "$RUN" ] || { echo "$USAGE" >&2; echo "koji-run-keep: no such run dir: $RUN" >&2; exit 2; }
+BIN="$(cd "$(dirname "$0")" && pwd)"
+
+eval "$("$BIN/koji-detect")"
+[ -n "${PROJECT_ROOT:-}" ] || exit 0
+if [ ! -f "$PROJECT_ROOT/.koji.yaml" ] && [ "${HAS_SESSION_LOG:-false}" != "true" ]; then
+  exit 0   # not a koji project: a docs/ folder alone is no reason to write there
+fi
+
+skip() { echo "koji-run-keep: $1 — the run's records stay in $RUN" >&2; exit 0; }
+
+SLUG="$(printf '%s' "$SLUG_IN" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')"
+[ -n "$SLUG" ] || SLUG=plan
+
+ROOT_REAL="$(cd "$PROJECT_ROOT" && pwd -P)" || skip "cannot resolve the checkout"
+RUNS="$DOCS_PATH/runs"
+[ ! -L "$RUNS" ] || skip "$RUNS is a symlink"
+# The nearest existing parent of the runs folder must resolve inside the checkout.
+P="$RUNS"
+while [ ! -e "$P" ]; do P="$(dirname "$P")"; done
+P_REAL="$(cd "$P" 2>/dev/null && pwd -P)" || skip "cannot resolve $P"
+case "$P_REAL/" in "$ROOT_REAL"/*) ;; *) skip "$RUNS is outside the checkout" ;; esac
+
+mkdir -p "$RUNS" || skip "cannot create $RUNS"
+[ -e "$RUNS/.gitignore" ] || printf '*\n' > "$RUNS/.gitignore" || skip "cannot write $RUNS/.gitignore"
+
+DAY="$(date +%Y-%m-%d)"
+BASE="$RUNS/$DAY-duet-impl-$SLUG"
+DEST="$BASE"; N=1
+# Before any copy: git must ignore the destination, or a record could be committed by accident.
+git -C "$PROJECT_ROOT" check-ignore -q -- "$DEST/final-result" 2>/dev/null \
+  || skip "git does not ignore $DEST (edit $RUNS/.gitignore)"
+until mkdir "$DEST" 2>/dev/null; do
+  N=$((N + 1)); DEST="$BASE-$N"
+  [ "$N" -lt 1000 ] || skip "no free name under $RUNS"
+done
+[ ! -L "$DEST" ] || skip "$DEST is a symlink"
+
+COUNT=0
+keep() {   # keep <file>: a regular file, not a link, copied by its own name
+  [ -f "$1" ] && [ ! -L "$1" ] || return 0
+  if cp "$1" "$DEST/$(basename "$1")"; then COUNT=$((COUNT + 1)); else echo "koji-run-keep: could not copy $1" >&2; fi
+}
+for f in deferred-findings.md final-fixes.md final-result promise-audit.json arbiter-note.md known-issues.md rules.md duet-setup walk; do
+  keep "$RUN/$f"
+done
+for g in "$RUN"/final-open-*.json "$RUN"/arbiter-*.json "$RUN"/final-lows-*.txt "$RUN"/gate-*-verdict.json "$RUN"/gate-*-backend.txt; do
+  [ -e "$g" ] || continue   # an unmatched glob stays literal
+  keep "$g"
+done
+for f in "$@"; do
+  [ -f "$f" ] || { echo "koji-run-keep: extra file not found: $f" >&2; continue; }
+  keep "$f"
+done
+
+if [ "$COUNT" = 0 ]; then rmdir "$DEST" 2>/dev/null || true; exit 0; fi
+REL="${DEST#"$PROJECT_ROOT"/}"
+printf '%s\n' "$REL" > "$RUN/kept-dir"
+printf '%s\n' "$REL"

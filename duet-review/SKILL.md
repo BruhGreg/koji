@@ -50,6 +50,7 @@ echo "Session: $SESSION_DIR"
 - **Review the working tree (uncommitted)** → `WORKTREE`. By default the review spans `base..HEAD` — committed only. If the user wants the uncommitted working-tree changes ("review my working tree", "review uncommitted changes", "review the working tree since `<sha>`"), set `WORKTREE=1` and optionally `SINCE` to the floor ref (default `HEAD`). This ignores `BASE` and `STAGED`. This is the scope `/duet-impl`'s final review uses — its cumulative work lives uncommitted in the working tree (`HEAD` never moves during the walk).
 - **Verdict only, no auto-apply** → `NO_AUTO_APPLY`. By default consensus mechanical fixes prompt the 4-choice apply menu. If the user wants the report without any apply prompt ("no auto-apply", "just the verdict", "report only, don't touch my files", "don't apply anything"), set `NO_AUTO_APPLY=1` — the apply step is skipped and the verdict is emitted as-is. (A required cross-review still runs first; see Step 5.)
 - **Known issues** → `$RUN_DIR/known-issues.md`. By default there is none. If the user or the plan names issues as already known and accepted, write the file with the Write tool right after Step 1's block, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). If the invocation phrase carries `known issues: <path>` — `/duet-impl`'s embedded final review — set `KNOWN_ISSUES_FROM` to that path instead: Step 1 copies the file verbatim, and no new list is written.
+- **Project rules** → `$RUN_DIR/rules.md`. Step 1 builds it, with no input from you. If the phrase carries `rules: <path>` (the embedded final review), set `RULES_FROM` to that path: Step 1 copies the file verbatim.
 
 **Duet setup** → `TUPLE` (`STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT`). Who reviews, at what effort, on which Claude model, with one outside voice or both, and who fans out is decided at the start of this run — never from `.koji.yaml`. Full contract: [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: (1) if the invocation phrase carries `duet setup: <tuple>` — `/duet-impl`'s embedded final review — validate it and use it verbatim: no overlay, no prompt, no save (`EMBEDDED=1`); (2) otherwise baseline (last pick, else defaults) → phrase overlay ("outside at max", "claude reviewer on sonnet", "both outside voices" → `VOICES=both`, "quick review" → high (its `none` fan-out is this run only, below), a fan-out phrase below; a phrase that names one provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so) → if the phrase did not fix the reviewers, ask: *reuse* the last setup, or the dialog. This skill's dialog asks **Reviewer B: outside voice (agy → codex) / both outside voices (agy and codex — only when both are on PATH) / Claude (same-model, quota escape hatch)** — an outside answer sets `VOICES` and keeps a saved `both` / `claude-then-codex` strategy as-is, Claude sets `claude` — then effort for both families and the Claude reviewer model. Under `claude` the second family is `claude-b`, a **fresh-context Claude subagent** (never a fork) on the same prompt: two Claude contexts agreeing is two readings by one model family, so the disagreement signal is weaker and exact-fingerprint agreement inflates the auto-apply bucket; Step 6 says so.
 
@@ -73,6 +74,7 @@ WORKTREE="${WORKTREE:-}"             # "1" → review uncommitted working-tree c
 SINCE="${SINCE:-}"                   # floor ref for WORKTREE mode (default HEAD)
 NO_AUTO_APPLY="${NO_AUTO_APPLY:-}"   # "1" → skip the apply prompt, emit verdict only (Step 5)
 KNOWN_ISSUES_FROM="${KNOWN_ISSUES_FROM:-}"   # "known issues: <path>" from /duet-impl → copied below
+RULES_FROM="${RULES_FROM:-}"                 # "rules: <path>" from /duet-impl → copied below
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"      # outside-voice quota back-off interval (s), default 15 min
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off retries (~5h)
 # Duet setup (see Arguments). The tuple was resolved just before this block —
@@ -153,6 +155,17 @@ else
   # produce an empty diff that reads as "nothing to review" — a silent pass.
   ~/.claude/skills/koji/bin/koji-review-diff "$BASE...HEAD" > "$DIFF_FILE" || { echo "ERROR: cannot diff $BASE...HEAD — name the base ('review against <ref>')"; exit 1; }
   echo "Scope: $BASE..HEAD ($HEAD_SHA)"
+fi
+
+# The owner's rules, once per run, from the revision this scope starts at. An embedded
+# review copies its parent's file. A failure is an empty file: the prompts add nothing.
+if [ -n "$RULES_FROM" ]; then
+  cp "$RULES_FROM" "$RUN_DIR/rules.md" 2>/dev/null || { echo "⚠ rules file $RULES_FROM is not readable — reviewing without it"; : > "$RUN_DIR/rules.md"; }
+else
+  if [ "$WORKTREE" = "1" ]; then RULES_REV="$SINCE"
+  elif [ "$STAGED" = "1" ]; then RULES_REV=HEAD
+  else RULES_REV=$(git merge-base "$BASE" HEAD 2>/dev/null) || RULES_REV="$BASE"; fi
+  ~/.claude/skills/koji/bin/koji-memory rules "$RULES_REV" > "$RUN_DIR/rules.md" 2>/dev/null || : > "$RUN_DIR/rules.md"
 fi
 
 DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
@@ -410,6 +423,9 @@ case "$AGENT" in inherit) AGENT=general-purpose ;; *) AGENT="koji-reviewer-$AGEN
 KNOWN=""; [ -s "$RUN_DIR/known-issues.md" ] && KNOWN="$(cat "$RUN_DIR/known-issues.md")
 
 "
+RULES=""; [ -s "$RUN_DIR/rules.md" ] && RULES="$(cat "$RUN_DIR/rules.md")
+
+"
 : > "$RUN_DIR/cross-calls.tmp"   # renamed once every prompt is written: 4c never sees half a list
 for F in claude claude-b agy codex; do
   T="$RUN_DIR/$F-cross-targets.json"
@@ -429,12 +445,12 @@ $(cat "$RUN_DIR/diff.patch")" ;;
   AGREE-HIGH         | yes, ship-blocking
   AGREE-MEDIUM       | yes, should fix but not blocking
   AGREE-LOW          | yes, nit
-  DISAGREE           | false positive — explain why
+  DISAGREE           | false positive, or it asks for what a PROJECT RULE forbids — explain why
   NEEDS-MORE-CONTEXT | can't tell from what was shown
 
 AGREE-HIGH needs a trigger the changed code can reach. A finding whose description starts with Pre-existing: gets AGREE-MEDIUM at most. Do not AGREE with a finding that is in the KNOWN ISSUES block, unless the diff makes it worse: label it DISAGREE and name the known issue.
 
-${KNOWN}${DIFF}
+${KNOWN}${RULES}${DIFF}
 
 FINDINGS TO ASSESS (JSON):
 $(cat "$T")

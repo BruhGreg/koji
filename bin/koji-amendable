@@ -19,6 +19,10 @@
 #
 #   no-sentinel          $SESSION_START_FILE is missing, or holds something
 #                        `git rev-parse --verify` won't accept
+#   borrowed-marker      the marker is the main checkout's, read from a linked
+#                        worktree, and was not written by this Claude session
+#                        (SESSION_START_OWNED=0 from koji-detect): amending
+#                        against it could take another session's commit
 #   detached             HEAD is not on a branch
 #   merge-commit         HEAD has 2+ parents  (amending one rewrites a merge)
 #   root-commit          HEAD has no parents  (nothing to amend onto)
@@ -37,6 +41,7 @@
 # reported as pushed. Callers that care about the remote must fetch first.
 #
 # Requires $SESSION_START_FILE (from koji-detect); self-sources when unset.
+# $SESSION_START_OWNED comes from koji-detect too (absent means owned).
 set -euo pipefail
 
 if [ -z "${SESSION_START_FILE:-}" ]; then
@@ -98,6 +103,11 @@ _check() {
   sentinel_rev="$(git rev-parse --verify -q "${sentinel_raw}^{commit}" 2>/dev/null || true)"
   if [ -z "$sentinel_rev" ]; then
     _verdict "no-sentinel"; return
+  fi
+
+  # 1b. the marker is ours (an own marker, or one this same session wrote)
+  if [ "${SESSION_START_OWNED:-1}" = "0" ]; then
+    _verdict "borrowed-marker"; return
   fi
 
   # 2. HEAD is attached

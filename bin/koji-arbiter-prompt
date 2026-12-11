@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# koji-arbiter-prompt — write the /duet-impl arbiter's prompt from files.
+#
+#   koji-arbiter-prompt <run_dir> <N>
+#
+# Reads, from <run_dir>:
+#   final-open-<N>.json   the open findings (required, not empty)
+#   arbiter-note.md       optional; the implementer's note on the run, else "(none)"
+#   rules.md              optional; the owner's rules, appended after the run context
+#                         when not empty (empty or missing: the prompt is unchanged)
+# Writes <run_dir>/arbiter-<N>.prompt: the part of
+# duet-impl/references/arbiter-prompt.md below its first `---` line, with
+# {open_findings} and {run_context} filled in one pass, so placeholder text
+# inside a finding or the note is never filled again. Prints the path.
+#
+# Exit 0: written. Exit 1: the template, its `---` line or a placeholder is
+# missing, the open list is missing or empty, or a write failure; nothing is
+# written. Exit 2: usage.
+set -euo pipefail
+
+USAGE="usage: koji-arbiter-prompt <run_dir> <N>"
+[ "$#" -eq 2 ] || { echo "$USAGE" >&2; exit 2; }
+case "$2" in ''|*[!0-9]*) echo "$USAGE" >&2; exit 2 ;; esac
+BIN="$(cd "$(dirname "$0")" && pwd)"
+TEMPLATE="$BIN/../duet-impl/references/arbiter-prompt.md"
+
+exec "$BIN/koji-py" - "$TEMPLATE" "$1" "$2" <<'PY'
+import os, re, sys
+
+template, run, n = sys.argv[1:4]
+def die(msg):
+    sys.exit('koji-arbiter-prompt: ' + msg)
+def read(path):
+    with open(path, encoding='utf-8', errors='replace', newline='') as fh:
+        return fh.read().replace('\r\n', '\n')
+
+try:
+    t = read(template)
+except OSError:
+    die('arbiter prompt template missing at %s' % template)
+m = re.search(r'^---[ \t]*\n(.*)\Z', t, re.S | re.M)   # below the first --- line
+body = m.group(1).strip('\n') if m else ''
+if not body or '{open_findings}' not in body or '{run_context}' not in body:
+    die('the template has no "---" line followed by a prompt with {open_findings} and {run_context}')
+
+open_file = os.path.join(run, 'final-open-%s.json' % n)
+try:
+    findings = read(open_file).strip('\n')
+except OSError:
+    findings = ''
+if not findings.strip():
+    die('%s is missing or empty: the arbiter is never dispatched on nothing' % open_file)
+note_file = os.path.join(run, 'arbiter-note.md')
+note = read(note_file).strip('\n') if os.path.isfile(note_file) else ''
+values = {'open_findings': findings, 'run_context': note if note.strip() else '(none)'}
+out = re.sub(r'\{(open_findings|run_context)\}', lambda x: values[x.group(1)], body) + '\n'
+rules_file = os.path.join(run, 'rules.md')
+rules = read(rules_file).strip('\n') if os.path.isfile(rules_file) else ''
+if rules.strip():
+    out += '\n' + rules + '\n'
+
+dest = os.path.join(run, 'arbiter-%s.prompt' % n)
+try:
+    with open(dest + '.tmp', 'w', encoding='utf-8', newline='\n') as fh:
+        fh.write(out)
+    os.replace(dest + '.tmp', dest)
+except OSError as e:
+    die('cannot write %s: %s' % (dest, e))
+print(dest)
+PY

@@ -204,3 +204,50 @@ test_kickoff_focus_skips_a_fenced_block_in_todo() {
   assert_not_contains "not a task" "$OUT"
   assert_not_contains "walrus" "$OUT"
 }
+
+# --- --loko-dropped: paths that left Load on Kick-Off within the last N wraps ---
+_loko_repo() {   # a scripted history of agent-session.md; PR is the project
+  PR="$TMP/lk"; rm -rf "$PR"; mkdir -p "$PR/docs"
+  git -C "$PR" init -q
+  local v
+  for v in "a b" "a" "a c"; do
+    { printf '# Log\n\n## Load on Kick-Off\n\n'; for d in $v; do printf -- '- docs/%s.md\n' "$d"; done; printf '\n## Session: x\n'; } > "$PR/docs/agent-session.md"
+    git -C "$PR" add -A && git -C "$PR" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm "wrap $v"
+  done
+}
+_dropped() {   # _dropped [N...] → the paths, space-joined
+  ( export PROJECT_ROOT="$PR" DOCS_PATH="$PR/docs" PLANS_DIR="$PR/docs/plans" RESEARCH_DIR="$PR/docs/research"
+    "$DS" --loko-dropped "$@" | tr '\n' ' ' )
+}
+
+test_loko_dropped_over_a_scripted_history() {
+  _loko_repo
+  assert_eq "docs/b.md " "$(_dropped)" "b left in the second wrap: within the default 3"
+  assert_eq "docs/b.md " "$(_dropped 2)" "N=2: three versions are read"
+  assert_eq "" "$(_dropped 1)" "N=1: only the last two versions, b is older"
+  assert_eq "docs/b.md " "$(_dropped abc)" "a bad N falls back to 3"
+}
+
+test_loko_dropped_counts_an_uncommitted_drop() {
+  _loko_repo
+  printf '# Log\n\n## Load on Kick-Off\n\n- docs/a.md\n\n## Session: x\n' > "$PR/docs/agent-session.md"
+  assert_eq "docs/b.md docs/c.md " "$(_dropped | tr ' ' '\n' | sort | tr '\n' ' ')" "c is dropped in the working tree"
+}
+
+test_loko_dropped_without_history_is_empty() {
+  PR="$TMP/lk2"; rm -rf "$PR"; mkdir -p "$PR/docs"; git -C "$PR" init -q
+  printf '## Load on Kick-Off\n- docs/a.md\n' > "$PR/docs/agent-session.md"
+  assert_eq "" "$(_dropped)"
+}
+
+test_scan_tagged_leaves_the_memory_folder_out() {
+  PR="$TMP/sc"; rm -rf "$PR"; mkdir -p "$PR/docs/memory" "$PR/src"
+  git -C "$PR" init -q
+  printf -- '---\ncovers: src\n---\nreal doc\n' > "$PR/docs/real.md"
+  printf -- '---\nname: n\ncovers: src\n---\nnote\n' > "$PR/docs/memory/n.md"
+  echo x > "$PR/src/a"
+  git -C "$PR" add -A && git -C "$PR" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm c
+  out=$( export PROJECT_ROOT="$PR" DOCS_PATH="$PR/docs" PLANS_DIR="$PR/docs/plans" RESEARCH_DIR="$PR/docs/research"; "$DS" --scan-tagged | cut -f1 )
+  assert_contains "docs/real.md" "$out"
+  assert_not_contains "memory" "$out"
+}

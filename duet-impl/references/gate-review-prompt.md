@@ -21,7 +21,7 @@ Check:
 - **Scope undershoot** — did they skip required phase work?
 - **Latent bugs** — would these changes cause problems downstream?
 - **Correctness, security, data loss** in the changes themselves.
-- **Codebase fit** — does this diff match the conventions of the files it touches (naming, structure, idioms, layering), and `CODEBASE_CONVENTIONS.md` (in the koji docs dir, `.koji/` by default) — including the convention docs it lists under `sources:` — if the project has one? Read sibling files to learn the local idiom; fit is judged against *this* project, not generic best practice.
+- **Codebase fit** — does this diff match the conventions of the files it touches (naming, structure, idioms, layering), and `CODEBASE_CONVENTIONS.md` (in the koji docs dir, `.koji/` by default) — including the convention docs it lists under `sources:` — if the project has one — and the PROJECT RULES block, when one is given? Read sibling files to learn the local idiom; fit is judged against *this* project, not generic best practice.
 - **Dead code** — does this segment leave behind any code path the new work makes unreachable? Look for: superseded helpers with no remaining callers in the diff scope, branches that became structurally dead after a refactor, `match`/`switch` arms a new path can never reach. Surface as `deadcode`; severity per the guide below; carve-outs apply.
 - **Docstrings and comments describe the code, not its history.** New or changed docstrings and comments must read to open-source product standard: what the thing does, what it needs, what it returns, any constraint a caller must know; usage examples are fine where the language's docstring convention supports them. Flag any that carry dates, version numbers, plan or gate names, reviewer references, "per X", "see plan Y", or a decision's rationale. A "why" that explains a non-obvious constraint in the code itself ("must run before X because Y holds the lock") is about the code and is fine. Surface as `style`, severity `medium`.
 
@@ -104,7 +104,7 @@ You are checking findings on one phase of a plan, named "{gate_name}". Other rev
   AGREE-HIGH         | yes, ship-blocking
   AGREE-MEDIUM       | yes, should fix but not blocking
   AGREE-LOW          | yes, nit
-  DISAGREE           | false positive — explain why
+  DISAGREE           | false positive, or it asks for what a PROJECT RULE forbids — explain why
   NEEDS-MORE-CONTEXT | can't tell from what was shown
 
 AGREE-HIGH needs a trigger the changed code can reach. A finding whose description starts with Pre-existing: gets AGREE-MEDIUM at most. Do not AGREE with a finding that is in the KNOWN ISSUES block, unless the diff makes it worse: label it DISAGREE and name the known issue.

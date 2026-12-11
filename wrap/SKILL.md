@@ -146,6 +146,8 @@ The grep is a **best-effort hint, not the authority**: it catches checkbox-style
 **Re-check each still-active plan's `next-step` (v0.8.0).** A `next-step:` line survives wraps untouched by default, so a step that was actually done this session keeps being rendered at every `/kick-off` until someone notices. Run this after the status flips:
 
 ```bash
+source <(~/.claude/skills/koji/bin/koji-detect)
+[ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
 ACTIVE_PLANS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
 if [ -n "$SESSION_START" ] && git rev-parse --verify "$SESSION_START" >/dev/null 2>&1; then
@@ -220,9 +222,11 @@ Each record is tab-separated: `<path>\t<status>\t<drift>\t<last_commit>\t<covers
 
 **Compute session context:**
 
-The session boundary lives in `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.config/koji/sessions/<project>-<hash>/start` — global state, never in the repo). Read it — do NOT use `HEAD@{1}`, which is reflog movement (branch switches, rebases, amends all break it).
+The session boundary lives in `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.config/koji/sessions/<project>-<hash>/start` — global state, never in the repo; in a linked worktree with no marker of its own, the main checkout's marker when it names an ancestor of HEAD). Read it — do NOT use `HEAD@{1}`, which is reflog movement (branch switches, rebases, amends all break it).
 
 ```bash
+source <(~/.claude/skills/koji/bin/koji-detect)
+[ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
 if [ -n "$SESSION_START" ] && git rev-parse --verify "$SESSION_START" >/dev/null 2>&1; then
   TOUCHED=$( (git diff --name-only "$SESSION_START..HEAD" 2>/dev/null; git diff --name-only HEAD 2>/dev/null) | sort -u)
@@ -364,7 +368,7 @@ Skip Pre-check 3 if `LOKO_REPORT` is empty or has zero entries under `$PLANS_DIR
 2. **Drift status is `stale` or `orphan`**: user may have it in LOKO specifically because they want to fix it next session. Leave alone. (**Exception:** doesn't apply to docs flagged by Pre-check 1 (self-tagged temp) or Pre-check 2 (`established + unmentioned`) — both signals are stronger than the "might want to fix" assumption. If two wraps have passed without any session mention, that "might want to fix" signal is stale too.)
 3. **Covers next-session mission**: if any of the doc's `covers:` paths fall inside the next-session scope (per starter prompt / Notes / TODO items), keep — Claude judgment.
 
-**Deferred guard (known gap)**: "manually re-added in last 3 sessions" not implemented — bouncing-back docs get re-suggested each wrap until pinned. Revisit if it bites.
+**Deferred guard (known gap)**: the re-add half is built (a dropped doc is not re-added within 3 wraps, see Consolidated proposal). A doc the user re-adds by hand is not guarded: it can still be removed again each wrap until pinned.
 
 **Pass C candidates that survive the guards** become **remove suggestions**. Tag each removal with the strongest signal that fires:
 
@@ -384,6 +388,14 @@ If Pass C produces zero remove candidates after guards, that's fine — proceed 
 ### Consolidated proposal
 
 Merge Pass A + Pass B (adds) and Pass C (removes). If both lists are empty, skip silently — no prompt, no output.
+
+**Drop recently dropped docs from the adds** (every add path: A.1, A.2 and B). A doc that left `## Load on Kick-Off` within the last 3 wraps stays out until then:
+
+```bash
+~/.claude/skills/koji/bin/koji-doc-status --loko-dropped 3
+```
+
+Remove each listed path from the add candidates and print `not re-added: <doc> — left Load on Kick-Off within the last 3 wraps` for it. Then continue with what is left.
 
 **Render the proposal as text first:**
 
@@ -566,7 +578,28 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 **Important:** Steps 1-4 above only edit files. No commits happen until this step.
 
 1. Run `git status` and `git diff --stat` to capture **all** changes (session work, wrap doc updates, and permission changes).
-2. Classify every changed file as either **code** (session work) or **docs** (koji files: `$DOCS_PATH/lessons.md`, `$DOCS_PATH/AI_HANDOFF.md`, `$TODO_PATH`, `$DOCS_PATH/COMPLETED_TASKS.md`, `$DOCS_PATH/agent-session.md`, `$DOCS_PATH/SESSION_TEMPLATE.md`, `$DOCS_PATH/$ARCHIVE_DIR/**`, `$PLANS_DIR/**`, `$RESEARCH_DIR/**`, `.claude/settings.json`).
+
+   Then list the memory notes of this session. This block runs in its own shell, so it reads the marker itself:
+
+   ```bash
+   source <(~/.claude/skills/koji/bin/koji-detect)
+   START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
+   NOTES=$(~/.claude/skills/koji/bin/koji-memory changed "$START" 2>/dev/null || true)
+   if ~/.claude/skills/koji/bin/koji-memory adopted; then
+     HERE=""; [ "$MAIN_ROOT" = "$PROJECT_ROOT" ] || HERE=" here"
+     [ -z "$NOTES" ] || { echo "Memory notes this session (committed with the docs$HERE):"; printf '%s\n' "$NOTES"; }
+     if [ "$MAIN_ROOT" != "$PROJECT_ROOT" ]; then
+       MAIN_NOTES=$(cd "$MAIN_ROOT" && ~/.claude/skills/koji/bin/koji-memory changed 2>/dev/null || true)
+       [ -z "$MAIN_NOTES" ] || { echo "Memory notes saved in the main checkout (a /wrap there commits them):"; printf '%s\n' "$MAIN_NOTES"; }
+     fi
+   elif [ -n "$NOTES" ]; then
+     echo "Memory notes this session (not adopted: /wrap leaves them out of the commit):"; printf '%s\n' "$NOTES"
+   fi
+   [ -z "$NOTES" ] || ~/.claude/skills/koji/bin/koji-memory check 2>/dev/null || true
+   ```
+
+   Show the problems `check` prints, in the summary. They do not block the commit.
+2. Classify every changed file as either **code** (session work) or **docs** (koji files: `$DOCS_PATH/lessons.md`, `$DOCS_PATH/AI_HANDOFF.md`, `$TODO_PATH`, `$DOCS_PATH/COMPLETED_TASKS.md`, `$DOCS_PATH/agent-session.md`, `$DOCS_PATH/SESSION_TEMPLATE.md`, `$DOCS_PATH/$ARCHIVE_DIR/**`, `$PLANS_DIR/**`, `$RESEARCH_DIR/**`, `.claude/settings.json`, and the memory folder `$DOCS_PATH/memory/**` in an adopted project, in any checkout).
 3. **Amend eligibility** — compute once, before choosing a strategy:
 
    ```bash
@@ -574,7 +607,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    echo "Amendable: $AMENDABLE ($REASON) | HEAD: \"$HEAD_SUBJECT\" ($((HEAD_AGE_SECONDS / 60)) min ago)"
    ```
 
-   `AMENDABLE=true` means HEAD is your own, single-parent commit, made after this session's `/kick-off` sentinel, and not known to be pushed (as of the last fetch). Folding the wrap docs into the work commit they belong to is the same-session case — "I committed the work five minutes ago; the session log goes with it." It is an *option*, never a default. When `AMENDABLE` is `false`, never offer it; `REASON` says why (`pushed`, `other-author`, `no-sentinel`, `merge-commit`, …). The exact command, when amending:
+   `AMENDABLE=true` means HEAD is your own, single-parent commit, made after this session's `/kick-off` sentinel, and not known to be pushed (as of the last fetch). Folding the wrap docs into the work commit they belong to is the same-session case — "I committed the work five minutes ago; the session log goes with it." It is an *option*, never a default. When `AMENDABLE` is `false`, never offer it; `REASON` says why (`pushed`, `other-author`, `no-sentinel`, `borrowed-marker`, `merge-commit`, …). The exact command, when amending:
 
    ```bash
    git commit --amend --no-edit --trailer "Wrap-Folded-In: <one line — e.g. session log, handoff, TODO>"
@@ -642,6 +675,17 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 5. **Commit rule.** No approval wait: apply the strategy (sub-step 6), print the message you used, commit. A failed gate still aborts (sub-step 4). **If `git commit` (or the amend) itself exits non-zero** — a hook, signing, or identity failure; Bash here is not `errexit`, so check `$?` — print its output, say `Commit failed (exit N) — nothing committed; changes remain staged.`, and treat it exactly like a failed gate: sub-step 7 reports it, sub-step 8 is skipped.
 
+   **Memory guard.** Right before **every** `git commit` or amend (Together, each Split commit, a docs-only commit, an amend), run:
+
+   ```bash
+   ~/.claude/skills/koji/bin/koji-memory guard-staged; GUARD=$?
+   [ "$GUARD" = 0 ] || echo "Memory guard failed (exit $GUARD) — nothing committed; changes remain staged."
+   [ "$GUARD" = 0 ] && [ -z "$(git diff --cached --name-only)" ] && echo "Nothing left staged after the memory guard — commit skipped."
+   true
+   ```
+
+   It unstages a staged memory note that has a likely secret or an email address and prints `left out: <file>` for it. On any non-zero exit, make no commit and skip sub-step 8 (the marker stays), like a failed gate. When nothing is left staged, skip that commit; sub-step 8 still runs.
+
 6. Determine the commit strategy:
 
    **If there are only doc changes (work was already committed):**
@@ -685,9 +729,13 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 7. **After committing**, run `git status`. If the worktree is clean, move on. If there are unexpected leftover changes, **report them to the user** but do NOT create additional commits. Let the user decide in the next step or manually. If the gate aborted the commit, say so here again in one line.
 
-8. **Delete the session-start sentinel and per-session state** so the next `/kick-off` creates a fresh boundary — **only when this wrap's commit landed** (or there was nothing to commit). If the gate aborted or the commit command itself failed (sub-steps 4–5), skip this step entirely: the boundary stays for the wrap that eventually lands it.
+8. **Delete the session-start sentinel and per-session state** so the next `/kick-off` creates a fresh boundary — **only when this wrap's commit landed** (or there was nothing to commit). If the gate aborted, the memory guard failed or the commit command itself failed (sub-steps 4–5), skip this step entirely: the boundary stays for the wrap that eventually lands it.
    ```bash
-   rm -f "$SESSION_START_FILE"
+   source <(~/.claude/skills/koji/bin/koji-detect)
+   ~/.claude/skills/koji/bin/koji-memory seen 2>/dev/null || true
+   rm -f "$SESSION_DIR/start" "$SESSION_DIR/start-session"
+   # a borrowed marker (a linked worktree reading the main checkout's) goes only when this session wrote it
+   if [ "$SESSION_START_FROM" = main ] && [ "$SESSION_START_OWNED" = 1 ]; then rm -f "$MAIN_SESSION_DIR/start" "$MAIN_SESSION_DIR/start-session"; fi
    [ -n "$SESSION_DIR" ] && rm -f "$SESSION_DIR/duet-rules.json"
    rmdir "$SESSION_DIR" 2>/dev/null || true
    ```
