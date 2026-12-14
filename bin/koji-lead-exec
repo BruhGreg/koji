@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# koji-lead-exec — one fresh-context review by the lead's own family, for a lead
+# that has no subagent tool (Codex, agy). Reads the prompt on stdin, prints the
+# reply on stdout — the same contract as koji-codex-exec and koji-agy-exec.
+#
+#   koji-lead-exec <timeout> <effort> <root>     effort: max|xhigh|high|inherit
+#
+# Where a skill launches a Claude reviewer (the `claude` / `claude-b` legs, a
+# Claude angle, a Claude cross-review or consult) with the Agent tool, a Codex
+# or agy lead runs this instead: references/harness.md has the block.
+#   gpt lead        → koji-codex-exec (a fresh `codex exec`, read-only)
+#   gemini / claude
+#   under agy       → koji-agy-exec, pinned to the declared model when there is one
+#   Claude Code     → exit 79: it runs these legs with the Agent tool
+# `inherit` (the session's own effort, which only Claude Code can pass on)
+# becomes xhigh. KOJI_ROLE=lead makes each adapter check the reverse rule: the
+# voice must BE the lead's family. Exit codes are the adapters' (78 refused,
+# 79 the caller is broken, 75 skipped, 124 timed out).
+set -uo pipefail
+
+case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
+KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji-lead-exec: cannot resolve its own directory — no call made" >&2; exit 125; }
+
+[ "$#" -eq 3 ] || { echo "usage: koji-lead-exec <timeout> <effort> <root>  (prompt on stdin)" >&2; exit 79; }
+TIMEOUT="$1"; EFFORT="$2"; ROOT="$3"
+[ "$EFFORT" = inherit ] && EFFORT=xhigh
+
+FAM=$("$KOJI_BIN/koji-lead" family 2>/dev/null || echo unknown)
+HARNESS=$("$KOJI_BIN/koji-lead" harness 2>/dev/null || echo claude)
+case "$FAM:$HARNESS" in
+  unknown:*) ;;                         # refused below
+  *:agy) ADAPTER=agy ;;                 # an agy lead reviews with agy, on its declared model
+  gpt:*) ADAPTER=codex ;;
+  gemini:*) ADAPTER=agy ;;
+  claude:*)
+    echo "koji-lead-exec: Claude Code runs the lead's reviews with the Agent tool — not this script" >&2
+    exit 79 ;;
+esac
+case "$FAM" in
+  unknown)
+    echo "koji-lead-exec: cannot tell which model family leads this session — declare it once: ~/.claude/skills/koji/bin/koji-lead set <your model id>" >&2
+    exit 78 ;;
+esac
+
+if [ "$ADAPTER" = agy ]; then
+  # The lead's own model, never an outside pin left in the environment.
+  M=$("$KOJI_BIN/koji-lead" model 2>/dev/null || echo -)
+  if [ "$M" != "-" ]; then export KOJI_AGY_MODEL="$M"; else unset KOJI_AGY_MODEL; fi
+fi
+KOJI_ROLE=lead exec "$KOJI_BIN/koji-$ADAPTER-exec" "$TIMEOUT" "$EFFORT" "$ROOT"

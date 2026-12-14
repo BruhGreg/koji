@@ -91,7 +91,8 @@ case "$cmd" in
     for f in claude "${LEGS[@]}"; do
       [ -r "$run/round-$round-$f.md" ] || { echo "ERROR: positions: $run/round-$round-$f.md is missing — nothing written" >&2; exit 1; }
     done
-    printf '%s Claude\n\n%s\n' "$h" "$(cat "$run/round-$round-claude.md")"
+    # The lead's position: Claude, Codex or agy (bin/koji-lead).
+    printf '%s %s\n\n%s\n' "$h" "$("$(dirname "$0")/koji-lead" name 2>/dev/null || echo Claude)" "$(cat "$run/round-$round-claude.md")"
     for leg in "${LEGS[@]}"; do
       _who "$leg" "$run/round-$round-$leg.md.provider"
       printf '\n%s Outside voice (%s)\n\n%s\n' "$h" "$WHO" "$(cat "$run/round-$round-$leg.md")"

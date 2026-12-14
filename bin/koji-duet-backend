@@ -5,7 +5,7 @@
 #        koji-duet-backend provider <record> | b-provider <run-dir>   (see below)
 #        koji-duet-backend outside-legs|gate-legs|review-legs|fanout …  (the legs, below)
 #
-# The legs (0.13.0). Each prints ONE LEG PER LINE — zsh never word-splits a
+# The legs (0.13.0; any lead since 0.15.0). Each prints ONE LEG PER LINE — zsh never word-splits a
 # variable, so a caller loops with `while IFS= read -r LEG`, never `for x in $L`.
 # A leg is a family: `claude`, `claude-b` (the second Claude under strategy
 # claude), `agy` or `codex` (pinned), or `outside` (the outside_order walk).
@@ -99,8 +99,21 @@ _tuple() {   # _tuple <setup-file> — the validated tuple; exit 3 when run stat
   "$KOJI_BIN/koji-duet-setup" validate "$(head -n1 "$1")" \
     || { printf 'ERROR: duet setup file invalid: %s — run state lost\n' "$1" >&2; exit 3; }
 }
+# The lead (bin/koji-lead). The `claude` and `claude-b` legs are the lead's
+# family whoever leads; under a Codex or agy lead they run as fresh CLI calls
+# (koji-lead-exec). Two outside voices need two families besides the lead's,
+# and the pair is agy (Gemini) + codex (GPT): only a Claude Code lead has both
+# (under an agy lead, `agy` would name the lead's CLI and a voice at once).
+LEAD_FAM=$("$KOJI_BIN/koji-lead" family 2>/dev/null || echo unknown)
+LEAD_NAME=$("$KOJI_BIN/koji-lead" name 2>/dev/null || echo Claude)
+LEAD_CLI=""   # the lead's own CLI, by who leads: an agy lead on a GPT model is agy
+case "$LEAD_NAME" in Codex) LEAD_CLI=codex ;; agy) LEAD_CLI=agy ;; esac
 _outside_legs() {   # _outside_legs <one|both>
   local a=0 c=0 why
+  if [ "$1" = both ] && [ "$LEAD_NAME" != Claude ]; then
+    printf 'koji-duet-backend: both outside voices asked, but the lead is %s — one outside voice (the outside_order walk, without the lead'"'"'s family) instead\n' "$LEAD_NAME" >&2
+    printf 'outside\n'; return 0
+  fi
   if [ "$1" = both ]; then
     # command -v per CLI, not koji-outside-exec --available: that lists only
     # the providers in outside_order.
@@ -148,16 +161,22 @@ case "$CONTEXT" in
       none) printf 'single\n' ;;
       auto)
         if [ "$FAM" = claude ]; then
-          case "$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3)" in max) printf 'max\n' ;; inherit) printf 'session\n' ;; *) printf 'single\n' ;; esac
+          # `session` asks the lead to check its own /effort: only Claude Code can.
+          case "$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3):$LEAD_NAME" in max:*) printf 'max\n' ;; inherit:Claude) printf 'session\n' ;; *) printf 'single\n' ;; esac
         else printf 'single\n'; fi ;;
       *)
-        ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$FAM(:|\$)" || true)
+        # The lead's review takes a `claude` entry, or an entry for the lead's
+        # own CLI (a saved `codex:high` under a Codex lead), at the lead's effort.
+        # Two entries can name it (`claude` and the lead's CLI): one with an effort wins.
+        PAT="$FAM"; [ "$FAM" = claude ] && [ -n "$LEAD_CLI" ] && PAT="(claude|$LEAD_CLI)"
+        ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$PAT:" | head -n1 || true)
+        [ -n "$ENTRY" ] || ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$PAT\$" | head -n1 || true)
         if [ -z "$ENTRY" ]; then printf 'single\n'
         else
-          case "$ENTRY" in
-            *:*)    printf '%s\n' "${ENTRY#*:}" ;;
-            claude) "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3 ;;   # max|xhigh|high|inherit
-            *)      "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 2 ;;   # max|xhigh|high
+          case "$FAM:$ENTRY" in
+            *:*:*)   printf '%s\n' "${ENTRY#*:}" ;;
+            claude:*) "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3 ;;   # max|xhigh|high|inherit
+            *)        "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 2 ;;   # max|xhigh|high
           esac
         fi ;;
     esac

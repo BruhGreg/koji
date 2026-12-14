@@ -33,20 +33,20 @@ Don't auto-invoke on generic "let's decide" / "help me think this through" — t
 ## Preamble
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
 # It runs under NO_CODEX too: inside such a harness the "Claude" voice is that
 # agent's model, so even a Claude-only run would be mislabeled.
-# Exit 78 = harness mismatch. It must STOP THE RUN, not just this block.
+# Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
 ~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
 echo "=== koji triangulate ==="
 echo "Project: $PROJECT_NAME"
 ```
 
-**If the preamble exits 78 — harness mismatch.** This session is running inside another agent's harness (codex or agy), so no outside voice is possible here — `--no-codex` included. Stop the run and report *"outside review unavailable: harness mismatch; no outside process started. Missing coverage."* **Never substitute a fresh-context Claude reviewer for it** — the quota-substitution rule does not apply here. Inside another agent's harness that substitution makes Reviewer A review itself, which is exactly the two-placeholders-into-a-PASS failure koji forbids. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 If no outside voice is installed (neither agy nor codex on PATH, in the configured order), warn and continue in Claude-only mode (degraded — true triangulation needs both AI voices):
 
@@ -308,12 +308,12 @@ AGY_MODEL=$(cat "$RUN_DIR/agy-model" 2>/dev/null || true)
 KOJI_AGY_MODEL="$AGY_MODEL" ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CODEX_FILE.provider" --expect prose --leg "$LEG" \
   < "$PROMPT_TXT" > "$CODEX_FILE.raw" 2> "$CODEX_FILE.err"
 CE=$?; echo "$CE" > "$CODEX_FILE.exit"
-# Exit 78 is a harness mismatch, NOT a reviewer failure: stop the run, report
+# Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
 # missing coverage, and do not substitute a Claude reviewer. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
 # SUCCESSFUL review, so the harness would report every good dispatch as failed.
 if [ "$CE" = "78" ]; then
-  echo "FATAL: harness mismatch (this session runs inside codex or agy) — stop the run, do not classify, do not substitute" >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — stop the run, do not classify, do not substitute" >&2
 fi
 ```
 
@@ -343,7 +343,7 @@ if [ "$CODEX_EXIT" = "79" ]; then
 elif [ "$CODEX_EXIT" = "78" ]; then
   # Harness mismatch: no outside voice exists here, so a one-voice debate is not
   # a degraded debate, it is no debate. Stop rather than synthesize.
-  echo "FATAL: harness mismatch (this session runs inside codex or agy) — no outside voice. Stop the run." >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — no outside voice. Stop the run." >&2
   exit 78
 fi
 sed 's/^/outside voice: /' "$CODEX_FILE.provider" 2>/dev/null || echo "outside voice: (no record)"

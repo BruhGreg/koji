@@ -50,7 +50,9 @@
 #   0    a usable reply is on stdout (that attempt's stdout and stderr only).
 #        Under findings, cross and consult it is the array the classifier took
 #        from the reply, escapes repaired; the raw reply stays in the .out file.
-#   78   harness mismatch — before any provider is looked at
+#   78   a refusal — a review koji started, an agy lead that declared no family
+#        (before any provider is looked at), or a pinned provider of the lead's
+#        own family
 #   79   the CALLER is broken (bad args, missing record, empty or stuck stdin)
 #   125  the environment is broken (temp dir)
 #   127  no outside voice is installed; the record says `none`
@@ -75,7 +77,7 @@ case "${1:-}" in
   --order) koji_outside_order; exit 0 ;;
   --available)
     AVAIL=""
-    for p in $(koji_outside_order); do command -v "$p" >/dev/null 2>&1 && AVAIL="${AVAIL:+$AVAIL }$p"; done
+    for p in $(koji_outside_order); do koji_outside_eligible "$p" && command -v "$p" >/dev/null 2>&1 && AVAIL="${AVAIL:+$AVAIL }$p"; done
     [ -n "$AVAIL" ] || exit 1
     printf '%s\n' "$AVAIL"; exit 0 ;;
 esac
@@ -218,6 +220,23 @@ _in_tree() {   # _in_tree <dir> — <dir> is inside the reviewed worktree and no
 # --- the provider walk ----------------------------------------------------------------
 if [ -n "$ONLY" ]; then CANDIDATES="$ONLY"; else CANDIDATES=$(koji_outside_order); fi
 : > "$WORK/notes"
+LEAD_FAM=$(koji_lead_family)
+[ "$LEAD_FAM" = claude ] || printf 'lead: %s (%s)\n' "$(koji_lead_name)" "$LEAD_FAM" >> "$WORK/notes"
+if [ -n "$ONLY" ] && ! koji_outside_eligible "$ONLY"; then
+  _record "none - — $ONLY is the lead's own family ($LEAD_FAM)"
+  echo "koji-outside-exec: $ONLY is the lead's own family ($LEAD_FAM) — it cannot be the outside voice; no call made" >&2
+  exit 78
+fi
+FAMILY_SKIPPED=""
+KEEP=""
+for p in $CANDIDATES; do
+  if koji_outside_eligible "$p"; then KEEP="${KEEP:+$KEEP }$p"
+  else
+    FAMILY_SKIPPED="${FAMILY_SKIPPED:+$FAMILY_SKIPPED }$p"
+    printf "%s: the lead's own family (%s) — skipped\n" "$p" "$LEAD_FAM" >> "$WORK/notes"
+  fi
+done
+CANDIDATES="$KEEP"
 # The tree check runs only where this dispatcher's own writes cannot move the
 # digest: each attempt's .out/.err streams into the record's directory, and the
 # fingerprint's temp list goes to TMPDIR.
@@ -265,7 +284,7 @@ for p in $CANDIDATES; do
   EVF="$RECORD.$N.$p.events"; [ "$OUTF" = "$d/out" ] && EVF=""
   FP_BEFORE=""; [ "$TREE_CHECK" = 1 ] && FP_BEFORE=$(_fp)
   [ "$TREE_CHECK" = 1 ] && _mf "$d/manifest.before"
-  KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
+  KOJI_ROLE=outside KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
   rc=$?
   MOVED=0; [ "$TREE_CHECK" = 1 ] && [ "$FP_BEFORE" != "$(_fp)" ] && MOVED=1
   printf '%s\n' "$rc" > "$d/exit"
@@ -284,7 +303,7 @@ for p in $CANDIDATES; do
   TRIED="${TRIED:+$TRIED }$p"; LAST="$p"
 
   case "$rc" in
-    78|79)   # never retried elsewhere: a harness mismatch or a broken block is not fixed by another provider
+    78|79)   # never retried elsewhere: a refusal or a broken block is not fixed by another provider
       _record "none - — $p: exit $rc"
       cat "$d/out"; cat "$d/err" >&2
       exit "$rc" ;;
@@ -319,8 +338,13 @@ if [ -z "$TRIED" ] && [ -n "$BREAKER_SKIPPED" ]; then
   exit 124
 fi
 if [ -z "$TRIED" ]; then
-  _record "none - — no outside voice installed (order: $CANDIDATES)"
-  echo "koji-outside-exec: no outside voice is installed (order: $CANDIDATES) — no call made" >&2
+  if [ -n "$FAMILY_SKIPPED" ]; then
+    _record "none - — no outside voice outside the lead's family ($LEAD_FAM; skipped: $FAMILY_SKIPPED; left: ${CANDIDATES:-none})"
+    echo "koji-outside-exec: no outside voice outside the lead's family is installed (lead: $LEAD_FAM; skipped: $FAMILY_SKIPPED; left: ${CANDIDATES:-none}) — no call made" >&2
+  else
+    _record "none - — no outside voice installed (order: $CANDIDATES)"
+    echo "koji-outside-exec: no outside voice is installed (order: $CANDIDATES) — no call made" >&2
+  fi
   exit 127
 fi
 

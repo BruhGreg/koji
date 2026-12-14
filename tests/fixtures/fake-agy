@@ -14,6 +14,7 @@
 #   FAKE_AGY_EFFORTS      /effort available    (default low,medium,high,xhigh)
 #   FAKE_AGY_USAGE        Gemini 5h remaining_fraction for /usage (default 0.9)
 #   FAKE_AGY_LOOKUP_FAIL  model|effort|usage — that lookup exits 1
+#   FAKE_AGY_ON_EFFORT    a shell command run at the /effort lookup (a lead that declares again mid-call)
 #   FAKE_AGY_LOOKUP_FAIL_ONCE  model — the first /model lookup exits 1, the next ones answer
 #   FAKE_AGY_LOOKUP_SLOW  model — the /model lookup sleeps 5 s first (pair with KOJI_AGY_LOOKUP_CAP=1)
 #   FAKE_AGY_REPLY        the response text for success/write/commit (default [])
@@ -48,6 +49,7 @@ print(json.dumps({"conversation_id":"","status":"SUCCESS","response":m+"\n","com
   "-p /effort "*)
     echo effort >> "$D/lookups"
     printf '%s\n' "$ARGS" > "$D/effort.argv"
+    [ -z "${FAKE_AGY_ON_EFFORT:-}" ] || sh -c "$FAKE_AGY_ON_EFFORT" >/dev/null 2>&1
     [ "${FAKE_AGY_LOOKUP_FAIL:-}" = effort ] && exit 1
     python3 -c 'import json,os
 print(json.dumps({"status":"SUCCESS","command":{"name":"effort","data":{"adjustable":True,"available":os.environ.get("FAKE_AGY_EFFORTS","low,medium,high,xhigh").split(",")}}}))' | _emit

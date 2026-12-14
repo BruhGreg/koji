@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# koji-source — SOURCE this file; never run it.
+#
+#   source ~/.claude/skills/koji/bin/koji-source <script> [args…]
+#
+# Runs koji's bin/<script> [args…] and, only when it exits 0, evaluates its
+# output (shell assignments) in the calling shell. On any other exit it prints
+# one line naming the script and returns that code, so a helper that crashed
+# halfway can never leave a half-set environment.
+#
+# Why not `source <(script)`: macOS /bin/bash 3.2 sources NOTHING from a
+# process substitution — silently, with exit 0 — so every variable stayed
+# empty. This works in bash 3.2+ and zsh, the shells koji's leads run.
+
+# Run directly instead of sourced: say so. `return` succeeds in a subshell only
+# when this file is being sourced.
+if ! (return 0 2>/dev/null); then
+  echo "koji-source: source this file, e.g.  source ~/.claude/skills/koji/bin/koji-source koji-detect" >&2
+  exit 2
+fi
+
+# This file's own directory: bash names it in BASH_SOURCE, zsh in %x (behind
+# eval, so bash never parses the zsh syntax).
+if [ -n "${ZSH_VERSION:-}" ]; then
+  eval '_ks_self=${(%):-%x}'
+else
+  _ks_self=${BASH_SOURCE[0]:-}
+fi
+case "$_ks_self" in
+  */*) _ks_bin=${_ks_self%/*} ;;
+  *)   _ks_bin="$HOME/.claude/skills/koji/bin" ;;
+esac
+
+if [ "$#" -lt 1 ] || [ -z "${1:-}" ]; then
+  echo "koji-source: name a koji script, e.g.  source ~/.claude/skills/koji/bin/koji-source koji-detect" >&2
+  unset _ks_self _ks_bin
+  return 2
+fi
+case "$1" in
+  */*|.*) echo "koji-source: '$1' is not a koji script name" >&2; unset _ks_self _ks_bin; return 2 ;;
+esac
+_ks_name=$1
+shift
+
+if _ks_out=$("$_ks_bin/$_ks_name" "$@"); then
+  eval "$_ks_out"
+  _ks_rc=$?
+else
+  _ks_rc=$?
+  echo "koji: $_ks_name failed (exit $_ks_rc) — its variables are not set" >&2
+fi
+unset _ks_self _ks_bin _ks_name _ks_out
+# eval expands the code before it unsets the variable. Not `set --`: bash 3.2
+# keeps a sourced file's `set --` in the caller's arguments.
+eval "unset _ks_rc; return $_ks_rc"

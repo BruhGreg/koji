@@ -9,6 +9,7 @@ set -euo pipefail
 
 KOJI_DIR="${KOJI_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/koji}"
 KOJI_SKILLS="$HOME/.claude/skills/koji"
+case "$0" in */bin/koji-detect) _kd_own="$(cd "${0%/bin/koji-detect}" 2>/dev/null && pwd)" && [ -x "$_kd_own/bin/koji-config" ] && KOJI_SKILLS="$_kd_own" ;; esac
 
 # --- Detect project root ---
 PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -172,9 +173,12 @@ MAIN_SESSION_DIR="$KOJI_STATE_DIR/sessions/$(basename "$MAIN_ROOT")-$(_session_h
 # SESSION_START_FILE is this checkout's own marker. In a linked worktree with no
 # marker of its own, it is the main checkout's marker, but only when that marker
 # names an ancestor of HEAD. SESSION_START_OWNED=1 when the marker is the own one,
-# or when it was written by this same Claude session (start-session holds
-# $CLAUDE_CODE_SESSION_ID). A borrowed, not-owned marker may be read for TOUCHED,
+# or when it was written by this same agent session (start-session holds
+# `koji-lead session`: Claude Code's, Codex's or agy's conversation id). A
+# borrowed, not-owned marker may be read for TOUCHED,
 # never amended against or deleted.
+KOJI_SESSION_ID="$("$_KD_BIN/koji-lead" session 2>/dev/null || true)"
+KOJI_LEAD="$("$_KD_BIN/koji-lead" name 2>/dev/null || echo Claude)"
 SESSION_START_FILE="$SESSION_DIR/start"
 SESSION_START_FROM="own"
 SESSION_START_OWNED=1
@@ -187,7 +191,7 @@ if [ "$MAIN_ROOT" != "$PROJECT_ROOT" ] && [ ! -f "$SESSION_START_FILE" ] && [ -f
     SESSION_START_FROM="main"
     SESSION_START_OWNED=0
     _sid="$(head -1 "$MAIN_SESSION_DIR/start-session" 2>/dev/null | tr -d '[:space:]' || true)"
-    if [ -n "$_sid" ] && [ "$_sid" = "${CLAUDE_CODE_SESSION_ID:-}" ]; then SESSION_START_OWNED=1; fi
+    if [ -n "$_sid" ] && [ "$_sid" = "$KOJI_SESSION_ID" ]; then SESSION_START_OWNED=1; fi
   fi
 fi
 _emit KOJI_STATE_DIR "$KOJI_STATE_DIR"
@@ -198,6 +202,8 @@ _emit SESSION_START_FROM "$SESSION_START_FROM"
 _emit SESSION_START_OWNED "$SESSION_START_OWNED"
 _emit MAIN_ROOT "$MAIN_ROOT"
 _emit MAIN_SESSION_DIR "$MAIN_SESSION_DIR"
+_emit KOJI_SESSION_ID "$KOJI_SESSION_ID"
+_emit KOJI_LEAD "$KOJI_LEAD"
 
 # TODO config — resolve file name with auto-detection cascade:
 # 1. Explicit .koji.yaml config (todo.file)

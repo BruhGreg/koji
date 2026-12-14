@@ -209,3 +209,15 @@ test_a_borrowed_marker_is_not_amendable() {
   eval "$(cd "$REPO" && SESSION_START_FILE="$SENTINEL" SESSION_START_OWNED=1 "$AM")"
   assert_eq true "$AMENDABLE" "owned: the same repo is amendable"
 }
+
+test_a_tagged_head_is_not_amended() {
+  # 0.15.0: a tag on HEAD means it shipped; amending would move the release.
+  _mkrepo tagged
+  _sentinel "$(_git rev-parse HEAD)"
+  sleep 1
+  _commit b.txt "release commit"
+  git -C "$REPO" tag v1.0.0
+  local out; out="$(_run)"
+  assert_eq "false"  "$(_field "$out" AMENDABLE)" "verdict"
+  assert_eq "tagged" "$(_field "$out" REASON)"    "reason"
+}

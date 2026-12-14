@@ -52,18 +52,18 @@ if ! ~/.claude/skills/koji/bin/koji-outside-exec --available >/dev/null 2>&1; th
   exit 0
 fi
 
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
-# Exit 78 = harness mismatch. It must STOP THE RUN, not just this block.
+# Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
 ~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
 echo "=== koji plan-triangulate-review ==="
 echo "Project: $PROJECT_NAME"
 ```
 
-**If the preamble exits 78 — harness mismatch.** This session is running inside another agent's harness (codex or agy), so no outside voice is possible here. Stop the run and report *"outside review unavailable: harness mismatch; no outside process started. Missing coverage."* **Never substitute a fresh-context Claude reviewer for it** — the quota-substitution rule does not apply here. Inside another agent's harness that substitution makes Reviewer A review itself, which is exactly the two-placeholders-into-a-PASS failure koji forbids. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 ## Arguments / plan resolution
 
@@ -185,7 +185,7 @@ printf '%s\n' "$CODEX_PROMPT" > "$CF.prompt"
 ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CF.provider" --expect verdict \
   < "$CF.prompt" > "$CF.raw" 2> "$CF.err"
 CE=$?; echo "$CE" > "$CF.exit"
-# Exit 78 is a harness mismatch, NOT a reviewer failure: stop the run, report
+# Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
 # missing coverage, and do not substitute a Claude reviewer. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
 # SUCCESSFUL review, so the harness would report every good dispatch as failed.
@@ -194,7 +194,7 @@ CE=$?; echo "$CE" > "$CF.exit"
 # 78 and 79 are the exceptions: neither is a vote at all, and a DISAGREE for
 # either would read as a real cross-model objection and drive another round.
 if [ "$CE" = "78" ]; then
-  echo "FATAL: harness mismatch (this session runs inside codex or agy) — no cross-model vote possible. Stop the run; do not record a vote." >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — no cross-model vote possible. Stop the run; do not record a vote." >&2
   exit 78
 elif [ "$CE" = "79" ]; then
   echo "FATAL: the outside-voice dispatch block was malformed — no call was made. Fix the block; do not record a vote." >&2

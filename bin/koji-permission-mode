@@ -3,7 +3,7 @@
 # from settings files the way Claude Code ≥ 2.1.257 does, and report which
 # project-scope bypass keys are inert.
 #
-#   source <(~/.claude/skills/koji/bin/koji-permission-mode)   # report (sourceable)
+#   source ~/.claude/skills/koji/bin/koji-source koji-permission-mode   # report (sourceable)
 #   ~/.claude/skills/koji/bin/koji-permission-mode --remove-inert
 #
 # Why this exists: /wrap Step 4 used to read `defaultMode` from the two PROJECT

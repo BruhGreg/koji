@@ -20,7 +20,7 @@ allowed-tools:
 Run the preamble to detect project configuration:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check --notice
 echo "=== koji wrap ==="
 echo "Project: $PROJECT_NAME ($PROJECT_ROOT)"
@@ -146,7 +146,7 @@ The grep is a **best-effort hint, not the authority**: it catches checkbox-style
 **Re-check each still-active plan's `next-step` (v0.8.0).** A `next-step:` line survives wraps untouched by default, so a step that was actually done this session keeps being rendered at every `/kick-off` until someone notices. Run this after the status flips:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 [ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
 ACTIVE_PLANS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
@@ -225,7 +225,7 @@ Each record is tab-separated: `<path>\t<status>\t<drift>\t<last_commit>\t<covers
 The session boundary lives in `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.config/koji/sessions/<project>-<hash>/start` — global state, never in the repo; in a linked worktree with no marker of its own, the main checkout's marker when it names an ancestor of HEAD). Read it — do NOT use `HEAD@{1}`, which is reflog movement (branch switches, rebases, amends all break it).
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 [ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
 if [ -n "$SESSION_START" ] && git rev-parse --verify "$SESSION_START" >/dev/null 2>&1; then
@@ -487,7 +487,7 @@ The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × 
    - Read the session template (first check `$DOCS_PATH/SESSION_TEMPLATE.md`, then `$KOJI_SKILLS/templates/$TEMPLATE/SESSION_TEMPLATE.md`)
    - Append a new session entry at the **bottom** of `agent-session.md`, filling in all fields
 
-5. Use `[Claude]` as the agent tag (or the appropriate tag from `$AGENTS`).
+5. Use `[$KOJI_LEAD]` as the agent tag (Claude, Codex or agy; or the appropriate tag from `$AGENTS`).
 
 6. **Template hygiene when writing an entry.** Strip the template's HTML comments (`<!-- … -->`) — they are instructions to you, not entry content. Under `### Test Results`, when nothing was run (docs-only session, nothing user-reachable changed), write a single `- n/a — <reason>` line instead of leaving checkboxes or padding a "no GUI smoke — …" sentence. This convention holds for every project template, including ones scaffolded before it was written down.
 
@@ -524,7 +524,7 @@ The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × 
 Resolve the *effective* permission mode with the helper — not by reading the project files yourself. Since Claude Code 2.1.257, `permissions.defaultMode: bypassPermissions` (and `auto`) set in `.claude/settings.json` or `.claude/settings.local.json` **does not take effect**; only user settings (`~/.claude/settings.json`), managed settings, or the `--permission-mode` CLI flag can set it. The old two-file check inspected exactly the files that can no longer set bypass and ignored the ones that can — and older `/koji-init` wrote the now-inert key into the local file, so a stale mirror is common.
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-permission-mode)
+source ~/.claude/skills/koji/bin/koji-source koji-permission-mode
 echo "Effective mode: $EFFECTIVE_MODE (source: $MODE_SOURCE) | bypass: $EFFECTIVE_BYPASS | Claude Code: $CLAUDE_VERSION"
 if [ -n "$INERT_LOCAL_MODE" ]; then echo "note: .claude/settings.local.json sets defaultMode=$INERT_LOCAL_MODE — inert since Claude Code 2.1.257 (/kick-off offers cleanup)"; fi
 if [ -n "$INERT_PROJECT_MODE" ]; then echo "note: .claude/settings.json sets defaultMode=$INERT_PROJECT_MODE — inert since Claude Code 2.1.257 (/kick-off offers cleanup)"; fi
@@ -548,7 +548,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    - Build/run commands: `npm run`, `npm install`, `npx`, `cargo`, `go build`, `go test`, `python`, `pytest`, `make`
    - File ops: `mkdir`, `chmod`, `ls`, `cat`, `wc`
    - Tool permissions: `Read`, `Edit`, `Write`, `Glob`, `Grep`
-   - koji scripts: `source <(~/.claude/skills/koji/bin/<script>)`, one exact rule per script — e.g. `Bash(source <(~/.claude/skills/koji/bin/koji-detect))`. Never a `*` in the path: with a trailing `:*`, Claude Code reads it as literal text and the rule never matches.
+   - koji scripts: `source ~/.claude/skills/koji/bin/koji-source <script>`, one exact rule per script — e.g. `Bash(source ~/.claude/skills/koji/bin/koji-source koji-detect)`. Never a `*` in the path: with a trailing `:*`, Claude Code reads it as literal text and the rule never matches.
 
    **Auto-skip** (never promote):
    - Absolute paths specific to this machine (e.g., `/Users/h.b./specific/file`)
@@ -582,7 +582,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    Then list the memory notes of this session. This block runs in its own shell, so it reads the marker itself:
 
    ```bash
-   source <(~/.claude/skills/koji/bin/koji-detect)
+   source ~/.claude/skills/koji/bin/koji-source koji-detect
    START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
    NOTES=$(~/.claude/skills/koji/bin/koji-memory changed "$START" 2>/dev/null || true)
    if ~/.claude/skills/koji/bin/koji-memory adopted; then
@@ -603,7 +603,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 3. **Amend eligibility** — compute once, before choosing a strategy:
 
    ```bash
-   source <(~/.claude/skills/koji/bin/koji-amendable)
+   source ~/.claude/skills/koji/bin/koji-source koji-amendable
    echo "Amendable: $AMENDABLE ($REASON) | HEAD: \"$HEAD_SUBJECT\" ($((HEAD_AGE_SECONDS / 60)) min ago)"
    ```
 
@@ -615,22 +615,19 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
    `--no-edit --trailer` keeps the subject, body and existing trailers (`Co-Authored-By`, `Claude-Session`) intact — appending a paragraph by hand detaches them. If `git commit --trailer` is unsupported (git < 2.32), use `git commit --amend --no-edit` and mention the fold in the session log instead; never rewrite the message by hand.
 
-4. **Commit gate** — runs once, after staging and before any commit, in every strategy below. Resolve the command:
+4. **Commit gate** — runs once, after staging and before any commit, in every strategy below. One block resolves the command and runs it: a gate resolved in one block is empty in the next (a fresh shell), and an empty gate would pass without running.
+
+   `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If the block prints `Commit gate: none`, skip to the strategy. It runs the gate against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree):
 
    ```bash
-   case "${WRAP_COMMIT_GATE:-auto}" in   # empty (fresh shell, koji-detect not re-sourced) must mean auto, never "no gate"
+   source ~/.claude/skills/koji/bin/koji-source koji-detect
+   case "${WRAP_COMMIT_GATE:-auto}" in   # empty must mean auto, never "no gate"
      none) GATE="" ;;
      auto) if [ -f "$PROJECT_ROOT/package.json" ] && grep -q '"lint:check"' "$PROJECT_ROOT/package.json"; then GATE="npm run lint:check"; else GATE=""; fi ;;
      *)    GATE="$WRAP_COMMIT_GATE" ;;
    esac
    echo "Commit gate: ${GATE:-none}"
-   ```
-
-   `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If `GATE` is empty, skip to the strategy.
-
-   Otherwise run it against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree):
-
-   ```bash
+   if [ -n "$GATE" ]; then
    GATE_LOG=$(mktemp)
    TREE_BEFORE=$(git -C "$PROJECT_ROOT" diff --binary | cksum)
    # koji-timeout is real timeout(1) when present and a supervisor otherwise, so
@@ -661,6 +658,9 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    TREE_AFTER=$(git -C "$PROJECT_ROOT" diff --binary | cksum)
    if [ "$TREE_BEFORE" = "$TREE_AFTER" ]; then GATE_TOUCHED=no; else GATE_TOUCHED=yes; fi
    echo "Gate exit: $GATE_EXIT | gate modified tracked files: $GATE_TOUCHED"
+   if [ "$GATE_EXIT" != 0 ]; then echo "--- gate log (last 20 lines)"; tail -20 "$GATE_LOG"; fi
+   rm -f "$GATE_LOG"
+   fi
    ```
 
    (`git diff --binary | cksum` fingerprints unstaged changes to *tracked* files only, so a linter writing an untracked `.eslintcache` is not mistaken for a formatter.) Decide:
@@ -668,8 +668,8 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    - `GATE_EXIT=0` and `GATE_TOUCHED=no` → **pass**. Print nothing more.
    - `GATE_EXIT=127` or the log tail shows `command not found` (any gate), or — **only when the gate is a Node command** (`auto`, or a configured command starting with `npm` / `npx` / `node` / `pnpm` / `yarn`) — the log tail shows `Cannot find module` / `ENOENT`, or `package.json` exists but `$PROJECT_ROOT/node_modules` does not → **gate unavailable — skipped**. One warning line; continue as if there were no gate. An unavailable gate never aborts a wrap (a fresh clone must not lose its session log to a missing `node_modules`). A failing `cargo test` or `make check` is never waved through on a Node heuristic.
    - `GATE_TOUCHED=yes` (the gate formatted files) → restage the same set and re-run the gate block **once**: `if [ -n "$(git -C "$PROJECT_ROOT" diff --cached --name-only)" ]; then git -C "$PROJECT_ROOT" diff --cached --name-only -z | xargs -0 git -C "$PROJECT_ROOT" add --; fi`. A second `yes`, or a non-zero exit, → **failed**.
-   - `GATE_EXIT=124` → **failed (deadline)**. The block above already printed the reason; do **not** repeat the generic line. Show `tail -20 "$GATE_LOG"` and abort exactly as the failed case below does.
-   - Any other non-zero exit → **failed**. Show `tail -20 "$GATE_LOG"`, then **abort**: `Commit gate failed (exit $GATE_EXIT) — nothing committed; changes remain staged.` Skip to sub-step 7 and **skip sub-step 8 as well** — nothing was committed, so the session-start sentinel and per-session state stay in place for the wrap that eventually lands the commit. Autonomy never means committing a red tree.
+   - `GATE_EXIT=124` → **failed (deadline)**. The block above already printed the reason; do **not** repeat the generic line. Show the gate log the block printed and abort exactly as the failed case below does.
+   - Any other non-zero exit → **failed**. Show the gate log the block printed, then **abort**: `Commit gate failed (exit $GATE_EXIT) — nothing committed; changes remain staged.` Skip to sub-step 7 and **skip sub-step 8 as well** — nothing was committed, so the session-start sentinel and per-session state stay in place for the wrap that eventually lands the commit. Autonomy never means committing a red tree.
 
    In the **Split** strategy the gate runs once, before the first commit — a check-only gate reads the whole tree, so per-commit runs add nothing.
 
@@ -731,7 +731,8 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 8. **Delete the session-start sentinel and per-session state** so the next `/kick-off` creates a fresh boundary — **only when this wrap's commit landed** (or there was nothing to commit). If the gate aborted, the memory guard failed or the commit command itself failed (sub-steps 4–5), skip this step entirely: the boundary stays for the wrap that eventually lands it.
    ```bash
-   source <(~/.claude/skills/koji/bin/koji-detect)
+   source ~/.claude/skills/koji/bin/koji-source koji-detect || exit $?   # nothing below may run on empty paths
+   ~/.claude/skills/koji/bin/koji-scratch clean   # this session's leftovers (registered temp builds, finished runs): show its line when it removed or kept anything
    ~/.claude/skills/koji/bin/koji-memory seen 2>/dev/null || true
    rm -f "$SESSION_DIR/start" "$SESSION_DIR/start-session"
    # a borrowed marker (a linked worktree reading the main checkout's) goes only when this session wrote it

@@ -100,3 +100,23 @@ test_an_empty_run_keeps_no_folder() {
   assert_exit 0 "$RC"; assert_eq "" "$(cat "$TMP/out")"
   assert_eq 0 "$(find "$P/.koji/runs" -mindepth 1 -type d | wc -l | tr -d ' ')" "no empty folder left"
 }
+
+test_a_partial_copy_writes_no_kept_dir() {
+  # 0.15.0: kept-dir licenses removing the run dir, so only a complete copy earns it.
+  _proj
+  chmod 000 "$R/final-result"
+  _rk my-plan
+  chmod 644 "$R/final-result"
+  assert_exit 0 "$RC"
+  [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "no kept-dir"
+  assert_file_contains "not copied" "$TMP/err"
+}
+
+test_a_stale_kept_dir_never_survives_a_skip() {
+  _proj
+  rm -f "$P/.koji.yaml"; ( cd "$P" && git rm -q --cached .koji.yaml 2>/dev/null; true )   # not a koji project: run-keep skips
+  echo ".koji/runs/old" > "$R/kept-dir"
+  _rk my-plan
+  assert_exit 0 "$RC"
+  [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "the old licence is gone"
+}

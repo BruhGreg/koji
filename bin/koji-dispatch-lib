@@ -8,13 +8,14 @@
 # script, and duplication is how guards drift: a marker added to one copy and
 # not the others silently narrows the backstop.
 #
-#   koji_harness_guard <who>                          0, or 78 + reason on stderr
+#   koji_harness_guard <who>                          0, or 78 + reason on stderr (nested review, unknown lead)
+#   koji_family_guard <who> <voice-family>            0, or 78 + reason (the outside voice is the lead's family)
 #   koji_check_dispatch_args <who> <t> <effort> <root> 0, or 79
 #   koji_buffer_prompt <who> <dest-file>               0, 79 (caller) or 125 (environment)
 #   koji_boundary <root>                               the filesystem-scope preamble
 #
 # The functions RETURN codes; each entry point does `|| exit $?`. The meanings
-# are the contract in references/reviewer-backend.md: 78 harness mismatch, 79
+# are the contract in references/reviewer-backend.md: 78 refused (koji_harness_guard / koji_family_guard), 79
 # the CALLER is broken, 125 the environment is. 78/79 are reserved high codes
 # because 2 is what codex returns for a usage error and what koji-timeout
 # returns for its own setup failures.
@@ -26,33 +27,81 @@ fi
 
 # --- harness guard ------------------------------------------------------------
 # koji's premise is that the outside voice is a different model family from
-# Reviewer A — the orchestrator. If THIS session runs inside another agent's
-# harness, Reviewer A and every "fresh Claude" stand-in are that agent's model,
-# and koji cannot know which family that is (agy alone serves Gemini, Claude and
-# GPT models), so it cannot prove any review here is cross-family. It stops
-# rather than guess. There is no escape hatch on purpose.
+# Reviewer A — the lead, the agent running the skill. Until 0.15.0 any Codex or
+# agy marker stopped every dispatch, because koji could not tell the lead's
+# family. Now bin/koji-lead tells it (Codex → gpt; agy → only what the
+# conversation declared; no marker → Claude), and the rule is checked where the
+# voice is known: koji_family_guard, in each adapter.
 #
-# Markers, as environment variables so they survive the fresh-shell boundary:
+# Markers, as environment variables so they survive the fresh-shell boundary
+# (the one list is bin/koji-lead's):
 #   CODEX_THREAD_ID, CODEX_SANDBOX         — set inside codex sessions
 #   ANTIGRAVITY_CONVERSATION_ID,
 #   ANTIGRAVITY_TRAJECTORY_ID              — set in an agy agent's shells (agy
 #                                            1.5.18). Not ANTIGRAVITY_LS_* and
 #                                            friends: those describe the IDE
 #                                            process, not an agent conversation.
-koji_harness_marker() {   # prints "<family> (<VAR>)" and returns 0 when a marker is set
-  if [ -n "${CODEX_THREAD_ID:-}" ]; then echo "codex (CODEX_THREAD_ID)"; return 0; fi
-  if [ -n "${CODEX_SANDBOX:-}" ]; then echo "codex (CODEX_SANDBOX)"; return 0; fi
-  if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then echo "agy (ANTIGRAVITY_CONVERSATION_ID)"; return 0; fi
-  if [ -n "${ANTIGRAVITY_TRAJECTORY_ID:-}" ]; then echo "agy (ANTIGRAVITY_TRAJECTORY_ID)"; return 0; fi
-  return 1
+koji_lead_family() { "$KOJI_BIN/koji-lead" family 2>/dev/null || echo unknown; }
+# A Codex sandbox with no network: the outside voices cannot reach their services.
+koji_lead_offline() { [ -n "${CODEX_SANDBOX_NETWORK_DISABLED:-}" ]; }
+koji_lead_name()   { "$KOJI_BIN/koji-lead" name 2>/dev/null || echo "the lead"; }
+
+# koji_harness_guard <who> — 0, or 78 + the reason. Two refusals, in order:
+#   1. KOJI_OUTSIDE_DEPTH is set: this shell belongs to a review koji started
+#      (every adapter sets it on the CLI it launches; codex passes it to its
+#      shells). A reviewer never starts another review.
+#   2. The lead's family is unknown: an agy conversation that has not declared
+#      it. koji cannot prove any review here is cross-family, so it stops.
+koji_harness_guard() {    # koji_harness_guard <who>
+  local who="$1" fam
+  if [ -n "${KOJI_OUTSIDE_DEPTH:-}" ]; then
+    echo "$who: this shell belongs to a review koji started (KOJI_OUTSIDE_DEPTH) — a reviewer cannot start another review; no outside process started. Stop the run: outside review unavailable, Missing coverage. Do NOT substitute a reviewer of the lead's family." >&2
+    return 78
+  fi
+  fam=$(koji_lead_family)
+  if [ "$fam" = unknown ]; then
+    echo "$who: cannot tell which model family leads this session — agy serves Gemini, Claude and GPT models and names none. Tell koji once per conversation: ~/.claude/skills/koji/bin/koji-lead set gemini|claude|gpt (or your model id), then run this again. No outside process started; until then, do NOT substitute a reviewer of your own family." >&2
+    return 78
+  fi
+  return 0
 }
 
-koji_harness_guard() {    # koji_harness_guard <who>
-  local who="$1" marker
-  marker=$(koji_harness_marker) || return 0
-  echo "$who: harness mismatch — this session runs under $marker; no outside process started. Missing coverage." >&2
-  echo "$who: do NOT substitute a Claude reviewer — inside another agent's harness that is Reviewer A reviewing itself." >&2
-  return 78
+# koji_family_guard <who> <voice-family> — the family rule, for a voice whose
+# family is known. KOJI_ROLE says which side the voice is on: `outside` (the
+# default — the stricter rule) must differ from the lead; `lead` (koji-lead-exec:
+# the lead's own fresh-context review) must match it. 0, or 78 + the reason.
+koji_family_guard() {
+  local who="$1" voice="$2" lead
+  lead=$(koji_lead_family)
+  case "${KOJI_ROLE:-outside}" in
+    lead)
+      [ "$voice" = "$lead" ] && [ "$lead" != unknown ] && return 0
+      echo "$who: the lead's own review must be the lead's family ($lead), not $voice — no outside process started." >&2
+      return 78 ;;
+    *)
+      if [ "$voice" = unknown ] || [ "$lead" = unknown ]; then
+        echo "$who: cannot place a model family (lead: $lead, this voice: $voice) — no outside process started." >&2
+        return 78
+      fi
+      [ "$voice" != "$lead" ] && return 0
+      echo "$who: the outside voice must be a different model family from the lead — lead: $(koji_lead_name) ($lead), this voice: $voice. No outside process started." >&2
+      return 78 ;;
+  esac
+}
+
+# The environment every CLI koji launches starts with: the depth marker set, and
+# none of the lead's identity (KOJI_LEAD_FAMILY, KOJI_ROLE, an agy
+# conversation's ids), so a reviewer can never pass for the lead. CODEX_* stays:
+# codex sets its own, and may need CODEX_HOME.
+KOJI_CHILD_ENV=(env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID
+  -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u KOJI_LEAD_FAMILY -u KOJI_ROLE KOJI_OUTSIDE_DEPTH=1)
+
+# koji_outside_eligible <provider> — 0 when it may be this lead's outside voice.
+# codex serves GPT, so it is never the outside voice for a Codex (gpt) lead.
+# agy's family is its model's, known only after its /model lookup:
+# koji-agy-exec skips a model of the lead's family itself.
+koji_outside_eligible() {
+  case "$1" in codex) [ "$(koji_lead_family)" != gpt ] ;; *) return 0 ;; esac
 }
 
 # --- argument checks ----------------------------------------------------------

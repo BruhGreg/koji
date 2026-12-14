@@ -163,3 +163,64 @@ test_upgrade_refuses_a_clone_outside_a_skills_folder() {
   assert_contains "not inside a skills folder" "$out"
   assert_not_contains "setup-ran" "$out" "setup never ran"
 }
+
+test_upgrade_via_linked_checkout() {
+  _repo linked
+  local home="$TMP/linked" out rc=0
+  mkdir -p "$home/.claude/skills" "$home/Developer"
+  mv "$UPD" "$home/Developer/koji"
+  ln -s "$home/Developer/koji" "$home/.claude/skills/koji"
+  out=$(HOME="$home" "$home/Developer/koji/bin/koji-upgrade" 2>&1) || rc=$?
+  assert_exit 0 "$rc"
+  assert_contains 'setup-ran' "$out"
+}
+
+test_setup_keeps_siblings_of_a_linked_checkout() {
+  local home="$TMP/setup-home" out rc=0
+  local repo="$home/Developer/koji"
+  mkdir -p "$repo" "$home/Developer/wrap" "$home/.claude/skills"
+  echo keep > "$home/Developer/wrap/sentinel"
+  cp -R "$KOJI/setup" "$KOJI/bin" "$KOJI/agents" "$repo/"
+  local skill
+  for skill in "$KOJI"/*/SKILL.md; do
+    cp -R "$(dirname "$skill")" "$repo/"
+  done
+  out=$(HOME="$home" XDG_CONFIG_HOME="$home/.config" "$repo/setup" 2>&1) || rc=$?
+  assert_exit 1 "$rc"
+  assert_contains 'link this checkout' "$out"
+  ln -s "$repo" "$home/.claude/skills/koji"
+  rc=0
+  out=$(HOME="$home" XDG_CONFIG_HOME="$home/.config" "$repo/setup" 2>&1) || rc=$?
+  assert_exit 0 "$rc" "$out"
+  assert_file_contains keep "$home/Developer/wrap/sentinel"
+  [ "$home/.claude/skills/wrap" -ef "$repo/wrap" ] && _ok || _fail "wrong wrap link"
+  [ "$home/.claude/agents/koji-reviewer-high.md" -ef "$repo/agents/koji-reviewer-high.md" ] && _ok || _fail "wrong agent link"
+}
+
+test_setup_links_other_leads_and_never_deletes_a_foreign_skill() {
+  # 0.15.0: absolute links for Codex and agy; a folder that is not koji's stays.
+  local home="$TMP/setup-home2" out rc=0 skill
+  local repo="$home/Developer/koji"
+  mkdir -p "$repo" "$home/.claude/skills" "$home/.codex/skills/wrap" "$home/.claude/skills/kick-off"
+  echo mine > "$home/.codex/skills/wrap/SKILL.md"
+  echo mine > "$home/.claude/skills/kick-off/SKILL.md"
+  printf 'mine\nname: koji-reviewer-high\n' > "$home/.claude/skills/take-note"   # a file where a link would go, naming an agent
+  mkdir -p "$home/.claude/agents/koji-reviewer-max.md"   # a folder where an agent file goes, holding a copy and notes
+  cp "$KOJI/agents/koji-reviewer-max.md" "$home/.claude/agents/koji-reviewer-max.md/"; echo mine > "$home/.claude/agents/koji-reviewer-max.md/notes"
+  printf 'my notes\nname: koji-reviewer-xhigh\n' > "$home/.claude/agents/koji-reviewer-xhigh.md"   # notes, not an agent definition
+  printf -- '---\r\nname: koji-reviewer-high\r\ndescription: an older copy\r\n---\r\n' > "$home/.claude/agents/koji-reviewer-high.md"   # an older Windows copy
+  cp -R "$KOJI/setup" "$KOJI/bin" "$KOJI/agents" "$KOJI/references" "$repo/"
+  for skill in "$KOJI"/*/SKILL.md; do cp -R "$(dirname "$skill")" "$repo/"; done
+  ln -s "$repo" "$home/.claude/skills/koji"
+  out=$(HOME="$home" XDG_CONFIG_HOME="$home/.config" PATH="/usr/bin:/bin" "$repo/setup" 2>&1) || rc=$?
+  assert_file_contains mine "$home/.claude/skills/kick-off/SKILL.md" "the owner's kick-off folder survives"
+  assert_contains "kick-off — skipped" "$out" "and setup says so"
+  assert_file_contains mine "$home/.codex/skills/wrap/SKILL.md" "the owner's Codex wrap survives"
+  [ "$home/.codex/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "no Codex link"
+  case "$(readlink "$home/.codex/skills/duet-review")" in /*) _ok ;; *) _fail "Codex link is relative" ;; esac
+  assert_contains "left alone (not from koji): wrap" "$out"
+  assert_file_contains mine "$home/.claude/skills/take-note" "the owner's file survives"
+  assert_file_contains mine "$home/.claude/agents/koji-reviewer-max.md/notes" "the owner's folder at an agent path survives"
+  [ -L "$home/.claude/agents/koji-reviewer-high.md" ] && _ok || _fail "an older copy of koji's agent is refreshed"
+  assert_file_contains "my notes" "$home/.claude/agents/koji-reviewer-xhigh.md" "notes naming an agent survive"
+}

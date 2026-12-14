@@ -23,7 +23,7 @@
 #   koji-duet-setup defaults                codex|xhigh|xhigh|inherit|one|auto
 #   koji-duet-setup merge <base> <overlay>  field-wise: overlay field when non-empty, else base; validated.
 #                                           A FANOUT overlay `+fam[:eff]…` adds to the base list instead.
-#   koji-duet-setup summary <tuple>         one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"
+#   koji-duet-setup summary <tuple|file>    one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"
 #   koji-duet-setup field <tuple> <1-6>     one field
 #
 # This is the only place tuple syntax is known. Every consumer (saved pick,
@@ -130,12 +130,12 @@ _validate() {
   printf '%s|%s|%s|%s|%s|%s\n' "$F1" "$F2" "$F3" "$F4" "$F5" "$F6"
 }
 
-_label() {
+_label() {   # _label <strategy> <lead name>
   case "$1" in
     both)              printf 'both families' ;;
-    claude-then-codex) printf 'Claude reviews, outside voice confirms' ;;
+    claude-then-codex) printf '%s reviews, outside voice confirms' "$2" ;;
     codex)             printf 'outside voice only' ;;
-    claude)            printf 'Claude only' ;;
+    claude)            printf '%s only' "$2" ;;
   esac
 }
 
@@ -157,18 +157,33 @@ case "${1:-}" in
     ;;
   summary)
     [ $# -eq 2 ] || _usage
-    T="$(_validate "$2")" || exit 1
+    SRC="$2"   # the tuple, or a setup file holding it (the run's duet-setup)
+    if [ -f "$SRC" ] && [ -r "$SRC" ]; then SRC="$(head -n1 "$SRC")"; fi
+    T="$(_validate "$SRC")" || exit 1
     _split "$T"
+    # The real lead (bin/koji-lead). Under Claude Code this output is unchanged.
+    KB="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+    LEAD_FAM="$("$KB/koji-lead" family 2>/dev/null || echo claude)"
+    LEAD="$("$KB/koji-lead" name 2>/dev/null || echo Claude)"
     VOICES=""
     if [ "$F1" != claude ]; then
-      if [ "$F5" = both ]; then VOICES=" (agy + codex)"; else VOICES=" (one voice)"; fi
+      if [ "$F5" != both ]; then VOICES=" (one voice)"
+      elif [ "$LEAD" = Claude ]; then VOICES=" (agy + codex)"
+      else VOICES=" (one voice: the lead is $LEAD)"; fi
     fi
     ACTIVE="$F6"   # the entries this setup uses: an outside one needs both voices
-    if [ "$F1" = claude ] || [ "$F5" != both ]; then
+    if [ "$LEAD" != Claude ]; then   # the lead's review takes one entry, `claude` or its own CLI's: one with an effort wins (as the backend)
+      LC=agy; [ "$LEAD" = Codex ] && LC=codex
+      case "$F6" in auto|none) ;; *)
+        ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC):" | head -n1 || true)
+        [ -n "$ACTIVE" ] || ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC)\$" | head -n1 || true) ;;
+      esac
+    elif [ "$F1" = claude ] || [ "$F5" != both ]; then
       ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -v -E '^(agy|codex)(:|$)' | paste -s -d '+' - || true)
     fi
     case "$ACTIVE" in auto) FAN="fan-out auto" ;; none|"") FAN="no fan-out" ;; *) FAN="fan-out $ACTIVE" ;; esac
-    printf '%s · outside %s%s · claude %s/%s · %s\n' "$(_label "$F1")" "$F2" "$VOICES" "$F3" "$F4" "$FAN"
+    if [ "$LEAD" = Claude ]; then SELF="claude $F3/$F4"; else SELF="$(printf '%s' "$LEAD" | tr '[:upper:]' '[:lower:]') lead $F3"; fi
+    printf '%s · outside %s%s · %s · %s\n' "$(_label "$F1" "$LEAD")" "$F2" "$VOICES" "$SELF" "$FAN"
     ;;
   field)
     [ $# -eq 3 ] || _usage

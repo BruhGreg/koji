@@ -72,14 +72,17 @@ case "$CMD" in
     if [ "$STRATEGY" = "claude" ]; then
       echo "both outside voices are saved, but strategy claude has no outside voice — no second critic this run"; exit 1
     fi
+    # shellcheck source=koji-dispatch-lib
+    . "$KOJI_BIN/koji-dispatch-lib" 2>/dev/null || die "cannot load koji-dispatch-lib"
+    # Two critics need two families besides the lead's: only a Claude Code lead has them.
+    LEAD=$(koji_lead_name)
+    [ "$LEAD" = Claude ] || { echo "⚠ both outside voices asked — the lead is $LEAD, so one outside voice"; exit 1; }
     HAVE=""; for p in agy codex; do command -v "$p" >/dev/null 2>&1 && HAVE="${HAVE:+$HAVE }$p"; done
     case "$HAVE" in
       "agy codex") ;;
       "") echo "⚠ both outside voices asked — neither agy nor codex is installed; one outside voice"; exit 1 ;;
       *)  echo "⚠ both outside voices asked — only $HAVE is installed; one outside voice"; exit 1 ;;
     esac
-    # shellcheck source=koji-dispatch-lib
-    . "$KOJI_BIN/koji-dispatch-lib" 2>/dev/null || die "cannot load koji-dispatch-lib"
     MAIN=""; for p in $(koji_outside_order); do case "$p" in agy|codex) MAIN="$p"; break ;; esac; done
     [ -n "$MAIN" ] || MAIN=agy
     case "$MAIN" in agy) SECOND=codex ;; *) SECOND=agy ;; esac
@@ -148,7 +151,7 @@ case "$CMD" in
         case "$STATE" in counted*|skipped*) echo "$STATE"; exit 0 ;; esac
         [ -e "$S2.exit" ] || { echo "FATAL: the second slot's dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
         case "$(cat "$S2.exit" 2>/dev/null)" in
-          78) echo "FATAL: harness mismatch in the second slot — no outside review happened. Stop the run." >&2; exit 78 ;;
+          78) echo "FATAL: the second slot's dispatch was refused (exit 78, reason in its .err) — no outside review happened. Stop the run." >&2; exit 78 ;;
           79) echo "FATAL: the second slot's dispatch block was malformed — no call was made. Fix the block." >&2; exit 79 ;;
         esac
         CLASS=$("$KOJI_BIN/koji-codex-classify" "$S2.raw" "$S2.err" "$S2.exit" --prose 2>/dev/null)

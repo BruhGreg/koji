@@ -78,7 +78,16 @@ if which != 'single':
 
 # $(cat f) in the shell drops every trailing newline; known issues ride on [ -s ].
 parts.append(rp.rstrip(b'\n') + b'\n\n---\n\n')
-if leg in ('claude', 'claude-b'):
+# A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): no Read
+# tool, and agy cannot read outside the repo, so they get the diff inline.
+import subprocess
+try:
+    lead_name = subprocess.run([os.path.join(koji, 'bin', 'koji-lead'), 'name'],
+                               capture_output=True, text=True, timeout=30).stdout.strip()
+except (OSError, subprocess.SubprocessError):
+    lead_name = ''
+lead_name = lead_name or 'Claude'   # no answer: the pre-0.15 prompt, as before
+if leg in ('claude', 'claude-b') and lead_name == 'Claude':
     backend = ref(os.path.join(koji, 'references', 'reviewer-backend.md'), 'reviewer-backend.md')
     clause = quote_block(backend, br'^### Read-only clause')
     if clause is None:

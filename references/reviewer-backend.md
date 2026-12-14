@@ -205,23 +205,15 @@ A failed check — no array, not a list, an entry without a valid severity, a ve
 - `/duet-review` → that call is left out, never `[]`: a family counts when at least one of its calls validated (the report names the rest: "agy 3/5 angles"), and a family with none is `--unavailable`, which the Step 6 banner names (a fan-out degrades, never hangs).
 - `/duet-plan` → the round records `VERDICT: DISAGREE: reviewer returned no VERDICT after retry` (cannot lock) and the run goes to its Deadlock section.
 
-## Harness mismatch — terminal, and the one failure substitution may NOT cover
+## Exit 78 — a refusal: terminal, and the one failure substitution may NOT cover
 
-`koji-outside-preflight` runs in every outside-voice skill's preamble — for every strategy, `claude` included — and exits **78** when this session itself runs inside another agent's harness: `CODEX_THREAD_ID` or `CODEX_SANDBOX` (codex), `ANTIGRAVITY_CONVERSATION_ID` or `ANTIGRAVITY_TRAJECTORY_ID` (an agy agent). It is checked at preamble time, before any dispatch, because those are environment variables and therefore survive the fresh-shell boundary that a `koji-detect` assignment would not. The list lives once, in `bin/koji-dispatch-lib`, shared by the preflight, `koji-outside-exec` (before it looks at any provider) and both adapters, so the copies cannot drift.
+koji's premise is that the outside voice is a different model family from Reviewer A, the lead. The lead may be Claude Code, Codex (gpt) or agy (the family it declared with `koji-lead set`); `bin/koji-lead` decides, and `references/harness.md` lists the tool equivalents. `koji-outside-preflight` runs in every outside-voice skill's preamble — for every strategy, `claude` included — and exits **78** when this shell belongs to a review koji itself started (`KOJI_OUTSIDE_DEPTH`), or when an agy lead has not declared its family. The adapters re-check and refuse a voice of the lead's own family (`koji_family_guard`): codex under a Codex lead, an agy model of the lead's family.
 
-78 is **not** a reviewer failure and the quota/error rule below does **not** apply to it. Inside another agent's harness, Reviewer A — and every "fresh Claude" stand-in — is that agent's model, so any review the run produces is the same family grading itself: precisely the two-placeholders-into-a-PASS outcome koji forbids. The run stops and reports *"outside review unavailable: harness mismatch; no outside process started. Missing coverage."* There is no escape hatch, by design. (Untested residual: whether the Antigravity IDE's own terminal sets the agent-session variables. koji guards only the conversation/trajectory ids, not the IDE's `ANTIGRAVITY_LS_*`.)
+78 is **not** a reviewer failure and the quota/error rule below does **not** apply to it. A stand-in reviewer here would be the lead's family grading itself: precisely the two-placeholders-into-a-PASS failure. An undeclared agy lead declares once and runs the preamble again; any other 78 stops the run with *"outside review unavailable: <reason>; no outside process started. Missing coverage."*
 
 A failed Bash block does not halt the agent, so stopping is the agent's job; each skill carries that instruction in prose and `koji-selfcheck` pins it.
 
 `koji-outside-exec` and the adapters re-check and return 78 as well, so a call site that somehow bypassed the preamble still fails closed rather than dispatching.
-
-### Exit 79 — the dispatch block is malformed
-
-`koji-outside-exec` (and each adapter) returns **79** when the CALLER is wrong: an unrestored `$TIMEOUT` or `$EFFORT`, an effort outside `max|xhigh|high`, a project root that is not a directory, a missing provider record argument or one in a directory that does not exist, a missing or unknown `--expect` value, an unknown `--leg` or `--only` value (or both given), or a prompt that is empty, unreadable or never EOFs. No call is made.
-
-Like 78, it is **intercepted before `koji-codex-classify` at every collection site — first pass and cross leg alike** — and it is never substituted: nothing about a broken block is fixed by asking a different reviewer. The fix is the block.
-
-79 rather than 2 is deliberate. `codex exec --<bad-flag>` exits 2, and `koji-timeout` exits 2 for a bad duration and **125** when the supervisor itself cannot start. Carrying this meaning on 2 would let a codex flag rename, or a full temp dir, hard-stop every run with the wrong diagnosis; on their own codes they classify as `ERROR` and degrade the way any reviewer failure does.
 
 ## Quota / error rule — substitute on non-final reviews, wait on the final one
 

@@ -122,7 +122,7 @@ case "$SKILL" in
       "big-picture lens"
       "from finding #1"
       "nothing is written to the plan until you ratify"
-      "Never substitute a fresh-context Claude reviewer for it"
+      "Never substitute a fresh-context reviewer of the lead's own family"
     )
     COUNTED=(
       1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
@@ -138,7 +138,7 @@ case "$SKILL" in
       "There is no verdict without the synthesizer"
       "Fan-out priming trap"
       "codex quota is not zero findings"
-      "Never substitute a fresh-context Claude reviewer for it"
+      "Never substitute a fresh-context reviewer of the lead's own family"
       # 2e consolidates Claude's angles; another family's slot meets it only in the synthesizer.
       "Claude's angles only, never another family's slot"
     )
@@ -184,7 +184,7 @@ case "$SKILL" in
       "caller-side structural backstop"
       "recorded deferral, not a blocking prompt"
       "a codex reply that is not a findings array is not a review"
-      "Never substitute a fresh-context Claude reviewer for it"
+      "Never substitute a fresh-context reviewer of the lead's own family"
       "claude+codex-confirm"
       "A slot file exists only when it holds a validated array"
       # The final review ends: one fix round, one fix review, the arbiter, the owner.
@@ -226,7 +226,7 @@ case "$SKILL" in
     ;;
   duet-plan)
     MARKERS=(
-      "Never substitute a fresh-context Claude reviewer for it"
+      "Never substitute a fresh-context reviewer of the lead's own family"
       "CONSENSUS REACHED at round"
       'rm "$CODEX_FILE"'
       "--prose"
@@ -264,7 +264,7 @@ case "$SKILL" in
     ;;
   triangulate)
     MARKERS=(
-      "Never substitute a fresh-context Claude reviewer for it"
+      "Never substitute a fresh-context reviewer of the lead's own family"
       "restore the pair Step 1 resolved, never re-default it here"
       # The legs come from the helper (one per line), never re-derived.
       'koji-duet-backend outside-legs --voices'

@@ -754,3 +754,25 @@ test_email_punycode_and_retina_exemption() {
   _note "$d/m.md" m-note feedback "icon@2x.png icon@3x.jpeg"
   assert_not_contains "m.md" "$(_km check --secrets)"
 }
+
+test_adopt_adds_nothing_for_a_hand_migrated_index_but_keeps_a_unique_rule() {
+  # 0.15.0: a copied index (same heading, same links) appends no section; a
+  # line only the old index has is the owner's, and is kept.
+  _proj
+  mkdir -p "$P/docs/memory"
+  printf '# Memory\n- [r](r.md) — r\n' > "$P/docs/memory/MEMORY.md"
+  _note "$P/docs/memory/r.md" r-note project "r"
+  printf '# Memory\n- [r](r.md) — r, worded otherwise\n' > "$CF/MEMORY.md"
+  _km adopt >/dev/null 2>&1
+  idx="$P/docs/memory/MEMORY.md"
+  assert_file_not_contains "From Claude's machine-local index" "$idx" "nothing appended"
+  _proj
+  mkdir -p "$P/docs/memory" "$CF"
+  printf '# Memory\n- [r](r.md) — r\n' > "$P/docs/memory/MEMORY.md"
+  _note "$P/docs/memory/r.md" r-note project "r"
+  printf '# Memory\n- [r](r.md) — r\nAlways run the suite before a ship.\n' > "$CF/MEMORY.md"
+  _km adopt >/dev/null 2>&1
+  idx="$P/docs/memory/MEMORY.md"
+  assert_file_contains "Always run the suite before a ship." "$idx" "the unique rule is kept"
+  n=$(grep -c '^# Memory' "$idx"); assert_eq 1 "$n" "the old heading is not copied"
+}

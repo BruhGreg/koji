@@ -31,7 +31,7 @@ The skill also surfaces **untagged docs listed in `## Load on Kick-Off`** and of
 ## Preamble
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check
 ```
 
@@ -367,7 +367,7 @@ If no stale and no orphan docs, **AND at least one `fresh` row exists**, say `Al
 For each problem doc (stale or orphan, in that priority order), pull its `drift`, `last_commit`, `covers`, and `missing` fields from the `TAGGED_REPORT` record. Fetch recent commits via the helper:
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --commits "$path" --limit 5
+~/.claude/skills/koji/bin/koji-doc-status --commits "$doc_path" --limit 5
 ```
 
 **For stale docs**, print a per-doc briefing:
@@ -425,7 +425,7 @@ Resolve the given path. Accept either the doc's full path or a unique substring 
 Fetch the status record via the shared helper:
 
 ```bash
-RECORD=$(~/.claude/skills/koji/bin/koji-doc-status "$path" 2>/dev/null | head -1)
+RECORD=$(~/.claude/skills/koji/bin/koji-doc-status "$doc_path" 2>/dev/null | head -1)
 ```
 
 Parse tab-separated fields: `<path>\t<status>\t<drift>\t<last_commit>\t<covers>\t<missing>`.
@@ -443,7 +443,7 @@ If `status` is `malformed`:
 Otherwise print a detail view using the record fields, plus recent commits via the helper:
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --commits "$path" --limit 10
+~/.claude/skills/koji/bin/koji-doc-status --commits "$doc_path" --limit 10
 ```
 
 Drill-in uses the default (recent + noise filter). If the user wants the unfiltered or size-ranked view, they can re-invoke the helper directly with `--by-size` or `--per-path`.

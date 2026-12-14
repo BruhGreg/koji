@@ -32,6 +32,8 @@
 #                        reset, branch switch since /kick-off)
 #   other-author         HEAD's committer email != git config user.email
 #   older-than-session   HEAD is older than the sentinel FILE's mtime
+#   tagged               a tag points at HEAD (a release record: amending
+#                        would leave the tag on a commit no branch holds)
 #   pushed               HEAD is published: it is an ancestor of @{u}, or some
 #                        remote-tracking branch contains it
 #
@@ -158,7 +160,14 @@ _check() {
     _verdict "older-than-session"; return
   fi
 
-  # 8. not published. Two independent signals, either one is disqualifying:
+  # 8. not tagged. A tag on HEAD marks a release (a signed build, a store
+  #    upload); amending would move the branch away from it. Annotated and
+  #    lightweight tags both count.
+  if [ -n "$(git tag --points-at HEAD 2>/dev/null || true)" ]; then
+    _verdict "tagged"; return
+  fi
+
+  # 9. not published. Two independent signals, either one is disqualifying:
   #    upstream contains HEAD, or any remote-tracking ref does.
   local upstream
   if upstream="$(git rev-parse --abbrev-ref '@{u}' 2>/dev/null)" && [ -n "$upstream" ]; then

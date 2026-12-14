@@ -28,19 +28,19 @@ Walks a saved plan from `/duet-plan` (or any structured plan). **Total reviewer 
 ## Preamble
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
 # Outside-voice preflight, for EVERY strategy: refuses to run when THIS session
 # itself runs inside another agent's harness (codex or agy — an outside voice
 # cannot be the same model), prints the provider order, and warns on a
 # known-bad codex CLI.
-# Exit 78 = harness mismatch. It must STOP THE RUN, not just this block.
+# Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
 ~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
 echo "=== koji duet-impl ==="
 echo "Project: $PROJECT_NAME"
 ```
 
-**If the preamble exits 78 — harness mismatch.** This session runs inside another agent's harness (codex or agy), so no outside voice can review it. That holds under the `claude` strategy too: there, every "fresh Claude" reviewer is that agent's model. Stop the run and report *"outside review unavailable: harness mismatch; no outside process started. Missing coverage."* **Never substitute a fresh-context Claude reviewer for it** — the quota-substitution rule does not apply here. Inside another agent's harness that substitution makes Reviewer A review itself, which is exactly the two-placeholders-into-a-PASS failure koji forbids. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 ## Arguments / plan-path resolution
 
@@ -121,6 +121,7 @@ fi
 # Capture starting SHA (for diff computation later)
 START_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits yet"; exit 1; }
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-impl-XXXXXX")
+~/.claude/skills/koji/bin/koji-scratch add "$RUN_DIR" --kind run --run "$(basename "$RUN_DIR")" || true   # Step 6 removes it once its records are kept
 if [ -n "$WALK" ]; then   # Steps 3a and 4 read it: every block is a fresh shell
   printf '%s\n%s\n' "$WALK" "$WALK_SCOPE" > "$RUN_DIR/walk" || exit 1
   echo "Walk $WALK: ${WALK_SCOPE:-(no scope given)} — checkpoints, segments and the promise audit cover only this scope"
@@ -176,6 +177,8 @@ The user can redirect before any work starts. Each checkpoint becomes a "segment
 **Create the progress task list** (when `TaskCreate` is available; without it, skip the list: the gate records stand in). With the checkpoints fixed, call `TaskCreate` to lay out the walk as a task list — one task per segment in plan order, named for its checkpoint (e.g. `Foundation: types + scaffolding`, `Segment 2: handlers`), plus a final task for the `/duet-review` pass. Step 2 keeps it current.
 
 ## Step 2 — Walk gate-reviewed checkpoints
+
+**A temp folder you make for a build, a signing step or a test fixture outside the repo:** register it once with `~/.claude/skills/koji/bin/koji-scratch add <dir> --run <basename of $RUN_DIR> --purpose <why>`; Step 6 removes it with the run.
 
 **Keep the machine awake for the walk** (once, before the per-checkpoint loop): the gate reviews dispatch as background tasks across many turns, so the user can step away. Each run holds its own; never touches a caffeinate the user started. Torn down in Step 6. No `/wrap` dependency.
 
@@ -325,12 +328,12 @@ grep -q '[^[:space:]]' "$PROMPT_TXT" 2>/dev/null \
 ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect findings --leg "$LEG" \
   < "$X.prompt" > "$X.raw" 2> "$X.err"
 CE=$?; echo "$CE" > "$X.exit"
-# Exit 78 is a harness mismatch, NOT a reviewer failure: stop the run, report
+# Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
 # missing coverage, and do not substitute a Claude reviewer. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
 # SUCCESSFUL review, so the harness would report every good dispatch as failed.
 if [ "$CE" = "78" ]; then
-  echo "FATAL: harness mismatch — stop the run, do not classify, do not substitute" >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — stop the run, do not classify, do not substitute" >&2
 fi
 ```
 
@@ -340,7 +343,7 @@ Run this Bash block with **`run_in_background: true`**, once per outside leg. Te
 # Fresh shell: re-substitute RUN_DIR, gate_id, gate_name, attempt and LEG.
 X="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-${LEG}"
 rm -f "$X.tmp"
-# 78 is a harness mismatch, not a reviewer state. It must be caught BEFORE the
+# 78 is a refusal, not a reviewer state. It must be caught BEFORE the
 # classifier, which would call it ERROR and route it into Claude substitution —
 # the one substitution that is never valid, because inside another agent's
 # harness the substitute is Reviewer A. Stop the run instead.
@@ -349,7 +352,7 @@ rm -f "$X.tmp"
 # 1 — which is the substitution path. No status means no review happened.
 [ -f "$X.exit" ] || { echo "FATAL: the dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
 case "$(cat "$X.exit" 2>/dev/null)" in
-  78) echo "FATAL: harness mismatch — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
+  78) echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the dispatch block was malformed (bad timeout/effort/root/record/prompt) — no call was made. Fix the block; do not substitute." >&2; exit 79 ;;
 esac
 sed 's/^/outside voice: /' "$X.provider" 2>/dev/null || echo "outside voice: (no record)"
@@ -503,7 +506,7 @@ CLEG=$FAM; grep -qx outside "$G-backend.txt" && CLEG=outside   # one voice walks
   < "$XC.prompt" > "$XC.raw" 2> "$XC.err"
 CE=$?; echo "$CE" > "$XC.exit"
 if [ "$CE" = "78" ]; then   # an `if`, not `&&` — same reason as the first pass
-  echo "FATAL: harness mismatch — stop the run, do not classify, do not substitute" >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — stop the run, do not classify, do not substitute" >&2
 fi
 ```
 
@@ -515,7 +518,7 @@ XC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-${FAM}.cross"
 rm -f "$XC.json.tmp"
 [ -f "$XC.exit" ] || { echo "FATAL: the cross dispatch block never recorded a status — it did not run to completion. Fix the block; do not degrade to []." >&2; exit 79; }
 case "$(cat "$XC.exit" 2>/dev/null)" in
-  78) echo "FATAL: harness mismatch — no cross-review happened. Stop the run; do not substitute." >&2; exit 78 ;;
+  78) echo "FATAL: dispatch refused (exit 78, reason above) — no cross-review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the cross dispatch block was malformed — no call was made. Fix the block; do not degrade to []." >&2; exit 79 ;;
 esac
 sed 's/^/outside voice: /' "$XC.provider" 2>/dev/null || echo "outside voice: (no record)"
@@ -788,7 +791,7 @@ grep -q '[^[:space:]]' "$XK.prompt" \
   < "$XK.prompt" > "$XK.raw" 2> "$XK.err"
 CE=$?; echo "$CE" > "$XK.exit"
 if [ "$CE" = "78" ]; then
-  echo "FATAL: harness mismatch — stop the run, do not classify, do not substitute" >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — stop the run, do not classify, do not substitute" >&2
 fi
 ```
 
@@ -800,7 +803,7 @@ XK="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-consult-${FAM}"
 rm -f "$XK.json.tmp"
 [ -f "$XK.exit" ] || { echo "FATAL: the consult dispatch block never recorded a status — it did not run to completion. Fix the block." >&2; exit 79; }
 case "$(cat "$XK.exit" 2>/dev/null)" in
-  78) echo "FATAL: harness mismatch — no consult happened. Stop the run; do not substitute." >&2; exit 78 ;;
+  78) echo "FATAL: dispatch refused (exit 78, reason above) — no consult happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the consult dispatch block was malformed — no call was made. Fix the block." >&2; exit 79 ;;
 esac
 sed 's/^/outside voice: /' "$XK.provider" 2>/dev/null || echo "outside voice: (no record)"
@@ -1295,7 +1298,7 @@ Promise audit: <PROMISE_AUDIT_TOTAL> promises checked, <PROMISE_AUDIT_GAPS> gaps
 Deferred: <N> unresolved high finding(s) — see <RUN_DIR>/deferred-findings.md
   Gate <g>: <file>:<line> [<cat>] <desc>  (why: <reason>[; guidance applied])
 Final review: <verdict from /duet-review> [→ <final-result>, see <RUN_DIR>/final-fixes.md]
-Run dir:   <RUN_DIR> (kept for inspection)
+Run dir:   <RUN_DIR> (removed by the cleanup below once Kept holds its records)
 Kept:      <the path in $RUN_DIR/kept-dir, when that file exists>
 ```
 
@@ -1306,6 +1309,20 @@ The `Code delta:` line is a meta-signal, not a status change. High ratios (≥ 5
 The `Deferred:` block prints only when `$RUN_DIR/deferred-findings.md` is non-empty (one indented line per unresolved HIGH, read from that file). Like promise gaps it is surfaced alongside the verdict, not folded into it — the user triages all deferrals at once on return. Annotate each deferred gate on the `Gates:` line with `⚠deferred`.
 
 The `Setup:` line is `koji-duet-setup summary` of `$RUN_DIR/duet-setup`, with the bracketed note when `$RUN_DIR/claude-effort-fallback` exists. A record prints as it is, an old one too (`codex`, `both:codex-only`); its brackets name who answered each leg, cross leg and consult. Repeat any `⚠ working tree changed …` line that fired during a Claude-leg gate, and any `⚠ gate …: the working tree changed while the gate was under review` line. The `Yield:` and `Mediums:` lines print only when the block printed them; mediums are informational, and the run dir is kept, so each gate's verdict file is there to read.
+
+Last, clear the run's leftovers. It prints one `koji cleanup:` line, the report's last:
+
+```bash
+# The run dir goes only when koji-run-keep copied every record (kept-dir); else it stays, named in the line.
+VJ="<Output JSON path captured from /duet-review's Step 6 summary; empty under NO_FINAL_REVIEW>"
+REVIEW_DIR=""; case "$VJ" in ""|"<"*) ;; *) REVIEW_DIR=$(dirname "$VJ") ;; esac
+if [ -f "$RUN_DIR/kept-dir" ]; then
+  : > "$RUN_DIR/koji-done"
+  if [ -n "$REVIEW_DIR" ] && [ -d "$REVIEW_DIR" ]; then : > "$REVIEW_DIR/koji-done"; fi
+fi
+if [ -n "$REVIEW_DIR" ]; then ~/.claude/skills/koji/bin/koji-scratch clean --run "$(basename "$RUN_DIR")" --run "$(basename "$REVIEW_DIR")"
+else ~/.claude/skills/koji/bin/koji-scratch clean --run "$(basename "$RUN_DIR")"; fi
+```
 
 ## Failure modes
 

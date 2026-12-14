@@ -173,17 +173,19 @@ test_preflight_passes_in_a_normal_session() {
   assert_exit 0 "$rc" "clean session"
 }
 
-test_preflight_refuses_under_codex() {
+test_preflight_refuses_a_nested_review_and_an_undeclared_agy_lead() {
   local rc=0
-  env CODEX_SANDBOX=1 "$PRE" 2>"$TMP/pre.err" || rc=$?
-  assert_exit 78 "$rc" "CODEX_SANDBOX"
-  assert_file_contains "harness mismatch" "$TMP/pre.err"
+  env KOJI_OUTSIDE_DEPTH=1 "$PRE" 2>"$TMP/pre.err" || rc=$?
+  assert_exit 78 "$rc" "inside a review koji started"
   assert_file_contains "Missing coverage" "$TMP/pre.err"
-  # The substitution ban is the whole point: under codex, a Claude substitute is
+  # The substitution ban is the whole point: a stand-in of the lead's family is
   # Reviewer A reviewing itself.
-  assert_file_contains "do NOT substitute" "$TMP/pre.err"
+  assert_file_contains "NOT substitute" "$TMP/pre.err"
+  rc=0; env ANTIGRAVITY_CONVERSATION_ID=abc KOJI_STATE_DIR="$TMP/lead-state" "$PRE" 2>"$TMP/pre2.err" >/dev/null || rc=$?
+  assert_exit 78 "$rc" "an agy lead that has not declared its family"
+  assert_file_contains "koji-lead set" "$TMP/pre2.err" "says how to declare"
   rc=0; env CODEX_THREAD_ID=abc "$PRE" >/dev/null 2>&1 || rc=$?
-  assert_exit 78 "$rc" "CODEX_THREAD_ID"
+  assert_exit 0 "$rc" "a Codex lead passes (0.15.0)"
 }
 
 test_preflight_starts_no_codex_process_when_it_refuses() {
@@ -221,9 +223,14 @@ test_one_guard_covers_every_entry_point() {
   # copy silently narrowed the others (round-1 review: koji-codex-exec missed
   # the agy markers). Now there is one list, in koji-dispatch-lib, and every
   # entry point must source it and call it before anything else.
-  local vars
+  # Since 0.15.0 the one marker list is bin/koji-lead's; the lib reads the lead's
+  # family from it (and keeps only the Codex no-network check).
+  local vars m
+  for m in CODEX_THREAD_ID CODEX_SANDBOX ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID; do
+    assert_file_contains "\${$m:-}" "$KOJI/bin/koji-lead" "koji-lead knows $m"
+  done
   vars=$(grep -oE '\$\{(CODEX|ANTIGRAVITY)_[A-Z_]+:-\}' "$LIB" | sort -u | tr '\n' ' ')
-  assert_eq '${ANTIGRAVITY_CONVERSATION_ID:-} ${ANTIGRAVITY_TRAJECTORY_ID:-} ${CODEX_SANDBOX:-} ${CODEX_THREAD_ID:-} ' "$vars" "the lib guards both harnesses"
+  assert_eq '${CODEX_SANDBOX_NETWORK_DISABLED:-} ' "$vars" "the lib keeps no marker list"
   local f
   for f in koji-codex-exec koji-agy-exec koji-outside-exec koji-outside-preflight; do
     assert_file_contains 'koji-dispatch-lib' "$KOJI/bin/$f" "$f sources the lib"
@@ -245,9 +252,9 @@ test_wrapper_refuses_under_an_agy_agent_too() {
 test_old_preflight_name_forwards() {
   # Sessions that loaded a pre-0.11.0 SKILL.md still call koji-codex-preflight.
   local rc=0
-  env CODEX_SANDBOX=1 "$PRE" 2>"$TMP/shim.err" || rc=$?
+  env KOJI_OUTSIDE_DEPTH=1 "$PRE" 2>"$TMP/shim.err" || rc=$?
   assert_exit 78 "$rc" "the shim reaches the new preflight's guard"
-  assert_file_contains "harness mismatch" "$TMP/shim.err"
+  assert_file_contains "KOJI_OUTSIDE_DEPTH" "$TMP/shim.err"
 }
 
 test_boundary_names_every_harness_dir() {
@@ -327,4 +334,15 @@ EOF
   printf 'a real prompt body\n' | env PATH="$TMP/nogrep" "$EXEC" 30 xhigh "$KOJI" >/dev/null 2>"$TMP/nogrep.err" || rc=$?
   assert_exit 125 "$rc" "a missing grep degrades, it does not blame the caller"
   assert_file_contains "cannot inspect the prompt buffer (grep exited" "$TMP/nogrep.err" "it is grep's failure that degrades"
+}
+
+test_a_lead_that_declares_gpt_while_the_prompt_is_written_is_refused() {
+  # 0.15.0: an agy lead on Gemini may use codex. If it declares GPT before the
+  # prompt is in, the launch would be GPT reviewing GPT.
+  local path rc=0; path=$(_fake_codex); rm -f "$TMP/argv.txt"
+  ANTIGRAVITY_CONVERSATION_ID=c-mid "$KOJI/bin/koji-lead" set gemini-4-neon 2>/dev/null
+  { sleep 2; ANTIGRAVITY_CONVERSATION_ID=c-mid "$KOJI/bin/koji-lead" set gpt-5.5 2>/dev/null; printf 'p'; } \
+    | ANTIGRAVITY_CONVERSATION_ID=c-mid KOJI_ROLE=outside PATH="$path" "$EXEC" 60 high "$KOJI" > /dev/null 2> "$TMP/e-mid" || rc=$?
+  assert_exit 78 "$rc" "a GPT lead never gets codex"
+  [ ! -e "$TMP/argv.txt" ]; assert_exit 0 $? "codex never launched"
 }

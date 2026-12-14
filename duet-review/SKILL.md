@@ -25,12 +25,12 @@ Adversarial code review by **model families**, each a separate reviewer. **Claud
 ## Preamble
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check --notice
 # Outside-voice preflight: refuses to run when THIS session itself runs inside
 # another agent's harness (codex, or an agy agent — an outside voice cannot be
 # the same model), prints the provider order, and warns on a known-bad codex CLI.
-# Exit 78 = harness mismatch. It must STOP THE RUN, not just this block.
+# Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
 # Every strategy runs it, `claude` included: inside another harness, a "fresh
 # Claude" reviewer is that harness's model too.
 ~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
@@ -39,7 +39,7 @@ echo "Project: $PROJECT_NAME"
 echo "Session: $SESSION_DIR"
 ```
 
-**If the preamble exits 78 — harness mismatch.** This session runs inside another agent's harness — codex, or an agy agent — so no reviewer in this run can be a different model family. That holds under every strategy, `claude` included; there is no strategy that skips the preflight. Stop the run and report *"outside review unavailable: harness mismatch; no outside process started. Missing coverage."* **Never substitute a fresh-context Claude reviewer for it** — the quota-substitution rule does not apply here. Inside that harness the substitution makes the Claude reviewer review itself, which is exactly the two-placeholders-into-a-PASS failure koji forbids. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 ## Arguments
 
@@ -173,8 +173,11 @@ echo "Diff: $DIFF_LINES lines → $DIFF_FILE"
 
 if [ "$DIFF_LINES" = "0" ]; then
   echo "No diff to review. Exiting."
+  rm -rf "$RUN_DIR"   # nothing in it but the empty diff
   exit 0
 fi
+# A standalone review marks it done in Step 6; the session's /wrap (or /duet-impl's Step 6) removes it.
+~/.claude/skills/koji/bin/koji-scratch add "$RUN_DIR" --kind run --run "$(basename "$RUN_DIR")" || true
 ```
 
 If `DIFF_LINES > 5000` and `EMBEDDED` is not `1` (a /duet-impl run never stops mid-way), confirm with the user via `AskUserQuestion` before proceeding: every family reads the whole diff, and a family that fans out reads it five times.
@@ -240,12 +243,12 @@ case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not 
 ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect findings --leg "$LEG" \
   < "$X.prompt" > "$X.raw" 2> "$X.err"
 CE=$?; echo "$CE" > "$X.exit"
-# Exit 78 is a harness mismatch, NOT a reviewer failure: stop the run, report
+# Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
 # missing coverage, and do not substitute a Claude reviewer. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
 # SUCCESSFUL review, so the harness would report every good dispatch as failed.
 if [ "$CE" = "78" ]; then
-  echo "FATAL: harness mismatch — stop the run, do not classify, do not substitute" >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — stop the run, do not classify, do not substitute" >&2
 fi
 ```
 
@@ -278,11 +281,11 @@ CROSS=""
 case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross"; CROSS=1 ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
 rm -f "$X.json.tmp"
 # 78 and 79 are caught BEFORE the classifier, which would call them ERROR: a
-# harness mismatch and a broken block are not reviewer states, and neither is
+# a refusal and a broken block are not reviewer states, and neither is
 # substituted. A MISSING status file is terminal too: the block died first.
 [ -f "$X.exit" ] || { echo "FATAL: the dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
 case "$(cat "$X.exit" 2>/dev/null)" in
-  78) echo "FATAL: harness mismatch — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
+  78) echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the dispatch block was malformed (bad timeout/effort/root/record/--expect/--leg/prompt) — no call was made. Fix the block; do not substitute." >&2; exit 79 ;;
 esac
 sed 's/^/outside voice: /' "$X.provider" 2>/dev/null || echo "outside voice: (no record)"
@@ -432,8 +435,9 @@ for F in claude claude-b agy codex; do
   CNT=$(~/.claude/skills/koji/bin/koji-py -c 'import json,os,sys; p=sys.argv[1]; print(len(json.load(open(p))) if os.path.exists(p) else 0)' "$T") || exit 1
   [ "$CNT" = 0 ] && continue
   echo "$F cross" >> "$RUN_DIR/cross-calls.tmp"
-  case "$F" in
-    claude*) echo "$F checks $CNT finding(s): agent $AGENT, model $(~/.claude/skills/koji/bin/koji-duet-setup field "$TUPLE" 4)"
+  # A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): they get the diff inline.
+  case "$F:$(~/.claude/skills/koji/bin/koji-lead name)" in
+    claude*:Claude) echo "$F checks $CNT finding(s): agent $AGENT, model $(~/.claude/skills/koji/bin/koji-duet-setup field "$TUPLE" 4)"
              DIFF="DIFF FILE PATH: $RUN_DIR/diff.patch
 Read the whole diff from that path with the Read tool, in parts if it is long." ;;
     *)       echo "$F checks $CNT finding(s)"
@@ -481,9 +485,9 @@ case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not 
   < "$X.prompt" > "$X.raw" 2> "$X.err"
 CE=$?; echo "$CE" > "$X.exit"
 # An `if`, not `[ ... ] && ...`: as the block's last command the && form returns
-# 1 on a SUCCESSFUL cross-review and 0 on a harness mismatch — exactly backwards.
+# 1 on a SUCCESSFUL cross-review and 0 on a refusal — exactly backwards.
 if [ "$CE" = "78" ]; then
-  echo "FATAL: harness mismatch — stop the run, do not classify, do not substitute" >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — stop the run, do not classify, do not substitute" >&2
 fi
 ```
 
@@ -622,6 +626,7 @@ Collect what each family did and what the provider records say:
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
+[ -e "$RUN_DIR/embedded" ] || : > "$RUN_DIR/koji-done"   # standalone (no embedded marker): the session's /wrap removes this run dir
 [ -e "$RUN_DIR/snapshot.stale" ] && echo "⚠ SNAPSHOT STALE: the tree changed while this embedded review ran — the verdict is forced to REJECT"
 cat "$RUN_DIR/shapes"   # each family's shape and effort (Step 2)
 # Each call: validated or failed, and line 1 of its outside record (the provider

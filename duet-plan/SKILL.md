@@ -25,21 +25,21 @@ Multi-round planning dialogue between Claude and an outside voice. Each round, C
 ## Preamble
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
 # It runs for every strategy, `claude` too: inside such a harness the "fresh
 # Claude" critic is that agent's model as well.
-# Exit 78 = harness mismatch. It must STOP THE RUN, not just this block.
+# Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
 ~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
 echo "=== koji duet-plan ==="
 echo "Project: $PROJECT_NAME"
 echo "Docs: $DOCS_PATH"
 ```
 
-**If the preamble exits 78 — harness mismatch.** This session is running inside another agent's harness (codex or agy), so no outside voice is possible here — under any strategy, `claude` included. Stop the run and report *"outside review unavailable: harness mismatch; no outside process started. Missing coverage."* **Never substitute a fresh-context Claude reviewer for it** — the quota-substitution rule does not apply here. Inside another agent's harness that substitution makes Reviewer A review itself, which is exactly the two-placeholders-into-a-PASS failure koji forbids. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 ## Arguments / topic extraction
 
@@ -294,12 +294,12 @@ case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not 
 ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CODEX_FILE.provider" --expect verdict \
   < "$PROMPT_TXT" > "$CODEX_FILE.raw" 2> "$CODEX_FILE.err"
 CE=$?; echo "$CE" > "$CODEX_FILE.exit"
-# Exit 78 is a harness mismatch, NOT a reviewer failure: stop the run, report
+# Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
 # missing coverage, and do not substitute a Claude reviewer. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
 # SUCCESSFUL review, so the harness would report every good dispatch as failed.
 if [ "$CE" = "78" ]; then
-  echo "FATAL: harness mismatch (this session runs inside codex or agy) — stop the run, do not classify, do not substitute" >&2
+  echo "FATAL: dispatch refused (exit 78, reason above) — stop the run, do not classify, do not substitute" >&2
 fi
 ```
 
@@ -308,7 +308,7 @@ Run this Bash block with **`run_in_background: true`**. Tell the user: *"Round $
 When the notification arrives, **classify in prose mode** — `--prose` is mandatory here (see "Reviewer backend": this output is a prose critique, and without `--prose` a healthy critique that mentions quota is labeled `QUOTA`):
 
 ```bash
-# 78 is a harness mismatch, not a reviewer state. It must be caught BEFORE the
+# 78 is a refusal, not a reviewer state. It must be caught BEFORE the
 # classifier, which would call it ERROR and route it into Claude substitution —
 # the one substitution that is never valid, because inside another agent's
 # harness the substitute is Reviewer A. Stop the run instead.
@@ -317,7 +317,7 @@ When the notification arrives, **classify in prose mode** — `--prose` is manda
 # 1 — which is the substitution path. No status means no review happened.
 [ -f "$CODEX_FILE.exit" ] || { echo "FATAL: the dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
 case "$(cat "$CODEX_FILE.exit" 2>/dev/null)" in
-  78) echo "FATAL: harness mismatch (this session runs inside codex or agy) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
+  78) echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the dispatch block was malformed (bad timeout/effort/root/record/prompt) — no call was made. Fix the block; do not substitute." >&2; exit 79 ;;
 esac
 sed 's/^/outside voice: /' "$CODEX_FILE.provider" 2>/dev/null || echo "outside voice: (no record)"

@@ -25,6 +25,9 @@ USAGE="usage: koji-run-keep <run_dir> <plan-slug> [extra file ...]"
 [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
 RUN="$1"; SLUG_IN="$2"; shift 2
 [ -d "$RUN" ] || { echo "$USAGE" >&2; echo "koji-run-keep: no such run dir: $RUN" >&2; exit 2; }
+# kept-dir is the run's licence to delete its run dir. An older one never
+# carries over: every exit below (a skip too) leaves none unless this copy is whole.
+rm -f "$RUN/kept-dir"
 BIN="$(cd "$(dirname "$0")" && pwd)"
 
 eval "$("$BIN/koji-detect")"
@@ -62,10 +65,10 @@ until mkdir "$DEST" 2>/dev/null; do
 done
 [ ! -L "$DEST" ] || skip "$DEST is a symlink"
 
-COUNT=0
+COUNT=0; FAILED=0
 keep() {   # keep <file>: a regular file, not a link, copied by its own name
   [ -f "$1" ] && [ ! -L "$1" ] || return 0
-  if cp "$1" "$DEST/$(basename "$1")"; then COUNT=$((COUNT + 1)); else echo "koji-run-keep: could not copy $1" >&2; fi
+  if cp "$1" "$DEST/$(basename "$1")"; then COUNT=$((COUNT + 1)); else FAILED=$((FAILED + 1)); echo "koji-run-keep: could not copy $1" >&2; fi
 }
 for f in deferred-findings.md final-fixes.md final-result promise-audit.json arbiter-note.md known-issues.md rules.md duet-setup walk; do
   keep "$RUN/$f"
@@ -74,12 +77,17 @@ for g in "$RUN"/final-open-*.json "$RUN"/arbiter-*.json "$RUN"/final-lows-*.txt 
   [ -e "$g" ] || continue   # an unmatched glob stays literal
   keep "$g"
 done
-for f in "$@"; do
-  [ -f "$f" ] || { echo "koji-run-keep: extra file not found: $f" >&2; continue; }
+for f in "$@"; do   # an extra file was asked for by name: a missing one is a failed copy
+  [ -f "$f" ] && [ ! -L "$f" ] || { echo "koji-run-keep: extra file not found: $f" >&2; FAILED=$((FAILED + 1)); continue; }
   keep "$f"
 done
 
 if [ "$COUNT" = 0 ]; then rmdir "$DEST" 2>/dev/null || true; exit 0; fi
 REL="${DEST#"$PROJECT_ROOT"/}"
+# kept-dir is the run's licence to delete its run dir: only a complete copy earns it.
+if [ "$FAILED" -gt 0 ]; then
+  echo "koji-run-keep: $FAILED file(s) not copied — the run dir stays (partial copy in $REL)" >&2
+  printf '%s\n' "$REL"; exit 0
+fi
 printf '%s\n' "$REL" > "$RUN/kept-dir"
 printf '%s\n' "$REL"

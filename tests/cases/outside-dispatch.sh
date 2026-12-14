@@ -221,16 +221,24 @@ test_no_provider_installed_is_127() {
   assert_exit 1 "$rc" "--available fails when none is installed"
 }
 
-test_a_harness_marker_is_78_even_with_no_provider() {
-  # Harness first: under another agent's harness a 127 would route into Claude
-  # substitution — Reviewer A reviewing itself.
+test_a_refusal_is_78_even_with_no_provider() {
+  # The guard first: a 127 would route into substitution — the lead's family
+  # reviewing itself.
   _setup
-  _run findings ANTIGRAVITY_CONVERSATION_ID=x
-  assert_exit 78 "$RC" "78, not 127"
+  _run findings ANTIGRAVITY_CONVERSATION_ID=x KOJI_STATE_DIR="$TMP/lead-state"
+  assert_exit 78 "$RC" "an undeclared agy lead: 78, not 127"
   _setup agy codex
-  _run findings CODEX_SANDBOX=1
-  assert_exit 78 "$RC" "78 with providers installed"
+  _run findings KOJI_OUTSIDE_DEPTH=1
+  assert_exit 78 "$RC" "a nested review: 78 with providers installed"
   if [ -f "$TMP/rec/codex.argv" ] || [ -f "$TMP/rec/stream.argv" ]; then _fail "a provider was started"; else _ok; fi
+}
+
+test_a_codex_lead_walks_past_codex() {
+  _setup codex
+  _run findings CODEX_THREAD_ID=t
+  assert_exit 127 "$RC" "codex alone: no outside voice for a codex lead"
+  assert_file_contains "lead's own family" "$TMP/run/x.provider"
+  if [ -f "$TMP/rec/codex.argv" ]; then _fail "codex was started"; else _ok; fi
 }
 
 test_a_broken_block_is_79_even_with_no_provider() {

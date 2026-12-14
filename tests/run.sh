@@ -39,6 +39,12 @@ for case_file in tests/cases/*.sh; do
   # Run each case file in a subshell so a failing `set -e` or cd can't leak.
   (
     set -u
+    # Every case starts as a Claude Code lead, whoever runs the suite: a case
+    # that needs a Codex or agy lead sets the marker itself. Declarations live in
+    # the state dir the case sets up.
+    unset CODEX_THREAD_ID CODEX_SANDBOX CODEX_SESSION_ID CODEX_SANDBOX_NETWORK_DISABLED \
+      ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_ROOT_CONVERSATION_ID \
+      KOJI_LEAD_FAMILY KOJI_ROLE KOJI_OUTSIDE_DEPTH KOJI_AGY_MODEL
     . "$KOJI/tests/lib.sh"
     . "$case_file"
     for t in $(declare -F | awk '{print $3}' | grep '^test_'); do

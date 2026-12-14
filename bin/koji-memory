@@ -777,8 +777,13 @@ def cmd_adopt(quiet=False):
     if os.path.isfile(ridx):
         base = read(ridx)
         heading = "## From Claude's machine-local index"
+        # The owner's own lines: not a note link (the notes are merged below),
+        # not a heading, not a line the repo index already has — so a copied or
+        # hand-migrated index adds nothing, and a unique rule is kept.
+        have = set(ln.strip() for ln in base.split("\n"))
         own = [ln for ln in ctext.split("\n")
-               if ln.strip() and not re.search(r"\]\([^)\s]+\.md\)", ln) and not ln.startswith("> MOVED to ")]
+               if ln.strip() and not re.search(r"\]\([^)\s]+\.md\)", ln) and not ln.startswith("> MOVED to ")
+               and not ln.lstrip().startswith("#") and ln.strip() not in have]
         if own and heading not in base:
             base = base.rstrip("\n") + "\n\n%s (%s)\n\n%s\n" % (heading, TODAY, "\n".join(own))
     elif have_cidx:

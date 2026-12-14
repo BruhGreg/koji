@@ -18,7 +18,7 @@ allowed-tools:
 Run the preamble to detect project configuration and environment:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check
 
 echo "=== koji kick-off ==="
@@ -58,7 +58,7 @@ If `HAS_SESSION_LOG` is `false` or `HAS_HANDOFF` is `false`, tell the user to ru
 Run the migration detection script:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-migrate-check)
+source ~/.claude/skills/koji/bin/koji-source koji-migrate-check
 echo "Needs migration: $KOJI_NEEDS_MIGRATION"
 echo "Legacy files: $KOJI_LEGACY_FILES"
 ```
@@ -96,7 +96,7 @@ If `$TODO_NEEDS_MIGRATION` is `false`, skip silently.
 Run the one-shot migrator, then print its summary message **only** when something actually migrated:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-migrate-load-on-kickoff)
+source ~/.claude/skills/koji/bin/koji-source koji-migrate-load-on-kickoff
 case "${KOJI_MIGRATED_LOAD_KO:-false}" in
   true|cleanup) echo "$KOJI_MIGRATION_MSG" ;;
 esac
@@ -115,14 +115,15 @@ The migrator moves any `## Load on Kick-Off` section from `AI_HANDOFF.md` into `
 
 Write a session-start sentinel so `/wrap` can find "files touched this session" deterministically. Do NOT rely on `HEAD@{1}` — that's reflog movement (branch switches, rebases, amends all break it), not a session boundary.
 
-The sentinel lives at `$SESSION_DIR/start` (`~/.config/koji/sessions/<project>-<hash>/start`). Global state, NEVER in the repo, so it can't be committed by accident. This step reads and writes that own file only, never `$SESSION_START_FILE` (which in a linked worktree may be the main checkout's marker). With each write it records the Claude session in `start-session`, so a later `/wrap` can tell its own marker from another session's.
+The sentinel lives at `$SESSION_DIR/start` (`~/.config/koji/sessions/<project>-<hash>/start`). Global state, NEVER in the repo, so it can't be committed by accident. This step reads and writes that own file only, never `$SESSION_START_FILE` (which in a linked worktree may be the main checkout's marker). With each write it records the agent session in `start-session`, so a later `/wrap` can tell its own marker from another session's.
 
 ```bash
 mkdir -p "$SESSION_DIR"
 START="$SESSION_DIR/start"
 _mark() {   # one line in the marker; the session id (when set) in its own file
   printf '%s\n' "$HEAD_SHA" > "$START"
-  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then printf '%s\n' "$CLAUDE_CODE_SESSION_ID" > "$SESSION_DIR/start-session"; else rm -f "$SESSION_DIR/start-session"; fi
+  _sid=$(~/.claude/skills/koji/bin/koji-lead session)   # Claude Code's, Codex's or agy's conversation id
+  if [ -n "$_sid" ]; then printf '%s\n' "$_sid" > "$SESSION_DIR/start-session"; else rm -f "$SESSION_DIR/start-session"; fi
 }
 # --verify so empty repos skip cleanly. Without it, `git rev-parse HEAD`
 # writes the literal "HEAD" to stdout (swallowed by 2>/dev/null) — the
@@ -322,8 +323,8 @@ Pre-v0.8.0 `/koji-init` offered to write `permissions.defaultMode: bypassPermiss
 Detect (the helper resolves the *effective* mode the way Claude Code does and names any inert project-scope value; it never edits anything in report mode):
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
-source <(~/.claude/skills/koji/bin/koji-permission-mode)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
+source ~/.claude/skills/koji/bin/koji-source koji-permission-mode
 BYPASS_DECLINED=$(~/.claude/skills/koji/bin/koji-config get "bypass_migration_declined_$SESSION_HASH" 2>/dev/null || true)
 echo "Inert bypass key — local: ${INERT_LOCAL_MODE:-none} | project: ${INERT_PROJECT_MODE:-none} | effective: $EFFECTIVE_MODE ($MODE_SOURCE) | declined: ${BYPASS_DECLINED:-false}"
 ```
@@ -363,8 +364,8 @@ Tell the user: `Won't ask again FOR THIS PROJECT. Re-enable with: koji-config se
 koji keeps the project's memory in the repo (`<docs dir>/memory/`), for every agent. This step reports it, links this machine to it, and adopts it when the user asks.
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
-source <(~/.claude/skills/koji/bin/koji-memory kickoff)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
+source ~/.claude/skills/koji/bin/koji-source koji-memory kickoff
 printf 'MEM_STATE=%s\nMEM_READ=%s\nMEM_PATH=%s\nMEM_CHANGED=%s\nMEM_LINE=%s\nMEM_HOWTO=%s\n' "$MEM_STATE" "$MEM_READ" "$MEM_PATH" "$MEM_CHANGED" "$MEM_LINE" "$MEM_HOWTO"
 ```
 
@@ -459,7 +460,7 @@ echo "Branch: $CURRENT_BRANCH"
 echo "Uncommitted changes: $UNCOMMITTED"
 echo "Active plans: $ACTIVE_PLANS"
 echo "Active research: $ACTIVE_RESEARCH"
-[ "$INVALID_FM" -gt 0 ] && echo "Frontmatter warnings: $INVALID_FM"
+if [ "$INVALID_FM" -gt 0 ]; then echo "Frontmatter warnings: $INVALID_FM"; fi
 ```
 
 Internalize. Include branch in the brief header. Warn if uncommitted changes > 0.
@@ -483,7 +484,7 @@ ACTIVE_RESEARCH_RECORDS=$(~/.claude/skills/koji/bin/koji-plans-research --filter
 INVALID_RECORDS=$(~/.claude/skills/koji/bin/koji-plans-research --filter invalid 2>/dev/null || true)
 ```
 
-Each record is tab-separated: `path\tkind\tstatus\tstatus_source\torigin\ttarget\tnext_step`. Walk lines using `while IFS=$'\t' read -r path kind status status_source origin target next_step; do …; done <<< "$ACTIVE_PLANS_RECORDS"` (or read into your head — the records are short).
+Each record is tab-separated: `path\tkind\tstatus\tstatus_source\torigin\ttarget\tnext_step`. Walk lines using `while IFS=$'\t' read -r p_path p_kind p_status p_src p_origin p_target p_next; do …; done <<< "$ACTIVE_PLANS_RECORDS"` (or read into your head — the records are short).
 
 **Active-plan auto-load (always fires when set is small):**
 
@@ -491,7 +492,7 @@ Variables already in scope from the records-fetch above. If `$ACTIVE_PLANS` is `
 
 > Active plan loaded: \<slug\> (\<status\>)
 
-`<slug>` = `basename "$path" .md`. Skip silently when count is `0` (nothing to do) or `> 2` (the user should curate via `## Load on Kick-Off` directly; auto-loading 3+ plans inflates kick-off context unpredictably).
+`<slug>` = `basename "$p_path" .md`. Skip silently when count is `0` (nothing to do) or `> 2` (the user should curate via `## Load on Kick-Off` directly; auto-loading 3+ plans inflates kick-off context unpredictably).
 
 At ≤ 2 active plans, "active" ≈ "relevant" — load it. This catches the case where a recent `/wrap` or `/duet-plan` locked a plan the next session is going to work on, but the LOKO proposal hasn't run yet OR Notes-for-Next-Session keywords didn't match the plan filename to trigger Tier 2 reference-follow. The LOKO write-side mechanism (wrap Pass A.2) is the primary path; this auto-load is the deterministic safety net.
 
@@ -530,7 +531,7 @@ find "$PROJECT_ROOT" -maxdepth 2 -type d \
 git log --oneline -5 2>/dev/null
 # Key docs
 for f in ARCHITECTURE.md CONTRIBUTING.md API.md; do
-  [ -f "$PROJECT_ROOT/$f" ] && echo "DOC: $f"
+  if [ -f "$PROJECT_ROOT/$f" ]; then echo "DOC: $f"; fi
 done
 ```
 

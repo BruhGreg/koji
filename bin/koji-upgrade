@@ -16,9 +16,11 @@ BRANCH="$(git -C "$KOJI_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)"
 [ "$BRANCH" = main ] \
   || { echo "koji-upgrade: $KOJI_DIR is on branch '$BRANCH', not main; cannot update."; exit 1; }
 
-# setup links each skill into the PARENT folder and replaces what is there, so
-# a clone outside a skills folder (~/src/koji) must never run it.
-[ "$(basename "$(dirname "$KOJI_DIR")")" = skills ] \
+# Use the installed path when invoked from the physical checkout.
+if [ "$KOJI_DIR" -ef "$HOME/.claude/skills/koji" ]; then
+  KOJI_DIR="$HOME/.claude/skills/koji"
+fi
+[ "$(basename "$KOJI_DIR")" = koji ] && [ "$(basename "$(dirname "$KOJI_DIR")")" = skills ] \
   || { echo "koji-upgrade: $KOJI_DIR is not inside a skills folder; not updated. koji belongs in ~/.claude/skills/koji."; exit 1; }
 
 OLD="$(tr -d '[:space:]' < "$KOJI_DIR/VERSION" 2>/dev/null)"

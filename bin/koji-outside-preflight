@@ -3,11 +3,11 @@
 # before any dispatch. Replaces koji-codex-preflight (kept as a forwarding shim).
 #
 #   1. Harness guard (fail-closed, exit 78). koji's premise is that the outside
-#      voice is a different model family from Reviewer A. If this session itself
-#      runs inside another agent's harness (codex, or an agy agent), every
-#      review this run produces is that agent's model grading itself. There is
-#      no escape hatch on purpose. The guard lives in koji-dispatch-lib, shared
-#      with every dispatch wrapper, so the lists cannot drift.
+#      voice is a different model family from Reviewer A, the lead. The lead
+#      may be Claude Code, Codex (gpt) or agy (the family it declared). The
+#      guard stops a review that koji itself started, and an agy lead that has
+#      not declared its family. It lives in koji-dispatch-lib, shared with every
+#      dispatch wrapper, so the rules cannot drift.
 #   2. The outside-voice order and which providers are installed (non-blocking).
 #   3. Known-bad codex CLI warning (non-blocking): codex-cli 0.120.0-0.120.2
 #      have stdin deadlock bugs, and stdin is exactly how koji feeds prompts.
@@ -31,8 +31,25 @@ KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji: cannot resolve 
 # --- 1. Harness guard ---------------------------------------------------------
 koji_harness_guard koji || exit $?
 
+# --- 1b. The lead, when it is not Claude Code ---------------------------------
+LEAD_FAM=$(koji_lead_family)
+if [ "$(koji_lead_name)" != Claude ]; then   # any lead but Claude Code, an agy lead on a Claude model too
+  LEAD_MODEL=$("$KOJI_BIN/koji-lead" model 2>/dev/null || echo -)
+  echo "koji: lead: $(koji_lead_name) ($LEAD_FAM$([ "$LEAD_MODEL" = - ] || printf ', %s' "$LEAD_MODEL")). In these skills, Claude means the lead — you. Tool equivalents: ~/.claude/skills/koji/references/harness.md" >&2
+  if [ "$("$KOJI_BIN/koji-lead" harness 2>/dev/null)" = agy ]; then
+    echo "koji: that is the model this conversation declared. If it now runs another model, run koji-lead set <model id> before going on." >&2
+  fi
+  if koji_lead_offline; then
+    echo "koji: this Codex session has no network access — outside voices cannot reach their services. Run Codex with network access for this skill." >&2
+  fi
+fi
+
 # --- 2. Order and presence ----------------------------------------------------
-ORDER=$(koji_outside_order)
+ORDER=""
+for p in $(koji_outside_order); do
+  if koji_outside_eligible "$p"; then ORDER="${ORDER:+$ORDER }$p"
+  else echo "koji: $p is the lead's own family ($LEAD_FAM) — never its outside voice" >&2; fi
+done
 AVAILABLE=""
 for p in $ORDER; do
   if command -v "$p" >/dev/null 2>&1; then
@@ -51,7 +68,11 @@ case " $AVAILABLE " in
     fi ;;
 esac
 if [ -z "$AVAILABLE" ]; then
-  echo "koji: no outside voice is installed (agy or codex) — outside reviews will fail to start." >&2
+  if [ "$LEAD_FAM" = claude ]; then
+    echo "koji: no outside voice is installed (agy or codex) — outside reviews will fail to start." >&2
+  else
+    echo "koji: no outside voice outside the lead's family is installed — outside reviews will fail to start." >&2
+  fi
   exit 0
 fi
 

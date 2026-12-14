@@ -24,7 +24,7 @@ _setup() {
   rm -rf "$TMP/att"; mkdir -p "$TMP/att"   # KOJI_ATTEMPT_EVENTS files, as koji-outside-exec names them
   export FAKE_AGY_DIR="$TMP/rec"
   unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY \
-    FAKE_AGY_LOOKUP_FAIL_ONCE FAKE_AGY_LOOKUP_SLOW FAKE_AGY_NET_ERR FAKE_AGY_NET_TOOL FAKE_AGY_NET_DENIED
+    FAKE_AGY_LOOKUP_FAIL_ONCE FAKE_AGY_LOOKUP_SLOW FAKE_AGY_NET_ERR FAKE_AGY_NET_TOOL FAKE_AGY_NET_DENIED FAKE_AGY_ON_EFFORT
   PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
   printf 'REVIEW-PROMPT-HEAD\nReview the diff.\nREVIEW-PROMPT-TAIL\n' > "$TMP/prompt"
 }
@@ -340,14 +340,24 @@ test_the_adapter_itself_prints_no_tree_note() {
 }
 
 # --- front door -------------------------------------------------------------------------
-test_harness_markers_stop_it_before_any_lookup() {
+test_a_nested_review_or_an_undeclared_agy_lead_stops_it_before_any_lookup() {
   _setup
   local v
-  for v in ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID CODEX_SANDBOX CODEX_THREAD_ID; do
+  for v in KOJI_OUTSIDE_DEPTH ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID; do
     rm -f "$TMP/rec/"*
-    _run xhigh "$v=1"
+    _run xhigh "$v=1" KOJI_STATE_DIR="$TMP/lead-state"
     assert_exit 78 "$RC" "$v"
     if [ -n "$(ls "$TMP/rec")" ]; then _fail "$v: agy was started"; else _ok; fi
+  done
+}
+
+test_a_codex_lead_may_use_agy() {
+  # 0.15.0: a Codex marker no longer stops agy — Gemini is another family.
+  _setup
+  local v
+  for v in CODEX_SANDBOX CODEX_THREAD_ID; do
+    _run xhigh "$v=1" KOJI_STATE_DIR="$TMP/lead-state"
+    assert_exit 0 "$RC" "$v"
   done
 }
 
@@ -724,4 +734,16 @@ test_an_empty_pin_is_the_lookup() {
   _run xhigh KOJI_AGY_MODEL=
   assert_exit 0 "$RC"
   assert_eq 1 "$(_lookups model)" "an empty value is no pin"
+}
+
+test_a_lead_that_declares_again_mid_call_stops_it() {
+  # 0.15.0: a Gemini lead's outside agy runs a Claude model. If the lead declares
+  # Claude while the call is being set up, the review would be Claude on Claude.
+  _setup
+  ANTIGRAVITY_CONVERSATION_ID=c-mid "$KOJI/bin/koji-lead" set gemini-4-neon 2>/dev/null
+  _run high ANTIGRAVITY_CONVERSATION_ID=c-mid FAKE_AGY_MODEL=claude-opus-5-5 \
+    FAKE_AGY_ON_EFFORT="ANTIGRAVITY_CONVERSATION_ID=c-mid $KOJI/bin/koji-lead set claude-opus-5-5"
+  assert_exit 78 "$RC" "a changed family is a refusal"
+  assert_file_contains "family changed during the call" "$TMP/err"
+  assert_eq 0 "$(_calls)" "agy never ran the review"
 }

@@ -6,7 +6,7 @@
 #
 # Exit: 0   a usable reply is on stdout
 #       75  agy ran (or was skipped) but gave no usable reply — reason on stderr
-#       78  harness mismatch   79  the caller is broken
+#       78  refused   79  the caller is broken
 #       124 timeout            125 the environment is broken
 # agy's own exit codes never pass through: they all become 75, so none of
 # them can be read as 78/79 by a collection site.
@@ -28,9 +28,11 @@
 #   deny rules below block most writes and side effects. Either way they guard
 #   against accidents, not an adversary: the real guarantee is /duet-impl's
 #   tree binding, which refuses a PASS on a tree that moved during its review.
-# - Model rule: agy also serves Claude and GPT models, and koji's outside voice
-#   must never be Claude. Only plain `gemini-<n>…` ids pass (KOJI_AGY_MODEL=<id>
-#   pins one for a call). A failed /model lookup skips agy (75), never unpinned.
+# - Model rule: agy also serves Claude and GPT models. The outside voice is
+#   never the lead's family and never GPT (codex's lane): under a Claude lead
+#   only plain `gemini-<n>…` ids pass, as before; under a Codex lead a Claude
+#   model may too. KOJI_AGY_MODEL=<id> pins one for a call. A failed /model
+#   lookup skips agy (75), never unpinned.
 # - Effort clamp: no current agy model offers `max`; koji asks for the highest
 #   level the model offers at or below the request, and says so in a note.
 #   A failed /effort lookup never fails the run.
@@ -133,7 +135,7 @@ command -v agy >/dev/null 2>&1 || { echo "koji-agy-exec: agy is not on PATH — 
 CAP="${KOJI_AGY_LOOKUP_CAP:-60}"
 _lookup() {   # _lookup <out-file> <slash-command> [agy args...] — koji-timeout's status
   local out="$1"; shift
-  ( cd "$PROJECT_ROOT" && exec "$KOJI_BIN/koji-timeout" "$CAP" agy -p "$@" --output-format json ) \
+  ( cd "$PROJECT_ROOT" && exec "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$CAP" agy -p "$@" --output-format json ) \
     < /dev/null > "$out" 2>/dev/null
 }
 # One parser for all three lookups: scan for JSON objects with raw_decode and keep
@@ -178,12 +180,36 @@ try:
 except Exception:
     print("")')
 fi
-case "$MODEL_ID" in
-  gemini-[0-9]*) ;;
-  *) note "agy skipped — its model '${MODEL_ID:-unknown}' is not a plain Gemini model (the outside voice must never be Claude or GPT; pick a Gemini model with $MODEL_SRC)"
-     echo "koji-agy-exec: agy's model '${MODEL_ID:-unknown}' is not a plain Gemini model — no call made" >&2
-     exit 75 ;;
-esac
+# The family rule (koji_family_guard's, with agy's own lane). As an outside
+# voice agy serves Gemini, or Claude when the lead is not Claude — never GPT,
+# which is codex's lane (two GPT voices would pool one family). A model of the
+# lead's own family is a SKIP (75), so the walk moves on, as before. As the
+# lead's own review (KOJI_ROLE=lead) the model must be the lead's family.
+MODEL_FAM=$("$KOJI_BIN/koji-lead" family-of "${MODEL_ID:-}")
+LEAD_FAM=$(koji_lead_family)   # read again: a declaration can lapse during the lookup
+if [ "$LEAD_FAM" = unknown ]; then
+  echo "koji-agy-exec: the lead's family is no longer known (an agy declaration lapsed?) — declare it again with koji-lead set; no call made" >&2
+  exit 78
+fi
+if [ "${KOJI_ROLE:-outside}" = lead ]; then
+  if [ "$MODEL_FAM" != "$LEAD_FAM" ] || [ "$LEAD_FAM" = unknown ]; then
+    echo "koji-agy-exec: agy's model '${MODEL_ID:-unknown}' ($MODEL_FAM) is not the lead's family ($LEAD_FAM) — declare your model id with koji-lead set <id>; no call made" >&2
+    exit 78
+  fi
+else
+  WHY=""
+  case "$MODEL_FAM" in
+    gemini|claude) [ "$MODEL_FAM" != "$LEAD_FAM" ] || WHY="is the lead's own family ($LEAD_FAM)" ;;
+    gpt) WHY="is a GPT model (agy's outside voice is never GPT: that is codex's lane)" ;;
+    *)   WHY="is not a model koji can place" ;;
+  esac
+  if [ -n "$WHY" ]; then
+    case "$LEAD_FAM" in claude) WANT=Gemini ;; gemini) WANT=Claude ;; *) WANT="Gemini or Claude" ;; esac
+    note "agy skipped — its model '${MODEL_ID:-unknown}' $WHY; pick a $WANT model with $MODEL_SRC"
+    echo "koji-agy-exec: agy's model '${MODEL_ID:-unknown}' $WHY — no call made" >&2
+    exit 75
+  fi
+fi
 BASE=$(printf '%s' "$MODEL_ID" | sed -E 's/-(low|medium|high|xhigh|max)$//')
 
 # Clamp: the highest level the model offers at or below koji's request.
@@ -477,8 +503,16 @@ RAWERR="$STEM.stderr"
 # Tools that cannot change the repository or the machine (names from agy 1.5.18's
 # init tool list; a completed step reports `read_file` for view_file).
 READ_TOOLS="read_file view_file grep_search find_by_name list_dir manage_task finish wait wait_5_seconds command_status list_permissions list_resources read_resource"
+_lead_still() {   # the lead's family checked above must hold at every launch: a new declaration stops the call
+  local now; now=$(koji_lead_family)
+  [ "$now" = "$LEAD_FAM" ] && return 0
+  echo "koji-agy-exec: the lead's family changed during the call ($LEAD_FAM → $now) — run it again; no call made" >&2
+  exit 78
+}
+
 _agy_call() {   # _agy_call <deadline> — one call; sets RC, STATUS, DENIED, AGY_ERROR, PERM_MODE, WRITE_TOOLS
-  ( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "$KOJI_BIN/koji-timeout" "$1" \
+  _lead_still
+  ( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$1" \
       agy --input-format stream-json --output-format stream-json \
           --model "$BASE" ${EFF_ARGS[@]+"${EFF_ARGS[@]}"} \
           ${BYPASS_ARGS[@]+"${BYPASS_ARGS[@]}"} --settings "$SETTINGS_JSON" --disable-slash-commands ) \

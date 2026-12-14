@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# koji-lead — which agent leads this session, and which model family it is.
+#
+#   koji-lead                     "<harness> <family> <source>", e.g. "codex gpt marker"
+#   koji-lead family              claude | gpt | gemini | unknown
+#   koji-lead harness             claude | codex | agy | env
+#   koji-lead name                Claude | Codex | agy   (for the session log's agent tag)
+#   koji-lead model               the declared model id, or -
+#   koji-lead session             this conversation's id (Claude Code, Codex or agy), or nothing
+#   koji-lead set <family|model>  declare the lead for this agy conversation (once)
+#   koji-lead family-of <model>   claude | gpt | gemini | unknown
+#
+# koji's premise: the outside voice is a different model family from the lead
+# (Reviewer A). This is where koji learns the lead's family. Markers first:
+#   1. A Codex marker (CODEX_THREAD_ID, CODEX_SANDBOX): Codex serves OpenAI
+#      models — gpt, always. No declaration and no variable can change it, so a
+#      Codex lead can never pass another GPT voice off as cross-family.
+#   2. An agy marker (ANTIGRAVITY_CONVERSATION_ID, ANTIGRAVITY_TRAJECTORY_ID):
+#      agy serves Gemini, Claude and GPT models and names none in its shells,
+#      so ONLY a declaration counts; until then `unknown`, and every dispatch
+#      refuses (exit 78). A review koji starts in agy runs with no shell
+#      commands, so it can never declare or start another review.
+#   3. No marker, KOJI_LEAD_FAMILY=claude|gpt|gemini: a lead that drives this
+#      machine over ssh, where its harness leaves no marker.
+#   4. No marker: Claude Code — claude.
+# A declaration lives in $KOJI_STATE_DIR/leads/<harness>-<conversation id>
+# (family, model or -, epoch), outside every repo. It lapses after 12 hours
+# (agy can switch models mid-conversation; declare again after a switch).
+# Files older than 14 days are pruned when one is written.
+set -uo pipefail
+
+STATE="${KOJI_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/koji}"
+LEADS="$STATE/leads"
+
+_usage() { awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0" >&2; exit 2; }
+
+# The model family of a model id or a family word. Strict on purpose: an id koji
+# cannot place is unknown, and an unknown family never passes a guard. A router
+# or orchestrator id (gemini-pro-orchestrator-neon) may hand the turn to any
+# family, so it is unknown too, and a Claude id must name a version.
+_family_of() {
+  local m
+  m=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$m" in *orchestrator*|*router*|*auto*) echo unknown; return ;; esac
+  case "$m" in
+    claude|gpt|gemini)          printf '%s\n' "$m" ;;
+    gemini-[0-9]*)              echo gemini ;;
+    claude-*[0-9]*)             echo claude ;;
+    gpt-[0-9]*|gpt-oss*|o[0-9]*) echo gpt ;;
+    *)                          echo unknown ;;
+  esac
+}
+
+# The harness from its markers (codex first, as the guard always checked), and
+# the conversation id a declaration is keyed by.
+HARNESS=claude; CONV=""
+if [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SANDBOX:-}" ]; then
+  HARNESS=codex; CONV="${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}"
+elif [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || [ -n "${ANTIGRAVITY_TRAJECTORY_ID:-}" ]; then
+  HARNESS=agy; CONV="${ANTIGRAVITY_ROOT_CONVERSATION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-${ANTIGRAVITY_TRAJECTORY_ID:-}}}"
+fi
+CONV="$(printf '%s' "$CONV" | tr -cd 'A-Za-z0-9._-')"
+DECL=""; [ -n "$CONV" ] && DECL="$LEADS/$HARNESS-$CONV"
+
+_resolve() {   # sets FAMILY, MODEL, SOURCE (and HARNESS=env for the override)
+  FAMILY=""; MODEL="-"; SOURCE=""
+  case "$HARNESS" in
+    codex) FAMILY=gpt; SOURCE=marker; return ;;
+    agy)
+      # A declaration lasts 12 hours: agy can switch models inside a
+      # conversation, and koji cannot see it, so a stale one must lapse.
+      if [ -n "$DECL" ] && [ -f "$DECL" ] && [ -z "$(find "$DECL" -mmin +720 2>/dev/null)" ]; then
+        local f m
+        IFS="$(printf '\t')" read -r f m _ < "$DECL" || true
+        f="$(_family_of "${f:-}")"
+        case "$f" in claude|gpt|gemini) FAMILY="$f"; MODEL="${m:--}"; SOURCE=declared; return ;; esac
+      fi
+      FAMILY=unknown; SOURCE=none; return ;;
+  esac
+  if [ -n "${KOJI_LEAD_FAMILY+set}" ]; then
+    # A bad override (an empty one too) is unknown, never Claude: `codex` must
+    # not pass as cross-family.
+    FAMILY="$(_family_of "$KOJI_LEAD_FAMILY")"; HARNESS=env; SOURCE=env; return
+  fi
+  FAMILY=claude; SOURCE=default
+}
+
+_name() {
+  case "$HARNESS" in
+    codex) echo Codex ;;
+    agy)   echo agy ;;
+    claude) echo Claude ;;
+    env)   case "$FAMILY" in gpt) echo Codex ;; gemini) echo agy ;; *) echo Claude ;; esac ;;
+  esac
+}
+
+case "${1:-}" in
+  "")       _resolve; printf '%s %s %s\n' "$HARNESS" "$FAMILY" "$SOURCE" ;;
+  family)   _resolve; printf '%s\n' "$FAMILY" ;;
+  harness)  _resolve; printf '%s\n' "$HARNESS" ;;
+  name)     _resolve; _name ;;
+  model)    _resolve; printf '%s\n' "$MODEL" ;;
+  session)  # the one definition koji-detect and kick-off share; nothing when none
+    printf '%s\n' "${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-${ANTIGRAVITY_ROOT_CONVERSATION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}}}" ;;
+  family-of)
+    [ $# -eq 2 ] || _usage
+    _family_of "$2" ;;
+  set)
+    [ $# -eq 2 ] || _usage
+    F="$(_family_of "$2")"
+    [ "$F" != unknown ] || { echo "koji-lead: '$2' is not a model koji can place — give gemini, claude or gpt, or a model id such as gemini-4-neon-high" >&2; exit 2; }
+    case "$HARNESS" in
+      claude) echo "koji-lead: no agy conversation here to declare for — Claude Code needs no declaration; a shell driven over ssh takes KOJI_LEAD_FAMILY=<family> instead" >&2; exit 2 ;;
+      codex)  echo "koji-lead: a Codex session is always led by gpt — nothing to declare" >&2; exit 2 ;;
+    esac
+    [ -n "$DECL" ] || { echo "koji-lead: this $HARNESS session has no conversation id to key the declaration by — use KOJI_LEAD_FAMILY=<family> instead" >&2; exit 2; }
+    M="-"; [ "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" = "$F" ] || M="$2"
+    mkdir -p "$LEADS" || { echo "koji-lead: cannot create $LEADS" >&2; exit 2; }
+    find "$LEADS" -type f -mtime +14 -delete 2>/dev/null || true
+    TMPF="$(mktemp "$LEADS/.set.XXXXXX")" || { echo "koji-lead: cannot write in $LEADS" >&2; exit 2; }
+    printf '%s\t%s\t%s\n' "$F" "$M" "$(date +%s)" > "$TMPF" && mv -f "$TMPF" "$DECL" \
+      || { rm -f "$TMPF"; echo "koji-lead: cannot write $DECL" >&2; exit 2; }
+    echo "koji-lead: this $HARNESS conversation is led by $F${M:+ ($M)}" | sed 's/ (-)$//' >&2 ;;
+  *) _usage ;;
+esac

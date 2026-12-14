@@ -32,7 +32,7 @@
 # KOJI_ATTEMPT_EVENTS, both files sit next to the record (<record>.<n>.codex.events
 # and .stderr), so a running or killed attempt can be inspected.
 #
-# Exit codes it originates: 78 (harness mismatch), 79 (the CALLER is broken),
+# Exit codes it originates: 78 (refused: a nested review, an undeclared agy lead, or the lead's own family), 79 (the CALLER is broken),
 # 75 (a prompt over codex's limit with no .git directory to hand it over in —
 # codex would refuse it inline), 125 (the environment: an unusable temp dir,
 # matching koji-timeout's own 125 so it classifies as ERROR and degrades rather
@@ -54,6 +54,7 @@ python3() { "$KOJI_BIN/koji-py" "$@"; }
 . "$KOJI_BIN/koji-dispatch-lib" || { echo "koji-codex-exec: cannot load $KOJI_BIN/koji-dispatch-lib — no call made" >&2; exit 125; }
 
 koji_harness_guard koji-codex-exec || exit $?
+koji_family_guard koji-codex-exec gpt || exit $?   # codex serves OpenAI models
 
 [ "$#" -eq 3 ] || { echo "usage: koji-codex-exec <timeout_secs> <effort> <project_root>" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"
@@ -146,7 +147,13 @@ fi
 # koji-timeout, which keeps running to its deadline. The realistic cancellation
 # path — a group TERM from the harness killing a backgrounded dispatch — does
 # reach it, and the orphan is bounded by the deadline that was already set.
-"$KOJI_BIN/koji-timeout" "$TIMEOUT" \
+# KOJI_CHILD_ENV sets KOJI_OUTSIDE_DEPTH: codex hands it to every shell it runs,
+# so a review koji started can never start another (koji_harness_guard refuses
+# it there; the read-only, no-network sandbox stops it too).
+# The prompt read can wait on a slow writer, so the family rule is checked again
+# at the launch: an agy lead that declared GPT meanwhile is refused.
+koji_family_guard koji-codex-exec gpt || exit $?
+"${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$TIMEOUT" \
   codex exec - --json -o "$LAST" \
     -C "$PROJECT_ROOT" -s read-only \
     -c "model_reasoning_effort=\"$EFFORT\"" \

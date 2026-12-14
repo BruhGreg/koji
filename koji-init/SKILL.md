@@ -19,7 +19,7 @@ allowed-tools:
 Run the preamble to detect current state:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-update-check
 echo "=== koji init ==="
 echo "Project: $PROJECT_NAME ($PROJECT_ROOT)"
@@ -117,7 +117,7 @@ Options:
 Resolve the *effective* mode first — the two project files are no longer where bypass lives:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-permission-mode)
+source ~/.claude/skills/koji/bin/koji-source koji-permission-mode
 echo "Effective mode: $EFFECTIVE_MODE (source: $MODE_SOURCE) | bypass: $EFFECTIVE_BYPASS | Claude Code: $CLAUDE_VERSION"
 ```
 
@@ -274,7 +274,7 @@ Set `docs_dir` to the value determined by the workflow: `.koji` for fresh instal
 `.koji.yaml` is written, so the memory can be adopted now (the key goes into it). Re-source the detection, then ask once with AskUserQuestion:
 
 ```bash
-source <(~/.claude/skills/koji/bin/koji-detect)
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-memory kickoff 2>/dev/null | grep -E '^MEM_(STATE|NOTES)='
 ```
 
