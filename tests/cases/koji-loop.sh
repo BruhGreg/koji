@@ -166,7 +166,7 @@ _notes_run() {   # a run dir with a round-3 draft and an empty body file
 test_notes_quote_each_open_critique_whole() {
   _notes_run 1
   printf '%s\n' '## Findings' '' '1. Step 2 has no owner. Fix: name one.' '2. The marker `<!-- gate: mid -->` sits too early.' '' \
-    'VERDICT: PARTIAL: name the owner of step 2' > "$N/round-3-codex.md"
+    'VERDICT: PARTIAL: name the owner of step 2' > "$N/round-3-critique.md"
   "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $?
   local b; b=$(cat "$N/body")
   assert_contains "- reviewer: name the owner of step 2" "$b" "the one-line note stays"
@@ -180,7 +180,7 @@ test_notes_quote_each_open_critique_whole() {
 
 test_notes_skip_a_vote_only_slot_a_copy_and_the_drafter_s_body() {
   _notes_run 2
-  printf 'VERDICT: DISAGREE: reviewer returned no VERDICT after retry\n' > "$N/round-3-codex.md"
+  printf 'VERDICT: DISAGREE: reviewer returned no VERDICT after retry\n' > "$N/round-3-critique.md"
   printf 'Same text.\n\nVERDICT: PARTIAL: a\n' > "$N/round-3-claude-critique.md"
   printf 'Same text.\n\nVERDICT: DISAGREE: b\n' > "$N/outside2/round-3.md"
   printf '# Plan\n\nStep one.\n\nVERDICT: PARTIAL: my own doubt\n' > "$N/round-3-claude.md"
@@ -197,7 +197,7 @@ test_notes_skip_a_vote_only_slot_a_copy_and_the_drafter_s_body() {
 
 test_notes_add_nothing_when_every_voice_agrees() {
   _notes_run 3
-  printf 'Fine.\n\nVERDICT: AGREE\n' > "$N/round-3-codex.md"
+  printf 'Fine.\n\nVERDICT: AGREE\n' > "$N/round-3-critique.md"
   cp "$N/body" "$N/before"
   "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $?
   cmp -s "$N/before" "$N/body"; assert_exit 0 $? "no open point, no section"
@@ -218,7 +218,7 @@ test_split_refuses_a_draft_with_no_plan() {
 
 test_notes_survive_a_stray_byte() {
   _notes_run 4
-  printf 'Step 2 has no owner \377.\n\nVERDICT: PARTIAL: owner\n' > "$N/round-3-codex.md"
+  printf 'Step 2 has no owner \377.\n\nVERDICT: PARTIAL: owner\n' > "$N/round-3-critique.md"
   "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $? "a bad byte in a critique must not fail the save"
   assert_contains "- reviewer: owner" "$(cat "$N/body")"
 }
@@ -261,8 +261,33 @@ test_split_refuses_a_draft_that_is_only_headings_and_a_vote() {
 
 test_notes_escape_a_gate_marker_in_a_verdict_reason() {
   _notes_run 5
-  printf 'Body.\n\nVERDICT: PARTIAL: move <!-- gate: verify --> up\n' > "$N/round-3-codex.md"
+  printf 'Body.\n\nVERDICT: PARTIAL: move <!-- gate: verify --> up\n' > "$N/round-3-critique.md"
   "$KL" notes "$N" 3 "$N/body"
   assert_not_contains "<!-- gate" "$(cat "$N/body")" "a reason line cannot add a gate either"
   assert_contains '- reviewer: move <\!-- gate: verify --> up' "$(cat "$N/body")"
+}
+
+# --- the lead's file name (0.16.0) ---------------------------------------------------
+test_split_sizes_and_notes_read_the_lead_cli_file() {
+  local r="$TMP/lead" lead cli name
+  for lead in "CODEX_THREAD_ID=t1:codex:Codex" "ANTIGRAVITY_CONVERSATION_ID=c1:agy:agy"; do
+    cli="${lead#*:}"; name="${cli#*:}"; cli="${cli%%:*}"
+    rm -rf "$r"; mkdir -p "$r"
+    printf '%s\n' '## Responses' '- point 1: accepted' '' '# The plan' '## Steps' '1. do it' '' 'VERDICT: PARTIAL: own doubt' > "$r/round-2-$cli.md"
+    printf '# First\n\nVERDICT: AGREE\n' > "$r/round-1-$cli.md"
+    env "${lead%%:*}" "$KL" split "$r" 2 >/dev/null
+    assert_not_contains "point 1" "$(cat "$r/round-2-$cli.md")" "$cli: the replies leave the lead's file"
+    assert_file_contains "point 1: accepted" "$r/ledger.md" "$cli: they reach the ledger"
+    assert_contains "r2" "$(env "${lead%%:*}" "$KL" sizes "$r")" "$cli: sizes reads the lead's files"
+    printf 'Own-family note.\n\nVERDICT: PARTIAL: a\n' > "$r/round-2-$cli-critique.md"
+    printf 'Slot text.\n\nVERDICT: DISAGREE: b\n' > "$r/round-2-critique.md"
+    printf '# Body\n' > "$r/body.md"
+    env "${lead%%:*}" "$KL" notes "$r" 2 "$r/body.md"
+    assert_file_contains "- reviewer: b" "$r/body.md" "$cli: the slot is the reviewer"
+    assert_file_contains "- $name critic: a" "$r/body.md" "$cli: the lead-family critic carries the lead's name"
+    assert_file_contains "- drafter: own doubt" "$r/body.md" "$cli: the drafter is the lead's file"
+  done
+  # An unknown lead stops the three commands: never a default to claude.
+  local rc=0; KOJI_LEAD_FAMILY=codex "$KL" sizes "$r" >/dev/null 2>&1 || rc=$?
+  assert_exit 79 "$rc" "unknown lead"
 }

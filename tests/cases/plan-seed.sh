@@ -182,3 +182,20 @@ test_a_symlinked_seed_revises_the_file_it_points_at() {
   if [ -L "$TMP/repo/plans/link.md" ]; then _ok; else _fail "the symlink was replaced"; fi
   assert_file_contains "Revised through the link." "$TMP/repo/plans/cache.md" "the target is revised"
 }
+
+# --- the lead's name (0.16.0) --------------------------------------------------------
+test_seeding_names_round_one_after_the_lead_cli() {
+  _repo
+  local rc=0
+  CODEX_THREAD_ID=t1 "$SEED" init "$TMP/repo/plans/cache.md" "$TMP/run" >/dev/null || rc=$?
+  assert_exit 0 "$rc" "codex lead"
+  assert_eq "VERDICT: AGREE" "$(tail -n1 "$TMP/run/round-1-codex.md")" "a Codex lead: round-1-codex.md"
+  if [ -e "$TMP/run/round-1-claude.md" ]; then _fail "a Codex lead wrote round-1-claude.md"; else _ok; fi
+  _repo
+  ANTIGRAVITY_CONVERSATION_ID=c1 "$SEED" init "$TMP/repo/plans/cache.md" "$TMP/run" >/dev/null
+  assert_eq "VERDICT: AGREE" "$(tail -n1 "$TMP/run/round-1-agy.md")" "an agy lead: round-1-agy.md"
+  _repo; rc=0
+  KOJI_LEAD_FAMILY=codex "$SEED" init "$TMP/repo/plans/cache.md" "$TMP/run" 2>"$TMP/e" || rc=$?
+  assert_exit 2 "$rc" "an unknown lead stops the seed"
+  assert_file_contains "the lead is unknown" "$TMP/e"
+}

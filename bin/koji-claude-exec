@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# koji-claude-exec — the Claude CLI adapter: Claude as an outside voice. Same
+# contract as koji-codex-exec and koji-agy-exec: prompt on stdin, reply on
+# stdout, diagnostics on stderr.
+#
+#   koji-claude-exec <timeout_secs> <effort> <project_root>   # prompt on stdin
+#
+# Exit: 0   a usable reply is on stdout
+#       75  claude ran (or was skipped) but gave no usable reply — reason on stderr
+#       78  refused (a nested review, an unknown lead, or a Claude lead)
+#       79  the caller is broken
+#       124 timeout            125 the environment is broken
+# claude's own exit codes never pass through: they all become 75.
+#
+# Each CLI serves one family: claude serves Claude, and an outside voice is
+# never the lead's family. So a Claude lead (Claude Code, or agy on a Claude
+# model) always gets 78 here. KOJI_ROLE is forced to `outside` first: an
+# inherited KOJI_ROLE=lead would let koji_family_guard pass a Claude lead.
+#
+# The call (probed on the real CLI): a read-only tool whitelist (no shell, no
+# edits), the two web tools pre-approved, `dontAsk` (a read outside the repo is
+# denied), --restricted when the CLI has it (else user settings only: a project's settings run code), no hooks, no
+# auto memory (the owner's notes), no skills, no MCP, no saved session. Never
+# --bare: it skips OAuth. The model is the CLI's own unless KOJI_CLAUDE_MODEL
+# pins one. The reply is the LAST `result` event's text; the stream is kept as
+# the attempt's events file.
+set -uo pipefail
+
+case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
+KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji-claude-exec: cannot resolve its own directory — no call made" >&2; exit 125; }
+python3() { "$KOJI_BIN/koji-py" "$@"; }
+# shellcheck source=koji-dispatch-lib
+. "$KOJI_BIN/koji-dispatch-lib" || { echo "koji-claude-exec: cannot load $KOJI_BIN/koji-dispatch-lib — no call made" >&2; exit 125; }
+
+export KOJI_ROLE=outside   # this adapter is never the lead's own review
+koji_harness_guard koji-claude-exec || exit $?
+koji_family_guard koji-claude-exec claude || exit $?   # claude serves Claude models
+
+[ "$#" -eq 3 ] || { echo "usage: koji-claude-exec <timeout_secs> <effort> <project_root>" >&2; exit 79; }
+TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"
+koji_check_dispatch_args koji-claude-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" || exit $?
+case "${KOJI_CLAUDE_MODEL:-}" in
+  -*) echo "koji-claude-exec: KOJI_CLAUDE_MODEL='$KOJI_CLAUDE_MODEL' starts with a dash — no call made" >&2; exit 79 ;;
+esac
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/koji-claude.XXXXXX") || { echo "koji-claude-exec: cannot create a work dir in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
+trap 'rm -rf "$WORK"' EXIT
+koji_buffer_prompt koji-claude-exec "$WORK/body" || exit $?
+
+# --- the prompt: boundary first, the caller's prompt, this adapter's clause last --
+CLAUSE="Do not modify the repository or this machine. You have no shell and cannot edit files. You may read files inside the repository and use WebSearch and WebFetch. If the task needs a tool you do not have, reply with exactly KOJI-NEEDS-TOOLS on the first line and one line saying which tool. Reply with only the output the task above asks for."
+{ koji_boundary "$PROJECT_ROOT" && cat "$WORK/body" && printf '\n\n%s\n' "$CLAUSE"; } > "$WORK/prompt" \
+  || { echo "koji-claude-exec: cannot write the prompt buffer (disk full?) — no call made" >&2; exit 125; }
+
+# --- where claude's stream goes -------------------------------------------------------
+EVENTS="$WORK/events"; RAWERR="$WORK/stderr"
+if [ -n "${KOJI_ATTEMPT_EVENTS:-}" ]; then
+  case "$KOJI_ATTEMPT_EVENTS" in *.events) E2="${KOJI_ATTEMPT_EVENTS%.events}.stderr" ;; *) E2="$KOJI_ATTEMPT_EVENTS.stderr" ;; esac
+  if { : > "$KOJI_ATTEMPT_EVENTS" && : > "$E2"; } 2>/dev/null; then EVENTS="$KOJI_ATTEMPT_EVENTS"; RAWERR="$E2"; fi
+fi
+
+command -v claude >/dev/null 2>&1 || { echo "koji-claude-exec: claude is not on PATH — no call made" >&2; exit 75; }
+
+# --restricted (Claude Code 2.1.346 and later) confines the file tools to the working
+# directory and ignores project hooks, MCP servers and an apiKeyHelper, so it
+# replaces --setting-sources user. An older claude keeps the older flags.
+RESTRICTED=0
+# The help text is captured whole first: a pipe into `grep -q` would end early and
+# fail with 141 under pipefail on a long help. A failed probe is a skip, not a weaker call.
+HELP=$("$KOJI_BIN/koji-timeout" 30 claude --help 2>/dev/null </dev/null) \
+  || { echo "koji-claude-exec: claude --help failed — cannot tell if --restricted exists; no call made" >&2; exit 75; }
+case "$HELP" in *--restricted*) RESTRICTED=1 ;; esac
+ARGS=(-p --output-format stream-json --verbose --no-session-persistence
+  --tools Read,Grep,Glob,WebSearch,WebFetch --allowedTools WebSearch,WebFetch
+  --permission-mode dontAsk --strict-mcp-config
+  --disable-slash-commands --settings '{"disableAllHooks":true,"autoMemoryEnabled":false}'
+  --effort "$EFFORT")
+if [ "$RESTRICTED" = 1 ]; then ARGS+=(--restricted); else ARGS+=(--setting-sources user); fi
+[ -z "${KOJI_CLAUDE_MODEL:-}" ] || ARGS+=(--model "$KOJI_CLAUDE_MODEL")
+
+# The prompt read can wait on a slow writer: check the family again at the launch.
+koji_family_guard koji-claude-exec claude || exit $?
+# KOJI_CHILD_ENV drops the lead's identity (CLAUDECODE, CLAUDE_CODE_SESSION_ID too).
+( cd "$PROJECT_ROOT" && exec "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$TIMEOUT" claude "${ARGS[@]}" ) \
+  < "$WORK/prompt" > "$EVENTS" 2> "$RAWERR"
+RC=$?
+# koji-timeout's own codes: a timeout, or its setup failing (125). Not a claude status.
+case "$RC" in
+  124|125) grep -E '^(koji-timeout: |usage: koji-timeout)' "$RAWERR" >&2; exit "$RC" ;;
+esac
+
+# --- read the stream ----------------------------------------------------------------
+# 0 a usable reply; 75 everything else, with the reason on stderr. A usage limit
+# becomes one `quota` line koji-codex-classify reads; an auth failure never does.
+python3 -c '
+import json, re, sys
+events, rawerr, effort, rc = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+def read(p):
+    try:
+        return open(p, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return ""
+init_model, res = "", None
+for line in read(events).split("\n"):   # not splitlines(): it also splits on U+2028/U+2029 inside JSON strings
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(e, dict):
+        continue
+    if e.get("type") == "system" and e.get("subtype") == "init" and e.get("model"):
+        init_model = str(e["model"])
+    elif e.get("type") == "result":
+        res = e
+err = read(rawerr)[-8000:]
+model = init_model
+if not model and res and isinstance(res.get("modelUsage"), dict) and res["modelUsage"]:
+    model = str(next(iter(res["modelUsage"])))
+def used():
+    if model:
+        sys.stderr.write("koji-used: %s %s\n" % (effort, model))
+text = str((res or {}).get("result") or "")
+bad = res is None or bool(res.get("is_error"))
+if not bad and text.strip() and rc != "0":
+    used()
+    sys.stderr.write("koji-claude-exec: claude exited %s after a result event — the reply is not accepted\n" % rc)
+    sys.exit(75)
+if not bad and text.strip():
+    first = next((l for l in text.split("\n") if l.strip()), "")
+    if re.sub(r"[ \t`*_.]", "", first).startswith("KOJI-NEEDS-TOOLS"):
+        used()
+        sys.stderr.write("koji-claude-exec: claude replied KOJI-NEEDS-TOOLS — no usable reply\n")
+        sys.exit(75)
+    used()
+    sys.stdout.write(text if text.endswith("\n") else text + "\n")
+    sys.exit(0)
+used()
+hay = text + "\n" + err
+LIMIT = r"usage limit|hit your limit|limit reached|rate[- ]?limit|\b429\b"
+AUTH = r"invalid api key|please run /login|not logged in|authentication|failed to authenticate|\b401 unauthorized|\bhttp(?:/[0-9.]+)?[ :]+401\b|\bstatus(?: code)?[\s\x22=:]*401\b"
+status = (res or {}).get("api_error_status")
+# An authentication failure wins over quota words: a login problem is not a back-off.
+if status == 401 or re.search(AUTH, hay, re.I):
+    sys.stderr.write("koji-claude-exec: claude is not logged in (run claude and /login) — no call made\n")
+elif status == 429 or re.search(LIMIT, hay, re.I):
+    k = re.search(LIMIT, hay, re.I)
+    l = next((x.strip() for x in hay.split("\n") if k and k.group(0).lower() in x.lower()), "limit")
+    sys.stderr.write("koji-claude-exec: claude quota exhausted: %s\n" % l[:240])
+elif res is None:
+    sys.stderr.write("koji-claude-exec: claude gave no result event (claude exit %s)\n" % rc)
+elif bad:
+    sys.stderr.write("koji-claude-exec: claude reported an error: %s\n" % (text.strip() or "no text")[:240])
+else:
+    sys.stderr.write("koji-claude-exec: claude gave an empty reply\n")
+sys.exit(75)
+' "$EVENTS" "$RAWERR" "$EFFORT" "$RC"
+PYRC=$?
+case "$PYRC" in 0|75) ;; *)  echo "koji-claude-exec: cannot read claude's stream — no usable reply" >&2; exit 75 ;; esac
+exit "$PYRC"

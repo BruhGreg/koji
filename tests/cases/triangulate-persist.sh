@@ -20,7 +20,8 @@ open(sys.argv[3], "w").write(b.replace("~/.claude/skills/koji/", '"$KOJI"/') + "
 PY
 }
 _run_dir() {   # _run_dir <leg…> — round 1 answered by Claude and by each leg; the run dir is $R
-  R="$TMP/run"; rm -rf "$R"; mkdir -p "$R"
+  RUNN=$(( ${RUNN:-0} + 1 )); R="$TMP/run$RUNN"; mkdir -p "$R"   # a new dir each time: the run index keys on the name
+  KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP" "$KOJI/bin/koji-scratch" snap "$R" > /dev/null   # Step 1 does it
   printf '%s\n' "$@" > "$R/legs"
   printf '## Position\nClaude view.\n' > "$R/round-1-claude.md"
   local l; for l in "$@"; do
@@ -237,6 +238,45 @@ test_collection_reads_its_own_leg() {
   assert_exit 79 "$rc" "a malformed block stops the run"
 }
 
+test_collection_skips_a_leg_whose_placeholder_is_in_place() {
+  _run_dir outside; rm "$R/round-1-outside.md" "$R/round-1-outside.md.provider"
+  _cut "write a placeholder file so the synthesis" "$TMP/place.sh"
+  local rc=0 l out; ( export KOJI RUN_DIR="$R" ROUND=1 NO_CODEX=1; bash "$TMP/place.sh" ) > /dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "the placeholder"
+  _cut "When an outside leg's notification arrives" "$TMP/collect.sh"
+  rc=0; out=$( export KOJI RUN_DIR="$R" ROUND=1 LEG=outside; bash "$TMP/collect.sh" 2>&1 ) || rc=$?
+  assert_exit 0 "$rc" "collection of a skipped leg: $out"
+  assert_file_contains "lead-only triangulation" "$R/round-1-outside.md" "the placeholder is kept"
+  assert_contains "outside voice: none" "$out" "the record line is still printed"
+}
+
+test_a_breaker_record_does_not_skip_collection() {
+  # The skip needs BOTH the exact placeholder record and a non-empty .md; each guard is tested alone.
+  # The breaker's real exit code is 124 (koji-outside-exec), so a falling-through leg writes the timeout line.
+  _cut "When an outside leg's notification arrives" "$TMP/collect.sh"
+  local rc out
+  # 1. a breaker record with a .md already in place: not skipped
+  _run_dir agy
+  printf '## Position\nstale words.\n' > "$R/round-1-agy.md"
+  printf '124\n' > "$R/round-1-agy.md.exit"; printf 'none - — skipped: agy timed out earlier in this run\n' > "$R/round-1-agy.md.provider"
+  rc=0; out=$( export KOJI RUN_DIR="$R" ROUND=1 LEG=agy; bash "$TMP/collect.sh" 2>&1 ) || rc=$?
+  assert_exit 0 "$rc" "$out"
+  assert_file_contains "outside voice timeout" "$R/round-1-agy.md" "a breaker record with a .md is a failure, not a skip"
+  assert_not_contains "stale words" "$(cat "$R/round-1-agy.md")" "the stale .md is replaced"
+  # 2. the exact placeholder record but no .md: not skipped
+  _run_dir agy; rm -f "$R/round-1-agy.md"
+  printf '124\n' > "$R/round-1-agy.md.exit"; printf 'none - — skipped (NO_CODEX=1)\n' > "$R/round-1-agy.md.provider"
+  rc=0; out=$( export KOJI RUN_DIR="$R" ROUND=1 LEG=agy; bash "$TMP/collect.sh" 2>&1 ) || rc=$?
+  assert_exit 0 "$rc" "$out"
+  assert_file_contains "outside voice timeout" "$R/round-1-agy.md" "a placeholder record without its .md is not a skip"
+  # 3. both: the breaker record and no .md
+  _run_dir agy; rm -f "$R/round-1-agy.md"
+  printf '124\n' > "$R/round-1-agy.md.exit"; printf 'none - — skipped: agy timed out earlier in this run\n' > "$R/round-1-agy.md.provider"
+  rc=0; out=$( export KOJI RUN_DIR="$R" ROUND=1 LEG=agy; bash "$TMP/collect.sh" 2>&1 ) || rc=$?
+  assert_exit 0 "$rc" "$out"
+  assert_file_contains "outside voice timeout" "$R/round-1-agy.md" "a real failure is written up, not skipped"
+}
+
 # --- Step 5: every write saves every voice -----------------------------------------------
 _save_env() { export KOJI RUN_DIR="$R" ROUND=1 QUESTION="enum or hybrid?" SYNTHESIS_PARAGRAPH="Go hybrid." \
   PROJECT_ROOT="$TMP" PLANS_DIR="$TMP/plans" RESEARCH_DIR="$TMP/research"; }
@@ -277,15 +317,78 @@ test_an_append_and_a_fold_in_save_every_voice() {
 # --- Step 6: an unattended run keeps its positions for the caller ----------------------
 test_step_6_keeps_an_unattended_run() {
   _cut "## Step 6 — Cleanup" "$TMP/step6.sh"
-  _run_dir agy codex; : > "$R/unattended"
-  local out; out=$( export KOJI RUN_DIR="$R"; bash "$TMP/step6.sh" 2>&1 )
-  [ -d "$R" ]; assert_exit 0 $? "kept"
-  assert_contains "Process artifacts kept at: $R" "$out" "the caller gets the path"
-  assert_contains "round 1 outside voice: codex xhigh" "$out"
-  _run_dir agy codex
-  out=$( export KOJI RUN_DIR="$R"; bash "$TMP/step6.sh" 2>&1 )
-  [ ! -e "$R" ]; assert_exit 0 $? "attended: cleaned up"
-  _run_dir agy codex
-  out=$( export KOJI RUN_DIR="$R" KEEP=1; bash "$TMP/step6.sh" 2>&1 )
-  [ -d "$R" ]; assert_exit 0 $? "KEEP=1 still keeps"
+  local sh out
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _run_dir agy codex; : > "$R/unattended"
+    out=$( export KOJI RUN_DIR="$R" KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP"; "$sh" "$TMP/step6.sh" 2>&1 )
+    [ -d "$R" ]; assert_exit 0 $? "$sh: kept"
+    assert_contains "Process artifacts kept at: $R" "$out" "$sh: the caller gets the path"
+    assert_contains "round 1 outside voice: codex xhigh" "$out"
+    [ -f "$R/koji-done" ]; assert_exit 0 $? "$sh: finished, and finish removed nothing"
+    _run_dir agy codex
+    out=$( export KOJI RUN_DIR="$R" KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP"; "$sh" "$TMP/step6.sh" 2>&1 )
+    [ ! -e "$R" ]; assert_exit 0 $? "$sh: attended: finish removed the run dir: $out"
+    assert_contains "koji cleanup:" "$out" "$sh: finish's line"
+    _run_dir agy codex
+    out=$( export KOJI RUN_DIR="$R" KEEP=1 KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP"; "$sh" "$TMP/step6.sh" 2>&1 )
+    [ -d "$R" ]; assert_exit 0 $? "$sh: KEEP=1 still keeps"
+    [ -f "$R/keep" ]; assert_exit 0 $? "$sh: and writes the keep file"
+  done
+}
+
+test_step_1_snaps_and_writes_the_keep_file() {
+  _step1 "" agy codex
+  [ -s "$R/snapshot" ] && [ -d "$R/work" ]; assert_exit 0 $? "the run dir has a snapshot and work/: $OUT"
+  [ ! -e "$R/keep" ]; assert_exit 0 $? "no keep file by default"
+  _step1 "KEEP=1" agy codex
+  [ -f "$R/keep" ]; assert_exit 0 $? "KEEP=1 writes the keep file"
+  _step1 "UNATTENDED=1" agy codex
+  [ -f "$R/keep" ]; assert_exit 0 $? "an unattended run is kept"
+}
+
+# --- 0.16: the lead's file and heading carry the lead's own CLI ----------------------------
+_lead_env() {   # _lead_env <VAR=value…> -- <command…>: only the given lead marker set
+  local envs=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u CODEX_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID \
+    -u ANTIGRAVITY_TRAJECTORY_ID -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u KOJI_LEAD_FAMILY \
+    -u KOJI_ROLE -u KOJI_OUTSIDE_DEPTH KOJI_STATE_DIR="$TMP/state" ${envs[@]+"${envs[@]}"} "$@"
+}
+
+test_persist_reads_the_leads_own_file_and_names_the_lead() {
+  local lead name marker
+  for lead in codex agy; do
+    if [ "$lead" = codex ]; then name=Codex; marker=CODEX_THREAD_ID=t1; else name=agy; marker=ANTIGRAVITY_CONVERSATION_ID=c1; fi
+    _run_dir outside
+    mv "$R/round-1-claude.md" "$R/round-1-$lead.md"
+    out=$(_lead_env "$marker" -- "$TP" positions "$R" 1 '###')
+    assert_eq "$(printf '### %s\n\n## Position\nClaude view.\n\n### Outside voice (none)\n\n## Position\noutside view.' "$name")" "$out" "$lead lead"
+    assert_contains "round 1 outside voice: none -" "$(_lead_env "$marker" -- "$TP" voices "$R")" "$lead: voices sees the round by the lead's file"
+    # the Claude-named file is not the lead's under this lead
+    rm "$R/round-1-$lead.md"; printf 'x\n' > "$R/round-1-claude.md"
+    RC=0; _lead_env "$marker" -- "$TP" positions "$R" 1 '###' > "$TMP/o" 2>&1 || RC=$?
+    assert_exit 1 "$RC" "$lead: round-1-claude.md is not the lead's file"
+    assert_contains "round-1-$lead.md is missing" "$(cat "$TMP/o")"
+  done
+}
+
+test_persist_accepts_a_pinned_claude_leg_and_stops_on_an_unknown_lead() {
+  _run_dir outside; printf 'claude\n' > "$R/legs"; printf '## Position\nc view.\n' > "$R/round-1-claude.md"
+  printf 'claude max — ok\n' > "$R/round-1-claude.md.provider"
+  # a pinned claude leg under a Codex lead: the outside leg's file is round-1-claude.md
+  printf 'lead\n' > "$R/round-1-codex.md"
+  out=$(_lead_env CODEX_THREAD_ID=t1 -- "$TP" positions "$R" 1 '###')
+  assert_contains "### Outside voice (claude)" "$out"
+  assert_contains "### Codex" "$out"
+  RC=0; _lead_env KOJI_LEAD_FAMILY=bogus -- "$TP" positions "$R" 1 '###' > "$TMP/o" 2>&1 || RC=$?
+  assert_exit 1 "$RC" "an unknown lead names no file"
+}
+
+test_the_outside_prompt_names_the_lead_by_its_real_name() {
+  _run_dir outside
+  CODEX_THREAD_ID=t1 _dispatch outside 1
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "Also answering: Codex." "$R/round-1-outside.md.prompt"
 }

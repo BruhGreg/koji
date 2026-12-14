@@ -17,9 +17,9 @@ _fakes() {   # a PATH with fake CLIs: _fakes agy codex | _fakes agy | _fakes
   PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
 }
 _main_done() {   # _main_done <round> <provider> — the main slot of <round> finished, answered by <provider>
-  printf '%s high — ok\n' "$2" > "$TMP/run/round-$1-codex.md.provider"
-  printf 'prompt\n' > "$TMP/run/round-$1-codex.md.prompt"
-  printf '0\n' > "$TMP/run/round-$1-codex.md.exit"
+  printf '%s high — ok\n' "$2" > "$TMP/run/round-$1-critique.md.provider"
+  printf 'prompt\n' > "$TMP/run/round-$1-critique.md.prompt"
+  printf '0\n' > "$TMP/run/round-$1-critique.md.exit"
 }
 _second_done() {   # _second_done <round> <exit> <reply text> [stderr text]
   mkdir -p "$TMP/run/outside2"
@@ -55,6 +55,36 @@ test_setup_says_no_with_one_cli_or_a_claude_only_setup() {
   assert_contains "no outside voice" "$OUT"
 }
 
+test_setup_pairs_per_lead_row() {
+  local c lead
+  _run_dir codex off; _fakes agy codex claude
+  # Claude Code: agy + codex; the order agy,codex,claude → main agy, second codex
+  _call setup "$TMP/run"; assert_exit 0 "$RC"; assert_eq codex "$(cat "$TMP/run/outside-pair")" "Claude Code: second codex"
+  # Codex: agy + claude; main agy, second claude
+  _run_dir codex off; RC=0; OUT=$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$PAIR" setup "$TMP/run" 2>&1) || RC=$?
+  assert_exit 0 "$RC" "$OUT"; assert_eq claude "$(cat "$TMP/run/outside-pair")" "Codex: second claude"
+  # Codex with the order claude first: main claude, second agy
+  _run_dir codex off; KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" set outside_order claude,agy >/dev/null
+  RC=0; OUT=$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$PAIR" setup "$TMP/run" 2>&1) || RC=$?
+  assert_eq agy "$(cat "$TMP/run/outside-pair")" "Codex, claude first: second agy"
+  # Codex without the claude CLI: one voice, and the line names it
+  _run_dir codex off; _fakes agy codex
+  RC=0; OUT=$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$PAIR" setup "$TMP/run" 2>&1) || RC=$?
+  assert_exit 1 "$RC"; assert_contains "only agy is installed" "$OUT"
+  # agy on Gemini: codex + claude (the main walk starts at codex)
+  _run_dir codex off; _fakes agy codex claude
+  RC=0; OUT=$(env KOJI_LEAD_FAMILY=gemini PATH="$PATH_FAKE" "$PAIR" setup "$TMP/run" 2>&1) || RC=$?
+  assert_exit 0 "$RC" "$OUT"; assert_eq claude "$(cat "$TMP/run/outside-pair")" "agy on Gemini: second claude"
+  # agy on Claude / GPT: one eligible CLI, no pair
+  for lead in claude-opus-5-5:codex gpt-5.5:claude; do
+    _run_dir codex off
+    env ANTIGRAVITY_CONVERSATION_ID="pp-${lead%%:*}" KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-lead" set "${lead%%:*}" >/dev/null 2>&1
+    RC=0; OUT=$(env ANTIGRAVITY_CONVERSATION_ID="pp-${lead%%:*}" PATH="$PATH_FAKE" "$PAIR" setup "$TMP/run" 2>&1) || RC=$?
+    assert_exit 1 "$RC"; assert_contains "only ${lead##*:} may serve" "$OUT"
+    [ -e "$TMP/run/outside-pair" ] && _fail "pair written for $lead" || _ok
+  done
+}
+
 # --- begin ----------------------------------------------------------------------------
 test_begin_starts_a_fresh_round() {
   _run_dir
@@ -81,7 +111,7 @@ test_begin_clears_a_finished_attempt_and_the_stale_main_exit() {
   _second_done 1 1 "" "rate limit"
   _call begin "$TMP/run" 1
   assert_exit 0 "$RC"
-  if [ -e "$TMP/run/round-1-codex.md.exit" ]; then _fail "the stale main .exit survived"; else _ok; fi
+  if [ -e "$TMP/run/round-1-critique.md.exit" ]; then _fail "the stale main .exit survived"; else _ok; fi
   if [ -e "$TMP/run/outside2/round-1.md.raw" ]; then _fail "the old second-slot files survived"; else _ok; fi
   assert_eq pending "$(_rec 1)"
 }
@@ -95,7 +125,7 @@ test_a_counted_critique_survives_a_retry_and_blocks_a_second_begin() {
   _call begin "$TMP/run" 1
   assert_exit 1 "$RC" "the main slot only"
   assert_eq "counted codex" "$(_rec 1)" "the counted DISAGREE is kept"
-  if [ -e "$TMP/run/round-1-codex.md.exit" ]; then _fail "the main .exit was not cleared"; else _ok; fi
+  if [ -e "$TMP/run/round-1-critique.md.exit" ]; then _fail "the main .exit was not cleared"; else _ok; fi
   _call begin "$TMP/run" 1
   assert_exit 2 "$RC" "a second begin before the retry finishes"
   _call verdict "$TMP/run" 1
@@ -116,7 +146,7 @@ test_begin_second_only_keeps_the_main_slot() {
   _main_done 1 agy
   _call begin "$TMP/run" 1 --second-only
   assert_exit 0 "$RC"
-  if [ -e "$TMP/run/round-1-codex.md.exit" ]; then _ok; else _fail "the main slot's .exit was cleared"; fi
+  if [ -e "$TMP/run/round-1-critique.md.exit" ]; then _ok; else _fail "the main slot's .exit was cleared"; fi
   assert_eq pending "$(_rec 1)"
   _run_dir; _main_done 1 agy; printf 'counted codex\n' > "$TMP/run/round-1-pair.txt"
   _call begin "$TMP/run" 1 --second-only
@@ -192,7 +222,7 @@ test_verdict_off_and_nothing_launched_are_agree() {
 }
 
 test_verdict_missing_and_pending() {
-  _run_dir; printf 'prompt\n' > "$TMP/run/round-1-codex.md.prompt"
+  _run_dir; printf 'prompt\n' > "$TMP/run/round-1-critique.md.prompt"
   _call verdict "$TMP/run" 1
   assert_exit 3 "$RC"; assert_eq MISSING "$OUT" "the main slot ran, the second never did"
   printf 'pending\n' > "$TMP/run/round-1-pair.txt"
@@ -254,10 +284,34 @@ test_second_only_waits_for_the_main_slot_and_keeps_a_collected_critique() {
   # A collected critique (ok) is counted against the main slot that ran with it;
   # while that main slot still runs, --second-only must wait, not start over.
   _run_dir
-  printf 'prompt\n' > "$TMP/run/round-1-codex.md.prompt"   # the main slot is dispatched, not finished
+  printf 'prompt\n' > "$TMP/run/round-1-critique.md.prompt"   # the main slot is dispatched, not finished
   _second_done 1 0 "$(printf 'Fine.\nVERDICT: AGREE')"; printf 'ok\n' > "$TMP/run/round-1-pair.txt"
   _call begin "$TMP/run" 1 --second-only
   assert_exit 2 "$RC" "the main slot has no .exit yet"
   assert_eq ok "$(_rec 1)" "the collected critique is kept"
   if [ -e "$TMP/run/outside2/round-1.md.raw" ]; then _ok; else _fail "the collected critique was deleted"; fi
+}
+
+test_the_barrier_reads_the_critique_slot() {
+  _run_dir; mkdir -p "$TMP/run/outside2"
+  printf 'pending\n' > "$TMP/run/round-1-pair.txt"
+  printf 'prompt\n' > "$TMP/run/round-1-critique.md.prompt"
+  printf 'ok\n' > "$TMP/run/round-1-pair.txt"; printf 'x\n\nVERDICT: AGREE\n' > "$TMP/run/outside2/round-1.md.raw"
+  local out rc=0
+  out=$("$KOJI/bin/koji-plan-pair" verdict "$TMP/run" 1 2>&1) || rc=$?
+  assert_exit 2 "$rc" "the slot is dispatched, its .exit is not there"
+  assert_eq PENDING "$out"
+  printf '0\n' > "$TMP/run/round-1-critique.md.exit"; : > "$TMP/run/round-1-critique.md.provider"
+  rc=0; out=$("$KOJI/bin/koji-plan-pair" verdict "$TMP/run" 1 2>&1) || rc=$?
+  assert_eq AGREE "$out" "round-1-critique.md.exit read: the barrier moves on"
+}
+
+test_a_saved_order_with_no_voice_for_the_lead_still_pairs() {
+  # Codex lead, order `codex`: the main walk is agy,claude, the second critic claude.
+  _run_dir codex off; _fakes agy codex claude
+  KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" set outside_order codex >/dev/null
+  RC=0; OUT=$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$PAIR" setup "$TMP/run" 2>&1) || RC=$?
+  assert_exit 0 "$RC" "$OUT"
+  assert_eq claude "$(cat "$TMP/run/outside-pair")" "second critic: claude"
+  assert_contains "main walk (agy,claude) + claude" "$OUT" "the main slot walks agy first"
 }

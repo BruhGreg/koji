@@ -89,7 +89,7 @@ if ! "$BIN/koji-py" --version >/dev/null 2>&1; then
 fi
 
 exec "$BIN/koji-py" - "$SUB" "$@" <<'PY'
-import datetime, json, os, re, shutil, subprocess, sys, tempfile
+import datetime, json, os, re, shutil, stat, subprocess, sys, tempfile
 
 SUB = sys.argv[1]
 ARGS = sys.argv[2:]
@@ -373,7 +373,22 @@ def settings_value(md):
     return norm(v) if os.sep == "\\" else v
 
 
-def settings_preflight():
+def resolve_setting(v):
+    """A setting's path: ~ expanded, a relative one against the main checkout."""
+    v = os.path.expanduser(v)
+    # Resolved through the real folders, never collapsed lexically: alias/../memory
+    # is read from the alias target's parent.
+    return os.path.realpath(v if os.path.isabs(v) else os.path.join(MAIN, v))
+
+
+def same_dir(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
+
+
+def settings_preflight(md=None):
     sp = settings_path()
     if git(MAIN, "ls-files", "--error-unmatch", "--", SETTINGS_REL).returncode == 0:
         raise Refuse("%s is tracked by git; refusing to edit it" % sp)
@@ -387,6 +402,18 @@ def settings_preflight():
             raise Refuse("%s is not valid JSON (%s)" % (sp, e))
         if not isinstance(data, dict):
             raise Refuse("%s is not a JSON object" % sp)
+        # A working setting that points elsewhere is the owner's: never overwritten.
+        cur = data.get("autoMemoryDirectory")
+        if md and isinstance(cur, str) and cur:
+            rc = resolve_setting(cur)
+            try:
+                works = stat.S_ISDIR(os.stat(rc).st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                works = False
+            except OSError as e:   # cannot tell (a parent that cannot be read): not missing
+                raise Refuse("autoMemoryDirectory in %s points at %s, which cannot be read (%s); not overwriting it" % (sp, rc, e.strerror or e))
+            if works and not same_dir(rc, md):
+                raise Refuse("autoMemoryDirectory in %s already points at %s; not overwriting it" % (sp, rc))
         return data
     return {}
 
@@ -396,16 +423,19 @@ def linked_ok(md):
     try:
         with open(sp, encoding="utf-8") as fh:
             data = json.load(fh)
-        return isinstance(data, dict) and data.get("autoMemoryDirectory") == settings_value(md)
+        cur = data.get("autoMemoryDirectory") if isinstance(data, dict) else None
+        if not isinstance(cur, str) or not cur:
+            return False
+        return cur == settings_value(md) or same_dir(resolve_setting(cur), md)
     except Exception:
         return False
 
 
 def write_settings(md):
     """Set autoMemoryDirectory, keeping the other keys. Returns True when it wrote."""
-    data = settings_preflight()
+    data = settings_preflight(md)
     want = settings_value(md)
-    changed = data.get("autoMemoryDirectory") != want
+    changed = not linked_ok(md)
     if changed:
         data["autoMemoryDirectory"] = want
         write_text(settings_path(), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -736,7 +766,7 @@ def cmd_adopt(quiet=False):
     if os.path.realpath(CUR) != os.path.realpath(MAIN):
         raise Refuse("adopt runs in the main checkout (%s), not a linked worktree" % MAIN)
     md = memdir()
-    settings_preflight()
+    settings_preflight(md)
     cf = claude_folder()
     cidx = os.path.join(cf, INDEX)
     ridx = os.path.join(md, INDEX)

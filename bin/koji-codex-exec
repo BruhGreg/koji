@@ -6,7 +6,7 @@
 #   koji-codex-exec <timeout_secs> <effort> <project_root>   # prompt on stdin
 #
 # Skills do not call this directly any more: they call koji-outside-exec, which
-# walks the outside-voice order (agy, codex) and hands each adapter the same
+# walks the outside-voice order (agy, codex, claude) and hands each adapter the same
 # buffered prompt. It is still safe to call on its own — every guard below runs
 # again — because a dispatch reached directly (a resumed block, a retry pasted
 # on its own, a test) must not be able to start codex unguarded.
@@ -54,6 +54,10 @@ python3() { "$KOJI_BIN/koji-py" "$@"; }
 . "$KOJI_BIN/koji-dispatch-lib" || { echo "koji-codex-exec: cannot load $KOJI_BIN/koji-dispatch-lib — no call made" >&2; exit 125; }
 
 koji_harness_guard koji-codex-exec || exit $?
+# Lead mode is for the lead's own CLI only (see koji-agy-exec).
+if [ "${KOJI_ROLE:-outside}" = lead ] && [ "$("$KOJI_BIN/koji-lead" cli 2>/dev/null)" != codex ]; then
+  export KOJI_ROLE=outside
+fi
 koji_family_guard koji-codex-exec gpt || exit $?   # codex serves OpenAI models
 
 [ "$#" -eq 3 ] || { echo "usage: koji-codex-exec <timeout_secs> <effort> <project_root>" >&2; exit 79; }
@@ -202,4 +206,19 @@ sys.stderr.write("".join(l + "\n" for l in err))
 ' "$LAST" "$EVENTS" "$RAWERR"
 # If python could not run, the reply must still reach the caller.
 [ "$?" = 0 ] || { cat "$LAST" 2>/dev/null; echo "koji-codex-exec: cannot read codex's events — the reply is passed on, its errors are not" >&2; }
+# A usable reply (exit 0, not blank) frees koji's own saved session: the id is
+# this call's one top-level thread.started thread_id; two distinct ids → none.
+if [ "$RC" = 0 ] && grep -q '[^[:space:]]' "$LAST" 2>/dev/null; then
+  koji_forget_session codex "$(python3 -c '
+import json, sys
+ids = set()
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(e, dict) and e.get("type") == "thread.started" and isinstance(e.get("thread_id"), str):
+        ids.add(e["thread_id"])
+print(next(iter(ids)) if len(ids) == 1 else "")' "$EVENTS" 2>/dev/null)"
+fi
 exit "$RC"

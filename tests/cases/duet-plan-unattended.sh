@@ -109,3 +109,51 @@ test_the_preamble_never_asks_to_update_on_an_unattended_run() {
     assert_eq "check" "$(UNATTENDED=0 _check_args "$s")" "$s: 0 is attended"
   done
 }
+
+# --- 0.16: the run dir is snapped, KEEP=1 is a file, Step 5 finishes the run ---
+
+_zrun() {   # _zrun <shell> <script> [VAR=value…] → OUT, RC; the run dir is $R when set
+  local sh="$1" f="$2"; shift 2
+  RC=0; OUT=$( env KOJI="$KOJI" RUN_DIR="${R:-}" KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/t" "$@" "$sh" "$f" 2>&1 ) || RC=$?
+}
+_step1_head() {   # the start of Step 1's block, up to the duet setup: the run dir, snap, keep, topic
+  python3 -I - "$SKILL" "$TMP/head.sh" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+i = s.index("## Step 1 — Setup"); j = s.index("```bash\n", i) + 8; k = s.index("# Duet setup (see", j)
+open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+PY
+}
+_head_snaps() {
+  _step1_head; mkdir -p "$TMP/t"; rm -rf "$TMP/t"/duet-plan-*; R=""
+  _zrun "$1" "$TMP/head.sh"
+  assert_exit 0 "$RC" "$1: $OUT"
+  R=$(ls -d "$TMP/t"/duet-plan-* | head -n1)
+  [ -s "$R/snapshot" ] && [ -d "$R/work" ]; assert_exit 0 $? "$1: a snapshot and work/"
+  assert_contains "koji-scratch: your own files go in" "$OUT" "$1: snap's line is shown"
+  [ ! -e "$R/keep" ]; assert_exit 0 $? "$1: no keep file by default"
+  rm -rf "$TMP/t"/duet-plan-*; R=""
+  _zrun "$1" "$TMP/head.sh" KEEP=1
+  R=$(ls -d "$TMP/t"/duet-plan-* | head -n1)
+  [ -f "$R/keep" ]; assert_exit 0 $? "$1: KEEP=1 writes the keep file"
+  R=""
+}
+test_step_1_snaps_the_run_dir_and_keep_writes_the_keep_file() { _each_zshbash _head_snaps; }
+_each_zshbash() { local sh; for sh in bash zsh; do command -v "$sh" >/dev/null 2>&1 && "$@" "$sh"; done; }
+
+_step5_finishes() {
+  _cut "## Step 5 — Cleanup" "$TMP/step5.sh"
+  sed -i.bak 's|^.*koji-keepawake stop.*$|:|' "$TMP/step5.sh"
+  mkdir -p "$TMP/t"; N=$(( ${N:-0} + 1 ))
+  R="$TMP/t/run-a$N"; mkdir -p "$R"; KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/t" "$KOJI/bin/koji-scratch" snap "$R" >/dev/null
+  _zrun "$1" "$TMP/step5.sh"
+  [ ! -e "$R" ]; assert_exit 0 $? "$1: koji-done, then finish removed the run dir: $OUT"
+  assert_contains "koji cleanup:" "$OUT" "$1: finish's line"
+  N=$(( N + 1 )); R="$TMP/t/run-a$N"; mkdir -p "$R"; KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/t" "$KOJI/bin/koji-scratch" snap "$R" >/dev/null
+  : > "$R/keep"
+  _zrun "$1" "$TMP/step5.sh"
+  [ -d "$R" ] && [ -f "$R/koji-done" ]; assert_exit 0 $? "$1: a kept run survives finish, marked done: $OUT"
+  assert_contains "Process artifacts kept at: $R" "$OUT"
+  R=""
+}
+test_step_5_finishes_the_run_and_a_kept_run_survives() { _each_zshbash _step5_finishes; }

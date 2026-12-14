@@ -47,7 +47,7 @@ test_a_missing_file_is_unknown() {
   assert_eq UNKNOWN "$("$VERDICT" "$TMP/does-not-exist")"
 }
 
-_consensus() {   # _consensus <claude-text> <codex-text>  →  RC, $TMP/c.out
+_consensus() {   # _consensus <lead-text> <outside-text>  →  RC, $TMP/c.out
   printf '%s\n' "$1" > "$TMP/c1.txt"; printf '%s\n' "$2" > "$TMP/c2.txt"
   RC=0; "$CONSENSUS" "$TMP/c1.txt" "$TMP/c2.txt" > "$TMP/c.out" 2>&1 || RC=$?
 }
@@ -65,13 +65,13 @@ test_codex_probes_never_lock() {
   assert_exit 1 "$RC" "a word that starts with AGREE does not lock"
   _consensus 'VERDICT: AGREE' "$(printf 'VERDICT: AGREE\nVERDICT: PARTIAL')"
   assert_exit 1 "$RC" "a later PARTIAL overrides an earlier AGREE"
-  assert_file_contains "codex=PARTIAL" "$TMP/c.out"
+  assert_file_contains "outside=PARTIAL" "$TMP/c.out"
 }
 
 test_a_missing_vote_never_locks() {
   _consensus 'No verdict line here.' 'VERDICT: AGREE'
   assert_exit 1 "$RC" "no vote"
-  assert_file_contains "claude=NONE" "$TMP/c.out"
+  assert_file_contains "lead=NONE" "$TMP/c.out"
   RC=0; "$CONSENSUS" "$TMP/c1.txt" "$TMP/nope.txt" > "$TMP/c.out" 2>&1 || RC=$?
   assert_exit 1 "$RC" "a missing file never locks"
 }
@@ -91,4 +91,23 @@ test_prose_about_a_vote_is_not_a_vote() {
   assert_eq AGREE "$(_v 'VERDICT: AGREE (minor nits)')" "a reason in brackets"
   _consensus 'VERDICT: AGREE' '**VERDICT: AGREE** would be my vote after that change'
   assert_exit 1 "$RC" "prose about a vote never auto-locks"
+}
+
+test_the_split_line_names_both_sides() {
+  printf 'VERDICT: AGREE\n' > "$TMP/c1.txt"; printf 'VERDICT: DISAGREE\n' > "$TMP/c2.txt"
+  RC=0; OUT=$("$CONSENSUS" --names codex agy "$TMP/c1.txt" "$TMP/c2.txt") || RC=$?
+  assert_exit 1 "$RC"
+  assert_eq "split: codex=AGREE agy=DISAGREE" "$OUT" "the lead's CLI and the provider that answered"
+}
+
+test_one_file_twice_is_never_a_consensus() {
+  printf 'VERDICT: AGREE\n' > "$TMP/c1.txt"
+  RC=0; "$CONSENSUS" "$TMP/c1.txt" "$TMP/c1.txt" > "$TMP/c.out" 2>&1 || RC=$?
+  assert_exit 2 "$RC" "the same path"
+  assert_file_not_contains "consensus: both AGREE" "$TMP/c.out"
+  ln -s c1.txt "$TMP/c1-link.txt"
+  RC=0; "$CONSENSUS" "$TMP/c1.txt" "$TMP/c1-link.txt" > "$TMP/c.out" 2>&1 || RC=$?
+  assert_exit 2 "$RC" "the same file by another path"
+  RC=0; "$CONSENSUS" --names codex > "$TMP/c.out" 2>&1 || RC=$?
+  assert_exit 2 "$RC" "bad usage"
 }

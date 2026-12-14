@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # koji-outside-exec — the ONE outside-voice dispatch. It walks the provider
-# order (koji-config outside_order, default agy,codex), hands the same prompt to
+# order (koji-config outside_order, default agy,codex,claude), hands the same prompt to
 # each provider's adapter until one gives a usable reply, and records who
 # answered.
 #
@@ -20,12 +20,12 @@
 # --only pins one provider. The /duet-impl consult uses it: only the provider
 # that raised a HIGH may withdraw it, so it must never fall back to another.
 # --leg names the review leg (koji-duet-backend prints them): `outside` walks
-# the order with the breaker below; `agy` / `codex` pin that provider exactly
+# the order with the breaker below; `agy` / `codex` / `claude` pin that provider exactly
 # as --only does — in the pair, a breaker skip would drop a whole family. The
 # flag always takes a value: zsh passes `${X:+--only "$X"}` as ONE argument.
 #
-# The record (<record>, e.g. "$RUN_DIR/codex.provider") is always written:
-#   line 1   <agy|codex|none> <effort|-> — <attempt summary> [(<model>)]
+# The record (<record>, e.g. "$RUN_DIR/outside.provider") is always written:
+#   line 1   <agy|codex|claude|none> <effort|-> — <attempt summary> [(<model>)]
 #            e.g. `agy xhigh — ok (gemini-4-neon)`, `codex max — ok` (codex's
 #            `--json` mode reports no model)
 #   then     one line per note: the adapters' (agy's effort clamp, a prompt
@@ -85,7 +85,7 @@ esac
 # --- front door: guard, arguments, prompt — before any provider -----------------
 koji_harness_guard koji-outside-exec || exit $?
 
-USAGE="usage: koji-outside-exec <timeout> <effort> <root> <record> --expect findings|cross|consult|verdict|prose [--leg outside|agy|codex | --only agy|codex]"
+USAGE="usage: koji-outside-exec <timeout> <effort> <root> <record> --expect findings|cross|consult|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude]"
 [ "$#" -ge 4 ] || { echo "$USAGE" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"; RECORD="$4"; shift 4
 EXPECT=""; ONLY=""; LEG=""; HAS_ONLY=0; HAS_LEG=0
@@ -102,13 +102,13 @@ done
 # weakest check, and a reply in the wrong shape would never reach the next provider.
 [ -n "$EXPECT" ] || { echo "koji-outside-exec: --expect <findings|cross|consult|verdict|prose> is required — the dispatch block must name its output contract" >&2; exit 79; }
 case "$EXPECT" in findings|cross|consult|verdict|prose) ;; *) echo "koji-outside-exec: --expect must be findings|cross|consult|verdict|prose, got '$EXPECT'" >&2; exit 79 ;; esac
-case "$ONLY" in ''|agy|codex) ;; *) echo "koji-outside-exec: --only must be agy or codex, got '$ONLY'" >&2; exit 79 ;; esac
+case "$ONLY" in ''|agy|codex|claude) ;; *) echo "koji-outside-exec: --only must be agy, codex or claude, got '$ONLY'" >&2; exit 79 ;; esac
 if [ "$HAS_LEG" = 1 ]; then
   [ "$HAS_ONLY" = 0 ] || { echo "koji-outside-exec: give --leg or --only, not both" >&2; exit 79; }
   case "$LEG" in
     outside) ;;
-    agy|codex) ONLY="$LEG" ;;
-    *) echo "koji-outside-exec: --leg must be outside, agy or codex, got '$LEG'" >&2; exit 79 ;;
+    agy|codex|claude) ONLY="$LEG" ;;
+    *) echo "koji-outside-exec: --leg must be outside, agy, codex or claude, got '$LEG'" >&2; exit 79 ;;
   esac
 fi
 # A dropped record argument shifts --expect into its place; refuse it by shape.
@@ -222,18 +222,19 @@ if [ -n "$ONLY" ]; then CANDIDATES="$ONLY"; else CANDIDATES=$(koji_outside_order
 : > "$WORK/notes"
 LEAD_FAM=$(koji_lead_family)
 [ "$LEAD_FAM" = claude ] || printf 'lead: %s (%s)\n' "$(koji_lead_name)" "$LEAD_FAM" >> "$WORK/notes"
+[ -n "$ONLY" ] || koji_outside_order_note >> "$WORK/notes"
 if [ -n "$ONLY" ] && ! koji_outside_eligible "$ONLY"; then
-  _record "none - — $ONLY is the lead's own family ($LEAD_FAM)"
-  echo "koji-outside-exec: $ONLY is the lead's own family ($LEAD_FAM) — it cannot be the outside voice; no call made" >&2
+  _record "none - — $ONLY is the lead's own family or CLI ($LEAD_FAM)"
+  echo "koji-outside-exec: $ONLY is the lead's own family or CLI (lead: $LEAD_FAM) — it cannot be the outside voice; no call made" >&2
   exit 78
 fi
 FAMILY_SKIPPED=""
 KEEP=""
 for p in $CANDIDATES; do
   if koji_outside_eligible "$p"; then KEEP="${KEEP:+$KEEP }$p"
-  else
+  elif command -v "$p" >/dev/null 2>&1; then   # a CLI that is not installed is no news
     FAMILY_SKIPPED="${FAMILY_SKIPPED:+$FAMILY_SKIPPED }$p"
-    printf "%s: the lead's own family (%s) — skipped\n" "$p" "$LEAD_FAM" >> "$WORK/notes"
+    printf "%s: the lead's own family or CLI (%s) — skipped\n" "$p" "$LEAD_FAM" >> "$WORK/notes"
   fi
 done
 CANDIDATES="$KEEP"
@@ -248,7 +249,7 @@ fi
 # Breaker: a provider that timed out earlier in THIS run (same run dir) is
 # SKIPPED for the rest of it. Only moving it last was not enough: with the
 # other provider out of quota, every back-off cycle re-ran the hung one for its
-# full TIMEOUT. A pinned call (--leg agy|codex, --only) still runs it; a usable
+# full TIMEOUT. A pinned call (--leg agy|codex|claude, --only) still runs it; a usable
 # reply from it clears the mark.
 BREAKER_SKIPPED=""
 if [ -z "$ONLY" ]; then
@@ -267,7 +268,7 @@ fi
 # quota retry reuses the record path, and must not overwrite the reply that
 # explains why it was retried.
 N=1
-while [ -e "$RECORD.$N.agy.err" ] || [ -e "$RECORD.$N.codex.err" ]; do N=$((N+1)); done
+while [ -e "$RECORD.$N.agy.err" ] || [ -e "$RECORD.$N.codex.err" ] || [ -e "$RECORD.$N.claude.err" ]; do N=$((N+1)); done
 SUMMARY=""; TRIED=""; LAST=""; ANSWER=""; ANSWER_USED=""
 for p in $CANDIDATES; do
   if ! command -v "$p" >/dev/null 2>&1; then
@@ -339,8 +340,8 @@ if [ -z "$TRIED" ] && [ -n "$BREAKER_SKIPPED" ]; then
 fi
 if [ -z "$TRIED" ]; then
   if [ -n "$FAMILY_SKIPPED" ]; then
-    _record "none - — no outside voice outside the lead's family ($LEAD_FAM; skipped: $FAMILY_SKIPPED; left: ${CANDIDATES:-none})"
-    echo "koji-outside-exec: no outside voice outside the lead's family is installed (lead: $LEAD_FAM; skipped: $FAMILY_SKIPPED; left: ${CANDIDATES:-none}) — no call made" >&2
+    _record "none - — no outside voice besides the lead's own family and CLI ($LEAD_FAM; skipped: $FAMILY_SKIPPED; left: ${CANDIDATES:-none})"
+    echo "koji-outside-exec: no outside voice besides the lead's own family and CLI is installed (lead: $LEAD_FAM; skipped: $FAMILY_SKIPPED; left: ${CANDIDATES:-none}) — no call made" >&2
   else
     _record "none - — no outside voice installed (order: $CANDIDATES)"
     echo "koji-outside-exec: no outside voice is installed (order: $CANDIDATES) — no call made" >&2

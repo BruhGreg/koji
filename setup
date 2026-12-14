@@ -106,14 +106,31 @@ create_link "plan-triangulate-review" "plan-triangulate-review"
 # --- Other leads: Codex and agy read skills from their own folders -------------
 # Absolute links to this install, so they work from any folder. Only a missing
 # entry or a link into koji is replaced; anything else is left alone and named.
-# references/harness.md says how each skill's Claude-only tools map there.
+# references/agent-leads.md says how each skill's Claude-only tools map there.
 link_other() {   # link_other <skills dir> <label>
-  local dir="$1" label="$2" name lp n=0 skipped=""
+  local dir="$1" label="$2" name lp lt tp tpar ours n=0 skipped=""
   mkdir -p "$dir" 2>/dev/null || { echo "  $label: cannot create $dir — skipped" >&2; return 0; }
   for name in wrap take-note kick-off koji-init inspect-doc-drift duet-plan duet-impl duet-review triangulate plan-triangulate-review; do
     lp="$dir/$name"
     if [ -L "$lp" ]; then
-      case "$(readlink "$lp")" in */koji/"$name"|*/koji/"$name"/) rm -f "$lp" ;; *) skipped="$skipped $name"; continue ;; esac
+      lt="$(readlink "$lp")" || continue   # the link vanished meanwhile: skip it
+      if [ "$lt" = "$KOJI_DIR/$name" ] && [ -e "$lp" ]; then n=$((n + 1)); continue   # already right: keep it, no rm
+      fi
+      # ours: resolves to this checkout, or dangling with a koji target. Dangling
+      # counts only when the target is confirmed missing: its parent folder can be
+      # entered and the target is not there. A link into a folder we cannot enter is foreign.
+      ours=0
+      if [ "$lp" -ef "$KOJI_DIR/$name" ]; then ours=1
+      elif [ ! -e "$lp" ]; then
+        case "$lt" in */koji/"$name"|*/koji/"$name"/)
+          case "$lt" in /*) tp="$lt" ;; *) tp="$dir/$lt" ;; esac
+          tp="${tp%/}"; tpar="${tp%/*}"
+          if [ -d "$tpar" ] && [ -x "$tpar" ] && [ ! -e "$tp" ] && [ ! -L "$tp" ]; then ours=1; fi ;;
+        esac
+      fi
+      if [ "$ours" = 1 ]; then
+        rm -f "$lp" 2>/dev/null || { echo "  $label: cannot replace $lp — left as is" >&2; skipped="$skipped $name"; continue; }
+      else skipped="$skipped $name"; continue; fi
     elif [ -e "$lp" ]; then skipped="$skipped $name"; continue
     fi
     if is_windows; then
@@ -125,10 +142,31 @@ link_other() {   # link_other <skills dir> <label>
   done
   echo "  $label: $n skill(s) linked in $dir${skipped:+ — left alone (not from koji):$skipped}"
 }
-echo "Other leads (see references/harness.md):"
-CODEX_SKILLS="${CODEX_HOME:-$HOME/.codex}/skills"
-if command -v codex >/dev/null 2>&1 || [ -d "${CODEX_HOME:-$HOME/.codex}" ]; then link_other "$CODEX_SKILLS" "Codex"; else echo "  Codex: not installed"; fi
-if command -v agy >/dev/null 2>&1 || [ -d "$HOME/.gemini" ]; then link_other "$HOME/.gemini/config/skills" "agy"; else echo "  agy: not installed"; fi
+echo "Other leads (see references/agent-leads.md):"
+AGENTS_SKILLS="$HOME/.agents/skills"
+if command -v codex >/dev/null 2>&1 || command -v agy >/dev/null 2>&1 || [ -d "${CODEX_HOME:-$HOME/.codex}" ] || [ -d "$HOME/.gemini" ]; then
+  link_other "$AGENTS_SKILLS" "Codex and agy"
+  # Migrate: remove koji's own old links (0.15.0 put them in the Codex and agy folders).
+  # Only a link to this checkout whose new link also resolves; never in a folder
+  # that is the new folder or the Claude one (CODEX_HOME may point there).
+  old_removed=0
+  for old_dir in "${CODEX_HOME:-$HOME/.codex}/skills" "$HOME/.gemini/config/skills"; do
+    [ -d "$old_dir" ] || continue
+    [ "$old_dir" -ef "$AGENTS_SKILLS" ] && continue
+    [ "$old_dir" -ef "$HOME/.claude/skills" ] && continue
+    [ "$old_dir" -ef "$SKILLS_DIR" ] && continue
+    for name in wrap take-note kick-off koji-init inspect-doc-drift duet-plan duet-impl duet-review triangulate plan-triangulate-review; do
+      lp="$old_dir/$name"
+      [ "$lp" -ef "$KOJI_DIR/$name" ] && [ "$AGENTS_SKILLS/$name" -ef "$KOJI_DIR/$name" ] || continue
+      if [ -L "$lp" ]; then rm "$lp" && old_removed=$((old_removed + 1))
+      elif is_windows && cmd //c rmdir "$(cygpath -w "$lp")" >/dev/null 2>&1; then old_removed=$((old_removed + 1))   # junction
+      fi
+    done
+  done
+  [ "$old_removed" -gt 0 ] && echo "  removed $old_removed old koji link(s) from the Codex and agy folders"
+else
+  echo "  Codex/agy: not installed"
+fi
 
 # --- Link reviewer agents ---
 # The duet skills dispatch Claude reviewers as `koji-reviewer-<effort>` so the
@@ -185,13 +223,18 @@ echo "Self-check (load-bearing skill markers):"
 # Presence only, never a failure: the cross-model skills need one outside voice,
 # but koji installs fine without one, and sign-in shows up at the first dispatch.
 echo ""
-echo "Outside voice (the non-Claude reviewer; order: koji-config get outside_order, default agy,codex):"
-for p in agy codex; do
+echo "Outside voice (the non-Claude reviewer; order: koji-config get outside_order, default agy,codex,claude):"
+for p in agy codex claude; do
   if command -v "$p" >/dev/null 2>&1; then echo "  $p — installed"; else echo "  $p — not installed"; fi
 done
+# An installed CLI counts only when it may serve under the lead (a plain terminal resolves to Claude Code).
+SERVE=""
+for p in agy codex claude; do
+  if command -v "$p" >/dev/null 2>&1 && ( KOJI_BIN="$KOJI_DIR/bin"; . "$KOJI_DIR/bin/koji-dispatch-lib" 2>/dev/null && koji_outside_eligible "$p" ); then SERVE="$SERVE $p"; fi
+done
 if ! "$KOJI_DIR/bin/koji-outside-exec" --available >/dev/null 2>&1; then
-  if command -v agy >/dev/null 2>&1 || command -v codex >/dev/null 2>&1; then
-    echo "  None of the installed outside voices is in your order ($("$KOJI_DIR/bin/koji-outside-exec" --order 2>/dev/null)). Run: koji-config set outside_order agy,codex"
+  if [ -n "$SERVE" ]; then
+    echo "  None of the installed outside voices is in your order ($("$KOJI_DIR/bin/koji-outside-exec" --order 2>/dev/null)). Run: koji-config set outside_order agy,codex,claude"
   else
     echo "  No outside voice found. /duet-*, /triangulate and /plan-triangulate-review need agy or codex."
   fi

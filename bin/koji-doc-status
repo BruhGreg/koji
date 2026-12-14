@@ -14,7 +14,7 @@ if [ -z "${PROJECT_ROOT:-}" ] || [ -z "${DOCS_PATH:-}" ] \
   # Without PLANS_DIR/RESEARCH_DIR, the case patterns at compute_status:182
   # and the --scan-tagged loop below collapse to `/*`, which would match
   # every absolute path and silently misclassify every doc as `working-doc`.
-  eval "$(~/.claude/skills/koji/bin/koji-detect)"
+  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="$HOME/.claude/skills/koji/bin/koji-detect"; eval "$("$_kd")"
 fi
 
 KOJI_YAML="$PROJECT_ROOT/.koji.yaml"

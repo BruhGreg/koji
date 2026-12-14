@@ -13,7 +13,7 @@
 #                                OPENS with a `---` line and has a closing `---`
 #                                line (a `---` later in the body is never front matter)
 #              seed-body.md      the body's exact bytes
-#              round-1-claude.md the body, then a last `VERDICT: AGREE` line: the
+#              round-1-<lead cli>.md the body, then a last `VERDICT: AGREE` line: the
 #                                saved plan is the author's round-1 position
 #              keep              a marker, when the plan is untracked, has
 #                                uncommitted changes, or is not in a git repo:
@@ -53,6 +53,7 @@ case "${1:-}" in
     [ -d "$RUN" ] || { echo "koji-plan-seed: run dir '$RUN' does not exist" >&2; exit 2; }
     # The real file, symlinks resolved: writeback must revise the file the link
     # points at, not replace the link, and git status must judge that file.
+    LEAD_CLI=$("${KOJI_PY%/*}/koji-lead" cli) || { echo "koji-plan-seed: the lead is unknown (koji-lead cli failed)" >&2; exit 2; }
     ABS=$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$PLAN") \
       || { echo "koji-plan-seed: cannot resolve '$PLAN'" >&2; exit 2; }
     # Keep a recoverable original unless git already holds this exact content.
@@ -63,9 +64,9 @@ case "${1:-}" in
        && [ -z "$(git -C "$DIR" status --porcelain -- "$ABS" 2>/dev/null)" ]; then
       KEEP=0
     fi
-    python3 -I - "$ABS" "$RUN" "$KEEP" <<'PY'
+    python3 -I - "$ABS" "$RUN" "$KEEP" "$LEAD_CLI" <<'PY'
 import hashlib, os, re, sys
-plan, run, keep = sys.argv[1], sys.argv[2], sys.argv[3]
+plan, run, keep, lead_cli = sys.argv[1:5]
 data = open(plan, "rb").read()
 lines = data.splitlines(keepends=True)
 fm, body = None, data
@@ -86,7 +87,7 @@ put("seed-original.md", data)
 if fm is not None:
     put("seed-frontmatter", fm)
 put("seed-body.md", body)
-put("round-1-claude.md", body + (b"" if body.endswith(b"\n") else b"\n") + b"\nVERDICT: AGREE\n")
+put("round-1-%s.md" % lead_cli, body + (b"" if body.endswith(b"\n") else b"\n") + b"\nVERDICT: AGREE\n")
 if keep == "1":
     put("keep", b"")
 m = re.search(rb"^#[ \t]+(.+?)[ \t]*\r?$", body, re.M)

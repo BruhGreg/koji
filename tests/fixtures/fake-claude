@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# fake claude for tests — plays ONE `claude -p --output-format stream-json`
+# scenario like the real CLI (system/init, assistant, then a result event), so
+# koji-claude-exec and koji-outside-exec are tested without a real call.
+#
+# Env:
+#   FAKE_CLAUDE_DIR    where to record what it received (required)
+#   FAKE_CLAUDE_MODE   ok|error|empty|hang|needtools|limit|auth|badjson|iserror|limit429
+#                      error: exit 1, a stderr line, no result; iserror: is_error true, exit 0;
+#                      limit: a usage-limit result (is_error true); limit429: api_error_status 429;
+#                      auth: "Invalid API key" result; badjson: garbage, no result event
+#   FAKE_CLAUDE_NO_RESTRICTED  set: `--help` leaves out the --restricted line
+#   FAKE_CLAUDE_HELP_LINES  n: `--help` prints n 80-char option lines after the --restricted line
+#   FAKE_CLAUDE_HELP_FAIL   set: `--help` exits 1
+#   FAKE_CLAUDE_RAW    set: JSON with raw non-ASCII (U+2028 stays a character, not \u2028)
+#   more modes: proxy429 (a proxy URL holding /401/ plus api_error_status 429), rate401 (a rate-limit result with the number 401 in it), unauth401 ("401 Unauthorized"), exit1ok (a good result, then exit 1), authlimit (auth error text that also says rate limit)
+#   FAKE_CLAUDE_MODEL  the init event's model (default claude-opus-5-5; "none": no model in init, only in modelUsage)
+#   FAKE_CLAUDE_REPLY  the result text for ok (default [])
+# Records in FAKE_CLAUDE_DIR: argv.txt, stdin.txt, cwd.txt, env.txt (whether
+# CLAUDECODE / CLAUDE_CODE_SESSION_ID were set), calls (one line per call).
+set -u
+# `claude --help`: a line naming --restricted unless FAKE_CLAUDE_NO_RESTRICTED is set. Not a call.
+if [ "${1:-}" = --help ]; then
+  [ -z "${FAKE_CLAUDE_HELP_FAIL:-}" ] || { echo "claude: help broke" >&2; exit 1; }
+  echo "Usage: claude [options]"
+  [ -n "${FAKE_CLAUDE_NO_RESTRICTED:-}" ] || echo "  --restricted    Confine file tools to the working directory"   # first, so an early-exiting reader (grep -q) gets SIGPIPE
+  [ -z "${FAKE_CLAUDE_HELP_LINES:-}" ] || { i=1; while [ "$i" -le "$FAKE_CLAUDE_HELP_LINES" ]; do printf '  --opt-%-72d\n' "$i"; i=$((i+1)); done; }   # a long help: 80-char lines, past a pipe buffer; this shell itself takes the SIGPIPE
+  exit 0
+fi
+D="${FAKE_CLAUDE_DIR:?FAKE_CLAUDE_DIR unset}"
+echo call >> "$D/calls"
+printf '%s\n' "$*" > "$D/argv.txt"
+pwd -P > "$D/cwd.txt"
+{ echo "CLAUDECODE=${CLAUDECODE-unset}"; echo "CLAUDE_CODE_SESSION_ID=${CLAUDE_CODE_SESSION_ID-unset}"; } > "$D/env.txt"
+cat > "$D/stdin.txt"
+MODE="${FAKE_CLAUDE_MODE:-ok}"
+M="${FAKE_CLAUDE_MODEL:-claude-opus-5-5}"
+ev() { python3 -c 'import json,os,sys
+m = os.environ.get("M")
+kind = sys.argv[1]
+if kind == "init":
+    d = {"type": "system", "subtype": "init", "session_id": "s-1", "tools": ["Read"], "permissionMode": "dontAsk"}
+    if m != "none": d["model"] = m
+elif kind == "assistant":
+    d = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": sys.argv[2]}]}}
+else:   # result <is_error> <text> [api_error_status]
+    d = {"type": "result", "subtype": "success", "is_error": sys.argv[2] == "1", "result": sys.argv[3],
+         "api_error_status": int(sys.argv[4]) if len(sys.argv) > 4 else None, "stop_reason": "end_turn",
+         "modelUsage": {"claude-opus-5-5": {"inputTokens": 1}}, "permission_denials": []}
+print(json.dumps(d, ensure_ascii=not os.environ.get("FAKE_CLAUDE_RAW")))' "$@"; }
+export M
+ev init
+case "$MODE" in
+  ok)        ev assistant "thinking"; ev result 0 "${FAKE_CLAUDE_REPLY:-[]}" ;;
+  empty)     ev result 0 "" ;;
+  needtools) ev result 0 "KOJI-NEEDS-TOOLS
+needs a shell to run the tests" ;;
+  iserror)   ev result 1 "API Error: something broke" ;;
+  limit)     ev result 1 "You've hit your limit · resets 5pm"; exit 1 ;;
+  exit1ok)   ev result 0 "${FAKE_CLAUDE_REPLY:-[]}"; exit 1 ;;
+  authlimit) ev result 1 "401 authentication_error: Invalid bearer token (rate limit headers missing)"; exit 1 ;;
+  rate401)   ev result 1 "Rate limit reached. Retry in 401 seconds."; exit 1 ;;
+  unauth401) ev result 1 "API Error: 401 Unauthorized"; exit 1 ;;
+  proxy429)  ev result 1 "request to https://proxy.example.com/org/401/messages failed" 429; exit 1 ;;
+  limit429)  ev result 1 "API Error: request failed" 429; exit 1 ;;
+  auth)      ev result 1 "Invalid API key · Please run /login"; exit 1 ;;
+  error)     echo "claude: something went wrong" >&2; exit 1 ;;
+  badjson)   echo "this is not json {"; echo '{"type": "result", "result": '; exit 0 ;;
+  hang)      echo "fake claude: still working" >&2; sleep 30 ;;
+esac
+exit 0

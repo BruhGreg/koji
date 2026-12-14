@@ -1,6 +1,6 @@
 # Angle lenses (fan-out)
 
-Each block below is an **angle lens**. When a family fans out in `/duet-review` (Claude, or an
+Each block below is an **angle lens**. When a family fans out in `/duet-review` (your own family, or an
 outside family with both outside voices), `koji-angle-prompt` builds each of its five angle
 prompts from the shared framing, ONE lens, and the **full text of `reviewer-prompt.md`**. The
 lens changes ONLY *where the reviewer spends attention*. The output schema, severity guide,

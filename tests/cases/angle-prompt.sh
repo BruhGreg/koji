@@ -98,6 +98,26 @@ test_outside_legs_get_the_diff_inline_and_no_clause() {
   assert_eq "$TMP/run/codex-angle-3.prompt" "$("$AP" "$TMP/run" codex 3)"
 }
 
+# 0.16: a Codex or agy lead's own legs run as CLI calls: they get the diff inline.
+test_a_codex_lead_gets_the_diff_inline_for_its_own_legs() {
+  _run_dir
+  local leg f
+  for leg in codex codex-b; do
+    f="$(CODEX_THREAD_ID=t1 "$AP" "$TMP/run" "$leg" single)"
+    assert_file_contains 'print("h' "$f" "$leg under a Codex lead: inline"
+    assert_file_not_contains "DIFF FILE PATH" "$f" "$leg"
+    assert_file_not_contains "You are a REVIEWER, not an implementer." "$f" "$leg"
+  done
+  f="$(CODEX_THREAD_ID=t1 "$AP" "$TMP/run" codex 2)"
+  assert_file_contains 'print("h' "$f" "a Codex lead's angle: inline"
+  f="$(CODEX_THREAD_ID=t1 "$AP" "$TMP/run" agy single)"
+  assert_file_contains 'print("h' "$f" "an outside leg stays inline"
+  f="$(ANTIGRAVITY_CONVERSATION_ID=c1 "$AP" "$TMP/run" agy single)"
+  assert_file_contains 'print("h' "$f" "an agy lead's own leg: inline"
+  RC=0; KOJI_LEAD_FAMILY=bogus "$AP" "$TMP/run" codex single > /dev/null 2>&1 || RC=$?
+  assert_exit 1 "$RC" "an unknown lead builds no prompt"
+}
+
 test_an_empty_or_missing_diff_writes_nothing() {
   local rc
   rm -rf "$TMP/e"; mkdir -p "$TMP/e"
@@ -127,7 +147,7 @@ test_usage_errors() {
 # A copy of koji whose docs a test can break.
 _fake_koji() {
   rm -rf "$TMP/k"; mkdir -p "$TMP/k/bin" "$TMP/k/duet-review/references" "$TMP/k/references"
-  cp "$AP" "$KOJI/bin/koji-py" "$TMP/k/bin/"
+  cp "$AP" "$KOJI/bin/koji-py" "$KOJI/bin/koji-lead" "$TMP/k/bin/"
   cp "$KOJI/duet-review/references/reviewer-prompt.md" "$KOJI/duet-review/references/claude-angles.md" "$TMP/k/duet-review/references/"
   cp "$KOJI/references/reviewer-backend.md" "$TMP/k/references/"
 }

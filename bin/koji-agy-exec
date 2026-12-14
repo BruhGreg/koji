@@ -28,10 +28,9 @@
 #   deny rules below block most writes and side effects. Either way they guard
 #   against accidents, not an adversary: the real guarantee is /duet-impl's
 #   tree binding, which refuses a PASS on a tree that moved during its review.
-# - Model rule: agy also serves Claude and GPT models. The outside voice is
-#   never the lead's family and never GPT (codex's lane): under a Claude lead
-#   only plain `gemini-<n>…` ids pass, as before; under a Codex lead a Claude
-#   model may too. KOJI_AGY_MODEL=<id> pins one for a call. A failed /model
+# - Model rule: agy also serves Claude and GPT models, but as an outside voice
+#   it serves Gemini only (Claude is the claude CLI's lane, GPT is codex's), and
+#   never for an agy lead (78). KOJI_AGY_MODEL=<id> pins one for a call. A failed /model
 #   lookup skips agy (75), never unpinned.
 # - Effort clamp: no current agy model offers `max`; koji asks for the highest
 #   level the model offers at or below the request, and says so in a note.
@@ -48,6 +47,17 @@ python3() { "$KOJI_BIN/koji-py" "$@"; }
 . "$KOJI_BIN/koji-dispatch-lib" || { echo "koji-agy-exec: cannot load $KOJI_BIN/koji-dispatch-lib — no call made" >&2; exit 125; }
 
 koji_harness_guard koji-agy-exec || exit $?
+# Lead mode is for the lead's own CLI only: an inherited KOJI_ROLE=lead under a
+# Codex or Claude Code lead must not open agy as a lead review.
+if [ "${KOJI_ROLE:-outside}" = lead ] && [ "$("$KOJI_BIN/koji-lead" cli 2>/dev/null)" != agy ]; then
+  export KOJI_ROLE=outside; ROLE_DEMOTED=1
+fi
+# One family per CLI: as an outside voice agy serves Gemini, and never the
+# lead's own CLI. An agy lead would otherwise share its files with its voice.
+if [ "${KOJI_ROLE:-outside}" != lead ] && [ "$("$KOJI_BIN/koji-lead" cli 2>/dev/null)" = agy ]; then
+  echo "koji-agy-exec: agy is this session's lead CLI — it cannot be its own outside voice (agy = Gemini; the voices are codex and claude). No outside process started." >&2
+  exit 78
+fi
 
 [ "$#" -eq 3 ] || { echo "usage: koji-agy-exec <timeout_secs> <effort> <project_root>" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"
@@ -181,9 +191,9 @@ except Exception:
     print("")')
 fi
 # The family rule (koji_family_guard's, with agy's own lane). As an outside
-# voice agy serves Gemini, or Claude when the lead is not Claude — never GPT,
-# which is codex's lane (two GPT voices would pool one family). A model of the
-# lead's own family is a SKIP (75), so the walk moves on, as before. As the
+# voice agy serves Gemini only: Claude is the claude CLI's lane, GPT is codex's
+# (two voices of one family would pool). A model that is not Gemini is a SKIP
+# (75), so the walk moves on, as before. As the
 # lead's own review (KOJI_ROLE=lead) the model must be the lead's family.
 MODEL_FAM=$("$KOJI_BIN/koji-lead" family-of "${MODEL_ID:-}")
 LEAD_FAM=$(koji_lead_family)   # read again: a declaration can lapse during the lookup
@@ -197,15 +207,20 @@ if [ "${KOJI_ROLE:-outside}" = lead ]; then
     exit 78
   fi
 else
+  # An inherited lead role that was demoted: the lead's own family is a refusal, not a skip.
+  if [ "${ROLE_DEMOTED:-0}" = 1 ] && [ "$MODEL_FAM" = "$LEAD_FAM" ] && [ "$MODEL_FAM" != unknown ]; then
+    echo "koji-agy-exec: agy's model '${MODEL_ID:-unknown}' is the lead's own family ($LEAD_FAM) — it cannot be the outside voice; no call made" >&2
+    exit 78
+  fi
   WHY=""
   case "$MODEL_FAM" in
-    gemini|claude) [ "$MODEL_FAM" != "$LEAD_FAM" ] || WHY="is the lead's own family ($LEAD_FAM)" ;;
-    gpt) WHY="is a GPT model (agy's outside voice is never GPT: that is codex's lane)" ;;
-    *)   WHY="is not a model koji can place" ;;
+    gemini) [ "$MODEL_FAM" != "$LEAD_FAM" ] || WHY="is the lead's own family ($LEAD_FAM)" ;;
+    claude) WHY="is a Claude model (agy's outside voice is Gemini only: Claude is the claude CLI's lane)" ;;
+    gpt)    WHY="is a GPT model (agy's outside voice is Gemini only: GPT is codex's lane)" ;;
+    *)      WHY="is not a model koji can place" ;;
   esac
   if [ -n "$WHY" ]; then
-    case "$LEAD_FAM" in claude) WANT=Gemini ;; gemini) WANT=Claude ;; *) WANT="Gemini or Claude" ;; esac
-    note "agy skipped — its model '${MODEL_ID:-unknown}' $WHY; pick a $WANT model with $MODEL_SRC"
+    note "agy skipped — its model '${MODEL_ID:-unknown}' $WHY; pick a Gemini model with $MODEL_SRC"
     echo "koji-agy-exec: agy's model '${MODEL_ID:-unknown}' $WHY — no call made" >&2
     exit 75
   fi
@@ -522,9 +537,9 @@ _agy_call() {   # _agy_call <deadline> — one call; sets RC, STATUS, DENIED, AG
   # skipped. The init event's permission_mode and every tool step agy COMPLETED
   # are read too: without bypass, both are checked below. The reply file is
   # emptied first, so each call is read from its own stream only.
-  : > "$WORK/resp"
+  : > "$WORK/resp"; : > "$WORK/convid"   # reset: a retry never reuses the failed try's id
   python3 -c 'import json,sys
-res, mode, used = None, "", set()
+res, mode, used, cid = None, "", set(), ""
 read_only = set(sys.argv[4].split())
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     try:
@@ -535,6 +550,7 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
         continue
     if e.get("event") == "result":
         res = e.get("result") or {}
+        cid = e.get("conversation_id") or res.get("conversation_id") or ""
     elif e.get("event") == "init":
         mode = (e.get("init") or {}).get("permission_mode") or ""
     elif e.get("event") == "step_update":
@@ -543,11 +559,12 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
             used.add(st.get("tool_name") or "?")
 res = res or {}
 open(sys.argv[2], "w", encoding="utf-8").write(res.get("response") or "")
+open(sys.argv[5], "w", encoding="utf-8").write(cid if isinstance(cid, str) else "")
 denied = ", ".join(sorted({(a or {}).get("action", "?") for a in (res.get("denied_actions") or [])}))
 open(sys.argv[3], "w", encoding="utf-8").write("%s\n%s\n%s\n%s\n%s\n" % (
     res.get("status") or "none", denied, (res.get("error") or "").replace("\n", " "),
     mode, ", ".join(sorted(used - read_only))))' \
-    "$EVENTS" "$WORK/resp" "$WORK/meta" "$READ_TOOLS" 2>/dev/null \
+    "$EVENTS" "$WORK/resp" "$WORK/meta" "$READ_TOOLS" "$WORK/convid" 2>/dev/null \
     || printf 'none\n\n\n\n\n' > "$WORK/meta"
   STATUS=$(sed -n 1p "$WORK/meta"); DENIED=$(sed -n 2p "$WORK/meta"); AGY_ERROR=$(sed -n 3p "$WORK/meta")
   PERM_MODE=$(sed -n 4p "$WORK/meta"); WRITE_TOOLS=$(sed -n 5p "$WORK/meta")
@@ -587,6 +604,7 @@ _agy_settle() {   # exits on a deadline, a discarded reply or a usable reply; re
   fi
   if [ "$RC" = 0 ] && [ "$STATUS" = SUCCESS ] && grep -q '[^[:space:]]' "$WORK/resp"; then
     cat "$WORK/resp"
+    koji_forget_session agy "$(cat "$WORK/convid" 2>/dev/null)"
     exit 0
   fi
 }

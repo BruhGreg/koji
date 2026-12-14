@@ -19,12 +19,14 @@ _fake_codex() {   # a PATH whose `codex` records what it received
   mkdir -p "$TMP/fake"
   cat > "$TMP/fake/codex" <<EOF
 #!/usr/bin/env bash
+# \`codex delete\`: log the args; FAKE_CODEX_DELETE_FAIL makes it fail.
+if [ "\${1:-}" = delete ]; then printf '%s\n' "\$*" >> "$TMP/delete.log"; [ -z "\${FAKE_CODEX_DELETE_FAIL:-}" ]; exit; fi
 printf '%s\n' "\$*" > "$TMP/argv.txt"
 cat > "$TMP/stdin.txt"
 # --json mode: events on stdout, the last agent message into the -o file.
 o=""; prev=""; for a in "\$@"; do [ "\$prev" = "-o" ] && o="\$a"; prev="\$a"; done
-printf '%s\n' '{"type":"thread.started","thread_id":"t-1"}'
-[ -z "\$o" ] || printf '[]' > "\$o"
+printf '{"type":"thread.started","thread_id":"%s"}\n' "\${FAKE_CODEX_THREAD:-11111111-2222-4333-8444-555555555555}"
+[ -z "\$o" ] || printf '%s' "\${FAKE_CODEX_REPLY-[]}" > "\$o"
 printf '%s\n' '{"type":"turn.completed","usage":{}}'
 EOF
   chmod +x "$TMP/fake/codex"
@@ -51,6 +53,34 @@ test_refuses_unrestored_variables() {
   # A closed domain, not merely non-empty: $EFFORT lands inside codex's -c TOML.
   rc=0; printf 'p' | "$EXEC" 60 'xhigh" foo="bar' "$KOJI" 2>/dev/null || rc=$?
   assert_exit 79 "$rc" "effort outside max|xhigh|high"
+}
+
+# --- the saved session is deleted after a usable reply -------------------------
+test_a_reply_deletes_its_session_and_notes_it() {
+  local path; path=$(_fake_codex); rm -f "$TMP/delete.log"
+  printf 'P\n' | env PATH="$path" "$EXEC" 60 high "$KOJI" >/dev/null 2> "$TMP/err"
+  assert_eq "delete 11111111-2222-4333-8444-555555555555 --force" "$(cat "$TMP/delete.log")" "one delete, with --force"
+  assert_file_contains "koji-note: session deleted" "$TMP/err"
+}
+
+test_a_blank_reply_keeps_its_session_and_its_exit_code() {
+  local path rc=0; path=$(_fake_codex); rm -f "$TMP/delete.log"
+  printf 'P\n' | env PATH="$path" FAKE_CODEX_REPLY=" " "$EXEC" 60 high "$KOJI" >/dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "a blank reply still exits 0"
+  if [ -f "$TMP/delete.log" ]; then _fail "a blank reply's session was deleted"; else _ok; fi
+}
+
+test_a_failing_delete_keeps_exit_0_and_notes_it() {
+  local path rc=0; path=$(_fake_codex); rm -f "$TMP/delete.log"
+  printf 'P\n' | env PATH="$path" FAKE_CODEX_DELETE_FAIL=1 "$EXEC" 60 high "$KOJI" >/dev/null 2> "$TMP/err" || rc=$?
+  assert_exit 0 "$rc" "still ok"
+  assert_file_contains "koji-note: kept: 11111111-2222-4333-8444-555555555555 (delete failed)" "$TMP/err"
+}
+
+test_a_malformed_id_is_never_deleted() {
+  local path; path=$(_fake_codex); rm -f "$TMP/delete.log"
+  printf 'P\n' | env PATH="$path" FAKE_CODEX_THREAD=t-1 "$EXEC" 60 high "$KOJI" >/dev/null 2>&1
+  if [ -f "$TMP/delete.log" ]; then _fail "a malformed id was deleted"; else _ok; fi
 }
 
 # --- the dispatch contract ----------------------------------------------------
@@ -345,4 +375,26 @@ test_a_lead_that_declares_gpt_while_the_prompt_is_written_is_refused() {
     | ANTIGRAVITY_CONVERSATION_ID=c-mid KOJI_ROLE=outside PATH="$path" "$EXEC" 60 high "$KOJI" > /dev/null 2> "$TMP/e-mid" || rc=$?
   assert_exit 78 "$rc" "a GPT lead never gets codex"
   [ ! -e "$TMP/argv.txt" ]; assert_exit 0 $? "codex never launched"
+}
+
+test_an_inherited_lead_role_does_not_open_codex_for_another_lead() {
+  # KOJI_ROLE=lead is for the lead's own CLI. An agy lead on GPT must not reach codex through it.
+  local path rc=0; path=$(_fake_codex); rm -f "$TMP/argv.txt"
+  ANTIGRAVITY_CONVERSATION_ID=c-role "$KOJI/bin/koji-lead" set gpt-5.5 2>/dev/null
+  printf 'p' | ANTIGRAVITY_CONVERSATION_ID=c-role KOJI_ROLE=lead PATH="$path" "$EXEC" 60 high "$KOJI" > /dev/null 2> "$TMP/e-role" || rc=$?
+  assert_exit 78 "$rc" "outside rules apply: GPT lead, GPT voice"
+  [ ! -e "$TMP/argv.txt" ]; assert_exit 0 $? "codex never launched"
+}
+
+test_the_preflight_warns_once_when_the_state_dir_is_not_writable() {
+  local d="$TMP/ro-state" out
+  mkdir -p "$d"; chmod 555 "$d"
+  out=$(env KOJI_STATE_DIR="$d" PATH="$(_clean_sys_path)" "$PRE" 2>&1 >/dev/null)
+  chmod 755 "$d"
+  assert_contains "koji: cannot write $d — settings, run records and the cleanup registry will not be saved" "$out" "read-only: the warning"
+  assert_contains "sandbox_workspace_write.writable_roots" "$out"
+  assert_eq 1 "$(printf '%s\n' "$out" | grep -c 'cannot write')" "once"
+  out=$(env KOJI_STATE_DIR="$TMP/rw-state" PATH="$(_clean_sys_path)" "$PRE" 2>&1 >/dev/null)
+  assert_not_contains "cannot write" "$out" "writable: no warning"
+  [ -z "$(ls -A "$TMP/rw-state")" ]; assert_exit 0 $? "the probe file is removed"
 }

@@ -30,6 +30,13 @@ fi
 
 # --- 2. Cases ---
 TOTAL_PASS=0; TOTAL_FAIL=$SYN_FAIL
+# No test may reach the real claude CLI (the suite's PATH holds it): a stub
+# comes first, and a case that calls it fails. Tests use fakes on a clean PATH.
+STUB="$(mktemp -d "${TMPDIR:-/tmp}/koji-test-stub.XXXXXX")" || exit 1
+trap 'rm -rf "$STUB"' EXIT
+printf '#!/bin/sh\n: > "%s/called"\necho "koji tests: the real claude CLI was called — use a fake" >&2\nexit 1\n' "$STUB" > "$STUB/claude"
+chmod +x "$STUB/claude"
+export PATH="$STUB:$PATH"
 for case_file in tests/cases/*.sh; do
   name="$(basename "$case_file" .sh)"
   [ -n "${1:-}" ] && [ "$1" != "$name" ] && continue
@@ -45,6 +52,9 @@ for case_file in tests/cases/*.sh; do
     unset CODEX_THREAD_ID CODEX_SANDBOX CODEX_SESSION_ID CODEX_SANDBOX_NETWORK_DISABLED \
       ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_ROOT_CONVERSATION_ID \
       KOJI_LEAD_FAMILY KOJI_ROLE KOJI_OUTSIDE_DEPTH KOJI_AGY_MODEL
+    # No case may touch the owner's koji state (~/.config/koji): each starts with
+    # its own, and a case that needs another sets it.
+    export KOJI_STATE_DIR="$TMP/.koji-state"
     . "$KOJI/tests/lib.sh"
     . "$case_file"
     for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
@@ -55,6 +65,7 @@ for case_file in tests/cases/*.sh; do
     echo "$PASS $FAIL" > "$TMP/.result"
   )
   read -r p f < "$TMP/.result" 2>/dev/null || { p=0; f=1; echo "  case crashed"; }
+  if [ -e "$STUB/called" ]; then echo "  FAIL: a test called the real claude CLI"; f=$((f+1)); rm "$STUB/called"; fi
   TOTAL_PASS=$((TOTAL_PASS+p)); TOTAL_FAIL=$((TOTAL_FAIL+f))
   rm -rf "$TMP"
 done

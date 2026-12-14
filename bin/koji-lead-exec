@@ -7,7 +7,7 @@
 #
 # Where a skill launches a Claude reviewer (the `claude` / `claude-b` legs, a
 # Claude angle, a Claude cross-review or consult) with the Agent tool, a Codex
-# or agy lead runs this instead: references/harness.md has the block.
+# or agy lead runs this instead: references/agent-leads.md has the block.
 #   gpt lead        → koji-codex-exec (a fresh `codex exec`, read-only)
 #   gemini / claude
 #   under agy       → koji-agy-exec, pinned to the declared model when there is one

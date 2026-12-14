@@ -221,3 +221,23 @@ test_a_tagged_head_is_not_amended() {
   assert_eq "false"  "$(_field "$out" AMENDABLE)" "verdict"
   assert_eq "tagged" "$(_field "$out" REASON)"    "reason"
 }
+
+test_an_annotated_tag_on_head_is_not_amended() {
+  _mkrepo tagged-annotated
+  _sentinel "$(_git rev-parse HEAD)"
+  sleep 1
+  _commit b.txt "release commit"
+  git -C "$REPO" tag -a v1.0.0 -m release   # identity is set by _mkrepo
+  local out; out="$(_run)"
+  assert_eq "false"  "$(_field "$out" AMENDABLE)" "verdict"
+  assert_eq "tagged" "$(_field "$out" REASON)"    "reason"
+}
+
+test_run_by_bare_name_from_its_own_folder_finds_koji_detect() {
+  _mkrepo bare
+  mkdir -p "$REPO/bin"; cp "$KOJI/bin/"* "$REPO/bin/"
+  local out rc=0
+  out=$(cd "$REPO/bin" && HOME="$TMP/nohome" bash koji-amendable 2>&1) || rc=$?
+  assert_not_contains "No such file" "$out" "the sibling koji-detect was found (no slash in \$0)"
+  assert_contains "AMENDABLE=" "$out" "the sibling koji-detect was found (no slash in \$0)"
+}

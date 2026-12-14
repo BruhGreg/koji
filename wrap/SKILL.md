@@ -90,6 +90,7 @@ If project state or architecture rules changed (new decisions, gotchas, phase ch
 4. **Size constraint: keep AI_HANDOFF.md under ~80 lines / ~500 words.** This file is read on every session start — it must be a tight operational snapshot, not a knowledge base. If detail is needed, reference external docs rather than inlining.
 5. **After writing**, check the file size:
    ```bash
+   source ~/.claude/skills/koji/bin/koji-source koji-detect
    HANDOFF_LINES=$(wc -l < "$DOCS_PATH/AI_HANDOFF.md")
    echo "AI_HANDOFF.md: $HANDOFF_LINES lines"
    ```
@@ -104,6 +105,7 @@ Review the session for task-related changes: completed work, new tasks discovere
 **Run the completion-reconcile check first** — it is deterministic and runs even when you think nothing changed, so shipped work can no longer silently miss the archive:
 
 ```bash
+source ~/.claude/skills/koji/bin/koji-source koji-detect
 if [ "$HAS_TODO" = "true" ] && [ "$TODO_COMPLETED" = "archive" ]; then
   UNARCHIVED=$(grep -nE '^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+(\[[xX]\]|✅|DONE[[:space:]]+[0-9]{4}-[0-9]{2}-[0-9]{2})' "$TODO_PATH" 2>/dev/null | grep -viE '\[archived[^]]*\][[:space:]]*$' || true)
   UNARCHIVED_COUNT=$(printf '%s' "$UNARCHIVED" | grep -c '[^[:space:]]' || true)
@@ -494,6 +496,7 @@ The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × 
 7. **Placeholder gate (v0.8.0).** An entry that still carries template placeholders is not finalized. After writing a new entry (or finalizing an `[in progress]` one), check **only the entry you just wrote** — never the whole log, or one leaked `[Description]` in an old entry would block every future wrap:
 
    ```bash
+   source ~/.claude/skills/koji/bin/koji-source koji-detect
    SESSION_LOG="$DOCS_PATH/agent-session.md"
    TEMPLATE_USED="$DOCS_PATH/SESSION_TEMPLATE.md"
    [ -f "$TEMPLATE_USED" ] || TEMPLATE_USED="$KOJI_SKILLS/templates/$TEMPLATE/SESSION_TEMPLATE.md"
@@ -511,7 +514,7 @@ The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × 
           cat "$ENTRY_TMP.left" ;;
        *) echo "placeholder gate unavailable (exit $GATE_RC): $(cat "$ENTRY_TMP.err")" ;;   # a helper/template problem, not a placeholder — do not treat as a block
      esac
-     rm -f "$ENTRY_TMP" "$ENTRY_TMP.left" "$ENTRY_TMP.err"
+     rm "$ENTRY_TMP" "$ENTRY_TMP.left" "$ENTRY_TMP.err" 2>/dev/null || :
    fi
    ```
 
@@ -607,6 +610,22 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    echo "Amendable: $AMENDABLE ($REASON) | HEAD: \"$HEAD_SUBJECT\" ($((HEAD_AGE_SECONDS / 60)) min ago)"
    ```
 
+   One more informational line, before the commit: a branch already merged into the default branch gets this wrap's commit where a kick-off on the default branch will not see it. Silent on a detached HEAD, on the default branch, on a fresh branch, or when anything is missing. Never a prompt.
+
+   ```bash
+   BR=$(git symbolic-ref -q --short HEAD 2>/dev/null) || BR=""
+   DEF=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || DEF=""; DEF="${DEF#origin/}"
+   if [ -z "$DEF" ]; then for c in main master; do if git show-ref -q --verify "refs/remotes/origin/$c"; then DEF="$c"; break; fi; done; fi   # the remote default first: a stale local main must not beat origin/master
+   if [ -z "$DEF" ]; then for c in main master; do if git show-ref -q --verify "refs/heads/$c"; then DEF="$c"; break; fi; done; fi
+   MERGED=0   # the remote ref first, then the local one: a stale local default must not hide a merge
+   if [ -n "$DEF" ]; then for r in "refs/remotes/origin/$DEF" "refs/heads/$DEF"; do
+     if git show-ref -q --verify "$r" && git merge-base --is-ancestor HEAD "$r" 2>/dev/null; then MERGED=1; break; fi
+   done; fi
+   if [ -n "$BR" ] && [ -n "$DEF" ] && [ "$BR" != "$DEF" ] && [ "$MERGED" = 1 ] && git reflog show --format=%gs "refs/heads/$BR" 2>/dev/null | grep -q '^commit'; then
+     echo "⚠ $BR is already merged into $DEF — this wrap's commit lands on $BR, where a kick-off on $DEF will not see it."
+   fi
+   ```
+
    `AMENDABLE=true` means HEAD is your own, single-parent commit, made after this session's `/kick-off` sentinel, and not known to be pushed (as of the last fetch). Folding the wrap docs into the work commit they belong to is the same-session case — "I committed the work five minutes ago; the session log goes with it." It is an *option*, never a default. When `AMENDABLE` is `false`, never offer it; `REASON` says why (`pushed`, `other-author`, `no-sentinel`, `borrowed-marker`, `merge-commit`, …). The exact command, when amending:
 
    ```bash
@@ -659,7 +678,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    if [ "$TREE_BEFORE" = "$TREE_AFTER" ]; then GATE_TOUCHED=no; else GATE_TOUCHED=yes; fi
    echo "Gate exit: $GATE_EXIT | gate modified tracked files: $GATE_TOUCHED"
    if [ "$GATE_EXIT" != 0 ]; then echo "--- gate log (last 20 lines)"; tail -20 "$GATE_LOG"; fi
-   rm -f "$GATE_LOG"
+   rm "$GATE_LOG" 2>/dev/null || :
    fi
    ```
 
@@ -669,11 +688,11 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    - `GATE_EXIT=127` or the log tail shows `command not found` (any gate), or — **only when the gate is a Node command** (`auto`, or a configured command starting with `npm` / `npx` / `node` / `pnpm` / `yarn`) — the log tail shows `Cannot find module` / `ENOENT`, or `package.json` exists but `$PROJECT_ROOT/node_modules` does not → **gate unavailable — skipped**. One warning line; continue as if there were no gate. An unavailable gate never aborts a wrap (a fresh clone must not lose its session log to a missing `node_modules`). A failing `cargo test` or `make check` is never waved through on a Node heuristic.
    - `GATE_TOUCHED=yes` (the gate formatted files) → restage the same set and re-run the gate block **once**: `if [ -n "$(git -C "$PROJECT_ROOT" diff --cached --name-only)" ]; then git -C "$PROJECT_ROOT" diff --cached --name-only -z | xargs -0 git -C "$PROJECT_ROOT" add --; fi`. A second `yes`, or a non-zero exit, → **failed**.
    - `GATE_EXIT=124` → **failed (deadline)**. The block above already printed the reason; do **not** repeat the generic line. Show the gate log the block printed and abort exactly as the failed case below does.
-   - Any other non-zero exit → **failed**. Show the gate log the block printed, then **abort**: `Commit gate failed (exit $GATE_EXIT) — nothing committed; changes remain staged.` Skip to sub-step 7 and **skip sub-step 8 as well** — nothing was committed, so the session-start sentinel and per-session state stay in place for the wrap that eventually lands the commit. Autonomy never means committing a red tree.
+   - Any other non-zero exit → **failed**. Show the gate log the block printed, then **abort**: `Commit gate failed (exit $GATE_EXIT) — nothing committed; changes remain staged.` Skip to sub-step 7 (its leftover cleanup still runs) and **skip sub-step 8** — nothing was committed, so the session-start sentinel and per-session state stay in place for the wrap that eventually lands the commit. Autonomy never means committing a red tree.
 
    In the **Split** strategy the gate runs once, before the first commit — a check-only gate reads the whole tree, so per-commit runs add nothing.
 
-5. **Commit rule.** No approval wait: apply the strategy (sub-step 6), print the message you used, commit. A failed gate still aborts (sub-step 4). **If `git commit` (or the amend) itself exits non-zero** — a hook, signing, or identity failure; Bash here is not `errexit`, so check `$?` — print its output, say `Commit failed (exit N) — nothing committed; changes remain staged.`, and treat it exactly like a failed gate: sub-step 7 reports it, sub-step 8 is skipped.
+5. **Commit rule.** No approval wait: apply the strategy (sub-step 6), print the message you used, commit. A failed gate still aborts (sub-step 4). **If `git commit` (or the amend) itself exits non-zero** — a hook, signing, or identity failure; Bash here is not `errexit`, so check `$?` — print its output, say `Commit failed (exit N) — nothing committed; changes remain staged.`, and treat it exactly like a failed gate: sub-step 7 reports it (and still cleans up leftovers), sub-step 8 is skipped.
 
    **Memory guard.** Right before **every** `git commit` or amend (Together, each Split commit, a docs-only commit, an amend), run:
 
@@ -684,7 +703,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    true
    ```
 
-   It unstages a staged memory note that has a likely secret or an email address and prints `left out: <file>` for it. On any non-zero exit, make no commit and skip sub-step 8 (the marker stays), like a failed gate. When nothing is left staged, skip that commit; sub-step 8 still runs.
+   It unstages a staged memory note that has a likely secret or an email address and prints `left out: <file>` for it. On any non-zero exit, make no commit and skip sub-step 8 (the marker stays; sub-step 7's leftover cleanup still runs), like a failed gate. When nothing is left staged, skip that commit; sub-step 8 still runs.
 
 6. Determine the commit strategy:
 
@@ -727,20 +746,22 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
      2. Stage **only doc files** (`git add` each by name). Commit with `docs(koji): update session logs`.
      **Done — two commits total.**
 
-7. **After committing**, run `git status`. If the worktree is clean, move on. If there are unexpected leftover changes, **report them to the user** but do NOT create additional commits. Let the user decide in the next step or manually. If the gate aborted the commit, say so here again in one line.
+7. **After committing**, run `git status`. If the worktree is clean, move on. If there are unexpected leftover changes, **report them to the user** but do NOT create additional commits. Let the user decide in the next step or manually. If the gate aborted the commit, say so here again in one line. Then clean up this session's leftovers, whether or not the commit landed (koji-scratch finds the checkout itself):
+   ```bash
+   ~/.claude/skills/koji/bin/koji-scratch clean   # registered temp builds, finished runs: show its line when it removed or kept anything
+   ```
 
-8. **Delete the session-start sentinel and per-session state** so the next `/kick-off` creates a fresh boundary — **only when this wrap's commit landed** (or there was nothing to commit). If the gate aborted, the memory guard failed or the commit command itself failed (sub-steps 4–5), skip this step entirely: the boundary stays for the wrap that eventually lands it.
+8. **Delete the session-start sentinel and per-session state** so the next `/kick-off` creates a fresh boundary — **only when this wrap's commit landed** (or there was nothing to commit). If the gate aborted, the memory guard failed or the commit command itself failed (sub-steps 4–5), skip this step entirely: the marker and per-session state stay for the wrap that eventually lands it (sub-step 7's leftover cleanup already ran).
    ```bash
    source ~/.claude/skills/koji/bin/koji-source koji-detect || exit $?   # nothing below may run on empty paths
-   ~/.claude/skills/koji/bin/koji-scratch clean   # this session's leftovers (registered temp builds, finished runs): show its line when it removed or kept anything
    ~/.claude/skills/koji/bin/koji-memory seen 2>/dev/null || true
-   rm -f "$SESSION_DIR/start" "$SESSION_DIR/start-session"
+   rm "$SESSION_DIR/start" "$SESSION_DIR/start-session" 2>/dev/null || :
    # a borrowed marker (a linked worktree reading the main checkout's) goes only when this session wrote it
-   if [ "$SESSION_START_FROM" = main ] && [ "$SESSION_START_OWNED" = 1 ]; then rm -f "$MAIN_SESSION_DIR/start" "$MAIN_SESSION_DIR/start-session"; fi
-   [ -n "$SESSION_DIR" ] && rm -f "$SESSION_DIR/duet-rules.json"
+   if [ "$SESSION_START_FROM" = main ] && [ "$SESSION_START_OWNED" = 1 ]; then rm "$MAIN_SESSION_DIR/start" "$MAIN_SESSION_DIR/start-session" 2>/dev/null || :; fi
+   [ -n "$SESSION_DIR" ] && { rm "$SESSION_DIR/duet-rules.json" 2>/dev/null || :; }
    rmdir "$SESSION_DIR" 2>/dev/null || true
    ```
-   Idempotent. The `[ -n "$SESSION_DIR" ]` guard prevents `rm -f /duet-rules.json` if the variable is unset. `rmdir` is a no-op if other state lives in the dir — sibling skills writing to `$SESSION_DIR` should add their own cleanup line. Runs unconditionally at end of Step 5. Without a fresh `/kick-off`, the next `/wrap` degrades to working-tree-only diff (Pass A weakens).
+   Idempotent. The `[ -n "$SESSION_DIR" ]` guard prevents `rm /duet-rules.json` if the variable is unset. `rmdir` is a no-op if other state lives in the dir — sibling skills writing to `$SESSION_DIR` should add their own cleanup line. Runs unconditionally at end of Step 5. Without a fresh `/kick-off`, the next `/wrap` degrades to working-tree-only diff (Pass A weakens).
 
 ---
 

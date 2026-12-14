@@ -47,19 +47,17 @@ Each `<finding>` carries the reviewer-prompt.md schema plus synthesizer-added fi
 
 ## Families
 
-Every family name here is a **real model family**: `claude`, `claude-b` (the second Claude under strategy `claude`), `agy` or `codex`. A one-voice outside slot is named after the provider that answered it, and `cross_review.by` after the provider that answered that cross leg.
+Every family name here is a **real CLI**: `claude`, `agy` or `codex`, and `<cli>-b` (the lead's second reviewer under strategy `claude`). The lead's own is its CLI name (`koji-lead cli`), so a Codex lead's review is `codex` and its second reviewer `codex-b`. A one-voice outside slot is named after the provider that answered it, and `cross_review.by` after the provider that answered that cross leg.
 
-- `reviewers` — the families with a slot, in ring order (`claude → claude-b → agy → codex`).
+- `reviewers` — the families with a slot, in ring order (`claude → claude-b → agy → agy-b → codex → codex-b`).
 - `unavailable` — families that were planned but have no slot: every call failed. `outside` means a one-voice walk where no provider answered.
 - `yield.<family>` — `raised`: the findings in the verdict that the family raised; `agreed`: those of them that two or more families agreed on. Step 6 prints it ("claude 9 raised, 3 agreed · agy 3, 1 · codex 5, 4").
-
-A run started before 0.13.0 (the synthesizer's old `--claude/--codex` flags) writes the old form instead: slot identifiers `claude`/`codex`, where `codex` is slot B whoever filled it, `reviewer_backends: {"a": "claude", "b": <provider>}` for the real models, and `claude_severity`/`codex_severity`.
 
 ## Cross-review flags
 
 | Field | Meaning |
 |---|---|
-| `cross_review_required` | First-pass synthesizer sets `true` when a solo finding (one family raised it) of severity ≥ medium has a checker: the next family in the ring `claude → claude-b → agy → codex → claude` among `reviewers`. Lows skip ("not a style committee"). With one family there is no checker, so it stays `false`. |
+| `cross_review_required` | First-pass synthesizer sets `true` when a solo finding (one family raised it) of severity ≥ medium has a checker: the next family in the ring `claude → claude-b → agy → agy-b → codex → codex-b → claude` among `reviewers`. Lows skip ("not a style committee"). With one family there is no checker, so it stays `false`. |
 | `cross_review_done`     | `false` after first-pass synthesis; `true` after re-synthesis with `--cross-review-done` (i.e., after Step 4 of `/duet-review` runs). |
 | `snapshot_stale`        | `true` only for an embedded (`/duet-impl`) review whose tree moved after Step 1 bound it to a tree object, or could not be captured. Set by `--snapshot-stale`; it forces `REJECT` / exit 1 whatever the findings say, and Step 5 applies nothing. `false` otherwise. |
 

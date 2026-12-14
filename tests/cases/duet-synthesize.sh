@@ -1,225 +1,12 @@
 #!/usr/bin/env bash
-# tests/cases/duet-synthesize.sh — bin/koji-duet-synthesize, both forms.
-#
-# The old form (--claude/--codex/--b-backend, two slots named by role) stays
-# for skills that were already running when koji was upgraded: it must give
-# today's output byte for byte (tests/fixtures/synth-old-golden.txt, written by
-# the 0.12.3 script). The family form (--slot FAMILY=FILE) is the 0.13.0 one.
+# tests/cases/duet-synthesize.sh — bin/koji-duet-synthesize (the family form,
+# --slot FAMILY=FILE; the pre-0.13 two-slot form was removed in 0.16.0).
 
 SYNTH="$KOJI/bin/koji-duet-synthesize"
-
-# Two minimal findings arrays: one shared fingerprint (consensus) + one solo
-# each, so the synthesizer exercises a real merge rather than empty input.
-_fixtures() {
-  cat > "$TMP/claude.json" <<'JSON'
-[
-  {"file": "a.py", "line": 10, "category": "correctness", "severity": "medium",
-   "title": "off-by-one", "detail": "loop overruns"},
-  {"file": "b.py", "line": 3, "category": "style", "severity": "low",
-   "title": "claude-only", "detail": "naming"}
-]
-JSON
-  cat > "$TMP/codex.json" <<'JSON'
-[
-  {"file": "a.py", "line": 10, "category": "correctness", "severity": "medium",
-   "title": "off-by-one", "detail": "loop overruns"},
-  {"file": "c.py", "line": 7, "category": "security", "severity": "low",
-   "title": "codex-only", "detail": "unescaped input"}
-]
-JSON
-}
 
 # _field <json-file> <python-expr over `d`> — echo one value from the verdict.
 _field() {
   python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print($2)" "$1"
-}
-
-test_default_b_backend_is_codex() {
-  _fixtures
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" \
-    --out "$TMP/v-default.json" >/dev/null 2>&1
-  assert_eq codex  "$(_field "$TMP/v-default.json" 'd["reviewer_backends"]["b"]')" "default b"
-  assert_eq claude "$(_field "$TMP/v-default.json" 'd["reviewer_backends"]["a"]')" "slot a"
-}
-
-test_b_backend_claude_is_recorded() {
-  _fixtures
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" \
-    --out "$TMP/v-claude.json" --b-backend claude >/dev/null 2>&1
-  assert_eq claude "$(_field "$TMP/v-claude.json" 'd["reviewer_backends"]["b"]')" "--b-backend claude"
-  assert_eq claude "$(_field "$TMP/v-claude.json" 'd["reviewer_backends"]["a"]')" "slot a unchanged"
-}
-
-test_slot_identifiers_unchanged() {
-  _fixtures
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" \
-    --out "$TMP/v-slots.json" --b-backend claude >/dev/null 2>&1
-  assert_eq 'claude,codex' \
-    "$(_field "$TMP/v-slots.json" '",".join(d["reviewers"])')" "reviewers stay A/B slots"
-  # The consensus finding still says agreed_by ["claude","codex"] — slot names.
-  assert_eq 'claude,codex' \
-    "$(_field "$TMP/v-slots.json" '",".join((d["medium"]+d["low"])[0]["agreed_by"])')" \
-    "agreed_by stays A/B slots"
-}
-
-test_rejects_unknown_backend() {
-  _fixtures
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" \
-    --out "$TMP/v-bad.json" --b-backend gemini >/dev/null 2>&1
-  assert_ne 0 "$?" "unknown --b-backend value is rejected"
-}
-
-test_b_backend_agy_and_none_are_recorded() {
-  # The outside voice that answered (agy or codex) or `none` on a degraded run.
-  local b
-  for b in agy none; do
-    _fixtures
-    "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" \
-      --out "$TMP/v-$b.json" --b-backend "$b" >/dev/null 2>&1
-    assert_eq "$b" "$(_field "$TMP/v-$b.json" 'd["reviewer_backends"]["b"]')" "--b-backend $b"
-  done
-}
-
-test_snapshot_stale_forces_reject() {
-  # An embedded final review whose tree moved fails closed, whatever it found.
-  printf '[]\n' > "$TMP/empty.json"
-  "$SYNTH" --claude "$TMP/empty.json" --codex "$TMP/empty.json" \
-    --out "$TMP/v-stale.json" --snapshot-stale >/dev/null 2>&1 || true
-  assert_eq REJECT "$(_field "$TMP/v-stale.json" 'd["verdict"]')" "no findings, still REJECT"
-  assert_eq 1 "$(_field "$TMP/v-stale.json" 'd["exit_code"]')"
-  assert_eq True "$(_field "$TMP/v-stale.json" 'd["snapshot_stale"]')"
-}
-
-test_a_fresh_snapshot_is_recorded_as_not_stale() {
-  printf '[]\n' > "$TMP/empty.json"
-  "$SYNTH" --claude "$TMP/empty.json" --codex "$TMP/empty.json" \
-    --out "$TMP/v-fresh.json" >/dev/null 2>&1 || true
-  assert_eq PASS "$(_field "$TMP/v-fresh.json" 'd["verdict"]')"
-  assert_eq False "$(_field "$TMP/v-fresh.json" 'd["snapshot_stale"]')"
-}
-
-test_a_stale_verdict_arms_no_cross_review() {
-  # The fixtures hold solo findings at medium, which arm a cross-review — but a
-  # stale verdict is already final, so dispatching one would cost a full
-  # outside-voice call for nothing.
-  _fixtures
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" \
-    --out "$TMP/v-armed.json" >/dev/null 2>&1 || true
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" \
-    --out "$TMP/v-stale-x.json" --snapshot-stale >/dev/null 2>&1 || true
-  assert_eq REJECT "$(_field "$TMP/v-stale-x.json" 'd["verdict"]')"
-  assert_eq False "$(_field "$TMP/v-stale-x.json" 'd["cross_review_required"]')" "no cross-review armed"
-  assert_eq True "$(_field "$TMP/v-stale-x.json" 'd["cross_review_done"]')" "and the gate reads it as done"
-}
-
-test_consensus_keeps_the_likelihood_fields() {
-  cat > "$TMP/claude.json" <<'JSON'
-[{"file": "a.py", "line": 10, "category": "race", "severity": "high", "description": "d",
-  "likelihood": "plausible"}]
-JSON
-  cat > "$TMP/codex.json" <<'JSON'
-[{"file": "a.py", "line": 10, "category": "race", "severity": "high", "description": "d",
-  "trigger": "a save while the sync runs", "likelihood": "expected"}]
-JSON
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" --base a --head b --out "$TMP/v.json" >/dev/null 2>&1 || true
-  assert_eq "a save while the sync runs" "$(_field "$TMP/v.json" 'd["high_consensus"][0]["trigger"]')" "B's trigger fills A's gap"
-  assert_eq expected "$(_field "$TMP/v.json" 'd["high_consensus"][0]["likelihood"]')" "the more likely of the two"
-}
-
-test_one_rare_and_one_unrated_is_not_rare() {
-  printf '[{"file":"a.py","line":10,"category":"race","severity":"high","description":"d","likelihood":"rare"}]' > "$TMP/claude.json"
-  printf '[{"file":"a.py","line":10,"category":"race","severity":"high","description":"d"}]' > "$TMP/codex.json"
-  "$SYNTH" --claude "$TMP/claude.json" --codex "$TMP/codex.json" --base a --head b --out "$TMP/v.json" >/dev/null 2>&1 || true
-  assert_eq plausible "$(_field "$TMP/v.json" 'd["high_consensus"][0]["likelihood"]')" "an unrated side counts as plausible"
-}
-
-# --- the old form: byte for byte as 0.12.3 --------------------------------------------
-# _old_inputs <dir> — the old form's fixture inputs: consensus, solos, in-file
-# duplicates, likelihood, every cross label, junk entries, bad files.
-_old_inputs() {
-  local d="$1"; mkdir -p "$d"
-  cat > "$d/a.json" <<'JSON'
-[
-  {"fingerprint": "src/a.py:10:correctness", "file": "src/a.py", "line": 10, "category": "correctness", "severity": "high", "description": "A: off-by-one", "likelihood": "rare", "suggested_fix": {"scope": "local", "patch": "x"}},
-  {"file": "src/a.py", "line": 20, "category": "race", "severity": "high", "description": "A: solo high", "trigger": "two saves", "likelihood": "plausible"},
-  {"file": "src/b.py", "line": 5, "category": "security", "severity": "medium", "description": "A: solo medium"},
-  {"file": "src/b.py", "line": 7, "category": "style", "severity": "low", "description": "A: solo low"},
-  {"file": "src/c.py", "line": 3, "category": "perf", "severity": "low", "description": "A: dup, first (low)"},
-  {"file": "src/c.py", "line": 3, "category": "perf", "severity": "medium", "description": "A: dup, second (medium)"},
-  {"file": "src/d.py", "line": 1, "category": "types", "severity": "medium", "description": "A: consensus medium"},
-  {"file": "src/e.py", "line": 9, "category": "deadcode", "severity": "medium", "description": "A: solo medium that B rates high"},
-  "not-a-dict",
-  {"file": "src/x.py", "line": 1, "severity": "high", "description": "no category: dropped"}
-]
-JSON
-  cat > "$d/b.json" <<'JSON'
-[
-  {"file": "src/a.py", "line": 10, "category": "correctness", "severity": "medium", "description": "B: off-by-one", "trigger": "an empty list", "likelihood": "expected"},
-  {"file": "src/f.py", "line": 4, "category": "data-loss", "severity": "high", "description": "B: solo high"},
-  {"file": "src/f.py", "line": 8, "category": "error-handling", "severity": "medium", "description": "B: solo medium"},
-  {"file": "src/g.py", "line": 2, "category": "style", "severity": "low", "description": "B: solo low"},
-  {"file": "src/h.py", "line": 6, "category": "race", "severity": "low", "description": "B: dup, first (low)"},
-  {"file": "src/h.py", "line": 6, "category": "race", "severity": "high", "description": "B: dup, second (high)"},
-  {"file": "src/d.py", "line": 1, "category": "types", "severity": "low", "description": "B: consensus medium"},
-  {"file": "src/c.py", "line": 3, "category": "perf", "severity": "low", "description": "B: c.py:3 too"}
-]
-JSON
-  cat > "$d/a-cross.json" <<'JSON'
-[
-  {"fingerprint": "src/f.py:4:data-loss", "verdict": "DISAGREE", "rationale": "no"},
-  {"fingerprint": "src/f.py:8:error-handling", "verdict": "AGREE-HIGH", "rationale": "yes"},
-  {"fingerprint": "src/h.py:6:race", "verdict": "AGREE-LOW", "rationale": "a nit"},
-  {"fingerprint": "src/zzz.py:1:x", "verdict": "AGREE-HIGH"},
-  {"fingerprint": "src/g.py:2:style", "verdict": "MAYBE"},
-  "junk"
-]
-JSON
-  cat > "$d/b-cross.json" <<'JSON'
-[
-  {"fingerprint": "src/a.py:20:race", "verdict": "AGREE-MEDIUM", "rationale": "should fix"},
-  {"fingerprint": "src/b.py:5:security", "verdict": "NEEDS-MORE-CONTEXT", "rationale": "?"},
-  {"fingerprint": "src/e.py:9:deadcode", "verdict": "AGREE-HIGH", "rationale": "blocking"},
-  {"fingerprint": "src/b.py:7:style", "verdict": "AGREE-LOW"}
-]
-JSON
-  printf '[]\n' > "$d/empty.json"
-  printf 'this is not json\n' > "$d/bad.json"
-  printf '{"a": 1}\n' > "$d/obj.json"
-  printf '[{"file": "l.py", "line": 1, "category": "style", "severity": "low", "description": "a low only"}]\n' > "$d/lows.json"
-}
-
-# _old_transcript <synth> <dir> — run every old-form call in <dir> (relative
-# paths) and print one transcript: exit code, stdout and the verdict file.
-_old_transcript() {
-  local synth="$1" d="$2" name rc out
-  while IFS='|' read -r name args; do
-    rm -f "$d/v-$name.json"
-    rc=0
-    # shellcheck disable=SC2086  # the args are plain words on purpose
-    out=$(cd "$d" && "$synth" $args --out "v-$name.json" 2>/dev/null) || rc=$?
-    printf '== %s ==\nexit: %s\nstdout: %s\n' "$name" "$rc" "$out"
-    if [ -f "$d/v-$name.json" ]; then cat "$d/v-$name.json"; printf '\n'; else printf '(no verdict file)\n'; fi
-  done <<'CALLS'
-first|--claude a.json --codex b.json --base main --head abc123
-agy|--claude a.json --codex b.json --b-backend agy
-cross|--claude a.json --codex b.json --b-backend claude --claude-cross a-cross.json --codex-cross b-cross.json --cross-review-done --base main --head abc123
-half|--claude a.json --codex b.json --codex-cross b-cross.json
-stale|--claude a.json --codex b.json --b-backend none --snapshot-stale
-empty|--claude empty.json --codex empty.json
-missing|--claude nope.json --codex bad.json
-obj|--claude obj.json --codex b.json --claude-cross bad.json --codex-cross nope-cross.json --cross-review-done
-lows|--claude lows.json --codex empty.json
-badbackend|--claude a.json --codex b.json --b-backend gemini
-CALLS
-}
-
-test_old_form_matches_0_12_3_byte_for_byte() {
-  # A skill that was running when koji was upgraded still calls the old form.
-  # The golden was written by the 0.12.3 script from these same inputs.
-  _old_inputs "$TMP/old"
-  _old_transcript "$SYNTH" "$TMP/old" > "$TMP/old.txt"
-  if cmp -s "$TMP/old.txt" "$KOJI/tests/fixtures/synth-old-golden.txt"; then _ok
-  else _fail "the old form changed: diff $TMP/old.txt tests/fixtures/synth-old-golden.txt"; diff "$KOJI/tests/fixtures/synth-old-golden.txt" "$TMP/old.txt" | head -20 >&2; fi
 }
 
 # --- the family form ------------------------------------------------------------------
@@ -424,7 +211,8 @@ test_family_usage_errors_exit_64() {
   _nf "$TMP/v.json" --slot "gemini=$TMP/c.json";                     assert_exit 64 "$RC" "unknown family"
   _nf "$TMP/v.json" --slot "$TMP/c.json";                            assert_exit 64 "$RC" "no FAMILY="
   _nf "$TMP/v.json" --slot "claude=";                                assert_exit 64 "$RC" "no file"
-  _nf "$TMP/v.json" --slot "claude=$TMP/c.json" --codex "$TMP/c.json"; assert_exit 64 "$RC" "an old flag in the new form"
+  _nf "$TMP/v.json" --slot "claude=$TMP/c.json" --codex "$TMP/c.json"; assert_exit 64 "$RC" "an old flag with the family form"
+  rc=0; "$SYNTH" --claude "$TMP/c.json" --codex "$TMP/c.json" --out "$TMP/v.json" >/dev/null 2>&1 || rc=$?; assert_exit 64 "$rc" "the old two-slot form is gone"
   _nf "$TMP/v.json" --slot "claude=$TMP/c.json" --help;              assert_exit 64 "$RC" "--help is not a PASS"
   _nf "$TMP/v.json" --slot "claude=$TMP/c.json" --unavailable claude; assert_exit 64 "$RC" "a slot and unavailable"
   _nf "$TMP/v.json" --slot "claude=$TMP/c.json" --cross "outside=$TMP/c.json"; assert_exit 64 "$RC" "outside never checks"
@@ -448,9 +236,76 @@ test_a_non_string_likelihood_is_unrated_not_a_crash() {
   [ "$rc" -lt 64 ] && _ok || _fail "a verdict, not exit $rc: $(cat "$TMP/e")"
   assert_eq False "$(_field "$TMP/v.json" '"likelihood" in d["medium"][0]')" "no list in the verdict"
   assert_eq False "$(_field "$TMP/t-codex-cross-targets.json" '"likelihood" in d[0]')" "nor in the checker's targets"
-  # The old form, still used by runs begun before 0.13.0, merges without a crash too.
-  printf '[{"file":"a.py","line":10,"category":"race","severity":"high","description":"d","likelihood":["rare"]}]' > "$TMP/c.json"
-  printf '[{"file":"a.py","line":10,"category":"race","severity":"high","description":"d","likelihood":"expected"}]' > "$TMP/x.json"
-  rc=0; "$SYNTH" --claude "$TMP/c.json" --codex "$TMP/x.json" --base a --head b --out "$TMP/v.json" >/dev/null 2>"$TMP/e" || rc=$?
-  [ "$rc" -lt 64 ] && _ok || _fail "the old form gives a verdict, not exit $rc: $(cat "$TMP/e")"
+}
+
+# The ring claude → claude-b → agy → agy-b → codex → codex-b → claude: each slot finds its checker.
+# _ring <targets-prefix> <fam>... — each family raises one solo high; echoes "fam<checks>fp" pairs.
+_ring_run() {
+  local fam args=()
+  for fam in "$@"; do
+    printf '[%s]\n' "$(_fd "$fam.py" 1 race high "$fam solo")" > "$TMP/r-$fam.json"
+    args+=(--slot "$fam=$TMP/r-$fam.json")
+  done
+  _nf "$TMP/v.json" "${args[@]}" --targets "$TMP/t-"
+}
+
+test_family_ring_codex_and_codex_b() {
+  _ring_run codex codex-b
+  assert_eq "codex.py:1:race" "$(_fps "$TMP/t-codex-b-cross-targets.json")" "codex-b checks codex"
+  assert_eq "codex-b.py:1:race" "$(_fps "$TMP/t-codex-cross-targets.json")" "codex checks codex-b"
+}
+
+test_family_ring_codex_and_agy() {
+  _ring_run codex agy
+  assert_eq "codex.py:1:race" "$(_fps "$TMP/t-agy-cross-targets.json")" "agy checks codex"
+  assert_eq "agy.py:1:race" "$(_fps "$TMP/t-codex-cross-targets.json")" "codex checks agy"
+}
+
+test_family_ring_codex_agy_and_claude() {
+  _ring_run codex agy claude
+  assert_eq "claude.py:1:race" "$(_fps "$TMP/t-agy-cross-targets.json")" "agy checks claude"
+  assert_eq "agy.py:1:race" "$(_fps "$TMP/t-codex-cross-targets.json")" "codex checks agy"
+  assert_eq "codex.py:1:race" "$(_fps "$TMP/t-claude-cross-targets.json")" "claude checks codex"
+}
+
+test_family_ring_agy_and_agy_b() {
+  _ring_run agy agy-b
+  assert_eq "agy.py:1:race" "$(_fps "$TMP/t-agy-b-cross-targets.json")" "agy-b checks agy"
+  assert_eq "agy-b.py:1:race" "$(_fps "$TMP/t-agy-cross-targets.json")" "agy checks agy-b"
+}
+
+test_family_ring_claude_claude_b_agy_codex() {
+  _ring_run claude claude-b agy codex
+  assert_eq "claude.py:1:race" "$(_fps "$TMP/t-claude-b-cross-targets.json")" "claude-b checks claude"
+  assert_eq "claude-b.py:1:race" "$(_fps "$TMP/t-agy-cross-targets.json")" "agy checks claude-b"
+  assert_eq "agy.py:1:race" "$(_fps "$TMP/t-codex-cross-targets.json")" "codex checks agy"
+  assert_eq "codex.py:1:race" "$(_fps "$TMP/t-claude-cross-targets.json")" "claude checks codex"
+}
+
+test_family_codex_b_cross_only_and_outside_are_accepted_where_named() {
+  printf '[%s]\n' "$(_fd a.py 1 race high 'codex solo')" > "$TMP/x.json"
+  printf '[{"fingerprint": "a.py:1:race", "verdict": "AGREE-HIGH"}]\n' > "$TMP/xc.json"
+  _nf "$TMP/v.json" --slot "codex=$TMP/x.json" --cross "codex-b=$TMP/xc.json" --unavailable outside --cross-review-done
+  assert_exit 1 "$RC" "a cross-only codex-b is accepted"
+  assert_eq "codex,codex-b" "$(_field "$TMP/v.json" '",".join(d["high_consensus"][0]["agreed_by"])')"
+}
+
+test_family_an_unknown_slot_name_is_refused() {
+  printf '[]\n' > "$TMP/c.json"
+  _nf "$TMP/v.json" --slot "gemini-b=$TMP/c.json"; assert_exit 64 "$RC" "gemini-b"
+  _nf "$TMP/v.json" --slot "outside=$TMP/c.json"; assert_exit 64 "$RC" "outside is no slot"
+  _nf "$TMP/v.json" --slot "claude=$TMP/c.json" --unavailable gemini; assert_exit 64 "$RC" "unavailable gemini"
+}
+
+test_one_findings_file_for_two_reviewers_is_refused() {
+  printf '[%s]\n' "$(_fd a.py 1 race high 'one reviewer')" > "$TMP/same.json"
+  ln "$TMP/same.json" "$TMP/same-link.json" 2>/dev/null || cp "$TMP/same.json" "$TMP/same-link.json"
+  _nf "$TMP/v-same.json" --slot "claude=$TMP/same.json" --slot "codex=$TMP/same.json"
+  assert_exit 64 "$RC" "the same path: the call failed, not a verdict (2 is CONTESTED)"
+  assert_contains "same findings file" "$(cat "$TMP/nf.err")"
+  [ ! -e "$TMP/v-same.json" ] && _ok || _fail "a verdict was written"
+  _nf "$TMP/v-same.json" --slot "claude=$TMP/same.json" --slot "agy=$TMP/same-link.json"
+  if cmp -s "$TMP/same.json" "$TMP/same-link.json" && [ "$TMP/same.json" -ef "$TMP/same-link.json" ]; then
+    assert_exit 64 "$RC" "a hard link: the same inode"
+  else _ok; fi
 }

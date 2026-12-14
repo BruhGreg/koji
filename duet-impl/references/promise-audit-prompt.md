@@ -1,6 +1,6 @@
 # Promise Audit Prompt
 
-Used by `/duet-impl` Step 3a (the cumulative promise audit, between the last gate review and the final `/duet-review`). One Agent (Claude subagent) reads the locked plan + cumulative diff and reports whether each EXPLICIT contract promise made by the plan has shipped.
+Used by `/duet-impl` Step 3a (the cumulative promise audit, between the last gate review and the final `/duet-review`). One Agent (a fresh subagent of the lead's family) reads the locked plan + cumulative diff and reports whether each EXPLICIT contract promise made by the plan has shipped.
 
 The audit is contract verification, not quality review. Quality is `/duet-review`'s job — it judges whether the code is good. This audit asks a different question: **for every specific thing the plan said the code would do, did the code do it?** The two are different failure modes; the audit catches the kind that 6 reviewer passes miss (the kind that surfaced in one project: plan §2.8 promised an error kind that the implementation never emitted, and every reviewer read past the gap because they were judging code quality, not auditing the contract).
 
@@ -96,18 +96,18 @@ The cumulative diff since the plan started shipping ($START_SHA..HEAD):
 
 ## `/duet-impl`-side interpretation
 
-`/duet-impl` Step 3a writes the parsed JSON to `$RUN_DIR/promise-audit.json` and counts entries where `evidence == "GAP"` as the gap count surfaced in Step 6's report and Step 4's plan reconciliation blockquote.
+`/duet-impl` Step 3a writes the parsed JSON to `$RUN_DIR/promise-audit.json` (every entry needs `promise`, `plan_location`, `evidence` and `confidence`, or the audit is incomplete) and counts entries where `evidence == "GAP"` as the gap count surfaced in Step 6's report and Step 4's plan reconciliation blockquote.
 
 Non-GAP entries (with `evidence: file:line`) are not surfaced by default — they confirm the audit ran and found honored promises, which is useful when debugging but noisy in the normal report. The JSON file holds them for inspection.
 
-If JSON parsing fails or the agent times out, write `[]` and continue. The audit is a guardrail, not a gate — a flaky audit run should not block the final `/duet-review`.
+If JSON parsing fails or the agent times out, write no `promise-audit.json` and continue: the report says the audit is incomplete, never clean. The audit is a guardrail, not a gate — a flaky audit run should not block the final `/duet-review`.
 
 ## Why this is separate from gate reviews and `/duet-review`
 
 | Pass | Job | Plan access | Output shape |
 |---|---|---|---|
 | Gate review (per gate; the reviewer(s) the duet setup chose) | Quality + phase completeness for the segment | Gate-text only | Severity-ranked findings |
-| Final `/duet-review` | Quality of cumulative diff | NONE — diff only | Severity-ranked findings (Claude + the outside voice, cross-reviewed) |
+| Final `/duet-review` | Quality of cumulative diff | NONE — diff only | Severity-ranked findings (the lead's family + the outside voice, cross-reviewed) |
 | **Promise audit** (this prompt) | **Contract verification — every explicit promise has evidence** | **Full locked plan** | **Per-promise binary: evidence or GAP** |
 
 Folding the audit into either of the existing review prompts dilutes both jobs — quality review and contract verification have different shapes (severity vs binary), different scopes (per-diff vs per-promise), and different failure modes (missed bug vs missed contract). Keeping them separate keeps each prompt focused.

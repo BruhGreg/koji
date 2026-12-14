@@ -10,11 +10,14 @@ CLASSIFY="$KOJI/bin/koji-codex-classify"
 
 unset CODEX_THREAD_ID CODEX_SANDBOX ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID
 export KOJI_STATE_DIR="$TMP/state"   # the order comes from here, never the user's config
+# A temp HOME for every test: koji_forget_session removes $HOME/.gemini/antigravity-cli/brain/<id>, never a real one.
+export HOME="$TMP/home"; mkdir -p "$HOME"
 
-_setup() {   # _setup [agy] [codex] — which fakes are installed
+_setup() {   # _setup [agy] [codex] [claude] — which fakes are installed
   rm -rf "$TMP/fake" "$TMP/rec" "$TMP/state" "$TMP/run"; mkdir -p "$TMP/fake" "$TMP/rec" "$TMP/state" "$TMP/run"
   local want=" $* "
   case "$want" in *" agy "*) cp "$KOJI/tests/fixtures/fake-agy" "$TMP/fake/agy"; chmod +x "$TMP/fake/agy" ;; esac
+  case "$want" in *" claude "*) cp "$KOJI/tests/fixtures/fake-claude" "$TMP/fake/claude"; chmod +x "$TMP/fake/claude" ;; esac
   case "$want" in *" codex "*)
     cat > "$TMP/fake/codex" <<'EOF'
 #!/usr/bin/env bash
@@ -23,6 +26,8 @@ _setup() {   # _setup [agy] [codex] — which fakes are installed
 # server error as `error` + `turn.failed` events, a request-level one as an
 # `Error: …` stderr line.
 D="${FAKE_CODEX_DIR:?FAKE_CODEX_DIR unset}"
+# `codex delete`: log the args; FAKE_CODEX_DELETE_FAIL makes it fail.
+if [ "${1:-}" = delete ]; then printf '%s\n' "$*" >> "$D/delete.log"; [ -z "${FAKE_CODEX_DELETE_FAIL:-}" ]; exit; fi
 printf '%s\n' "$*" > "$D/codex.argv"
 cat > "$D/codex.stdin"
 o=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && o="$a"; prev="$a"; done
@@ -30,7 +35,11 @@ o=""; prev=""; for a in "$@"; do [ "$prev" = "-o" ] && o="$a"; prev="$a"; done
 tp=$(sed -n 's/.*It is in the file \([^ ]*\) \..*/\1/p' "$D/codex.stdin" | head -1)
 [ -z "$tp" ] || { printf '%s\n' "$tp" > "$D/codex.taskpath"; cp "$tp" "$D/codex.taskcopy" 2>/dev/null; }
 js() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
-start() { printf '%s\n' '{"type":"thread.started","thread_id":"t-1"}' '{"type":"turn.started"}'; }
+start() {   # FAKE_CODEX_THREAD: the thread id; FAKE_CODEX_THREAD2: a second, different one
+  printf '{"type":"thread.started","thread_id":"%s"}\n' "${FAKE_CODEX_THREAD:-11111111-2222-4333-8444-555555555555}"
+  [ -z "${FAKE_CODEX_THREAD2:-}" ] || printf '{"type":"thread.started","thread_id":"%s"}\n' "$FAKE_CODEX_THREAD2"
+  printf '%s\n' '{"type":"turn.started"}'
+}
 msg() {   # msg <text> — an agent message; the last one is the reply
   printf '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":%s}}\n' "$(js "$1")"
   [ -z "$o" ] || printf '%s' "$1" > "$o"
@@ -88,8 +97,8 @@ EOF
     ( cd "$TMP/repo" && git init -q && printf 'original\n' > existing.txt && git add . \
         && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init )
   fi
-  export FAKE_AGY_DIR="$TMP/rec" FAKE_CODEX_DIR="$TMP/rec" FAKE_CODEX_REPO="$TMP/repo"
-  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY FAKE_CODEX_MODE KOJI_CODEX_MAX_PROMPT
+  export FAKE_CLAUDE_DIR="$TMP/rec" FAKE_AGY_DIR="$TMP/rec" FAKE_CODEX_DIR="$TMP/rec" FAKE_CODEX_REPO="$TMP/repo"
+  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY FAKE_CODEX_MODE FAKE_CODEX_THREAD FAKE_CODEX_THREAD2 FAKE_CODEX_DELETE_FAIL FAKE_AGY_CONV FAKE_AGY_CLEAN_FAIL FAKE_CLAUDE_MODE FAKE_CLAUDE_REPLY KOJI_CODEX_MAX_PROMPT
   PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
   printf 'THE-REVIEW-PROMPT\n' > "$TMP/prompt"
 }
@@ -103,6 +112,92 @@ _run() {   # _run <expect> [VAR=value ...]  →  RC, $TMP/run/x.{raw,err,provide
 }
 _line1() { head -n1 "$TMP/run/x.provider"; }
 _state() { "$CLASSIFY" "$TMP/run/x.raw" "$TMP/run/x.err" "$TMP/run/x.exit" "$@"; }
+
+# --- saved sessions: deleted after a usable reply --------------------------------
+test_a_codex_reply_deletes_its_one_session() {
+  _setup codex
+  _run findings
+  assert_exit 0 "$RC" "codex answered"
+  assert_eq "delete 11111111-2222-4333-8444-555555555555 --force" "$(cat "$TMP/rec/delete.log")" "one delete, with --force"
+  assert_contains "session deleted" "$(cat "$TMP/run/x.provider")" "the note"
+}
+
+test_codex_failures_and_blank_replies_keep_their_session() {
+  local m
+  for m in error quota blank; do
+    _setup codex
+    _run findings FAKE_CODEX_MODE="$m"
+    if [ -f "$TMP/rec/delete.log" ]; then _fail "codex $m: a session was deleted"; else _ok; fi
+  done
+}
+
+test_a_codex_delete_that_fails_keeps_exit_0_and_notes_it() {
+  _setup codex
+  _run findings FAKE_CODEX_DELETE_FAIL=1
+  assert_exit 0 "$RC" "still ok"
+  assert_contains "kept: 11111111-2222-4333-8444-555555555555 (delete failed)" "$(cat "$TMP/run/x.provider")"
+}
+
+test_codex_deletes_nothing_for_a_bad_id() {
+  local v
+  for v in "FAKE_CODEX_THREAD=t-1" "FAKE_CODEX_THREAD2=99999999-2222-4333-8444-555555555555" \
+           "FAKE_CODEX_THREAD=my-session-name"; do
+    _setup codex
+    _run findings "$v"
+    assert_exit 0 "$RC" "ok with $v"
+    if [ -f "$TMP/rec/delete.log" ]; then _fail "a delete ran with $v"; else _ok; fi
+  done
+}
+
+test_codex_never_deletes_a_lead_id() {
+  # CODEX_SESSION_ID is a lead id koji-lead reads that does not make this a codex lead.
+  _setup codex
+  _run findings CODEX_SESSION_ID=11111111-2222-4333-8444-555555555555
+  assert_exit 0 "$RC" "ok"
+  if [ -f "$TMP/rec/delete.log" ]; then _fail "the lead's id was deleted"; else _ok; fi
+}
+
+test_an_agy_reply_deletes_its_conversation() {
+  _setup agy
+  _run findings
+  assert_exit 0 "$RC" "agy answered"
+  assert_eq "conversations clean --yes aaaaaaaa-0000-4000-8000-000000000001" "$(cat "$TMP/rec/clean.log")" "one clean, with --yes"
+  assert_contains "session deleted" "$(cat "$TMP/run/x.provider")"
+  assert_eq "OK" "$(_state | head -n1)" "a success with a note line classifies as OK"
+}
+
+test_an_agy_reply_also_removes_the_brain_folder() {
+  local b="$TMP/bhome/.gemini/antigravity-cli/brain" id=aaaaaaaa-0000-4000-8000-000000000001
+  _setup agy; rm -rf "$TMP/bhome"; mkdir -p "$b/$id"; echo t > "$b/$id/log.txt"
+  _run findings HOME="$TMP/bhome"
+  assert_exit 0 "$RC" "agy answered"
+  [ -e "$b/$id" ] && _fail "the brain folder stayed" || _ok
+}
+
+test_agy_failures_keep_their_conversation() {
+  local m
+  for m in error empty quota noresult; do
+    _setup agy
+    _run findings FAKE_AGY_MODE="$m"
+    if [ -f "$TMP/rec/clean.log" ]; then _fail "agy $m: a conversation was deleted"; else _ok; fi
+  done
+}
+
+test_an_agy_delete_that_fails_keeps_exit_0_and_notes_it() {
+  _setup agy
+  _run findings FAKE_AGY_CLEAN_FAIL=1
+  assert_exit 0 "$RC" "still ok"
+  assert_contains "kept: aaaaaaaa-0000-4000-8000-000000000001 (delete failed)" "$(cat "$TMP/run/x.provider")"
+}
+
+test_agy_never_deletes_a_lead_id_or_a_malformed_one() {
+  local v
+  for v in FAKE_AGY_CONV=not-a-uuid FAKE_AGY_CONV=cccccccc-0000-4000-8000-000000000009; do
+    _setup agy
+    _run findings "$v" ANTIGRAVITY_ROOT_CONVERSATION_ID=cccccccc-0000-4000-8000-000000000009
+    if [ -f "$TMP/rec/clean.log" ]; then _fail "a clean ran with $v"; else _ok; fi
+  done
+}
 
 # --- order and fallback ---------------------------------------------------------
 test_agy_answers_and_codex_never_starts() {
@@ -155,12 +250,12 @@ test_order_comes_from_koji_config() {
 
 test_an_invalid_order_falls_back_to_the_default_with_a_warning() {
   _setup agy codex
-  printf 'outside_order: gemini,claude\n' > "$TMP/state/config.yaml"
+  printf 'outside_order: gemini,gpt\n' > "$TMP/state/config.yaml"
   _run findings
   assert_contains "agy xhigh — ok" "$(_line1)" "default order"
-  assert_file_contains "outside_order 'gemini,claude' is invalid" "$TMP/run/x.err"
+  assert_file_contains "outside_order 'gemini,gpt' is invalid" "$TMP/run/x.err"
   local o; o=$(env PATH="$PATH_FAKE" "$OUT_EXEC" --order 2>/dev/null)
-  assert_eq "agy codex" "$o" "--order prints the effective order"
+  assert_eq "agy codex claude" "$o" "--order prints the effective order"
 }
 
 test_only_pins_one_provider() {
@@ -239,6 +334,80 @@ test_a_codex_lead_walks_past_codex() {
   assert_exit 127 "$RC" "codex alone: no outside voice for a codex lead"
   assert_file_contains "lead's own family" "$TMP/run/x.provider"
   if [ -f "$TMP/rec/codex.argv" ]; then _fail "codex was started"; else _ok; fi
+}
+
+# --- 0.16: the Claude CLI as the third outside voice ------------------------------
+_started() {   # _started <agy|codex|claude> — did that fake run?
+  case "$1" in agy) [ -f "$TMP/rec/stream.argv" ] ;; codex) [ -f "$TMP/rec/codex.argv" ] ;; claude) [ -f "$TMP/rec/calls" ] ;; esac
+}
+_declare_agy() {   # _declare_agy <conversation> <model> — an agy lead's declaration
+  ANTIGRAVITY_CONVERSATION_ID="$1" "$KOJI/bin/koji-lead" set "$2" 2>/dev/null
+}
+
+test_the_default_order_ends_with_claude() {
+  _setup
+  assert_eq "agy codex claude" "$(env PATH="$PATH_FAKE" "$OUT_EXEC" --order)"
+}
+
+test_a_codex_lead_walks_agy_then_claude() {
+  _setup agy codex claude
+  _run prose CODEX_THREAD_ID=t FAKE_AGY_MODE=quota
+  assert_exit 0 "$RC" "agy quota → claude answers"
+  assert_contains "claude xhigh — answered after agy: quota" "$(_line1)"
+  if _started codex; then _fail "codex ran under a codex lead"; else _ok; fi
+  assert_file_contains "codex: the lead's own family or CLI" "$TMP/run/x.provider" "codex is skipped and noted"
+}
+
+test_a_claude_lead_never_tries_claude() {
+  _setup agy codex claude
+  _run prose FAKE_AGY_MODE=quota FAKE_CODEX_MODE=quota
+  assert_ne 0 "$RC" "both eligible voices failed"
+  if _started claude; then _fail "claude ran under a Claude lead"; else _ok; fi
+  assert_file_contains "claude: the lead's own family or CLI" "$TMP/run/x.provider"
+}
+
+test_agy_on_gemini_walks_codex_then_claude() {
+  _setup agy codex claude
+  _declare_agy c-g gemini-4-neon
+  _run prose ANTIGRAVITY_CONVERSATION_ID=c-g FAKE_CODEX_MODE=quota
+  assert_exit 0 "$RC" "codex quota → claude answers"
+  assert_contains "claude xhigh" "$(_line1)"
+  if _started agy; then _fail "agy ran under an agy lead"; else _ok; fi
+}
+
+test_pins_follow_the_rule() {
+  _setup agy codex claude
+  _runleg prose --only claude --
+  assert_exit 78 "$RC" "--only claude under a Claude lead"
+  if _started claude; then _fail "claude started"; else _ok; fi
+  _runleg prose --only claude -- CODEX_THREAD_ID=t
+  assert_exit 0 "$RC" "--only claude under a Codex lead"
+  assert_contains "claude xhigh — ok" "$(_line1)"
+}
+
+test_a_pinned_claude_leg_never_falls_back() {
+  _setup agy codex claude
+  RC=0
+  env CODEX_THREAD_ID=t FAKE_CLAUDE_MODE=limit PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect prose --leg claude \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+  assert_ne 0 "$RC" "the pinned voice failed"
+  if _started agy; then _fail "agy answered claude's leg"; else _ok; fi
+  assert_contains "quota" "$(cat "$TMP/run/x.err")" "its quota is visible"
+}
+
+test_available_and_order_per_lead() {
+  _setup agy codex claude
+  assert_eq "agy codex" "$(env PATH="$PATH_FAKE" "$OUT_EXEC" --available)" "Claude Code"
+  assert_eq "agy claude" "$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$OUT_EXEC" --available)" "Codex"
+  _declare_agy c-g2 gemini-4-neon
+  assert_eq "codex claude" "$(env ANTIGRAVITY_CONVERSATION_ID=c-g2 PATH="$PATH_FAKE" "$OUT_EXEC" --available)" "agy on Gemini"
+  _declare_agy c-c2 claude-opus-5-5
+  assert_eq "codex" "$(env ANTIGRAVITY_CONVERSATION_ID=c-c2 PATH="$PATH_FAKE" "$OUT_EXEC" --available)" "agy on Claude"
+  _declare_agy c-p2 gpt-5.5
+  assert_eq "claude" "$(env ANTIGRAVITY_CONVERSATION_ID=c-p2 PATH="$PATH_FAKE" "$OUT_EXEC" --available)" "agy on GPT"
+  assert_eq "agy codex claude" "$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$OUT_EXEC" --order)" "--order is the configured order, per lead or not"
+  RC=0; env ANTIGRAVITY_CONVERSATION_ID=undeclared PATH="$PATH_FAKE" "$OUT_EXEC" --available >/dev/null 2>&1 || RC=$?
+  assert_exit 1 "$RC" "an unknown lead has no voice"
 }
 
 test_a_broken_block_is_79_even_with_no_provider() {
@@ -787,7 +956,7 @@ test_leg_codex_never_falls_back_to_agy() {
 test_leg_takes_exactly_one_known_value() {
   _setup agy codex
   local bad
-  for bad in "" gemini claude; do
+  for bad in "" gemini gpt; do
     _runleg findings --leg "$bad"
     assert_exit 79 "$RC" "--leg [$bad]"
   done
@@ -797,4 +966,18 @@ test_leg_takes_exactly_one_known_value() {
   _runleg findings --leg
   assert_exit 79 "$RC" "--leg without a value"
   if [ -f "$TMP/rec/stream.argv" ] || [ -f "$TMP/rec/codex.argv" ]; then _fail "a refused call reached a provider"; else _ok; fi
+}
+
+# --- a saved order with no voice for this lead ---------------------------------------
+test_a_saved_order_with_no_voice_for_the_lead_walks_the_default() {
+  _setup agy codex claude
+  "$KOJI/bin/koji-config" set outside_order codex >/dev/null
+  assert_eq "agy claude" "$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$OUT_EXEC" --order)" "--order"
+  assert_eq "agy claude" "$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$OUT_EXEC" --available)" "--available"
+  assert_eq "codex" "$(env PATH="$PATH_FAKE" "$OUT_EXEC" --order)" "a Claude Code lead keeps its saved order"
+  _run prose CODEX_THREAD_ID=t
+  assert_exit 0 "$RC" "the walk finds a voice"
+  assert_contains "agy " "$(_line1)" "agy answered"
+  assert_file_contains "outside_order (codex) has no voice for a Codex lead — walked agy,claude" "$TMP/run/x.provider" "the record says so"
+  if _started codex; then _fail "codex ran under a codex lead"; else _ok; fi
 }

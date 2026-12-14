@@ -107,7 +107,10 @@ test_kick_off_prints_the_lessons_it_asked_for() {
 import sys, textwrap
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("**Lessons (focus-filtered).**"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("```", j)
-open(sys.argv[2], "w").write(textwrap.dedent(s[j:k]).replace("~/.claude/skills/koji/", '"$KOJI"/'))
+b = textwrap.dedent(s[j:k]).replace("~/.claude/skills/koji/", '"$KOJI"/')
+assert b.count('source "$KOJI"/bin/koji-source koji-detect\n') == 1
+# The case exports the koji-detect variables itself (DOCS_PATH, HAS_TODO), so the block's detect line is a no-op here.
+open(sys.argv[2], "w").write(b.replace('source "$KOJI"/bin/koji-source koji-detect\n', ':\n'))
 PY
   local out; out=$(export KOJI; USER_FOCUS="canvas zoom" HAS_TODO=false bash "$TMP/lessons-block.sh" 2>&1)
   assert_contains "canvas lesson number 1" "$out" "the candidates reach the agent"

@@ -158,8 +158,31 @@ b = b.replace('"$KOJI"/bin/koji-config set duet_setup "$TUPLE"', ':')
 open(sys.argv[2], "w").write(b + "\n")
 PY
   RC=0
-  ( export KOJI TMPDIR="$TMP"; [ "$#" = 0 ] || export "$@"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  ( export KOJI TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; [ "$#" = 0 ] || export "$@"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
   RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
+}
+
+test_step_1_snaps_the_run_dir() {
+  _step1 STAGED=1
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  [ -s "$RUN_DIR/snapshot" ] && [ -d "$RUN_DIR/work" ]; assert_exit 0 $? "a snapshot and work/"
+  assert_file_contains "koji-scratch: your own files go in" "$TMP/out" "snap's line is shown"
+}
+
+# A standalone review writes koji-done and nothing else about cleanup; /wrap's clean removes it later.
+test_step_6_standalone_only_marks_the_run_done() {
+  _cut "## Step 6 — Output" 1 "$TMP/s6.sh"
+  assert_not_contains "koji-scratch finish" "$(cat "$TMP/s6.sh")" "no finish in a standalone review"
+  local sh
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    rm -rf "$TMP/run"; mkdir -p "$TMP/run"
+    ( export KOJI RUN_DIR="$TMP/run"; cd "$TMP" && "$sh" "$TMP/s6.sh" ) > "$TMP/out" 2>&1
+    [ -f "$TMP/run/koji-done" ]; assert_exit 0 $? "$sh: koji-done is written"
+    : > "$TMP/run/embedded"; rm -f "$TMP/run/koji-done"
+    ( export KOJI RUN_DIR="$TMP/run"; cd "$TMP" && "$sh" "$TMP/s6.sh" ) > "$TMP/out" 2>&1
+    [ ! -e "$TMP/run/koji-done" ]; assert_exit 0 $? "$sh: an embedded review leaves it to /duet-impl"
+  done
 }
 
 test_step_1_builds_rules_from_the_scope_revision() {
@@ -188,4 +211,86 @@ test_step_1_copies_an_embedded_rules_file_and_survives_a_failing_helper() {
   RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   [ -f "$RUN_DIR/rules.md" ] && [ ! -s "$RUN_DIR/rules.md" ] && _ok || _fail "a failing koji-memory leaves an empty rules.md"
+}
+
+# 0.16: under a Codex lead the lead's legs are `codex`, not `claude`.
+_runl() {   # _runl <shell> <script> [VAR=value ...] — as _run, in that shell, with the Codex marker set
+  local sh="$1" script="$2"; shift 2; RC=0
+  ( export KOJI RUN_DIR="$TMP/run" BASE="" HEAD_SHA="" CODEX_THREAD_ID=t1; [ "$#" = 0 ] || export "$@"
+    cd "$TMP/proj" && "$sh" "$script" ) > "$TMP/out" 2>&1 || RC=$?
+}
+_proj() { rm -rf "$TMP/proj"; mkdir -p "$TMP/proj"; ( cd "$TMP/proj" && git init -q && printf 'a\n' > a.txt ); }
+
+test_the_plan_block_names_the_leads_legs() {
+  local sh
+  _proj; _cut "**First, plan the calls.**" 1 "$TMP/plan.sh"
+  sed -i.bak 's/^SESSION_MAX=.*/SESSION_MAX=0/' "$TMP/plan.sh"
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _setup; printf 'claude|high|high|inherit|one|none\n' > "$TMP/run/duet-setup"
+    printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
+    _runl "$sh" "$TMP/plan.sh"
+    assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
+    assert_eq "$(printf 'codex\ncodex-b')" "$(cat "$TMP/run/legs")" "$sh: strategy claude under a Codex lead"
+    assert_eq "$(printf 'codex single\ncodex-b single')" "$(cat "$TMP/run/calls")" "$sh: the calls"
+    assert_file_contains "codex: one pass, effort high" "$TMP/out" "$sh: a CLI lead runs effort, not an Agent"
+    [ -s "$TMP/run/codex.prompt" ] && [ -s "$TMP/run/codex-b.prompt" ]; assert_exit 0 $? "$sh: a prompt file per lead leg"
+    assert_file_contains 'a.txt' "$TMP/run/codex.prompt" "$sh: the diff is inline for a CLI lead"
+    printf 'both|high|high|inherit|one|none\n' > "$TMP/run/duet-setup"
+    _runl "$sh" "$TMP/plan.sh"
+    assert_eq "$(printf 'codex\noutside')" "$(cat "$TMP/run/legs")" "$sh: the lead, then the outside leg"
+  done
+  # Under a Claude lead the legs file starts with claude, as in 0.15.
+  _setup; printf 'both|high|high|inherit|one|none\n' > "$TMP/run/duet-setup"; printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
+  RC=0; ( export KOJI RUN_DIR="$TMP/run"; cd "$TMP/proj" && bash "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$(printf 'claude\noutside')" "$(cat "$TMP/run/legs")"
+  assert_file_contains "claude: one pass, agent koji-reviewer-high" "$TMP/out"
+}
+
+test_step_3_names_a_codex_leads_slot_and_refuses_its_raw_angles() {
+  local sh
+  _proj; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _setup; printf 'codex\nagy\n' > "$TMP/run/legs"
+    printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-1.json"; printf '[]' > "$TMP/run/agy.json"
+    _runl "$sh" "$TMP/s3.sh"
+    assert_exit 1 "$RC" "$sh: $(cat "$TMP/out")"
+    assert_file_contains "the lead's angles are not consolidated" "$TMP/out"
+    printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex.json"   # Step 2e ran
+    _runl "$sh" "$TMP/s3.sh"
+    assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
+    assert_file_contains "codex=$TMP/run/codex.json" "$TMP/run/slots" "$sh: the lead's slot is named codex"
+    assert_file_contains "agy=$TMP/run/agy.json" "$TMP/run/slots"
+  done
+}
+
+test_the_step_check_and_the_cross_legs_follow_the_lead() {
+  _proj; _cut "### 2d. On each notification: collect that call" 2 "$TMP/sc.sh"; _cut "### 4a. Write the cross legs" 1 "$TMP/c4a.sh"; _cut "### 4c. Collect, then re-synthesize" 1 "$TMP/c4.sh"
+  # the lead's answer is not an outside answer: a quota on the outside leg backs off
+  _setup; printf 'codex single\noutside single\n' > "$TMP/run/calls"; printf '[]' > "$TMP/run/codex.json"; printf 'QUOTA\n' > "$TMP/run/outside.failed"
+  _runl bash "$TMP/sc.sh"
+  assert_file_contains "BACKOFF 1/2" "$TMP/out" "codex is the lead, so outside = the other leg"
+  # 4a: the lead's own checker gets the diff inline and the CLI-lead line
+  _setup; printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
+  printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-cross-targets.json"; printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/agy-cross-targets.json"
+  _runl bash "$TMP/c4a.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$(printf 'agy cross\ncodex cross')" "$(cat "$TMP/run/cross-calls")"
+  assert_file_contains "DIFF:" "$TMP/run/codex.cross.prompt" "a CLI lead's checker reads the diff inline"
+  # 4c: the lead's cross leg is named by the lead; the outside one by its provider record
+  printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex.json"; printf '[]' > "$TMP/run/agy.json"
+  printf -- '--slot\ncodex=%s\n--slot\nagy=%s\n' "$TMP/run/codex.json" "$TMP/run/agy.json" > "$TMP/run/slots"
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"AGREE-MEDIUM","rationale":"yes"}]' > "$TMP/run/agy.cross.json"
+  printf 'agy xhigh — ok (gemini-4-neon)\n' > "$TMP/run/agy.cross.provider"
+  printf '[]' > "$TMP/run/codex.cross.json"
+  _runl bash "$TMP/c4.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "Post-cross-review verdict:" "$TMP/out"
+}
+
+test_2e_command_sets_the_lead_cli_before_the_check_and_the_mv() {
+  local line; line=$(grep -n 'consolidate the validated' "$SKILL" | head -n1)
+  assert_contains 'LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1; ~/.claude/skills/koji/bin/koji-duet-findings-check "$RUN_DIR/$LEAD_CLI.json.tmp" && mv' "$line" "2e sets LEAD_CLI first, in the same command"
 }

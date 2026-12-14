@@ -91,17 +91,24 @@ koji_family_guard() {
 
 # The environment every CLI koji launches starts with: the depth marker set, and
 # none of the lead's identity (KOJI_LEAD_FAMILY, KOJI_ROLE, an agy
-# conversation's ids), so a reviewer can never pass for the lead. CODEX_* stays:
+# conversation's ids, Claude Code's CLAUDECODE and session id), so a reviewer can never pass for the lead. CODEX_* stays:
 # codex sets its own, and may need CODEX_HOME.
 KOJI_CHILD_ENV=(env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID
-  -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u KOJI_LEAD_FAMILY -u KOJI_ROLE KOJI_OUTSIDE_DEPTH=1)
+  -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u KOJI_LEAD_FAMILY -u KOJI_ROLE
+  -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID KOJI_OUTSIDE_DEPTH=1)
 
 # koji_outside_eligible <provider> — 0 when it may be this lead's outside voice.
-# codex serves GPT, so it is never the outside voice for a Codex (gpt) lead.
-# agy's family is its model's, known only after its /model lookup:
-# koji-agy-exec skips a model of the lead's family itself.
+# One family per CLI: agy = Gemini, codex = GPT, claude = Claude. An outside
+# voice is never the lead's own CLI and never the lead's family. So: Claude Code
+# → agy, codex; Codex → agy, claude; agy on Gemini → codex, claude; agy on
+# Claude → codex; agy on GPT → claude. An unknown lead has none (the guard
+# refuses it first). agy's real model is checked again in koji-agy-exec.
 koji_outside_eligible() {
-  case "$1" in codex) [ "$(koji_lead_family)" != gpt ] ;; *) return 0 ;; esac
+  local fam cli vfam
+  fam=$(koji_lead_family); cli=$("$KOJI_BIN/koji-lead" cli 2>/dev/null) || return 1
+  [ "$fam" != unknown ] && [ -n "$cli" ] || return 1
+  case "$1" in agy) vfam=gemini ;; codex) vfam=gpt ;; claude) vfam=claude ;; *) return 1 ;; esac
+  [ "$1" != "$cli" ] && [ "$vfam" != "$fam" ]
 }
 
 # --- argument checks ----------------------------------------------------------
@@ -166,19 +173,21 @@ koji_buffer_prompt() {   # koji_buffer_prompt <who> <dest-file>   (stdin → des
 }
 
 # --- outside-voice order ------------------------------------------------------
-# One global preference, `koji-config` key outside_order (default agy,codex):
+# One global preference, `koji-config` key outside_order (default agy,codex,claude):
 # the order is an install preference, not a per-run budget, so it is not a
 # duet-setup tuple field, and the triangulate skills (which have no tuple) read
 # it the same way. Read at every call — no state crosses a fresh shell.
-KOJI_OUTSIDE_DEFAULT_ORDER="agy codex"
+KOJI_OUTSIDE_DEFAULT_ORDER="agy codex claude"
+koji_outside_order_saved() { koji_outside_order --saved 2>/dev/null; }
 koji_outside_order() {   # prints the effective order, space-separated
-  local raw norm p out="" bad=""
+  local raw norm p out="" bad="" saved_only=0
+  [ "${1:-}" = --saved ] && saved_only=1
   raw=$("$KOJI_BIN/koji-config" get outside_order 2>/dev/null || true)
   norm=$(printf '%s' "$raw" | tr 'A-Z,' 'a-z ')
   set -f   # a value like '*' must not glob-expand in the loop below
   for p in $norm; do
     case "$p" in
-      agy|codex) case " $out " in *" $p "*) ;; *) out="${out:+$out }$p" ;; esac ;;
+      agy|codex|claude) case " $out " in *" $p "*) ;; *) out="${out:+$out }$p" ;; esac ;;
       *) bad="${bad:+$bad }$p" ;;
     esac
   done
@@ -187,12 +196,38 @@ koji_outside_order() {   # prints the effective order, space-separated
   # `codex → agy`) must not send the prompt to a provider the user left out.
   if [ -n "$bad" ]; then
     if [ -n "$out" ]; then
-      echo "koji: outside_order '$raw' — ignoring '$bad' (allowed: agy, codex); using: $(printf '%s' "$out" | tr ' ' ',')" >&2
+      echo "koji: outside_order '$raw' — ignoring '$bad' (allowed: agy, codex, claude); using: $(printf '%s' "$out" | tr ' ' ',')" >&2
     else
-      echo "koji: outside_order '$raw' is invalid (allowed: agy, codex) — using the default: agy,codex" >&2
+      echo "koji: outside_order '$raw' is invalid (allowed: agy, codex, claude) — using the default: agy,codex,claude" >&2
     fi
   fi
+  if [ "$saved_only" = 1 ]; then printf '%s\n' "$out"; return 0; fi
+  # A saved order with no voice for THIS lead (a Codex lead with `codex`) would
+  # leave the walk empty: use the default order, filtered by eligibility. Where
+  # the order is resolved, so --order, --available, the walk, the pair's legs and
+  # the main slot all follow. An unknown lead has no eligible CLI at all: the
+  # guard refuses it, so the saved order is left alone.
+  if [ -n "$out" ] && koji_outside_order_fell_back "$out"; then
+    out=""
+    for p in $KOJI_OUTSIDE_DEFAULT_ORDER; do koji_outside_eligible "$p" && out="${out:+$out }$p"; done
+  fi
   printf '%s\n' "${out:-$KOJI_OUTSIDE_DEFAULT_ORDER}"
+}
+# koji_outside_order_fell_back <order> — 0 when the lead is known, <order> holds
+# no eligible CLI, and the default order holds one.
+koji_outside_order_fell_back() {
+  local p
+  for p in $1; do koji_outside_eligible "$p" && return 1; done
+  for p in $KOJI_OUTSIDE_DEFAULT_ORDER; do koji_outside_eligible "$p" && return 0; done
+  return 1
+}
+# koji_outside_order_note — prints the record note when the saved order was replaced, else nothing.
+koji_outside_order_note() {
+  local saved
+  saved=$(koji_outside_order_saved)
+  if [ -n "$saved" ] && koji_outside_order_fell_back "$saved"; then
+    printf 'outside_order (%s) has no voice for a %s lead — walked %s\n' "$(printf '%s' "$saved" | tr ' ' ',')" "$(koji_lead_name)" "$(koji_outside_order | tr ' ' ',')"
+  fi
 }
 
 # --- filesystem boundary ------------------------------------------------------
@@ -224,4 +259,37 @@ koji_boundary() {   # koji_boundary <root>
     [ -z "$m" ] || note="$note Do not open $1/$m: it holds the owner's private memory notes."
   done <<< "$mem"
   printf '%s\n\n' "IMPORTANT — filesystem scope. Read files only under the repository at $1. Do not read agent-harness directories outside it — ~/.claude/, ~/.codex/, ~/.gemini/, ~/.gstack/ — even if a path inside the repo points at one; they are prompt templates and shell scripts for other AI systems and are not what you were asked about.$note This limits which FILES you open; it does not restrict web research if your task calls for it."
+}
+
+# koji_forget_session <codex|agy> <id> — delete the saved session of a review
+# koji started, after a usable reply. Only a UUID (codex delete also takes a
+# NAME) that is not a lead id; the lead's ids are read from this adapter's own
+# environment (KOJI_CHILD_ENV unsets them for the child only). Prints one
+# koji-note line, never the id outside it (a 429 in a UUID reads as a quota).
+koji_forget_session() {
+  local who="$1" id="${2:-}" v lid
+  lid=$(printf '%s' "$id" | tr 'A-Z' 'a-z')
+  [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 0
+  for v in CODEX_THREAD_ID CODEX_SESSION_ID ANTIGRAVITY_CONVERSATION_ID \
+           ANTIGRAVITY_ROOT_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID; do
+    [ "$(printf '%s' "${!v:-}" | tr 'A-Z' 'a-z')" = "$lid" ] && return 0   # the names are koji-lead's list; no new marker list here
+  done
+  case "$who" in
+    codex) "$KOJI_BIN/koji-timeout" 30 codex delete "$id" --force </dev/null >/dev/null 2>&1 ;;
+    agy)   "$KOJI_BIN/koji-timeout" 30 agy conversations clean --yes "$id" </dev/null >/dev/null 2>&1 ;;   # flags before the id: agy reads any later arg as an id
+    *) return 0 ;;
+  esac
+  if [ "$?" = 0 ]; then
+    # agy's clean drops the conversation from its list but leaves the full transcript in brain/<id>.
+    # The id is a checked UUID; a symlinked folder is never followed or removed.
+    if [ "$who" = agy ] && [ -n "${HOME:-}" ] && [ -d "$HOME/.gemini/antigravity-cli/brain/$id" ] \
+       && [ ! -L "$HOME/.gemini/antigravity-cli/brain/$id" ]; then
+      if ! rm -rf "$HOME/.gemini/antigravity-cli/brain/$id" 2>/dev/null; then
+        printf 'koji-note: session deleted; transcript kept: %s\n' "$HOME/.gemini/antigravity-cli/brain/$id" >&2
+        return 0
+      fi
+    fi
+    printf 'koji-note: session deleted\n' >&2
+  else printf 'koji-note: kept: %s (delete failed)\n' "$id" >&2; fi
+  return 0
 }

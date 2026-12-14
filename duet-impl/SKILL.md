@@ -1,6 +1,6 @@
 ---
 name: duet-impl
-description: "Walks a saved plan: 1 foundation gate + N post-foundation gate reviews where the Nth IS the final /duet-review; who reviews (an outside voice (agy → codex), Claude, both, or Claude-then-outside-voice) is asked at run start. Invocation requires the 'duet' keyword."
+description: "Walks a saved plan: 1 foundation gate + N post-foundation gate reviews where the Nth IS the final /duet-review; who reviews (an outside voice (agy, codex or claude, never your own family), you, both, or you-then-outside-voice) is asked at run start. Invocation requires the 'duet' keyword."
 user-invocable: true
 disable-model-invocation: false
 allowed-tools:
@@ -23,7 +23,7 @@ allowed-tools:
 
 Use ONLY when the user explicitly types `/duet-impl`, says "duet impl", "duet-impl", "let's duet implement", or similar — the `duet` keyword is required. Do NOT invoke on casual "let's implement" phrases. On review fail: fix once and review the fix (RETRIES, default 1), then consult the gate reviewer(s) once, then record a deferral and proceed — the loop never blocks on a modal prompt.
 
-Walks a saved plan from `/duet-plan` (or any structured plan). **Total reviewer passes = 1 foundation gate + N post-foundation reviews, where the Nth IS the final `/duet-review`** — never schedule a gate review immediately before the duet-review (it already runs both families + cross-review; a back-to-back gate review is duplicate work). Who reviews each gate — the outside voice (agy → codex), a fresh-context Claude, both, or Claude with an outside-voice confirmation — is the **duet setup** asked at run start. N follows one rule: one review every two to five steps, closer for bigger steps. See **Review checkpoint strategy** below for placement.
+Walks a saved plan from `/duet-plan` (or any structured plan). **Total reviewer passes = 1 foundation gate + N post-foundation reviews, where the Nth IS the final `/duet-review`** — never schedule a gate review immediately before the duet-review (it already runs both families + cross-review; a back-to-back gate review is duplicate work). Who reviews each gate — the outside voice (agy, codex or claude, never your own family), your own fresh-context reviewer, both, or you with an outside-voice confirmation — is the **duet setup** asked at run start. N follows one rule: one review every two to five steps, closer for bigger steps. See **Review checkpoint strategy** below for placement.
 
 ## Preamble
 
@@ -56,10 +56,10 @@ The plan file path comes from the user's invocation. Examples:
 **Intent, not flags** — koji skills read natural-language intent; there is no argv to parse. When the user's phrasing signals one of these, set the matching internal variable before Step 1; otherwise the default holds:
 
 - **Resume from a gate** → `FROM_GATE`. By default the walk starts at the first segment. If the user wants to skip earlier work on a re-run ("resume from the handlers gate", "start at gate X", "skip the foundation, pick up at Y"), set `FROM_GATE` to that gate's name.
-- **Skip the final review** → `NO_FINAL_REVIEW`. The run ends with a `/duet-review` by default. If the user only wants a partial implementation with no end-of-run review ("don't run the final review", "skip duet-review", "partial impl only"), set `NO_FINAL_REVIEW=1`. Note: the last intermediate gate then becomes the run's de-facto final review, yet it still follows the gate rule (an outside-voice quota substitutes a fresh-context Claude reviewer). If you skip the duet-review, the run's last verdict may carry no outside-voice signal — the Step 6 report says which backend reviewed each gate.
+- **Skip the final review** → `NO_FINAL_REVIEW`. The run ends with a `/duet-review` by default. If the user only wants a partial implementation with no end-of-run review ("don't run the final review", "skip duet-review", "partial impl only"), set `NO_FINAL_REVIEW=1`. Note: the last intermediate gate then becomes the run's de-facto final review, yet it still follows the gate rule (an outside-voice quota substitutes a fresh-context reviewer of your own family). If you skip the duet-review, the run's last verdict may carry no outside-voice signal — the Step 6 report says which backend reviewed each gate.
 - **Skip the promise audit** → `NO_PROMISE_AUDIT`. The cumulative promise audit (Step 3a) runs by default. If the user opts out ("skip the promise audit", "no promise check"), set `NO_PROMISE_AUDIT=1`. It is also implied whenever `NO_FINAL_REVIEW=1`.
 - **Retry budget per gate** → `RETRIES`. Each gate gets 1 fix-and-retry attempt by default, and that re-review reads only the fix (2c). If the user wants a different budget ("no retries", "fail fast", "2 retries"), set `RETRIES` to that number.
-- **Outside-voice quota back-off** → `QUOTA_BACKOFF` (interval seconds, default 900) / `QUOTA_MAX_WAITS` (cap, default 20 ≈ 5h). These govern **only the final gate** — the embedded `/duet-review` — which backs off and auto-resumes when the 5-hour window restores. At gates 1..N-1 an outside-voice quota reply (or a start failure) — after every provider in the order failed — does **not** wait: the families that answered decide; with none, a fresh-context Claude substitutes when Claude did not review, and a `claude-then-codex` confirm passes on Claude's verdict — and the next gate tries the outside voice again (Step 2c). Tune via intent ("retry every 10 minutes", "give up after an hour", "wait all night") — carry the phrase into the final `/duet-review` invocation.
+- **Outside-voice quota back-off** → `QUOTA_BACKOFF` (interval seconds, default 900) / `QUOTA_MAX_WAITS` (cap, default 20 ≈ 5h). These govern **only the final gate** — the embedded `/duet-review` — which backs off and auto-resumes when the 5-hour window restores. At gates 1..N-1 an outside-voice quota reply (or a start failure) — after every provider in the order failed — does **not** wait: the families that answered decide; with none, a fresh-context reviewer of your own family substitutes when your leg did not review, and a `claude-then-codex` confirm passes on Claude's verdict — and the next gate tries the outside voice again (Step 2c). Tune via intent ("retry every 10 minutes", "give up after an hour", "wait all night") — carry the phrase into the final `/duet-review` invocation.
 - **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick gates" → high, "claude reviewer on sonnet", "agy and codex" → `VOICES=both`) are set (a phrase that names one provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
 - **Walk** → `WALK`, `WALK_SCOPE`. A plan whose front matter has `walks:` is walked in parts, one walk per run ("walk A", "do part B"): set `WALK` to the id and, when the phrase gives it, `WALK_SCOPE` (Step 1 uses the plan's `walks:` scope when the map has one, else the phrase's). Step 1 stops when the plan has `walks:` and the phrase names none, or one that is not listed.
 - **Unattended** → `UNATTENDED`. If the user will be away and wants no question ("unattended", "no prompts"), set `UNATTENDED=1` in the Preamble block and in Step 1's block: the run then asks nothing — no update or setup question, Step 3c applies the arbiter's fix rulings and Step 5 only lists its proposals — and the result says so.
@@ -70,12 +70,12 @@ The plan file path comes from the user's invocation. Examples:
 
 Who reviews each gate, at what effort, on which Claude model, with one outside voice or both, is decided **at the start of this run** — one question, remembered — never from `.koji.yaml`. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), or agy and codex in parallel under `VOICES=both`. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the same tuple):
 
-- **`codex`** (default) — the outside legs review the gate; when none answers, a fresh-context Claude substitutes for that gate.
-- **`claude`** — a **fresh-context Claude subagent** (never a fork) reviews the gate. No outside voice until the final review, which is Claude-B too — same-model caveat in the report.
-- **`claude-then-codex`** — Claude reviews the gate; when Claude finds no HIGH, **the outside legs confirm the pass on the same snapshot** before the gate passes. Their HIGHs go into the fix loop like any others; the next attempt starts with Claude again. Cheap iteration, one expensive call per pass.
-- **`both`** — Claude and the outside legs review the gate in parallel on the same prompt; findings merge through `koji-duet-synthesize`, and each solo finding is cross-reviewed by the next family in the ring before the HIGH count is taken. Most calls, strongest signal.
+- **`codex`** (default) — the outside legs review the gate; when none answers, a fresh-context reviewer of your own family substitutes for that gate.
+- **`claude`** — a **fresh-context reviewer of your own family** (never a fork) reviews the gate. No outside voice until the final review, which is `$LEAD_CLI-b` too — same-model caveat in the report.
+- **`claude-then-codex`** — you review the gate (your own fresh-context reviewer); when it finds no HIGH, **the outside legs confirm the pass on the same snapshot** before the gate passes. Their HIGHs go into the fix loop like any others; the next attempt starts with your leg again. Cheap iteration, one expensive call per pass.
+- **`both`** — your leg and the outside legs review the gate in parallel on the same prompt; findings merge through `koji-duet-synthesize`, and each solo finding is cross-reviewed by the next family in the ring before the HIGH count is taken. Most calls, strongest signal.
 
-The outside legs run at the tuple's outside effort (`max` / `xhigh` / `high`, which agy clamps to what its model offers; ~30-min timeout at the top tiers); Claude reviewers run as `koji-reviewer-<effort>` agents. The deadline is derived from that effort at each dispatch — 900s at `high`, 1800s otherwise — so it holds in every fresh shell without an exported variable.
+The outside legs run at the tuple's outside effort (`max` / `xhigh` / `high`, which agy clamps to what its model offers; ~30-min timeout at the top tiers); your own legs run as `koji-reviewer-<effort>` agents under Claude Code, or as `koji-lead-exec` calls under another lead. The deadline is derived from that effort at each dispatch — 900s at `high`, 1800s otherwise — so it holds in every fresh shell without an exported variable.
 
 ## Review checkpoint strategy
 
@@ -121,7 +121,7 @@ fi
 # Capture starting SHA (for diff computation later)
 START_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits yet"; exit 1; }
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-impl-XXXXXX")
-~/.claude/skills/koji/bin/koji-scratch add "$RUN_DIR" --kind run --run "$(basename "$RUN_DIR")" || true   # Step 6 removes it once its records are kept
+~/.claude/skills/koji/bin/koji-scratch snap "$RUN_DIR" || true   # prints one line: show it to the lead; Step 6 removes the run dir once its records are kept
 if [ -n "$WALK" ]; then   # Steps 3a and 4 read it: every block is a fresh shell
   printf '%s\n%s\n' "$WALK" "$WALK_SCOPE" > "$RUN_DIR/walk" || exit 1
   echo "Walk $WALK: ${WALK_SCOPE:-(no scope given)} — checkpoints, segments and the promise audit cover only this scope"
@@ -178,7 +178,7 @@ The user can redirect before any work starts. Each checkpoint becomes a "segment
 
 ## Step 2 — Walk gate-reviewed checkpoints
 
-**A temp folder you make for a build, a signing step or a test fixture outside the repo:** register it once with `~/.claude/skills/koji/bin/koji-scratch add <dir> --run <basename of $RUN_DIR> --purpose <why>`; Step 6 removes it with the run.
+**A temp folder you make for a build, a signing step or a test fixture outside the repo:** mark it once with `~/.claude/skills/koji/bin/koji-scratch mark "$RUN_DIR" <dir>`; Step 6 removes it with the run.
 
 **Keep the machine awake for the walk** (once, before the per-checkpoint loop): the gate reviews dispatch as background tasks across many turns, so the user can step away. Each run holds its own; never touches a caffeinate the user started. Torn down in Step 6. No `/wrap` dependency.
 
@@ -230,10 +230,11 @@ Concretely the agent should:
 
 ### 2c. Gate review at this gate (background)
 
-Set up the attempt — common to every strategy. The record (`$REC`) holds the attempt's legs, one per line. A pending confirm is **resumable**: it is never re-armed and never re-snapshotted, so the outside legs review exactly what Claude reviewed. If the tree cannot be frozen (the capture fails twice), the block stops with `NO review is dispatched`: record the deferral `reviewed tree not recorded` (template in 2d), run the deferred snapshot lines of "After the consult", and go to the next gate — no leg, no 2d. A review that could never pass is not paid for.
+Set up the attempt — common to every strategy. The record (`$REC`) holds the attempt's legs, one per line. A pending confirm is **resumable**: it is never re-armed and never re-snapshotted, so the outside legs review exactly what you reviewed. If the tree cannot be frozen (the capture fails twice), the block stops with `NO review is dispatched`: record the deferral `reviewed tree not recorded` (template in 2d), run the deferred snapshot lines of "After the consult", and go to the next gate — no leg, no 2d. A review that could never pass is not paid for.
 
 ```bash
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"   # the tree capture below runs in the project root
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 # The attempt number lives on disk (koji-loop), not in this shell: 2d advances it.
 ~/.claude/skills/koji/bin/koji-loop start "$RUN_DIR" "gate-$gate_id" gate "$(cat "$RUN_DIR/retries" 2>/dev/null || echo 1)" || exit 1
 attempt=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" "gate-$gate_id" round) || exit 1
@@ -246,12 +247,14 @@ PROMPT_TXT="$RUN_DIR/prompt-${gate_id}-attempt-${attempt}.txt"
 case "$(head -n1 "$REC" 2>/dev/null)" in
   claude+codex-confirm)
     # Confirm re-entry (2d armed it): the outside legs must review the SAME snapshot
-    # Claude reviewed, and the fallback needs Claude's slot, its archive. Reuse; never
+    # the lead reviewed, and the fallback needs the lead's slot, its archive. Reuse; never
     # recompute — the attempt's .tree included, so 2d's PASS check covers the confirm.
-    [ -f "$SEGMENT_DIFF_FILE" ] && [ -s "$PROMPT_TXT" ] && ~/.claude/skills/koji/bin/koji-duet-findings-check "$S-claude.json" \
-      || { echo "ERROR: confirm re-entry without the attempt's diff/prompt/validated Claude archive — run state lost"; exit 1; }
+    [ -f "$SEGMENT_DIFF_FILE" ] && [ -s "$PROMPT_TXT" ] && ~/.claude/skills/koji/bin/koji-duet-findings-check "$S-$LEAD_CLI.json" \
+      || { echo "ERROR: confirm re-entry without the attempt's diff/prompt/validated lead archive — run state lost"; exit 1; }
     LEGS=$(~/.claude/skills/koji/bin/koji-duet-backend outside-legs "$RUN_DIR/duet-setup") || exit 1
-    rm -f "$S.json" "$S-agy.json" "$S-codex.json" "$G-verdict.json" "$G-cross.legs" "$G"-{outside,agy,codex}.{retried,unavailable}
+    # Clear the OUTSIDE slots only: the lead's archive ($S-$LEAD_CLI.json, and $G-$LEAD_CLI.*) stays, whatever its name.
+    rm "$S.json" "$G-verdict.json" "$G-cross.legs" 2>/dev/null || :
+    for F in outside agy codex claude; do [ "$F" = "$LEAD_CLI" ] || rm "$S-$F.json" "$G-$F.retried" "$G-$F.unavailable" 2>/dev/null || :; done
     printf 'claude+codex-confirm\n%s\n' "$LEGS" > "$REC" ;;   # the token, then the legs the merge reads
   *)
     # A fresh attempt: nothing an interrupted run left in it is ever merged.
@@ -271,9 +274,9 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
       # Otherwise the frozen tree vs the previous gate's snapshot (2d) or START_SHA — segment-local.
       if [ -s "$BASE_REC" ]; then read -r FROM _ < "$BASE_REC"; else FROM="$SEGMENT_START_SHA"; fi
       ~/.claude/skills/koji/bin/koji-review-diff -C "$PROJECT_ROOT" "$FROM" "$TREE" > "$SEGMENT_DIFF_FILE" \
-        || { rm -f "$SEGMENT_DIFF_FILE"; echo "ERROR: cannot build the gate's diff (git's reason is above)" >&2; exit 1; }
+        || { rm "$SEGMENT_DIFF_FILE" 2>/dev/null || :; echo "ERROR: cannot build the gate's diff (git's reason is above)" >&2; exit 1; }
     else
-      rm -f "$TREE_REC"
+      rm "$TREE_REC" 2>/dev/null || :
       echo "⚠ gate $gate_name: cannot freeze the tree for review, twice (git's reason is above) — NO review is dispatched: record the deferral 'reviewed tree not recorded' and go to the next gate"
       exit 0
     fi
@@ -288,7 +291,7 @@ esac
 echo "Gate $gate_name attempt $((attempt+1)): legs = $(printf '%s\n' "$LEGS" | tr '\n' ' ')"
 ```
 
-**Dispatch every leg it lists, in parallel**, each in the background, on the same `$PROMPT_TXT`: `claude` → the Claude leg; `outside`, `agy` or `codex` → the outside-leg block with `LEG` set to that leg. Each family writes its own slot, `$S-<family>.json`; an `outside` leg's is named after the provider that answered. **A slot file exists only when it holds a validated array**: every array is written to `<slot>.tmp`, checked with `~/.claude/skills/koji/bin/koji-duet-findings-check`, and renamed into place — the classifier writes `[]` on `EMPTY`, and a parseable-but-malformed array must never sit where the merge reads it as a clean review. A malformed reply is re-dispatched once per leg (its `.retried` marker); a leg that fails for good writes `$G-<leg>.unavailable`, never `[]`.
+**Dispatch every leg it lists, in parallel**, each in the background, on the same `$PROMPT_TXT`: `$LEAD_CLI` or `$LEAD_CLI-b` → the lead leg (below); any other leg (`outside`, `agy`, `codex`) → the outside-leg block with `LEG` set to that leg. Each family writes its own slot, `$S-<family>.json`; an `outside` leg's is named after the provider that answered. **A slot file exists only when it holds a validated array**: every array is written to `<slot>.tmp`, checked with `~/.claude/skills/koji/bin/koji-duet-findings-check`, and renamed into place — the classifier writes `[]` on `EMPTY`, and a parseable-but-malformed array must never sit where the merge reads it as a clean review. A malformed reply is re-dispatched once per leg (its `.retried` marker); a leg that fails for good writes `$G-<leg>.unavailable`, never `[]`.
 
 #### 2c — outside leg (`LEG` = `outside`, `agy` or `codex`; the confirm step too)
 
@@ -302,7 +305,7 @@ echo "Gate $gate_name attempt $((attempt+1)): legs = $(printf '%s\n' "$LEGS" | t
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 : "${gate_id:?gate_id unset — re-substitute it in this block}"
 : "${attempt:?attempt unset — re-substitute it in this block}"
-: "${LEG:?LEG unset — substitute this leg: outside, agy or codex}"
+: "${LEG:?LEG unset — substitute this leg: outside, agy, codex or claude}"
 X="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-${LEG}"   # .prompt .raw .err .exit .provider
 PROMPT_TXT="$RUN_DIR/prompt-${gate_id}-attempt-${attempt}.txt"
 # Fresh shell: effort from the run's setup file, never a Step 1 variable — and
@@ -315,21 +318,21 @@ case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not 
 # for a one-byte file, so a prompt that was never filled — a lone newline — would
 # pass it; require actual content. Failing here rather than downstream matters:
 # a preparation failure that reaches collection classifies as ERROR and
-# substitutes a Claude reviewer with the SAME empty prompt, whose honest `[]`
+# substitutes a lead reviewer with the SAME empty prompt, whose honest `[]`
 # then passes the gate. Record the terminal code BEFORE failing: a bare `exit`
 # writes no .exit file, and a missing .exit classifies as ERROR.
 grep -q '[^[:space:]]' "$PROMPT_TXT" 2>/dev/null \
   || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$X.exit" 79 "gate prompt missing or empty — not dispatching a review of nothing, and not substituting either"
 # The leg's own copy; a retry (its collection left .retried) asks for the array again.
 { cat "$PROMPT_TXT"; [ ! -e "$X.retried" ] || printf '\n%s\n' 'Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none.'; } > "$X.prompt"
-# `--leg outside` walks outside_order (agy, then codex) and moves on when a reply
-# is not a findings array; `--leg agy|codex` pins that family of the pair. Who
+# `--leg outside` walks outside_order (never your own family) and moves on when a reply
+# is not a findings array; `--leg agy|codex|claude` pins that family of the pair. Who
 # answered goes in $X.provider.
 ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect findings --leg "$LEG" \
   < "$X.prompt" > "$X.raw" 2> "$X.err"
 CE=$?; echo "$CE" > "$X.exit"
 # Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
-# missing coverage, and do not substitute a Claude reviewer. An `if` block, not
+# missing coverage, and do not substitute a reviewer of your own family. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
 # SUCCESSFUL review, so the harness would report every good dispatch as failed.
 if [ "$CE" = "78" ]; then
@@ -342,9 +345,9 @@ Run this Bash block with **`run_in_background: true`**, once per outside leg. Te
 ```bash
 # Fresh shell: re-substitute RUN_DIR, gate_id, gate_name, attempt and LEG.
 X="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-${LEG}"
-rm -f "$X.tmp"
+rm "$X.tmp" 2>/dev/null || :
 # 78 is a refusal, not a reviewer state. It must be caught BEFORE the
-# classifier, which would call it ERROR and route it into Claude substitution —
+# classifier, which would call it ERROR and route it into the lead's substitution —
 # the one substitution that is never valid, because inside another agent's
 # harness the substitute is Reviewer A. Stop the run instead.
 # A MISSING status file is terminal too, not ERROR: the dispatch block died
@@ -359,9 +362,9 @@ sed 's/^/outside voice: /' "$X.provider" 2>/dev/null || echo "outside voice: (no
 FAM=$LEG; [ "$LEG" = outside ] && FAM=$(~/.claude/skills/koji/bin/koji-duet-backend provider "$X.provider")   # the slot names who answered
 STATE=$(~/.claude/skills/koji/bin/koji-codex-classify "$X.raw" "$X.err" "$X.exit" --json-out "$X.tmp")
 case "$STATE" in
-  OK) if ~/.claude/skills/koji/bin/koji-duet-findings-check "$X.tmp"; then mv "$X.tmp" "$RUN_DIR/findings-${gate_id}-attempt-${attempt}-$FAM.json"; else rm -f "$X.tmp"; STATE=MALFORMED; fi ;;
-  EMPTY) rm -f "$X.tmp"; STATE=MALFORMED ;;   # exit 0 but no array: the classifier's [] never reaches the slot, and the leg is retried
-  *)  rm -f "$X.tmp" ;;   # a codex reply that is not a findings array is not a review
+  OK) if ~/.claude/skills/koji/bin/koji-duet-findings-check "$X.tmp"; then mv "$X.tmp" "$RUN_DIR/findings-${gate_id}-attempt-${attempt}-$FAM.json"; else rm "$X.tmp" 2>/dev/null || :; STATE=MALFORMED; fi ;;
+  EMPTY) rm "$X.tmp" 2>/dev/null || :; STATE=MALFORMED ;;   # exit 0 but no array: the classifier's [] never reaches the slot, and the leg is retried
+  *)  rm "$X.tmp" 2>/dev/null || : ;;   # a codex reply that is not a findings array is not a review
 esac
 if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then
   : > "$X.retried"; STATE="MALFORMED — run this leg's dispatch block once more: it asks for the array again"
@@ -371,47 +374,50 @@ fi
 echo "Gate $gate_name attempt $((attempt+1)): $LEG leg = $STATE"
 ```
 
-#### 2c — Claude leg (`claude`, or a substitute)
+#### 2c — lead leg (`$LEAD_CLI`, or a substitute)
 
-Record the tree state first — the Claude backend has no `-s read-only` sandbox, only an instruction, so the run detects (not prevents) a reviewer that edits:
+The lead's leg is a fresh-context reviewer of your own family: the `Agent` tool under Claude Code; under a Codex or agy lead, the same prompt through `koji-lead-exec` (`../references/agent-leads.md`). Record the tree state first — this backend has no `-s read-only` sandbox, only an instruction, so the run detects (not prevents) a reviewer that edits:
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}" "${gate_id:?gate_id unset}" "${attempt:?attempt unset}"   # an empty prefix would write ".fp" into the repo root
-~/.claude/skills/koji/bin/koji-tree-fingerprint > "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-claude.fp"   # compared on collection
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+~/.claude/skills/koji/bin/koji-tree-fingerprint > "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-$LEAD_CLI.fp"   # compared on collection
 ```
 
 **Call the `Agent` tool** — a literal tool call; do not narrate "spawning a reviewer" and write the findings yourself. The reviewer runs in a **fresh Agent context, never a fork** — a fork inherits the implementer's view of the segment, which is exactly the blind spot a gate review exists to catch.
 
 - `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` (e.g. `koji-reviewer-max`) when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose`. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, re-dispatch with `general-purpose`.
-- `description`: `Duet-impl gate '<gate_name>' attempt <attempt+1>: Claude review`
+- `description`: `Duet-impl gate '<gate_name>' attempt <attempt+1>: <lead leg> review`
 - `model`: **omit this parameter** when `$CLAUDE_MODEL` is `inherit`; otherwise pass its value (`fable` / `opus` / `sonnet`)
 - `prompt`: the contents of `$PROMPT_TXT` — the same filled prompt the outside legs read — followed by the **read-only clause** from `../references/reviewer-backend.md`
 - `run_in_background`: `true`
 
-Tell the user: *"Gate '$gate_name' attempt $((attempt+1)): Claude reviewing in the background."* Then return control. When the notification arrives, extract the JSON array from the response and Write it to `$S-claude.json.tmp` (no parseable array: write nothing), and the raw response to `$G-claude.txt` so a bad extraction can be debugged. **Do not run `koji-codex-classify` on it** — its quota-marker scan over review prose would misfire — and there is no `.exit` file to read. Then publish it:
+Tell the user: *"Gate '$gate_name' attempt $((attempt+1)): <lead leg> reviewing in the background."* Then return control. When the notification arrives, extract the JSON array from the response and Write it to `$S-$LEAD_CLI.json.tmp` (no parseable array: write nothing), and the raw response to `$G-$LEAD_CLI.txt` so a bad extraction can be debugged. **Do not run `koji-codex-classify` on it** — its quota-marker scan over review prose would misfire — and there is no `.exit` file to read. Then publish it:
 
 ```bash
 # Fresh shell: re-substitute RUN_DIR, gate_id, gate_name and attempt.
-X="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-claude"; SLOT="$RUN_DIR/findings-${gate_id}-attempt-${attempt}-claude.json"
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+X="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-$LEAD_CLI"; SLOT="$RUN_DIR/findings-${gate_id}-attempt-${attempt}-$LEAD_CLI.json"
 if ~/.claude/skills/koji/bin/koji-duet-findings-check "$SLOT.tmp"; then mv "$SLOT.tmp" "$SLOT"; STATE=OK
-elif [ -e "$X.retried" ]; then rm -f "$SLOT.tmp"; echo MALFORMED > "$X.unavailable"; STATE="malformed twice — unavailable"
-else rm -f "$SLOT.tmp"; : > "$X.retried"; STATE="MALFORMED — re-dispatch the same Agent call once, with the reminder below"; fi
+elif [ -e "$X.retried" ]; then rm "$SLOT.tmp" 2>/dev/null || :; echo MALFORMED > "$X.unavailable"; STATE="malformed twice — unavailable"
+else rm "$SLOT.tmp" 2>/dev/null || :; : > "$X.retried"; STATE="MALFORMED — re-dispatch the same Agent call once, with the reminder below"; fi
 [ "$(~/.claude/skills/koji/bin/koji-tree-fingerprint)" = "$(cat "$X.fp" 2>/dev/null)" ] \
   || echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
-echo "Gate $gate_name attempt $((attempt+1)): claude leg = $STATE"
+echo "Gate $gate_name attempt $((attempt+1)): $LEAD_CLI leg = $STATE"
 ```
 
 The reminder: *"Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none."*
 
 #### 2c — merge: one verdict per attempt
 
-Each leg notifies on its own. **A leg that is merely pending is not unavailable**: run the merge once every leg printed `OK` or `unavailable` (the block checks, and names a leg still pending). It synthesizes the slots of the legs in the record — never a glob — into `$G-verdict.json`, and prints the one next step: wait, run the Claude leg as a substitute, record a deferral and go to the next gate (no 2d), run the cross legs, or go to 2d.
+Each leg notifies on its own. **A leg that is merely pending is not unavailable**: run the merge once every leg printed `OK` or `unavailable` (the block checks, and names a leg still pending). It synthesizes the slots of the legs in the record — never a glob — into `$G-verdict.json`, and prints the one next step: wait, run the lead leg as a substitute, record a deferral and go to the next gate (no 2d), run the cross legs, or go to 2d.
 
 ```bash
 # Fresh shell: re-substitute RUN_DIR, gate_id, gate_name, attempt and SEGMENT_START_SHA.
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}" "${gate_id:?gate_id unset}" "${gate_name:?gate_name unset}" "${attempt:?attempt unset}"
 : "${SEGMENT_START_SHA:?SEGMENT_START_SHA unset — re-substitute it in this block}"
 KB=~/.claude/skills/koji/bin
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 G="$RUN_DIR/gate-${gate_id}-attempt-${attempt}"; S="$RUN_DIR/findings-${gate_id}-attempt-${attempt}"
 REC="$G-backend.txt"; V="$G-verdict.json"
 RECORD=$(head -n1 "$REC") || exit 1
@@ -419,8 +425,8 @@ case "$RECORD" in
   both|both:*) echo "Gate $gate_name: a record from before 0.13.0 — start a fresh attempt at 2c"; exit 0 ;;
   claude+codex-confirm) LEGS=$(sed 1d "$REC")   # the confirm merges the outside slots only
     [ -n "$LEGS" ] || { echo "Gate $gate_name: the confirm is armed but not dispatched — run 2c"; exit 0; } ;;
-  claude+codex-unavailable|codex-*-substituted)   # Claude decides; the outside legs that failed stay named
-    LEGS=$(for L in outside agy codex; do [ ! -f "$G-$L.unavailable" ] || echo "$L"; done; echo claude) ;;
+  claude+codex-unavailable|codex-*-substituted)   # the lead decides; the outside legs that failed stay named
+    LEGS=$(for L in outside agy codex claude; do [ "$L" = "$LEAD_CLI" ] || [ ! -f "$G-$L.unavailable" ] || echo "$L"; done; echo "$LEAD_CLI") ;;
   *) LEGS=$(cat "$REC") ;;
 esac
 if [ -f "$S.json" ] && [ ! -f "$V" ]; then   # 0.12 wrote $FINDINGS with no verdict; a 0.13 merge writes $V first
@@ -434,13 +440,13 @@ while IFS= read -r LEG; do
   else echo "Gate $gate_name: the $LEG leg has no result yet — wait for its notification"; exit 0; fi
 done <<< "$LEGS"
 if [ "$N" = 0 ]; then   # no slot at all
-  if [ "$RECORD" = claude+codex-confirm ]; then   # Claude confirming Claude is nothing: pass on Claude's archive, re-validated
-    "$KB/koji-duet-findings-check" "$S-claude.json" || { echo "ERROR: Claude's archive is missing or invalid — run state lost" >&2; exit 1; }
-    printf 'claude+codex-unavailable\n' > "$REC"; ARGS+=(--slot "claude=$S-claude.json")
-    echo "⚠ outside voice unavailable at the confirm step ($WHY ) — gate $gate_name passes on the Claude verdict alone"
-  elif ! grep -qx claude <<< "$LEGS"; then   # no Claude leg yet: a fresh-context Claude reviews the gate, once
+  if [ "$RECORD" = claude+codex-confirm ]; then   # the lead confirming itself is nothing: pass on the lead's archive, re-validated
+    "$KB/koji-duet-findings-check" "$S-$LEAD_CLI.json" || { echo "ERROR: the lead's archive is missing or invalid — run state lost" >&2; exit 1; }
+    printf 'claude+codex-unavailable\n' > "$REC"; ARGS+=(--slot "$LEAD_CLI=$S-$LEAD_CLI.json")
+    echo "⚠ outside voice unavailable at the confirm step ($WHY ) — gate $gate_name passes on the lead's verdict alone"
+  elif ! grep -qx "$LEAD_CLI" <<< "$LEGS"; then   # no lead leg yet: a fresh-context reviewer of the lead's family reviews the gate, once
     case "$WHY" in *QUOTA*) Q=quota ;; *) Q=error ;; esac; printf 'codex-%s-substituted\n' "$Q" > "$REC"
-    echo "⚠ outside voice unavailable ($WHY ) — gate $gate_name is reviewed by a fresh-context Claude: run the Claude leg on the same prompt, then this block again"; exit 0
+    echo "⚠ outside voice unavailable ($WHY ) — gate $gate_name is reviewed by a fresh-context reviewer of your own family: run the lead leg on the same prompt, then this block again"; exit 0
   else   # a substitute that failed too is never substituted again
     echo "Gate $gate_name: no family answered — record the deferral 'reviewer unavailable —$WHY', go to the next gate (no 2d)"; exit 0
   fi
@@ -448,23 +454,23 @@ fi
 if [ -f "$G-cross.legs" ]; then   # the second pass: apply each cross leg, named by who answered it
   while IFS= read -r FAM; do
     [ -f "$G-$FAM.cross.json" ] || { echo "Gate $gate_name: the $FAM cross leg has no result yet — wait for its notification"; exit 0; }
-    P=claude; [ "$FAM" = claude ] || P=$("$KB/koji-duet-backend" provider "$G-$FAM.cross.provider")
+    P=$FAM; case "$FAM" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) P=$("$KB/koji-duet-backend" provider "$G-$FAM.cross.provider") ;; esac
     [ "$P" = none ] || ARGS+=(--cross "$P=$G-$FAM.cross.json")
   done < "$G-cross.legs"
   ARGS+=(--cross-review-done)
 else
-  rm -f "$G"-{claude,agy,codex}.cross.json; ARGS+=(--targets "$G-")
+  rm "$G"-{claude,claude-b,agy,agy-b,codex,codex-b}.cross.json 2>/dev/null || :; ARGS+=(--targets "$G-")
 fi
 RC=0; "$KB/koji-duet-synthesize" "${ARGS[@]}" --base "$SEGMENT_START_SHA" --out "$V" || RC=$?
 case "$RC" in 0|1|2) ;; *) echo "Gate $gate_name: the merge failed — record the deferral 'reviewer unavailable — merge', go to the next gate (no 2d)"; exit 0 ;; esac
-[ "$(head -n1 "$REC")" != claude+codex-unavailable ] || rm -f "$G-claude-verdict.json"   # $V holds Claude's review now: Step 6 counts it once
-rm -f "$S.json.tmp"
+[ "$(head -n1 "$REC")" != claude+codex-unavailable ] || rm "$G-$LEAD_CLI-verdict.json" 2>/dev/null || :   # $V holds the lead's review now: Step 6 counts it once
+rm "$S.json.tmp" 2>/dev/null || :
 "$KB/koji-py" - "$V" "$G-" "$S.json.tmp" <<'PY' \
   || { echo "Gate $gate_name: the merge wrote no usable verdict — record the deferral 'reviewer unavailable — merge', go to the next gate (no 2d)"; exit 0; }
 import json, os, sys
 v, pre, out = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
 if v['cross_review_required'] and not v['cross_review_done']:   # one pass: a cross leg per checker the ring chose
-    fams = [f for f in ('claude', 'agy', 'codex') if os.path.exists(pre + f + '-cross-targets.json')
+    fams = [f for f in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b') if os.path.exists(pre + f + '-cross-targets.json')
             and json.load(open(pre + f + '-cross-targets.json'))]
     open(pre + 'cross.legs.tmp', 'w', newline='\n').write(''.join(f + '\n' for f in fams))   # cross.legs only once every prompt is written; \n: bash reads it, and Windows Python writes \r\n
     print('cross-review: run one cross leg per family, in parallel: %s — then this block again' % ' '.join(fams))
@@ -480,20 +486,22 @@ if [ ! -f "$S.json.tmp" ]; then   # the cross legs come first: write each one's 
   exit 0
 fi
 if "$KB/koji-duet-findings-check" "$S.json.tmp"; then mv "$S.json.tmp" "$S.json"; echo "Gate $gate_name: go to 2d"
-else rm -f "$S.json.tmp"; echo "Gate $gate_name: the merged HIGHs failed the check — record the deferral 'reviewer unavailable — merge', go to the next gate (no 2d)"; fi
+else rm "$S.json.tmp" 2>/dev/null || :; echo "Gate $gate_name: the merged HIGHs failed the check — record the deferral 'reviewer unavailable — merge', go to the next gate (no 2d)"; fi
 ```
 
-**Cross legs** (the block printed `cross-review:`). The ring chose one checker per solo finding; each listed family checks its findings, in parallel, backgrounded, with the prompt the block wrote, `$G-<family>.cross.prompt`. `agy` or `codex` → the block below with `FAM` set: it pins the family under the pair and walks the order under one voice, as the first pass did. `claude` → **Call the `Agent` tool** — a **fresh Agent context, never a fork**, the dispatch rule above, `prompt`: `Read <$G-claude.cross.prompt>: it is your whole task.` and the read-only clause; fingerprint first into `$G-claude.cross.fp` and compare on collection; its array goes to `$G-claude.cross.json` through a `.tmp` checked with `koji-duet-findings-check --cross`. A cross leg that fails (non-`OK`, malformed, never returns once the others are in) → `[]` for that side: its solo findings stay solo. When every listed leg has its `$G-<family>.cross.json`, run the merge block again. Single pass only — do not loop.
+**Cross legs** (the block printed `cross-review:`). The ring chose one checker per solo finding; each listed family checks its findings, in parallel, backgrounded, with the prompt the block wrote, `$G-<family>.cross.prompt`. Any other family (`agy`, `codex`) → the block below with `FAM` set: it pins the family under the pair and walks the order under one voice, as the first pass did. `$LEAD_CLI` or `$LEAD_CLI-b` → a lead checker: **Call the `Agent` tool** (`koji-lead-exec` under a Codex or agy lead) — a **fresh Agent context, never a fork**, the dispatch rule above, `prompt`: `Read <$G-<family>.cross.prompt>: it is your whole task.` and the read-only clause; fingerprint first into `$G-<family>.cross.fp` and compare on collection; its array goes to `$G-<family>.cross.json` through a `.tmp` checked with `koji-duet-findings-check --cross`. A cross leg that fails (non-`OK`, malformed, never returns once the others are in) → `[]` for that side: its solo findings stay solo. When every listed leg has its `$G-<family>.cross.json`, run the merge block again. Single pass only — do not loop.
 
 ```bash
 # Fresh shell: re-substitute RUN_DIR, PROJECT_ROOT, gate_id and attempt — and FAM,
-# the checker (agy or codex). Unset, the leg writes to the wrong paths and the
+# the checker (an outside CLI: agy, codex or claude). Unset, the leg writes to the wrong paths and the
 # re-synthesis reads a stale side.
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 : "${gate_id:?gate_id unset — re-substitute it in this block}"
 : "${attempt:?attempt unset — re-substitute it in this block}"
-: "${FAM:?FAM unset — substitute the checker: agy or codex}"
+: "${FAM:?FAM unset — substitute the checker: agy, codex or claude}"
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+case "$FAM" in "$LEAD_CLI"|"$LEAD_CLI-b") echo "FATAL: $FAM is the lead — its cross-review is a lead call, never an outside voice" >&2; exit 79 ;; esac
 G="$RUN_DIR/gate-${gate_id}-attempt-${attempt}"; XC="$G-$FAM.cross"   # .prompt .raw .err .exit .provider .json
 EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
   || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$XC.exit" 79 "cannot read the run's duet setup — effort unresolved"
@@ -515,7 +523,7 @@ On its notification, collect it with the first pass's terminal guards — 78 and
 ```bash
 # Fresh shell: re-substitute RUN_DIR, gate_id, gate_name, attempt and FAM.
 XC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-${FAM}.cross"
-rm -f "$XC.json.tmp"
+rm "$XC.json.tmp" 2>/dev/null || :
 [ -f "$XC.exit" ] || { echo "FATAL: the cross dispatch block never recorded a status — it did not run to completion. Fix the block; do not degrade to []." >&2; exit 79; }
 case "$(cat "$XC.exit" 2>/dev/null)" in
   78) echo "FATAL: dispatch refused (exit 78, reason above) — no cross-review happened. Stop the run; do not substitute." >&2; exit 78 ;;
@@ -525,22 +533,23 @@ sed 's/^/outside voice: /' "$XC.provider" 2>/dev/null || echo "outside voice: (n
 STATE=$(~/.claude/skills/koji/bin/koji-codex-classify "$XC.raw" "$XC.err" "$XC.exit" --json-out "$XC.json.tmp")
 [ "$STATE" = OK ] && { ~/.claude/skills/koji/bin/koji-duet-findings-check --cross "$XC.json.tmp" || STATE=MALFORMED; }
 if [ "$STATE" = OK ]; then mv "$XC.json.tmp" "$XC.json"
-else rm -f "$XC.json.tmp"; echo '[]' > "$XC.json"; echo "⚠ $FAM cross leg $STATE at gate $gate_name — that side is [] (its solo findings stay solo)"; fi
+else rm "$XC.json.tmp" 2>/dev/null || :; echo '[]' > "$XC.json"; echo "⚠ $FAM cross leg $STATE at gate $gate_name — that side is [] (its solo findings stay solo)"; fi
 ```
 
 ### 2d. Decide PASS / FIX / DEFER
 
 ```bash
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 attempt=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" "gate-$gate_id" round) || exit 1
 G="$RUN_DIR/gate-${gate_id}-attempt-${attempt}"
 FINDINGS="$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json"         # the HIGHs (2c's merge; the consult rewrites them)
-A_SLOT="$RUN_DIR/findings-${gate_id}-attempt-${attempt}-claude.json"   # Claude's slot: its archive under a confirm
+A_SLOT="$RUN_DIR/findings-${gate_id}-attempt-${attempt}-$LEAD_CLI.json"   # the lead's slot: its archive under a confirm
 REC="$G-backend.txt"; V="$G-verdict.json"
 TREE_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree"           # the tree object this attempt reviewed (2c)
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 RECORD=$(cat "$REC")
 STRATEGY=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 1) || exit 1
-# HIGHs come from $FINDINGS; mediums from $V, plus Claude's archive under a confirm
+# HIGHs come from $FINDINGS; mediums from $V, plus the lead's archive under a confirm
 # (a gate with no $V, from before 0.13.0, holds both in $FINDINGS). Mediums never
 # block; Step 6 reports them. $G-fix.json is what a fix round fixes: the HIGHs and
 # the style MEDIUMs, once each.
@@ -566,26 +575,26 @@ PY
 HIGH_COUNT=${COUNTS% *}; MED_COUNT=${COUNTS#* }
 
 if [ "$HIGH_COUNT" = "0" ]; then
-  if [ "$STRATEGY" = "claude-then-codex" ] && [ "$RECORD" = "claude" ]; then
-    # Claude found no HIGH. Not a PASS yet: the outside legs confirm it on the SAME
-    # snapshot. Claude's slot stays as its archive, less its HIGHs (none stands:
+  if [ "$STRATEGY" = "claude-then-codex" ] && [ "$RECORD" = "$LEAD_CLI" ]; then
+    # The lead found no HIGH. Not a PASS yet: the outside legs confirm it on the SAME
+    # snapshot. The lead's slot stays as its archive, less its HIGHs (none stands:
     # the consult withdrew them); drop $FINDINGS, move $V aside
     # (Step 6 counts it in Yield), THEN arm the record — re-entry (2c) requires the
-    # archive, and a crash between the steps leaves a plain `claude` record that
+    # archive, and a crash between the steps leaves a plain lead record that
     # simply re-reviews, never a false PASS.
-    [ -f "$A_SLOT" ] || { echo "ERROR: Claude's slot is missing — run state lost" >&2; exit 1; }
+    [ -f "$A_SLOT" ] || { echo "ERROR: the lead's slot is missing — run state lost" >&2; exit 1; }
     ~/.claude/skills/koji/bin/koji-py - "$A_SLOT" <<'PY' && mv -f "$A_SLOT.tmp" "$A_SLOT" || exit 1
 import json, sys   # no HIGH stands here: every HIGH in the archive was withdrawn
 json.dump([f for f in json.load(open(sys.argv[1])) if f.get('severity') != 'high'], open(sys.argv[1] + '.tmp', 'w'))
 PY
-    rm -f "$FINDINGS"; [ ! -f "$V" ] || mv -f "$V" "$G-claude-verdict.json" || exit 1
+    rm "$FINDINGS" 2>/dev/null || :; [ ! -f "$V" ] || mv -f "$V" "$G-$LEAD_CLI-verdict.json" || exit 1
     printf 'claude+codex-confirm\n' > "$REC"
-    echo "Gate $gate_name: Claude found no HIGH — the outside voice confirms on the same snapshot before the gate passes"
+    echo "Gate $gate_name: the lead found no HIGH — the outside voice confirms on the same snapshot before the gate passes"
     # → back to 2c for this SAME attempt: the record selects the outside legs. Do not touch $attempt.
   else
     # Snapshot integrity: a gate passes only on the tree it reviewed. Compute the
     # tree again the same way (a temporary index; yours is untouched) and compare
-    # the tree object and HEAD with 2c's record — every backend, Claude legs
+    # the tree object and HEAD with 2c's record — every backend, the lead's legs
     # included; the confirm reuses its attempt's record.
     SNAP_RC=0; ( cd "$PROJECT_ROOT" && ~/.claude/skills/koji/bin/koji-tree-snapshot same "$TREE_REC" ) || SNAP_RC=$?
     # Not 0 is not a PASS: 3 = 2c recorded no tree (its capture failed); 1 or 4 =
@@ -631,7 +640,7 @@ else
       || { echo "ERROR: cannot record the fix review's base" >&2; exit 1; }
     echo "Gate $gate_name: $HIGH_COUNT high finding(s), attempting fix (retry $((attempt+1))/$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" "gate-$gate_id" limit)) — fix each finding in $NEXT.prior.json; a MEDIUM or LOW you also fix by choice goes in $RUN_DIR/gate-${gate_id}-note.md"
     # Apply the fixes (see prose below), then:
-    # Loop back to 2c — a fresh attempt: fresh record, fresh snapshot, Claude first again under claude-then-codex.
+    # Loop back to 2c — a fresh attempt: fresh record, fresh snapshot, the lead first again under claude-then-codex.
   else
     echo "Gate $gate_name: retry budget exhausted, consulting the gate reviewer(s) once"
     # This block ENDS here. Run the consult round ("Consult round" prose below) — a
@@ -654,7 +663,7 @@ FINDINGS="$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json"
 import json, sys
 src, pre = sys.argv[1:3]
 said = {}
-for fam in ('claude', 'agy', 'codex'):
+for fam in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b'):
     try:
         said[fam] = {r.get('fingerprint'): r.get('verdict') for r in json.load(open(pre + fam + '.json'))}
     except (OSError, ValueError):
@@ -668,7 +677,7 @@ for f in json.load(open(src)):
         keep.append(f)
 json.dump(keep, open(src + '.tmp', 'w'))
 PY
-~/.claude/skills/koji/bin/koji-duet-findings-check "$FINDINGS.tmp" && mv "$FINDINGS.tmp" "$FINDINGS" || { rm -f "$FINDINGS.tmp"; exit 1; }
+~/.claude/skills/koji/bin/koji-duet-findings-check "$FINDINGS.tmp" && mv "$FINDINGS.tmp" "$FINDINGS" || { rm "$FINDINGS.tmp" 2>/dev/null || :; exit 1; }
 HIGH_COUNT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(sum(1 for f in json.load(open(sys.argv[1])) if f.get('severity')=='high'))" "$FINDINGS")
 if [ "$HIGH_COUNT" = "0" ]; then
   echo "Gate $gate_name: every HIGH withdrawn at consult — run 2d's block again (it arms the confirm, or passes the gate)"
@@ -701,7 +710,7 @@ import json, sys
 fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
 high = {fp(f) for f in json.load(open(sys.argv[1])) if f.get('severity') == 'high'}
 todo = []
-for leg in ('claude', 'agy', 'codex'):   # a family with no reply reconfirms without guidance
+for leg in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b'):   # a family with no reply reconfirms without guidance
     try:
         todo += [r for r in json.load(open('%s-%s.json' % (sys.argv[2], leg))) if r.get('verdict') == 'RECONFIRM'
                  and r.get('fingerprint') in high and str(r.get('guidance') or '').strip()]
@@ -742,7 +751,7 @@ in the cumulative diff — the end-of-run /duet-review re-examines it.
 
 When retrying (the `if` branch above), apply each finding in the next attempt's `.prior.json` before looping back to 2c: invoke the Edit tool with that finding's `suggested_fix.details` — same mechanism as `/duet-review` Step 5d. This is a tool action, not a shell call; there is no batch helper. Any docstring or comment the fix touches follows the same "code, not its history" rule as 2b — re-read it before moving on.
 
-**Consult round.** Per the autonomy principle, this is the "agents try together" step *before* recording a deferral. Each standing HIGH goes to every family in its `agreed_by` — the families that raised it, plus a cross-review checker that agreed — and only they may withdraw it; an outside family is pinned (`--only`), because a fallback provider never saw the finding, so its WITHDRAW would erase another model's HIGH. The block below writes one ask file per family and names the families; a family with nothing to ask gets no call, and with none at all, go straight to "After the consult". Dispatch the named families in parallel, each with the consult prompt below, its HIGHs inlined, each with your planned fix under it: `agy` or `codex` → the outside consult block, backgrounded, with `FAM` set; `claude` → **Call the `Agent` tool** — a **fresh Agent context, never a fork**, dispatch rule, read-only clause — and its array goes to `$G-consult-claude.json` through a `.tmp` checked with `koji-duet-findings-check --consult`. The consult prompt:
+**Consult round.** Per the autonomy principle, this is the "agents try together" step *before* recording a deferral. Each standing HIGH goes to every family in its `agreed_by` — the families that raised it, plus a cross-review checker that agreed — and only they may withdraw it; an outside family is pinned (`--only`), because a fallback provider never saw the finding, so its WITHDRAW would erase another model's HIGH. The block below writes one ask file per family and names the families; a family with nothing to ask gets no call, and with none at all, go straight to "After the consult". Dispatch the named families in parallel, each with the consult prompt below, its HIGHs inlined, each with your planned fix under it: `$LEAD_CLI` or `$LEAD_CLI-b` (the block marks them `(lead)`) → **Call the `Agent` tool** (`koji-lead-exec` under a Codex or agy lead) — a **fresh Agent context, never a fork**, dispatch rule, read-only clause — and its array goes to `$G-consult-<family>.json` through a `.tmp` checked with `koji-duet-findings-check --consult`; any other family (`agy`, `codex`) → the outside consult block, backgrounded, with `FAM` set. The lead's own name never goes to `koji-outside-exec`. The consult prompt:
 
 > *"You flagged these high findings on gate '$gate_name', and the gate has no fix review left. Under each one is the implementer's planned fix. For each finding, either RECONFIRM it with specific code-level guidance the implementer can apply (what the planned fix must not miss), or WITHDRAW it if your finding may have been mistaken given the work as-is. Do not RECONFIRM a finding that is in the KNOWN ISSUES block below, unless the diff makes it worse: WITHDRAW it and name the known issue. Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "RECONFIRM" | "WITHDRAW", "guidance": "one line"}. No markdown fences."*
 >
@@ -754,7 +763,8 @@ When retrying (the `if` branch above), apply each finding in the next attempt's 
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 : "${gate_id:?gate_id unset — re-substitute it in this block}"
 : "${attempt:?attempt unset — re-substitute it in this block}"
-~/.claude/skills/koji/bin/koji-py - "$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json" "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-consult-ask-" "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-verdict.json" <<'PY'
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+~/.claude/skills/koji/bin/koji-py - "$RUN_DIR/findings-${gate_id}-attempt-${attempt}.json" "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-consult-ask-" "$RUN_DIR/gate-${gate_id}-attempt-${attempt}-verdict.json" "$LEAD_CLI" <<'PY'
 import json, sys
 ask = {}
 try:   # a verdict from before 0.13.0 names roles ("codex" = slot B, maybe agy), not families: ask no one
@@ -764,21 +774,24 @@ except (OSError, ValueError):
 for f in json.load(open(sys.argv[1])) if families else []:
     for fam in (f.get('agreed_by') or []) if f.get('severity') == 'high' else []:
         ask.setdefault(fam, []).append(f)   # a HIGH that names no family is asked of no one: it stands
-fams = [f for f in ('claude', 'agy', 'codex') if f in ask]
+lead = sys.argv[4]
+fams = [f for f in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b') if f in ask]
 for fam in fams:
     json.dump(ask[fam], open(sys.argv[2] + fam + '.json', 'w'))
-print('consult: ' + (', '.join('%s %d HIGH(s)' % (f, len(ask[f])) for f in fams) or 'no family to ask — run "After the consult"'))
+print('consult: ' + (', '.join('%s%s %d HIGH(s)' % (f, ' (lead)' if f in (lead, lead + '-b') else '', len(ask[f])) for f in fams) or 'no family to ask — run "After the consult"'))
 PY
 ```
 
 ```bash
 # Fresh shell: re-substitute RUN_DIR, PROJECT_ROOT, gate_id and attempt — the
-# attempt whose HIGHs are consulted — and FAM, the family asked (agy or codex).
+# attempt whose HIGHs are consulted — and FAM, the family asked (agy, codex or claude).
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 : "${gate_id:?gate_id unset — re-substitute it in this block}"
 : "${attempt:?attempt unset — re-substitute it in this block}"
-: "${FAM:?FAM unset — substitute the family asked: agy or codex}"
+: "${FAM:?FAM unset — substitute the family asked: agy, codex or claude}"
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+case "$FAM" in "$LEAD_CLI"|"$LEAD_CLI-b") echo "FATAL: $FAM is the lead — its consult is a lead call, never an outside voice" >&2; exit 79 ;; esac
 XK="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-consult-${FAM}"   # .prompt .raw .err .exit .provider; the reply → $XK.json
 EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
   || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$XK.exit" 79 "cannot read the run's duet setup — effort unresolved"
@@ -800,7 +813,7 @@ On its notification, collect it with the same terminal guards:
 ```bash
 # Fresh shell: re-substitute RUN_DIR, gate_id, gate_name, attempt and FAM.
 XK="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-consult-${FAM}"
-rm -f "$XK.json.tmp"
+rm "$XK.json.tmp" 2>/dev/null || :
 [ -f "$XK.exit" ] || { echo "FATAL: the consult dispatch block never recorded a status — it did not run to completion. Fix the block." >&2; exit 79; }
 case "$(cat "$XK.exit" 2>/dev/null)" in
   78) echo "FATAL: dispatch refused (exit 78, reason above) — no consult happened. Stop the run; do not substitute." >&2; exit 78 ;;
@@ -810,7 +823,7 @@ sed 's/^/outside voice: /' "$XK.provider" 2>/dev/null || echo "outside voice: (n
 STATE=$(~/.claude/skills/koji/bin/koji-codex-classify "$XK.raw" "$XK.err" "$XK.exit" --json-out "$XK.json.tmp")
 [ "$STATE" = OK ] && { ~/.claude/skills/koji/bin/koji-duet-findings-check --consult "$XK.json.tmp" || STATE=MALFORMED; }
 if [ "$STATE" = OK ]; then mv "$XK.json.tmp" "$XK.json"
-else rm -f "$XK.json.tmp" "$XK.json"; echo "Gate $gate_name: $FAM consult $STATE — it reconfirms every HIGH it was asked about"; fi
+else rm "$XK.json.tmp" "$XK.json" 2>/dev/null || :; echo "Gate $gate_name: $FAM consult $STATE — it reconfirms every HIGH it was asked about"; fi
 ```
 
 A fingerprint absent from a family's reply is reconfirmed by that family. The reconfirmed HIGHs go to the deferral with their `guidance` line.
@@ -837,12 +850,11 @@ This makes `final-diff.patch` (3a) and the `/duet-review` WORKTREE scope (3b) de
 ```bash
 if [ "$NO_PROMISE_AUDIT" = "1" ] || [ "$NO_FINAL_REVIEW" = "1" ]; then
   echo "Skipping promise audit"
-  PROMISE_AUDIT_RAN=0
 else
-  PROMISE_AUDIT_RAN=1
+  : > "$RUN_DIR/promise-audit.ran"   # the later blocks test this file: a shell variable would not survive
   # Compute cumulative diff once for both 3a and 3b.
   ~/.claude/skills/koji/bin/koji-review-diff "$START_SHA" > "$RUN_DIR/final-diff.patch" \
-    || { rm -f "$RUN_DIR/final-diff.patch"; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
+    || { rm "$RUN_DIR/final-diff.patch" 2>/dev/null || :; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
   # Snapshot the code-delta counts at the final-review point, BEFORE Step 4/5
   # bookkeeping edits, so Step 6's ratio measures the reviewed code. Capture the
   # helper's exit so a failure is observable (don't silently drop the snapshot).
@@ -852,7 +864,7 @@ else
 fi
 ```
 
-If the audit is enabled, dispatch the auditor as a backgrounded `Agent` call. The auditor is a Claude subagent (fresh context — it does not inherit the implementer's view of the work, which is the point: contract verification must be done by someone who reads only the plan and the diff, not someone who knows what the implementer meant).
+If the audit is enabled, dispatch the auditor as a backgrounded `Agent` call. The auditor is a fresh subagent of your own family (fresh context — it does not inherit the implementer's view of the work, which is the point: contract verification must be done by someone who reads only the plan and the diff, not someone who knows what the implementer meant).
 
 Call the `Agent` tool with `run_in_background: true`:
 
@@ -861,15 +873,25 @@ Call the `Agent` tool with `run_in_background: true`:
 - `prompt`: the "Auditor prompt" template from [references/promise-audit-prompt.md](references/promise-audit-prompt.md), with `{plan_text}` replaced by the locked plan file's full contents, `{diff_text}` replaced by `$RUN_DIR/final-diff.patch` contents, and `{walk_scope}` replaced by `This run walks <line 1 of $RUN_DIR/walk> (<line 2>): judge only the promises in it` when that file exists, else `(the whole plan)`.
 - `run_in_background`: `true`
 
-Tell the user: *"Promise audit: auditor reading plan + cumulative diff in the background."* Then return control. When the notification arrives, extract the JSON array from the agent's response and write to `$RUN_DIR/promise-audit.json` via the Write tool. If the response contains no parseable array (timeout, prose-only response, malformed JSON), write `[]` and log: `WARN: promise audit returned no parseable JSON — treating as zero promises found. Run continues.` The audit is a guardrail, not a gate — a flaky audit must not block 3b.
+Tell the user: *"Promise audit: auditor reading plan + cumulative diff in the background."* Then return control. When the notification arrives, extract the JSON array from the agent's response and write to `$RUN_DIR/promise-audit.json` via the Write tool. If the response contains no parseable array (timeout, prose-only response, malformed JSON), write **no** `promise-audit.json` and log: `WARN: promise audit returned no parseable JSON — the audit is incomplete, not clean. Run continues.` (A real empty list, `[]`, is a valid result: write it.) The audit is a guardrail, not a gate — a flaky audit must not block 3b.
 
 Then count gaps for the Step 6 report:
 
 ```bash
-if [ "$PROMISE_AUDIT_RAN" = "1" ]; then
-  PROMISE_AUDIT_TOTAL=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" "$RUN_DIR/promise-audit.json" 2>/dev/null || echo 0)
-  PROMISE_AUDIT_GAPS=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(sum(1 for p in json.load(open(sys.argv[1])) if p.get('evidence') == 'GAP'))" "$RUN_DIR/promise-audit.json" 2>/dev/null || echo 0)
-  echo "Promise audit: $PROMISE_AUDIT_TOTAL promises checked, $PROMISE_AUDIT_GAPS gaps found"
+if [ -f "$RUN_DIR/promise-audit.ran" ]; then
+  R=$(~/.claude/skills/koji/bin/koji-py -c "
+import json, sys
+try:
+    a = json.load(open(sys.argv[1]))
+    ok = isinstance(a, list) and all(isinstance(p, dict) and all(isinstance(p.get(k), str) and p[k].strip() for k in ('promise', 'plan_location', 'evidence', 'confidence')) and p['confidence'] in ('high', 'medium', 'low') for p in a)
+except Exception:
+    ok = False
+print('%d %d' % (len(a), sum(1 for p in a if p['evidence'] == 'GAP')) if ok else 'incomplete')
+" "$RUN_DIR/promise-audit.json" 2>/dev/null) || R=incomplete
+  case "$R" in
+    incomplete|"") PROMISE_AUDIT_GAPS=incomplete; echo "Promise audit: INCOMPLETE — not counted as clean" ;;
+    *) PROMISE_AUDIT_TOTAL="${R% *}"; PROMISE_AUDIT_GAPS="${R#* }"; echo "Promise audit: $PROMISE_AUDIT_TOTAL promises checked, $PROMISE_AUDIT_GAPS gaps found" ;;
+  esac
 fi
 ```
 
@@ -881,7 +903,7 @@ if [ "$NO_FINAL_REVIEW" = "1" ]; then
 else
   # Reuse cumulative diff from 3a if it ran; compute now if not.
   [ -f "$RUN_DIR/final-diff.patch" ] || ~/.claude/skills/koji/bin/koji-review-diff "$START_SHA" > "$RUN_DIR/final-diff.patch" \
-    || { rm -f "$RUN_DIR/final-diff.patch"; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
+    || { rm "$RUN_DIR/final-diff.patch" 2>/dev/null || :; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
   # Snapshot code-delta counts at the final-review point if 3a didn't already
   # (same rationale: measure reviewed code, before Step 4/5 bookkeeping edits).
   [ -f "$RUN_DIR/final-diff.numstat" ] \
@@ -891,7 +913,7 @@ else
   # final review is given. Step 3b-gate requires it unchanged when the verdict
   # passes — a passing verdict applies no fix, so the tree has no reason to move.
   ~/.claude/skills/koji/bin/koji-tree-snapshot capture "$RUN_DIR/final.tree" >/dev/null \
-    || { rm -f "$RUN_DIR/final.tree"; echo "ERROR: cannot freeze the final-review tree (git's reason is above) — not starting the final review: a passing verdict could not be accepted. Fix it and re-run Step 3b." >&2; exit 1; }
+    || { rm "$RUN_DIR/final.tree" 2>/dev/null || :; echo "ERROR: cannot freeze the final-review tree (git's reason is above) — not starting the final review: a passing verdict could not be accepted. Fix it and re-run Step 3b." >&2; exit 1; }
   TUPLE=$(~/.claude/skills/koji/bin/koji-duet-setup validate "$(head -n1 "$RUN_DIR/duet-setup")") || exit 1   # all 6 fields, even for a run begun on 4
   echo "Running /duet-review on the cumulative diff since $START_SHA — duet setup: $TUPLE"
   echo "Full diff at: $RUN_DIR/final-diff.patch"
@@ -993,7 +1015,7 @@ print(len(todo))
 PY
 ) || exit 1
 if [ "$TODO" = 0 ]; then
-  rm -f "$RUN_DIR/gate-$FX-attempt-0.prior.json"
+  rm "$RUN_DIR/gate-$FX-attempt-0.prior.json" 2>/dev/null || :
   echo "Step 3c round $N: nothing to fix — go to 3 (open findings)"
 else
   cp "$FROM" "$RUN_DIR/gate-$FX-attempt-0.base" || exit 1
@@ -1005,12 +1027,13 @@ fi
 
 **2. Fix, then review the fixes once.** Apply each finding in `gate-$FX-attempt-0.prior.json` with the Edit tool (its `suggested_fix.details`, or the arbiter's `fix`), as 2d's retry does. Then run 2c → 2d once with `gate_id=$FX`, `gate_name="final fixes $N"` and `SEGMENT_START_SHA=$START_SHA` (step 1 wrote its phase file). The `.base` file makes it a fix review (the fix diff and the findings to fix); its budget of 0 makes it one review, then the consult and a deferral, never a retry. Then come back here.
 
-**3. Open findings.** To send a LOW finding to the arbiter too, list its fingerprints, one per line, in `$RUN_DIR/final-lows-$N.txt`. The block looks each up in the final review's and the fix reviews' `low` lists and Claude's archive, and warns about one it does not find.
+**3. Open findings.** To send a LOW finding to the arbiter too, list its fingerprints, one per line, in `$RUN_DIR/final-lows-$N.txt`. The block looks each up in the final review's and the fix reviews' `low` lists and the lead's archive, and warns about one it does not find.
 
 ```bash
 VERDICT_JSON="<Output JSON path captured from /duet-review's Step 6 summary>"
 N=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" final round) || exit 1
 FX="final-fixes-$N"
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 # Fixes no reviewer checked on the tree as it is now stay open, as a HIGH.
 UNREVIEWED=""
@@ -1022,9 +1045,9 @@ if [ -f "$RUN_DIR/gate-$FX-attempt-0.base" ]; then
   fi
   [ -z "$UNREVIEWED" ] || : > "$RUN_DIR/$FX.unreviewed"
 fi
-OPEN=$(~/.claude/skills/koji/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR" "$FX" "$N" "$UNREVIEWED" <<'PY'
+OPEN=$(~/.claude/skills/koji/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR" "$FX" "$N" "$UNREVIEWED" "$LEAD_CLI" <<'PY'
 import json, os, sys
-verdict, run, fx, n, unreviewed = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+verdict, run, fx, n, unreviewed, lead = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6]
 p = lambda name: os.path.join(run, name % fx)
 hm = lambda path: [f for f in json.load(open(path)) if f.get('severity') in ('high', 'medium')]
 items = [f for f in json.load(open(verdict)).get('medium', [])   # round 1 fixed the agreed MEDIUMs
@@ -1038,20 +1061,20 @@ if os.path.exists(fixrev):   # the review of the fixes: its HIGHs past the consu
 if os.path.exists(p('gate-%s-attempt-0-verdict.json')):   # its mediums; never its HIGHs, which the consult may have withdrawn
     items += json.load(open(p('gate-%s-attempt-0-verdict.json'))).get('medium', [])
 rec = open(p('gate-%s-attempt-0-backend.txt')).read() if os.path.exists(p('gate-%s-attempt-0-backend.txt')) else ''
-if rec.startswith('claude+codex-') and os.path.exists(p('findings-%s-attempt-0-claude.json')):
-    items += hm(p('findings-%s-attempt-0-claude.json'))   # Claude's review before the outside voice's confirm
+if rec.startswith('claude+codex-') and os.path.exists(p('findings-%s-attempt-0-' + lead + '.json')):
+    items += hm(p('findings-%s-attempt-0-' + lead + '.json'))   # the lead's review before the outside voice's confirm
 fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
 lows_file = os.path.join(run, 'final-lows-%d.txt' % n)
 want = [l.strip() for l in open(lows_file) if l.strip()] if os.path.exists(lows_file) else []
-if want:   # the implementer's chosen LOWs: the final verdict, every fix review's verdict, Claude's archive
+if want:   # the implementer's chosen LOWs: the final verdict, every fix review's verdict, the lead's archive
     pool = [f for f in json.load(open(verdict)).get('low', [])]
     for k in range(1, n + 1):
         fk = 'final-fixes-%d' % k
-        for name in ('gate-%s-attempt-0-verdict.json', 'gate-%s-attempt-0-claude-verdict.json'):
+        for name in ('gate-%s-attempt-0-verdict.json', 'gate-%s-attempt-0-' + lead + '-verdict.json'):
             q = os.path.join(run, name % fk)
             if os.path.exists(q):
                 pool += json.load(open(q)).get('low', [])
-        q = os.path.join(run, 'findings-%s-attempt-0-claude.json' % fk)
+        q = os.path.join(run, 'findings-%s-attempt-0-%s.json' % (fk, lead))
         if os.path.exists(q):
             pool += [f for f in json.load(open(q)) if f.get('severity') == 'low']
     for w in want:
@@ -1074,7 +1097,7 @@ PY
 echo "Step 3c round $N: $OPEN open finding(s)$([ "$OPEN" = 0 ] && echo ' — run Record with CHOICE=as-is, and Step 3c is done')"
 ```
 
-**4. The arbiter** (only when findings are open). To give it the run's context, write your note on the run (what the owner asked, what you chose not to do, and why) to `$RUN_DIR/arbiter-note.md`; skip it when there is none. Then `~/.claude/skills/koji/bin/koji-arbiter-prompt "$RUN_DIR" "$N"` writes `arbiter-$N.prompt` from [`references/arbiter-prompt.md`](references/arbiter-prompt.md) and `final-open-$N.json`. **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — as 2c's Claude leg is dispatched (same agent type, model and read-only clause), `prompt`: `Read <$RUN_DIR/arbiter-$N.prompt>: it is your whole task.` Write its array to `$RUN_DIR/arbiter-$N.json.tmp`, check it with `~/.claude/skills/koji/bin/koji-duet-findings-check --arbiter`, then `mv` it to `arbiter-$N.json`. A reply that fails the check twice gives no rulings; step 5 still runs. The arbiter only recommends: it is Claude ruling on findings the outside voice may have raised, so the owner decides.
+**4. The arbiter** (only when findings are open). To give it the run's context, write your note on the run (what the owner asked, what you chose not to do, and why) to `$RUN_DIR/arbiter-note.md`; skip it when there is none. Then `~/.claude/skills/koji/bin/koji-arbiter-prompt "$RUN_DIR" "$N"` writes `arbiter-$N.prompt` from [`references/arbiter-prompt.md`](references/arbiter-prompt.md) and `final-open-$N.json`. **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — as 2c's lead leg is dispatched (same agent type, model and read-only clause), `prompt`: `Read <$RUN_DIR/arbiter-$N.prompt>: it is your whole task.` Write its array to `$RUN_DIR/arbiter-$N.json.tmp`, check it with `~/.claude/skills/koji/bin/koji-duet-findings-check --arbiter`, then `mv` it to `arbiter-$N.json`. A reply that fails the check twice gives no rulings; step 5 still runs. The arbiter only recommends: it is the lead's own family ruling on findings the outside voice may have raised, so the owner decides.
 
 **5. The owner decides.**
 
@@ -1167,11 +1190,11 @@ The run's verdict is `$RUN_DIR/final-result` when Step 3c wrote one, else the fi
   `executed: <today>` + `pending: review`. Blockquote: stages executed,
   review pending.
 
-**Promise audit annotation** — whenever Step 3a ran (`PROMISE_AUDIT_RAN=1`) AND `PROMISE_AUDIT_GAPS > 0`, append one line to the top blockquote (regardless of PASS / REJECT / pending status):
+**Promise audit annotation** — whenever Step 3a ran (`$RUN_DIR/promise-audit.ran` exists) AND `PROMISE_AUDIT_GAPS` is above 0, append one line to the top blockquote (regardless of PASS / REJECT / pending status):
 
 > Promise audit: `$PROMISE_AUDIT_GAPS` gaps in `$PROMISE_AUDIT_TOTAL` promises — see `$KEPT/promise-audit.json`
 
-The line is informational, not a status change. A clean PASS with promise gaps still records `status: completed` — the gaps are documented as a known deviation, not a blocker (the user already saw them in Step 6 and chose to ship). Skip the line when the audit didn't run or found zero gaps.
+The line is informational, not a status change. A clean PASS with promise gaps still records `status: completed` — the gaps are documented as a known deviation, not a blocker (the user already saw them in Step 6 and chose to ship). When `PROMISE_AUDIT_GAPS` is `incomplete`, append `> Promise audit: incomplete — not counted as clean` instead. Skip the line when the audit didn't run or found zero gaps.
 
 **Deferral annotation** — whenever `$RUN_DIR/deferred-findings.md` exists and is non-empty, append one line to the top blockquote (regardless of status):
 
@@ -1230,9 +1253,10 @@ fi
 Then the review lines, from each gate's last attempt: its record, its providers and its verdict (a gate from before 0.13.0 has an old verdict or none, so its record decides):
 
 ```bash
-~/.claude/skills/koji/bin/koji-py - "$RUN_DIR" <<'PY'
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+~/.claude/skills/koji/bin/koji-py - "$RUN_DIR" "$LEAD_CLI" <<'PY'
 import collections, glob, json, os, re, sys
-run = sys.argv[1]
+run, lead = sys.argv[1], sys.argv[2]
 def load(name):
     try:
         return json.load(open(os.path.join(run, name)))
@@ -1255,13 +1279,13 @@ for g, n in last.items():
             who.append(tag + ' '.join(open(os.path.join(run, f)).readline().split()[:2]))
     rev.append('%s=%s[%s]' % (g, rec[0] if rec[0].startswith('claude+codex-') else '+'.join(rec), ', '.join(who) or 'none'))
     v = load(a + '-verdict.json') or {}
-    outside = {'agy', 'codex'} & set(v['reviewers']) if 'yield' in v else rec[0] not in (   # an old verdict names slots, not families
-        'claude', 'codex-quota-substituted', 'codex-error-substituted', 'both:claude-only', 'claude+codex-unavailable')
+    outside = set(v['reviewers']) - {lead, lead + '-b'} if 'yield' in v else rec[0] not in (   # an old verdict names slots, not families
+        lead, 'codex-quota-substituted', 'codex-error-substituted', 'both:claude-only', 'claude+codex-unavailable')
     if not outside:
         alone.append(g)
     m = (v.get('medium') if v else load('findings-%s-attempt-%d.json' % (g, n))) or []
-    if rec[0].startswith('claude+codex-'):   # a confirm: Claude's mediums are in its archive
-        m += load('findings-%s-attempt-%d-claude.json' % (g, n)) or []
+    if rec[0].startswith('claude+codex-'):   # a confirm: the lead's mediums are in its archive
+        m += load('findings-%s-attempt-%d-%s.json' % (g, n, lead)) or []
     m = {'%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category')): f.get('category') for f in m if f.get('severity') == 'medium'}
     if m:
         meds.append('%s: %d (%s)' % (g, len(m), ', '.join('%s ×%d' % c for c in collections.Counter(m.values()).items())))
@@ -1272,9 +1296,9 @@ print('Reviewers: ' + ' '.join(rev))
 for p in sorted(glob.glob(os.path.join(run, '*.provider'))):
     print(''.join('  ' + line for line in open(p) if '⚠' in line), end='')
 if alone:
-    print('  Note: same-model review at %s — no outside family answered: Claude reviewed Claude\'s work, so the cross-model signal is missing.' % ', '.join(alone))
+    print('  Note: same-model review at %s — no outside family answered: the lead reviewed its own family\'s work, so the cross-model signal is missing.' % ', '.join(alone))
 if total:
-    print('Yield:     ' + ' · '.join('%s %d raised, %d agreed in %d review(s)' % ((f,) + tuple(total[f])) for f in ('claude', 'agy', 'codex') if f in total))
+    print('Yield:     ' + ' · '.join('%s %d raised, %d agreed in %d review(s)' % ((f,) + tuple(total[f])) for f in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b') if f in total))
 if meds:
     print('Mediums:   ' + '; '.join(meds))
 PY
@@ -1292,7 +1316,7 @@ Yield:     <the block's Yield line> → final: <the final review's yield line>
 Gates:     <gate-1> ✓ → <gate-2> ⚠deferred → <gate-3> ✓ (retries: 0, 2, 0)
 Mediums:   <the block's Mediums line>
 Code delta: +<ADDS> / −<DELS> (ratio <RATIO>)
-Promise audit: <PROMISE_AUDIT_TOTAL> promises checked, <PROMISE_AUDIT_GAPS> gaps
+Promise audit: <PROMISE_AUDIT_TOTAL> promises checked, <PROMISE_AUDIT_GAPS> gaps   (or: audit incomplete — not counted as clean)
   §<plan-location>: <promise> — no evidence in diff
   §<plan-location>: <promise> — no evidence in diff
 Deferred: <N> unresolved high finding(s) — see <RUN_DIR>/deferred-findings.md
@@ -1302,15 +1326,15 @@ Run dir:   <RUN_DIR> (removed by the cleanup below once Kept holds its records)
 Kept:      <the path in $RUN_DIR/kept-dir, when that file exists>
 ```
 
-The `Promise audit:` line prints only when Step 3a ran (`PROMISE_AUDIT_RAN=1`). When zero gaps, print just the one-line summary; when ≥ 1 gap, indent one bulleted line per gap below it (read each gap's `promise` and `plan_location` from `$RUN_DIR/promise-audit.json`). Promise gaps are NOT a status change — they appear alongside the verdict so the user sees both signals and decides whether to ship as-is.
+The `Promise audit:` line prints only when Step 3a ran (`$RUN_DIR/promise-audit.ran` exists). When the count block printed INCOMPLETE, print `Promise audit: audit incomplete — not counted as clean`, never a clean line. When zero gaps, print just the one-line summary; when ≥ 1 gap, indent one bulleted line per gap below it (read each gap's `promise` and `plan_location` from `$RUN_DIR/promise-audit.json`). Promise gaps are NOT a status change — they appear alongside the verdict so the user sees both signals and decides whether to ship as-is.
 
 The `Code delta:` line is a meta-signal, not a status change. High ratios (≥ 5:1) are normal for substrate-shipping phases where "add the new path alongside the old one" is the intended pattern — pair it with the `/duet-review` deadcode findings to decide whether the additivity is a foundation play or a smell. A "cleanup" or "refactor" run producing a high ratio is worth a second look. Informational; do not adjust the verdict on the metric alone.
 
 The `Deferred:` block prints only when `$RUN_DIR/deferred-findings.md` is non-empty (one indented line per unresolved HIGH, read from that file). Like promise gaps it is surfaced alongside the verdict, not folded into it — the user triages all deferrals at once on return. Annotate each deferred gate on the `Gates:` line with `⚠deferred`.
 
-The `Setup:` line is `koji-duet-setup summary` of `$RUN_DIR/duet-setup`, with the bracketed note when `$RUN_DIR/claude-effort-fallback` exists. A record prints as it is, an old one too (`codex`, `both:codex-only`); its brackets name who answered each leg, cross leg and consult. Repeat any `⚠ working tree changed …` line that fired during a Claude-leg gate, and any `⚠ gate …: the working tree changed while the gate was under review` line. The `Yield:` and `Mediums:` lines print only when the block printed them; mediums are informational, and the run dir is kept, so each gate's verdict file is there to read.
+The `Setup:` line is `koji-duet-setup summary` of `$RUN_DIR/duet-setup`, with the bracketed note when `$RUN_DIR/claude-effort-fallback` exists. A record prints as it is, an old one too (`codex`, `both:codex-only`); its brackets name who answered each leg, cross leg and consult. Repeat any `⚠ working tree changed …` line that fired during a lead-leg gate, and any `⚠ gate …: the working tree changed while the gate was under review` line. The `Yield:` and `Mediums:` lines print only when the block printed them; mediums are informational, and the run dir is kept, so each gate's verdict file is there to read.
 
-Last, clear the run's leftovers. It prints one `koji cleanup:` line, the report's last:
+Last, clear the run's leftovers. `finish` prints one line, the report's last:
 
 ```bash
 # The run dir goes only when koji-run-keep copied every record (kept-dir); else it stays, named in the line.
@@ -1320,8 +1344,18 @@ if [ -f "$RUN_DIR/kept-dir" ]; then
   : > "$RUN_DIR/koji-done"
   if [ -n "$REVIEW_DIR" ] && [ -d "$REVIEW_DIR" ]; then : > "$REVIEW_DIR/koji-done"; fi
 fi
-if [ -n "$REVIEW_DIR" ]; then ~/.claude/skills/koji/bin/koji-scratch clean --run "$(basename "$RUN_DIR")" --run "$(basename "$REVIEW_DIR")"
-else ~/.claude/skills/koji/bin/koji-scratch clean --run "$(basename "$RUN_DIR")"; fi
+# What finish would remove: a build path the list shows that you made and forgot to mark -> mark it, then finish.
+~/.claude/skills/koji/bin/koji-scratch finish --list "$RUN_DIR" ${REVIEW_DIR:+"$REVIEW_DIR"} || true
+```
+
+Read the list. If a build path you made is missing, run `koji-scratch mark "$RUN_DIR" <path>` for it. Then:
+
+```bash
+# Fresh shell: re-substitute RUN_DIR and VJ as above.
+VJ="<same path as above>"
+REVIEW_DIR=""; case "$VJ" in ""|"<"*) ;; *) REVIEW_DIR=$(dirname "$VJ") ;; esac
+if [ -n "$REVIEW_DIR" ]; then ~/.claude/skills/koji/bin/koji-scratch finish "$RUN_DIR" "$REVIEW_DIR" || true
+else ~/.claude/skills/koji/bin/koji-scratch finish "$RUN_DIR" || true; fi
 ```
 
 ## Failure modes
@@ -1331,19 +1365,19 @@ else ~/.claude/skills/koji/bin/koji-scratch clean --run "$(basename "$RUN_DIR")"
 | The outside voice at a gate hangs | A provider CLI stalled | `koji-timeout` ends each attempt at `$TIMEOUT` and the wrapper tries the next provider; a provider that timed out is tried last for the rest of the run. The leg's record (`gate-<gate>-attempt-<n>-<leg>.provider`) says who was tried; each attempt's raw reply and stderr sit next to it as `….provider.<n>.<provider>.out` / `.err`; codex's running transcript is in `….<n>.codex.events` (its JSONL events, written as it works) and its raw stderr in `….<n>.codex.stderr` |
 | The outside voice exits 124 at a gate | Gate diff too large, or the effort exceeded the 30-min wall (each provider in the order gets its own) | Pick `high` in the duet setup, a smaller retry budget (`RETRIES=0`, faster fail), smaller gate scopes |
 | Outside-voice quota/rate-limit (or ERROR/TIMEOUT/EMPTY) at gates 1..N-1 | Every provider in `outside_order` hit its limit mid-run, or failed to start / reply | `koji-codex-classify` returns a non-`OK` state (never `[]` for quota); the leg writes `.unavailable`. The families that answered decide (the verdict's `unavailable` names the rest); with none, a record without Claude is re-reviewed at once by a fresh-context Claude (`codex-*-substituted`), and a `claude-then-codex` confirm passes on the Claude verdict (`claude+codex-unavailable`). The next gate tries the outside voice again. Never a silent PASS, never a wait |
-| Deferral reason `reviewer unavailable`, or `reviewer unavailable — merge` | No family answered at one attempt (a substitute failed too), or the synthesizer produced no verdict | Recorded deferral; the walk proceeds; the final `/duet-review` re-examines the code. Inspect the attempt's `-<leg>.raw` / `-claude.txt` files in the run dir |
+| Deferral reason `reviewer unavailable`, or `reviewer unavailable — merge` | No family answered at one attempt (a substitute failed too), or the synthesizer produced no verdict | Recorded deferral; the walk proceeds; the final `/duet-review` re-examines the code. Inspect the attempt's `-<leg>.raw` / `-$LEAD_CLI.txt` files in the run dir |
 | Outside-voice quota at the final gate (embedded `/duet-review`) | Same, at the cross-model review | That skill's own back-off: `QUOTA_BACKOFF`s × `QUOTA_MAX_WAITS`, auto-resuming; cap → its degraded banner. The final gate is never substituted |
-| Claude-leg gate reviewer returns prose / no array | Prompt drift on the substitute or `claude`-mode reviewer | Retry once with the format reminder; a second failure makes the leg unavailable — the other families decide, or the gate defers (`reviewer unavailable`) and the walk proceeds. Never `[]`, never `koji-codex-classify` on Claude output |
-| `⚠ working tree changed while a read-only reviewer was in flight` | Claude-leg reviewer edited despite the read-only clause, or the user kept working | Unattributed by design. `git status`; if the reviewer edited, discard its edits and re-run the gate |
+| Lead-leg gate reviewer returns prose / no array | Prompt drift on the substitute or own-family reviewer | Retry once with the format reminder; a second failure makes the leg unavailable — the other families decide, or the gate defers (`reviewer unavailable`) and the walk proceeds. Never `[]`, never `koji-codex-classify` on the lead's output |
+| `⚠ working tree changed while a read-only reviewer was in flight` | Lead-leg reviewer edited despite the read-only clause, or the user kept working | Unattributed by design. `git status`; if the reviewer edited, discard its edits and re-run the gate |
 | `⚠ gate …: the working tree changed while the gate was under review` (or `… was not recorded`) | The tree object or HEAD at PASS differs from the attempt's `.tree` record (2c froze it): a reviewer with shell access (agy runs in bypass mode) edited, the user kept working — or 2c could not freeze the tree, so there is no record | Not a PASS. The next attempt re-reviews a fresh diff with no fixes applied; at the attempt cap, deferral `tree changed during review` / `reviewed tree not recorded`. `git status` shows what moved |
 | `koji-duet-backend` exits 3: `duet setup file missing/invalid … run state lost` | `$RUN_DIR/duet-setup` is gone or unreadable — the run dir was cleaned, or a block ran with the wrong `RUN_DIR` substituted | Re-substitute `RUN_DIR`. If the file is truly gone, resume with `FROM_GATE` on a fresh run — the helper never defaults to the outside voice on a lost file, since that would silently weaken a `both` / `claude-then-codex` walk |
-| `ERROR: confirm re-entry without the attempt's diff/prompt/Claude archive` | A `claude+codex-confirm` record survived but the attempt's snapshot files did not | Run state lost for that attempt: delete the record file and re-run the gate (`FROM_GATE`) so the attempt starts clean with Claude |
-| `⚠ koji-reviewer-<x> not installed` | The reviewer agent definitions were never linked (koji upgraded without re-running `setup`, or the session predates the install) | Claude legs ran on `general-purpose` at inherited effort; the Step 6 `Setup:` line says so. Run `setup`, restart the session |
+| `ERROR: confirm re-entry without the attempt's diff/prompt/validated lead archive` | A `claude+codex-confirm` record survived but the attempt's snapshot files did not | Run state lost for that attempt: delete the record file and re-run the gate (`FROM_GATE`) so the attempt starts clean with the lead |
+| `⚠ koji-reviewer-<x> not installed` | The reviewer agent definitions were never linked (koji upgraded without re-running `setup`, or the session predates the install) | Lead legs ran on `general-purpose` at inherited effort (Agent calls, under Claude Code); the Step 6 `Setup:` line says so. Run `setup`, restart the session |
 | `BLOCKED: the final review passed, but the tree is not the one it was given` | The tree moved between Step 3b's freeze and the passing verdict: the embedded `/duet-review` was not bound to it (`EMBEDDED` unset), or a change slipped past its latch | Re-run Step 3b on the tree as it is now; never proceed on that verdict |
 | Gate unresolved after retries + consult | Genuine hard finding | Recorded to `$RUN_DIR/deferred-findings.md`, walk proceeds (never blocks); deferred code stays in the cumulative diff so the end-of-run `/duet-review` re-examines it |
 | Implementer-applied fix doesn't compile | Suggested_fix.details was wrong for the actual context | Counts as a retry attempt; the next gate review will flag the new issue. Up to budget |
 | Stuck on a "scope" finding (the reviewer says work overshoots phase) | Plan was ambiguous, or implementer interpreted broadly | Consult round usually resolves; if not, record a deferral and proceed |
-| Promise audit (Step 3a) times out, returns prose, or emits unparseable JSON | Auditor agent drift, or transient model issue | Write `[]`, log `WARN: promise audit returned no parseable JSON …`, proceed to Step 3b. Audit is a guardrail, not a gate — `/duet-review` still runs |
+| Promise audit (Step 3a) times out, returns prose, or emits unparseable JSON | Auditor agent drift, or transient model issue | Write no `promise-audit.json`, log `WARN: promise audit returned no parseable JSON …`, proceed to Step 3b; the report says `audit incomplete`. Audit is a guardrail, not a gate — `/duet-review` still runs |
 | Promise audit reports gaps but `/duet-review` PASSes | Reviewers didn't share the audit's specific-contract checklist (the failure mode this audit exists for) | Gaps appear in Step 6 summary and Step 4 reconciliation blockquote. User decides to fix or accept as known deviation |
 | `$DOCS_PATH` not set | `/koji-init` never run | Same as `/wrap` |
 

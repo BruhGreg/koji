@@ -2,12 +2,17 @@
 # koji-triangulate-review-consensus — decide whether two debate voices reached
 # consensus (both AGREE), for /plan-triangulate-review's autonomous auto-lock.
 #
-#   koji-triangulate-review-consensus <claude-verdict-file> <codex-verdict-file>
+#   koji-triangulate-review-consensus [--names <lead> <outside>] <lead-file> <outside-file>
+#
+# --names labels the two sides in the split line (default: lead, outside). The
+# two files must be two files: the same path twice is one vote counted twice, so
+# it exits 2 and never reaches a verdict.
 #
 # Each file is a voice's debate output; the voice was told to close with a line
 # `VERDICT: AGREE` or `VERDICT: DISAGREE`. This reads the LAST VERDICT: line from
 # each file and decides:
 #   exit 0  — both voices AGREE        → auto-lock the finding
+#   exit 2  — bad usage, or both inputs are the same file
 #   exit 1  — anything else: a DISAGREE, a missing/empty/failed voice, or no
 #             verdict token            → never auto-lock (carry to another round
 #                                        or escalate)
@@ -23,8 +28,17 @@
 
 set -euo pipefail
 
-usage() { echo "usage: koji-triangulate-review-consensus <claude-file> <codex-file>" >&2; exit 2; }
+usage() { echo "usage: koji-triangulate-review-consensus [--names <lead> <outside>] <lead-file> <outside-file>" >&2; exit 2; }
+N_LEAD=lead; N_OUT=outside
+if [ "${1:-}" = "--names" ]; then
+  [ "$#" -ge 3 ] || usage
+  N_LEAD="$2"; N_OUT="$3"; shift 3
+fi
 [ "$#" -eq 2 ] || usage
+if [ "$1" = "$2" ] || [ "$1" -ef "$2" ]; then
+  echo "koji-triangulate-review-consensus: both inputs are the same file ($1) — one vote cannot make a consensus" >&2
+  exit 2
+fi
 
 # Read a voice's verdict through koji-duet-verdict — the SAME parser the
 # wrapper's `--expect verdict` check uses, so the two can never disagree about a
@@ -40,12 +54,12 @@ _verdict() {
   printf '%s' "$tok"
 }
 
-C_CLAUDE="$(_verdict "$1")"
-C_CODEX="$(_verdict "$2")"
+C_LEAD="$(_verdict "$1")"
+C_OUT="$(_verdict "$2")"
 
-if [ "$C_CLAUDE" = "AGREE" ] && [ "$C_CODEX" = "AGREE" ]; then
+if [ "$C_LEAD" = "AGREE" ] && [ "$C_OUT" = "AGREE" ]; then
   echo "consensus: both AGREE"
   exit 0
 fi
-echo "split: claude=${C_CLAUDE:-NONE} codex=${C_CODEX:-NONE}"
+echo "split: $N_LEAD=${C_LEAD:-NONE} $N_OUT=${C_OUT:-NONE}"
 exit 1

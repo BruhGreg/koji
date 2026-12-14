@@ -201,8 +201,8 @@ test_setup_links_other_leads_and_never_deletes_a_foreign_skill() {
   # 0.15.0: absolute links for Codex and agy; a folder that is not koji's stays.
   local home="$TMP/setup-home2" out rc=0 skill
   local repo="$home/Developer/koji"
-  mkdir -p "$repo" "$home/.claude/skills" "$home/.codex/skills/wrap" "$home/.claude/skills/kick-off"
-  echo mine > "$home/.codex/skills/wrap/SKILL.md"
+  mkdir -p "$repo" "$home/.codex" "$home/.claude/skills" "$home/.agents/skills/wrap" "$home/.claude/skills/kick-off"
+  echo mine > "$home/.agents/skills/wrap/SKILL.md"
   echo mine > "$home/.claude/skills/kick-off/SKILL.md"
   printf 'mine\nname: koji-reviewer-high\n' > "$home/.claude/skills/take-note"   # a file where a link would go, naming an agent
   mkdir -p "$home/.claude/agents/koji-reviewer-max.md"   # a folder where an agent file goes, holding a copy and notes
@@ -215,12 +215,149 @@ test_setup_links_other_leads_and_never_deletes_a_foreign_skill() {
   out=$(HOME="$home" XDG_CONFIG_HOME="$home/.config" PATH="/usr/bin:/bin" "$repo/setup" 2>&1) || rc=$?
   assert_file_contains mine "$home/.claude/skills/kick-off/SKILL.md" "the owner's kick-off folder survives"
   assert_contains "kick-off — skipped" "$out" "and setup says so"
-  assert_file_contains mine "$home/.codex/skills/wrap/SKILL.md" "the owner's Codex wrap survives"
-  [ "$home/.codex/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "no Codex link"
-  case "$(readlink "$home/.codex/skills/duet-review")" in /*) _ok ;; *) _fail "Codex link is relative" ;; esac
+  assert_file_contains mine "$home/.agents/skills/wrap/SKILL.md" "the owner's wrap survives"
+  [ "$home/.agents/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "no .agents link"
+  case "$(readlink "$home/.agents/skills/duet-review")" in /*) _ok ;; *) _fail "link is relative" ;; esac
   assert_contains "left alone (not from koji): wrap" "$out"
   assert_file_contains mine "$home/.claude/skills/take-note" "the owner's file survives"
   assert_file_contains mine "$home/.claude/agents/koji-reviewer-max.md/notes" "the owner's folder at an agent path survives"
   [ -L "$home/.claude/agents/koji-reviewer-high.md" ] && _ok || _fail "an older copy of koji's agent is refreshed"
   assert_file_contains "my notes" "$home/.claude/agents/koji-reviewer-xhigh.md" "notes naming an agent survive"
+}
+
+# A fake install for the 0.16.0 link tests: a repo copy under $1, skills linked for Claude.
+_other_leads_repo() {
+  local home="$1" skill
+  mkdir -p "$home/Developer/koji" "$home/.claude/skills"
+  cp -R "$KOJI/setup" "$KOJI/bin" "$KOJI/agents" "$KOJI/references" "$home/Developer/koji/"
+  for skill in "$KOJI"/*/SKILL.md; do cp -R "$(dirname "$skill")" "$home/Developer/koji/"; done
+  ln -s "$home/Developer/koji" "$home/.claude/skills/koji"
+}
+_other_leads_setup() {   # _other_leads_setup <home> [CODEX_HOME]
+  HOME="$1" CODEX_HOME="${2:-}" XDG_CONFIG_HOME="$1/.config" PATH="/usr/bin:/bin" "$1/Developer/koji/setup" 2>&1
+}
+
+test_setup_agents_skills_folder_keeps_foreign_and_replaces_dangling() {
+  local home="$TMP/setup-agents1" repo out rc=0
+  repo="$home/Developer/koji"
+  _other_leads_repo "$home"
+  mkdir -p "$home/.agents/skills/wrap" "$home/.agents/skills/kick-off" "$home/.gemini" "$home/other-tool/duet-plan"
+  echo mine > "$home/.agents/skills/wrap/SKILL.md"                  # a foreign real folder
+  ln -s "$home/other-tool/duet-plan" "$home/.agents/skills/duet-plan"   # a foreign link
+  mkdir -p "$home/gone/koji"   # the target'"'"'s folder exists and can be entered; the target is missing
+  ln -s "$home/gone/koji/kick-off" "$home/.agents/skills/kick-off.x"
+  rmdir "$home/.agents/skills/kick-off"
+  ln -s "$home/gone/koji/kick-off" "$home/.agents/skills/kick-off"   # dangling, koji target
+  out=$(_other_leads_setup "$home") || rc=$?
+  assert_exit 0 "$rc" "$out"
+  [ "$home/.agents/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "no .agents link"
+  case "$(readlink "$home/.agents/skills/duet-review")" in /*) _ok ;; *) _fail "link is relative" ;; esac
+  assert_file_contains mine "$home/.agents/skills/wrap/SKILL.md" "foreign folder survives"
+  [ "$home/.agents/skills/duet-plan" -ef "$home/other-tool/duet-plan" ] && _ok || _fail "foreign link was replaced"
+  [ "$home/.agents/skills/kick-off" -ef "$repo/kick-off" ] && _ok || _fail "dangling koji link not replaced"
+  assert_contains "left alone (not from koji):" "$out"
+  [ -e "$home/.codex/skills" ] && _fail "setup made the old Codex folder" || _ok
+}
+
+test_setup_leaves_a_link_to_a_symlinked_koji_target_alone() {
+  # /x/koji/kick-off is itself a symlink into a folder that cannot be entered now: it reads as missing, but is not confirmed so.
+  local home="$TMP/setup-agents-sym" out rc=0
+  _other_leads_repo "$home"
+  mkdir -p "$home/.agents/skills" "$home/gone2/koji" "$home/.gemini"
+  ln -s "$home/nowhere/inside" "$home/gone2/koji/kick-off"
+  ln -s "$home/gone2/koji/kick-off" "$home/.agents/skills/kick-off"
+  out=$(_other_leads_setup "$home") || rc=$?
+  assert_exit 0 "$rc" "$out"
+  assert_eq "$home/gone2/koji/kick-off" "$(readlink "$home/.agents/skills/kick-off")" "the foreign link survives"
+  assert_contains "left alone (not from koji):" "$out"
+}
+
+test_setup_hint_lists_three_voices_and_counts_only_those_the_lead_may_use() {
+  local home="$TMP/setup-hint" fakes="$TMP/setup-hint-bin" out c
+  _other_leads_repo "$home"
+  mkdir -p "$fakes" "$TMP/hint-state"
+  for c in codex claude; do printf '#!/bin/sh\nexit 0\n' > "$fakes/$c"; chmod +x "$fakes/$c"; done
+  KOJI_STATE_DIR="$TMP/hint-state" "$home/Developer/koji/bin/koji-config" set outside_order agy >/dev/null
+  # a plain terminal is a Claude Code lead: codex may serve, so the order hint shows
+  out=$(HOME="$home" XDG_CONFIG_HOME="$home/.config" KOJI_STATE_DIR="$TMP/hint-state" PATH="$fakes:/usr/bin:/bin" "$home/Developer/koji/setup" 2>&1)
+  assert_contains "default agy,codex,claude" "$out"
+  assert_contains "claude — installed" "$out"
+  assert_contains "None of the installed outside voices is in your order" "$out"
+  assert_contains "outside_order agy,codex,claude" "$out"
+  # only claude installed: it cannot serve a Claude Code lead, so no hint, just "no outside voice"
+  rm "$fakes/codex"
+  out=$(HOME="$home" XDG_CONFIG_HOME="$home/.config" KOJI_STATE_DIR="$TMP/hint-state" PATH="$fakes:/usr/bin:/bin" "$home/Developer/koji/setup" 2>&1)
+  assert_not_contains "None of the installed outside voices" "$out"
+  assert_contains "No outside voice found" "$out"
+}
+
+test_setup_removes_old_koji_links_only() {
+  local home="$TMP/setup-agents2" repo out rc=0
+  repo="$home/Developer/koji"
+  _other_leads_repo "$home"
+  mkdir -p "$home/.codex/skills/wrap" "$home/.gemini/config/skills" "$home/other-tool/triangulate"
+  echo mine > "$home/.codex/skills/wrap/SKILL.md"
+  ln -s "$repo/duet-review" "$home/.codex/skills/duet-review"
+  ln -s "$repo/kick-off" "$home/.gemini/config/skills/kick-off"
+  ln -s "$home/other-tool/triangulate" "$home/.gemini/config/skills/triangulate"
+  out=$(_other_leads_setup "$home") || rc=$?
+  assert_exit 0 "$rc" "$out"
+  [ -e "$home/.codex/skills/duet-review" ] || [ -L "$home/.codex/skills/duet-review" ] && _fail "old Codex link stays" || _ok
+  [ -L "$home/.gemini/config/skills/kick-off" ] && _fail "old agy link stays" || _ok
+  assert_file_contains mine "$home/.codex/skills/wrap/SKILL.md" "foreign folder stays"
+  [ "$home/.gemini/config/skills/triangulate" -ef "$home/other-tool/triangulate" ] && _ok || _fail "foreign link removed"
+  [ "$home/.agents/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "new link missing"
+  assert_contains "removed 2 old koji link(s)" "$out"
+}
+
+test_setup_old_folder_that_is_agents_or_claude_loses_no_live_link() {
+  local home repo out rc ch
+  for ch in .agents .claude; do
+    home="$TMP/setup-agents3$ch"; repo="$home/Developer/koji"; rc=0
+    _other_leads_repo "$home"
+    mkdir -p "$home/.agents"
+    out=$(_other_leads_setup "$home" "$home/$ch") || rc=$?
+    assert_exit 0 "$rc" "$out"
+    [ "$home/.agents/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "$ch: agents link lost"
+    [ "$home/.claude/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "$ch: claude link lost"
+    assert_not_contains "removed" "$out" "$ch"
+  done
+}
+
+test_setup_link_into_a_folder_that_cannot_be_entered_is_foreign() {
+  local home="$TMP/setup-agents4" out rc=0
+  _other_leads_repo "$home"
+  mkdir -p "$home/.agents/skills" "$home/.gemini" "$home/locked/koji/kick-off"
+  ln -s "$home/locked/koji/kick-off" "$home/.agents/skills/kick-off"
+  chmod 000 "$home/locked"
+  out=$(_other_leads_setup "$home") || rc=$?
+  chmod 755 "$home/locked"
+  assert_exit 0 "$rc" "$out"
+  assert_eq "$home/locked/koji/kick-off" "$(readlink "$home/.agents/skills/kick-off")" "the link stays"
+  assert_contains "left alone (not from koji): kick-off" "$out"
+}
+
+test_setup_old_folder_that_is_the_skills_folder_keeps_its_links() {
+  local home="$TMP/setup-agents5" repo out rc=0
+  repo="$home/codex/skills/koji"
+  mkdir -p "$repo"
+  cp -R "$KOJI/setup" "$KOJI/bin" "$KOJI/agents" "$KOJI/references" "$repo/"
+  local skill; for skill in "$KOJI"/*/SKILL.md; do cp -R "$(dirname "$skill")" "$repo/"; done
+  out=$(HOME="$home" CODEX_HOME="$home/codex" XDG_CONFIG_HOME="$home/.config" PATH="/usr/bin:/bin" "$repo/setup" 2>&1) || rc=$?
+  assert_exit 0 "$rc" "$out"
+  [ "$home/codex/skills/duet-review" -ef "$repo/duet-review" ] && _ok || _fail "the link setup just made was removed"
+  assert_not_contains "removed" "$out"
+}
+
+test_setup_keeps_correct_agents_links_and_survives_a_read_only_folder() {
+  local home="$TMP/setup-agents6" out rc=0
+  _other_leads_repo "$home"; mkdir -p "$home/.gemini"
+  out=$(_other_leads_setup "$home") || rc=$?
+  assert_exit 0 "$rc" "$out"
+  chmod 555 "$home/.agents/skills"
+  rc=0; out=$(_other_leads_setup "$home") || rc=$?
+  chmod 755 "$home/.agents/skills"
+  assert_exit 0 "$rc" "$out"
+  assert_contains "10 skill(s) linked" "$out"
+  [ "$home/.agents/skills/wrap" -ef "$home/Developer/koji/wrap" ] && _ok || _fail "link lost"
 }

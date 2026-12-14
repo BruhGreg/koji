@@ -91,13 +91,13 @@ _round() {   # _round <strategy> <backend record> — round 1 drafted (AGREE), p
 _at_round() {   # _at_round <n> — the loop and this round's files at round <n>
   local i=1; while [ "$i" -lt "$1" ]; do "$KOJI/bin/koji-loop" next "$TMP/r" plan >/dev/null; i=$((i+1)); done
   for x in claude.md backend.txt pair.txt; do [ -f "$TMP/r/round-1-$x" ] && cp "$TMP/r/round-1-$x" "$TMP/r/round-$1-$x"; done
-  for x in codex.md codex.md.provider codex.md.prompt codex.md.exit; do [ -f "$TMP/r/round-1-$x" ] && cp "$TMP/r/round-1-$x" "$TMP/r/round-$1-$x"; done
+  for x in critique.md critique.md.provider critique.md.prompt critique.md.exit; do [ -f "$TMP/r/round-1-$x" ] && cp "$TMP/r/round-1-$x" "$TMP/r/round-$1-$x"; done
 }
 _main() {   # _main <verdict> — the main slot answered (agy), with <verdict>
-  printf 'Critique.\n\nVERDICT: %s\n' "$1" > "$TMP/r/round-1-codex.md"
-  printf 'agy high — ok\n' > "$TMP/r/round-1-codex.md.provider"
-  printf 'prompt\n' > "$TMP/r/round-1-codex.md.prompt"
-  printf '0\n' > "$TMP/r/round-1-codex.md.exit"
+  printf 'Critique.\n\nVERDICT: %s\n' "$1" > "$TMP/r/round-1-critique.md"
+  printf 'agy high — ok\n' > "$TMP/r/round-1-critique.md.provider"
+  printf 'prompt\n' > "$TMP/r/round-1-critique.md.prompt"
+  printf '0\n' > "$TMP/r/round-1-critique.md.exit"
 }
 _second() {   # _second <pair record> [verdict] — the second critic's state
   printf '%s\n' "$1" > "$TMP/r/round-1-pair.txt"
@@ -142,17 +142,17 @@ test_a_claude_round_reaches_the_lock_gate() {
   # claude-then-codex: an ordinary round launches no outside voice, so there is
   # nothing to wait for — the round goes to its gate, never PENDING forever.
   _round claude-then-codex claude
-  printf 'Fine.\n\nVERDICT: AGREE\n' > "$TMP/r/round-1-codex.md"   # the Claude critic in the slot
+  printf 'Fine.\n\nVERDICT: AGREE\n' > "$TMP/r/round-1-critique.md"   # the Claude critic in the slot
   _2c
   assert_file_not_contains "not ready" "$TMP/out"
   assert_file_contains "running the outside-voice lock gate" "$TMP/out"
-  assert_eq "claude+codex-final" "$(cat "$TMP/r/round-1-backend.txt")"
+  assert_eq "claude+lock-gate" "$(cat "$TMP/r/round-1-backend.txt")"
 }
 
 test_a_gate_retry_keeps_a_counted_disagreement() {
   # The second critic disagreed at the gate; the main slot hit QUOTA and is
   # retried. begin keeps the counted DISAGREE, so the retried round cannot lock.
-  _round claude-then-codex "claude+codex-final"; _main AGREE; _second "counted codex" DISAGREE
+  _round claude-then-codex "claude+lock-gate"; _main AGREE; _second "counted codex" DISAGREE
   local rc=0; "$PAIR" begin "$TMP/r" 1 >/dev/null || rc=$?
   assert_exit 1 "$rc" "the main slot only"
   _main AGREE   # the retried main slot agrees

@@ -71,13 +71,44 @@ _real() {   # the real path of an existing file or dir, or nothing
   fi
 }
 _inode() { ls -di -- "$1" 2>/dev/null | awk '{ print $1 }'; }
-REAL_ROOT="$(_real_dir "$ROOT")"
+ROOTS_BAD=0   # a root that exists but cannot be resolved: a snapshot of it is not complete
+_ci_like() {   # _ci_like <string> <glob> — a case-insensitive match (macOS volumes are, by default)
+  local nc=0 r=1
+  shopt -q nocasematch && nc=1
+  shopt -s nocasematch
+  # shellcheck disable=SC2053
+  [[ $1 == $2 ]] && r=0
+  [ "$nc" = 1 ] || shopt -u nocasematch
+  return $r
+}
+_tracked_ci() {   # _tracked_ci <folder> <name> — git tracks <name> there (any spelling, any depth below it): 0 yes, 1 no, 2 cannot tell
+  local wt
+  if ! wt="$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null)"; then
+    [ -e "$1/.git" ] && return 2   # a .git that git cannot read: cannot tell
+    return 1                       # not in a work tree: nothing is tracked
+  fi
+  [ "$wt" = true ] || return 1
+  # Python runs ls-files itself: a git failure (a corrupt index) must be an answer of 2, never "not tracked".
+  "$KOJI_BIN/koji-py" -c 'import subprocess, sys
+n = sys.argv[2].lower()
+try:
+    r = subprocess.run(["git", "-C", sys.argv[1], "ls-files", "-z", "--", "."], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+except OSError:
+    sys.exit(2)
+if r.returncode != 0:
+    sys.exit(2)
+d = r.stdout.split(b"\0")
+sys.exit(0 if any(x.decode("utf-8", "surrogateescape").split("/")[0].lower() == n for x in d if x) else 1)' "$1" "$2"
+  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+REAL_ROOT="$(_real_dir "$ROOT")"; [ -n "$REAL_ROOT" ] || ROOTS_BAD=1
 REAL_HOME="$(_real_dir "$HOME")"
 REAL_DOCS=""; [ -n "${DOCS_PATH:-}" ] && [ -d "$DOCS_PATH" ] && REAL_DOCS="$(_real_dir "$DOCS_PATH")"
 REAL_TMPS=""
 for t in "${TMPDIR:-}" /tmp /private/tmp; do
-  [ -n "$t" ] && [ -d "$t" ] || continue
-  r="$(_real_dir "$t")" && REAL_TMPS="$REAL_TMPS$r$NL"
+  [ -n "$t" ] || continue
+  if [ ! -d "$t" ]; then [ "$t" = "${TMPDIR:-}" ] && ROOTS_BAD=1; continue; fi   # a set TMPDIR koji cannot inspect: the snapshot is not complete
+  if r="$(_real_dir "$t")" && [ -n "$r" ]; then REAL_TMPS="$REAL_TMPS$r$NL"; else ROOTS_BAD=1; fi
 done
 
 # A trailing slash or /. would make [ -L ] follow a symlink: strip them first.
@@ -93,7 +124,7 @@ _norm() {
 
 # _why_not <path> — empty when the path may be removed; else the reason.
 _why_not() {
-  local p rp t
+  local p rp t rest
   p="$(_norm "$1")"
   [ -e "$p" ] || [ -L "$p" ] || { echo "gone"; return; }
   [ -L "$p" ] && { echo "a symlink"; return; }
@@ -107,7 +138,7 @@ _why_not() {
   fi
   case "$REAL_ROOT/" in "$rp/"*) echo "holds the checkout"; return ;; esac
   # Any .git below: another checkout (a clone inside build/) with its own work.
-  [ -d "$rp" ] && [ -n "$(find "$rp" -name .git -print 2>/dev/null | head -n 1)" ] && { echo "holds a git checkout"; return; }
+  [ -d "$rp" ] && [ -n "$(find "$rp" -iname .git -print 2>/dev/null | head -n 1)" ] && { echo "holds a git checkout"; return; }
   # Inside this checkout first, even when the checkout itself sits in a temp root.
   case "$rp" in
     "$REAL_ROOT"/?*)
@@ -115,20 +146,21 @@ _why_not() {
       [ -z "$(git -C "$REAL_ROOT" ls-files -- "$rp" 2>/dev/null | head -n 1)" ] || { echo "holds tracked files"; return; }
       return ;;
   esac
-  while IFS= read -r t; do
+  rest="$REAL_TMPS"   # one temp root per line, no here-document (it needs a temp file in bash 3.2)
+  while [ -n "$rest" ]; do
+    t="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
     [ -n "$t" ] || continue
     case "$rp" in
       "$t"/?*)   # strictly inside a temp root — but never another checkout's tracked work
         if [ -d "$rp" ]; then
           [ -z "$(git -C "$rp" ls-files 2>/dev/null | head -n 1)" ] || { echo "holds tracked files"; return; }
-        elif git -C "$(dirname "$rp")" ls-files --error-unmatch -- "$(basename "$rp")" >/dev/null 2>&1; then
-          echo "a tracked file"; return
+        else
+          _tracked_ci "$(dirname "$rp")" "$(basename "$rp")"
+          case $? in 1) ;; 0) echo "a tracked file"; return ;; *) echo "cannot tell if it is tracked"; return ;; esac
         fi
         return ;;
     esac
-  done <<EOF
-$REAL_TMPS
-EOF
+  done
   echo "outside \$TMPDIR, /tmp and this checkout"
 }
 
@@ -137,16 +169,210 @@ _human() {   # KB → a short size
   awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k/1048576; else if (k >= 1024) printf "%.0f MB", k/1024; else printf "%d KB", k }'
 }
 # One writer at a time: add appends, clean rewrites. A lock older than 10
-# minutes is a dead process's, and is taken over.
-_lock() {   # _lock <seconds to wait> — 0 when held
+# minutes is a dead process's, and is taken over. A lock that cannot be made
+# and is not there is a folder koji may not write (read-only, or a sandbox such
+# as Codex's workspace-write): that fails at once, not after the wait.
+_lock() {   # _lock <seconds to wait> — 0 held, 1 another holds it, 2 cannot write
   local n=0
-  mkdir -p "$REG_DIR" 2>/dev/null || return 1
+  mkdir -p "$REG_DIR" 2>/dev/null || return 2
   until mkdir "$LOCK" 2>/dev/null; do
-    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null; continue; fi
+    if [ ! -d "$LOCK" ]; then mkdir "$LOCK" 2>/dev/null && break; [ -d "$LOCK" ] || return 2; fi
+    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null && continue; fi
     n=$((n + 1)); [ "$n" -le "$1" ] || return 1
     sleep 1
   done
   trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+}
+
+# ---- runs: snap / mark / finish (0.16.0) ------------------------------------
+# <run_dir>/snapshot  `# root <dir>` lines, then `inode<TAB>path` for each depth-1
+#                     entry of those roots, then `# end` (no end line: never trusted)
+# <run_dir>/started   float epoch   <run_dir>/work/  the run's own files
+# <run_dir>/made      `device<TAB>inode<TAB>real path` per marked path
+# $KOJI_STATE_DIR/runs/<id>   `run dir real path<TAB>checkout`, one per run
+_dev() { stat -c %d "$1" 2>/dev/null || stat -f %d "$1" 2>/dev/null; }
+_birth() {   # birth time of the path itself (float), or nothing when unknown
+  local b
+  b="$("$KOJI_BIN/koji-py" -c 'import os,sys
+try: print(os.lstat(sys.argv[1]).st_birthtime)
+except AttributeError: sys.exit(1)' "$1" 2>/dev/null)" && [ -n "$b" ] && { printf '%s\n' "$b"; return; }
+  b="$(stat -c %W "$1" 2>/dev/null)"
+  case "$b" in ''|0|*[!0-9]*) return ;; esac
+  printf '%s\n' "$b"
+}
+_same_dir() {   # _same_dir <path> <registered inode> — still the folder that was registered
+  case "${2:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$(_real "$1")" = "$1" ] && [ "$(_inode "$1")" = "$2" ]
+}
+_inside() {   # _inside <path> <folder> — any spelling: a case-insensitive volume has Output and OUTPUT
+  local a b
+  a="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"; b="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  case "$a/" in "$b/"*) return 0 ;; esac; return 1
+}
+
+# Open files: one lsof call per process. Nothing is removed when the answer is unknown.
+LSOF_STATE=""; LSOF_OUT=""
+_lsof_init() {
+  [ -z "$LSOF_STATE" ] || return 0
+  command -v lsof >/dev/null 2>&1 || { LSOF_STATE=missing; return 0; }
+  local out rc=0
+  out="$("$KOJI_BIN/koji-timeout" "${KOJI_LSOF_TIMEOUT:-10}" lsof -b -w -n -P -Fn -u "$(id -u)" 2>/dev/null </dev/null)" || rc=$?
+  case "$rc" in 0|1) ;; *) LSOF_STATE=unknown; return 0 ;; esac   # exit 1 with records is normal
+  LSOF_OUT="$(printf '%s\n' "$out" | grep '^n/' | sed 's/^n//')"
+  if [ -n "$LSOF_OUT" ]; then LSOF_STATE=ok; else LSOF_STATE=unknown; fi
+}
+_prune_index() {   # drop index entries whose run dir is gone (a temp .<id>.<pid> is a dotfile: never matched)
+  local f dir ck
+  for f in "$KOJI_STATE_DIR/runs"/*; do
+    [ -f "$f" ] || continue
+    dir=""; IFS="$TAB" read -r dir ck < "$f" || true
+    [ -n "$dir" ] && [ ! -d "$dir" ] && rm -f "$f"
+  done
+  return 0
+}
+# Other live runs: index entries whose dir exists without koji-done, minus the
+# run dirs on this command line ($EXCL, newline-wrapped real paths).
+EXCL="$NL"; LIVE_DONE=""; LIVE_PATHS=""
+_live_init() {
+  [ -z "$LIVE_DONE" ] || return 0
+  LIVE_DONE=1
+  local f dir ck
+  for f in "$KOJI_STATE_DIR/runs"/*; do
+    [ -f "$f" ] || continue
+    dir=""; IFS="$TAB" read -r dir ck < "$f" || true
+    [ -n "$dir" ] || continue
+    if [ ! -d "$dir" ]; then [ "${DRY:-0}" = 1 ] || rm -f "$f"; continue; fi   # the run dir is gone: prune the entry (not in a dry run)
+    [ -f "$dir/koji-done" ] && continue
+    case "$EXCL" in *"$NL$dir$NL"*) continue ;; esac
+    LIVE_PATHS="$LIVE_PATHS$dir$NL"
+    [ -f "$dir/made" ] && LIVE_PATHS="$LIVE_PATHS$(awk -F'\t' 'NF >= 3 { print $3 }' "$dir/made")$NL"
+  done
+}
+
+# _verdict <dev> <inode> <real path> <run dir> — empty when the path may be removed;
+# else the reason it is kept ("gone" when it is not there).
+_verdict() {
+  local dev="$1" ino="$2" rp="$3" rd="$4" why par inroot=0 snap_ino="" b started lp rest prot=0
+  [ -f "$rd/snapshot" ] && [ "$(tail -n 1 "$rd/snapshot")" = "# end" ] || { echo "no complete snapshot"; return; }
+  [ -e "$rp" ] || [ -L "$rp" ] || { echo gone; return; }
+  why="$(_why_not "$rp")"
+  case "$why" in
+    "") ;;
+    outside*)   # one more place: a direct child of a DerivedData folder (Xcode's build output)
+      par="$(dirname "$rp")"
+      if [ "$(basename "$par")" != DerivedData ]; then echo "outside the temp folders and this checkout, $(_human "$(_size_kb "$rp")")"; return; fi
+      if [ -d "$rp" ]; then
+        [ -z "$(git -C "$rp" ls-files 2>/dev/null | head -n 1)" ] || { echo "holds tracked files"; return; }
+      else
+        _tracked_ci "$par" "$(basename "$rp")"
+        case $? in 1) ;; 0) echo "a tracked file"; return ;; *) echo "cannot tell if it is tracked"; return ;; esac
+      fi ;;
+    *) echo "$why"; return ;;
+  esac
+  [ "$(_real "$rp")" = "$rp" ] || { echo "its path changed since it was marked"; return; }
+  # Any spelling: a case-insensitive volume has App.XCARCHIVE and xcode/archives too.
+  { _ci_like "$rp/" '*/.git/*' || _ci_like "$rp/" '*.xcarchive/*' || _ci_like "$rp/" '*/Xcode/Archives/*'; } && prot=1
+  [ "$prot" = 0 ] || { echo "an archive, .git or Xcode/Archives path"; return; }
+  if [ -d "$rp" ] && [ -n "$(find "$rp" \( -iname '*.xcarchive' -o -iname .git -o -ipath '*/Xcode/Archives' \) -print 2>/dev/null | head -n 1)" ]; then
+    echo "holds an .xcarchive, a .git or Xcode/Archives"; return
+  fi
+  { [ "$(_dev "$rp")" = "$dev" ] && [ "$(_inode "$rp")" = "$ino" ]; } || { echo "replaced since it was marked"; return; }
+  # New: absent from the snapshot (a depth-1 child of a root, matched by inode: a
+  # case-insensitive volume spells the same file two ways), and not born before `started`.
+  par="$(dirname "$rp")"
+  b="$(_birth "$rp")"; started="$(cat "$rd/started" 2>/dev/null)"
+  if grep -qFx -- "# root $par" "$rd/snapshot"; then
+    inroot=1
+    snap_ino="$(P="$par/" I="$ino" awk -F'\t' '$1 == ENVIRON["I"] && index($2, ENVIRON["P"]) == 1 && index(substr($2, length(ENVIRON["P"]) + 1), "/") == 0 { print $1; exit }' "$rd/snapshot")"
+    [ -n "$snap_ino" ] && { echo "was there before the run"; return; }
+    snap_ino="$(RP="$rp" awk -F'\t' '$2 == ENVIRON["RP"] { print $1; exit }' "$rd/snapshot")"   # same path, another inode
+  fi
+  if [ "$inroot" = 1 ] && [ -z "$snap_ino" ] && { [ -z "$b" ] || [ -z "$started" ]; }; then :   # absent from the snapshot, no birth time to doubt it: new
+  else
+    [ -n "$b" ] && [ -n "$started" ] || { echo "cannot tell if the run made it (no birth time)"; return; }
+    [ "$("$KOJI_BIN/koji-py" -c 'import sys; print(1 if float(sys.argv[1]) > float(sys.argv[2]) else 0)' "$b" "$started" 2>/dev/null)" = 1 ] \
+      || { echo "born before the run started"; return; }
+  fi
+  # Not another live run's, nor inside or holding what another live run marked.
+  _live_init
+  rest="$LIVE_PATHS"
+  while [ -n "$rest" ]; do
+    lp="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
+    [ -n "$lp" ] || continue
+    if _inside "$rp" "$lp" || _inside "$lp" "$rp"; then echo "another run's ($lp)"; return; fi
+  done
+  # Not in use.
+  case "$LSOF_STATE" in
+    missing) ;;
+    ok) if printf '%s\n' "$LSOF_OUT" | RP="$rp" awk 'BEGIN { r = tolower(ENVIRON["RP"]) } { l = tolower($0); if (l == r || index(l, r "/") == 1) f = 1 } END { exit !f }'; then
+          echo "in use (open file)"; return
+        fi ;;
+    *) echo "open files unknown (lsof failed or gave nothing)"; return ;;
+  esac
+  return 0
+}
+
+# _process_made <run dir> — the run's `made` list through the rules; adds to
+# REMOVED, REMOVED_KB, KEPT, KEPT_LIST. DRY is honored.
+_process_made() {
+  local rd="$1" dev ino rp v kb
+  [ -s "$rd/made" ] || return 0
+  _live_init; _lsof_init
+  while IFS="$TAB" read -r dev ino rp; do
+    [ -n "${rp:-}" ] || continue
+    v="$(_verdict "$dev" "$ino" "$rp" "$rd" </dev/null)"
+    case "$v" in
+      gone) ;;
+      "")
+        kb="$(_size_kb "$rp")"; kb="${kb:-0}"
+        if [ "$DRY" = 0 ]; then
+          if ! { [ "$(_dev "$rp")" = "$dev" ] && [ "$(_inode "$rp")" = "$ino" ] && [ "$(_real "$rp")" = "$rp" ]; }; then
+            KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$rp (replaced while measured)"; continue
+          fi
+          rm -rf -- "$rp" 2>/dev/null
+          if [ -e "$rp" ] || [ -L "$rp" ]; then
+            KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$rp (could not remove)"; continue
+          fi
+          mkdir -p "$REG_DIR" 2>/dev/null
+          printf '%s\tremoved\t%s\t%s\tmarked by %s\n' "$(date +%s)" "$kb" "$rp" "$(basename "$rd")" >> "$LOG"
+        fi
+        REMOVED=$((REMOVED + 1)); REMOVED_KB=$((REMOVED_KB + kb)) ;;
+      *)
+        KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$rp ($v)"
+        if [ "$DRY" = 0 ]; then
+          mkdir -p "$REG_DIR" 2>/dev/null
+          printf '%s\tkept\t-\t%s\t%s\n' "$(date +%s)" "$rp" "$v" >> "$LOG"
+        fi ;;
+    esac
+  done < "$rd/made"
+}
+
+# _new_entries <run dir>… — "kb<TAB>path" for each depth-1 entry of the snapshots'
+# roots that is not in its snapshot and not marked (nor holding or inside a
+# marked path), largest first.
+_new_entries() {
+  local rd e m skip rest marks=""
+  for rd in "$@"; do [ -f "$rd/made" ] && marks="$marks$(awk -F'\t' 'NF >= 3 { print $3 }' "$rd/made")$NL"; done
+  for rd in "$@"; do
+    [ "$(tail -n 1 "$rd/snapshot" 2>/dev/null)" = "# end" ] || continue
+    { [ -f "$rd/keep" ] || [ ! -f "$rd/koji-done" ]; } && continue   # a kept or unfinished run removes nothing
+    grep '^# root ' "$rd/snapshot" | sed 's/^# root //' | while IFS= read -r root; do
+      awk -F'\t' 'NR == FNR { if ($2 != "") s[$2] = 1; next } !($0 in s)' "$rd/snapshot" \
+        <(find "$root" -mindepth 1 -maxdepth 1 2>/dev/null)
+    done
+  done | sort -u | while IFS= read -r e; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    skip=0
+    for rd in "$@"; do [ "$e" = "$(_real_dir "$rd")" ] && skip=1; done
+    rest="$marks"
+    while [ -n "$rest" ]; do
+      m="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
+      [ -n "$m" ] || continue
+      if _inside "$e" "$m" || _inside "$m" "$e"; then skip=1; fi
+    done
+    [ "$skip" = 0 ] || continue
+    printf '%s\t%s\n' "$(_size_kb "$e")" "$e"
+  done | sort -rn -k1,1
 }
 
 CMD="${1:-}"; [ -n "$CMD" ] || _usage; shift
@@ -174,7 +400,9 @@ case "$CMD" in
     WHY="$(_why_not "$P")"
     [ -z "$WHY" ] || { echo "koji-scratch: not registered — $P: $WHY" >&2; exit 2; }
     RP="$(_real "$P")"; INO="$(_inode "$RP")"; [ -n "$INO" ] || INO="-"
-    _lock 10 || { echo "koji-scratch: not registered — the registry is locked ($LOCK)" >&2; exit 2; }
+    _lock 10; LR=$?
+    [ "$LR" = 2 ] && { echo "koji-scratch: not registered — cannot write $REG_DIR; at the end only the run dir is removed" >&2; exit 2; }
+    [ "$LR" = 0 ] || { echo "koji-scratch: not registered — the registry is locked ($LOCK)" >&2; exit 2; }
     if [ -f "$REG" ] && awk -F'\t' -v p="$RP" '$4 == p { f = 1 } END { exit !f }' "$REG"; then
       exit 0   # already registered
     fi
@@ -191,6 +419,174 @@ case "$CMD" in
     done < "$REG"
     exit 0 ;;
 
+  snap)
+    [ $# -eq 1 ] || _usage
+    RD="$(_real_dir "$1")" || { echo "koji-scratch: snap: no such run dir: $1" >&2; exit 2; }
+    ID="$(basename "$1")"
+    # The registration first: it refuses a run dir that is not disposable.
+    "$KOJI_BIN/koji-scratch" add "$RD" --kind run --run "$ID" || exit 2
+    "$KOJI_BIN/koji-py" -c 'import time; print("%.6f" % time.time())' > "$RD/started" 2>/dev/null \
+      && [ -s "$RD/started" ] || { echo "koji-scratch: snap: cannot write $RD/started" >&2; exit 2; }
+    mkdir -p "$RD/work" || { echo "koji-scratch: snap: cannot make $RD/work" >&2; exit 2; }
+    ROOTS="$NL"; BAD="$ROOTS_BAD"
+    rest="$REAL_TMPS$REAL_ROOT"   # no here-document: it needs a temp file, and on a full disk reads nothing
+    while [ -n "$rest" ]; do
+      r="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
+      [ -n "$r" ] || continue
+      [ -d "$r" ] || { BAD=1; continue; }
+      case "$ROOTS" in *"$NL$r$NL"*) ;; *) ROOTS="$ROOTS$r$NL" ;; esac
+    done
+    SNAP="$RD/.snapshot.$$"
+    {
+      printf '%s' "$ROOTS" | sed '/^$/d; s/^/# root /'
+      rest="$ROOTS"
+      while [ -n "$rest" ]; do
+        r="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
+        [ -n "$r" ] || continue
+        [ -r "$r" ] && [ -x "$r" ] || { BAD=1; continue; }   # a folder koji cannot list: the snapshot is not complete
+        # One scandir per root: an entry that vanished is skipped, any other error (EIO, EACCES…)
+        # leaves the snapshot without its end line.
+        "$KOJI_BIN/koji-py" -c 'import os, sys
+r = sys.argv[1]; w = sys.stdout.buffer.write
+try:
+    it = os.scandir(r)
+except OSError:
+    sys.exit(1)
+with it:
+    while True:
+        try:
+            e = next(it)
+        except StopIteration:
+            break
+        except OSError:
+            sys.exit(1)
+        n = os.fsencode(e.name)
+        if b"\t" in n or b"\n" in n:
+            continue
+        try:
+            i = e.stat(follow_symlinks=False).st_ino
+        except FileNotFoundError:
+            continue
+        except OSError:
+            sys.exit(1)
+        w(b"%d\t%s/%s\n" % (i, os.fsencode(r), n))' "$r" 2>/dev/null || BAD=1
+      done
+      [ "$BAD" = 1 ] || echo "# end"
+    } > "$SNAP" 2>/dev/null && mv -f "$SNAP" "$RD/snapshot" 2>/dev/null \
+      || { rm -f "$SNAP"; echo "koji-scratch: snap: cannot write $RD/snapshot" >&2; exit 2; }
+    [ "$BAD" = 0 ] || echo "koji-scratch: snap: could not read every folder; the snapshot is incomplete, so cleanup will remove nothing marked" >&2
+    # A fixed visible name from a strong hash of the real path: two runs with one basename
+    # must not share an entry, and a name starting with a dot would be a hidden one.
+    IDX="run-$("$KOJI_BIN/koji-py" -c 'import hashlib, os, sys; print(hashlib.sha256(os.fsencode(sys.argv[1])).hexdigest()[:16])' "$RD" 2>/dev/null)"
+    [ "$IDX" != "run-" ] || { rm -f "$RD/snapshot" "$RD/started"; echo "koji-scratch: snap: cannot name the run index entry" >&2; exit 2; }
+    mkdir -p "$KOJI_STATE_DIR/runs" 2>/dev/null \
+      && printf '%s\t%s\n' "$RD" "$REAL_ROOT" > "$KOJI_STATE_DIR/runs/.$IDX.$$" \
+      && mv -f "$KOJI_STATE_DIR/runs/.$IDX.$$" "$KOJI_STATE_DIR/runs/$IDX" \
+      || { rm -f "$KOJI_STATE_DIR/runs/.$IDX.$$" "$RD/snapshot" "$RD/started"; echo "koji-scratch: snap: cannot write the run index in $KOJI_STATE_DIR/runs" >&2; exit 2; }
+    echo "koji-scratch: your own files go in $RD/work; mark anything you build or create elsewhere with: koji-scratch mark \"$RD\" <path>"
+    exit 0 ;;
+
+  mark)
+    [ $# -ge 2 ] || _usage
+    RD="$(_real_dir "$1")" && [ -f "$RD/snapshot" ] || { echo "koji-scratch: mark: $1 is not a run dir with a snapshot (run koji-scratch snap first)" >&2; exit 2; }
+    shift
+    LINES=""
+    for P in "$@"; do
+      case "$P" in *"$TAB"*|*"$NL"*) echo "koji-scratch: mark: not marked — a tab or a newline in the path" >&2; exit 2 ;; esac
+      P="$(_norm "$P")"
+      { [ -e "$P" ] || [ -L "$P" ]; } || { echo "koji-scratch: mark: not marked — $P does not exist" >&2; exit 2; }
+      case "$(basename "$P")" in .|..|/) echo "koji-scratch: mark: not marked — $P" >&2; exit 2 ;; esac
+      D="$(_real_dir "$(dirname "$P")")" || { echo "koji-scratch: mark: not marked — cannot resolve the folder of $P" >&2; exit 2; }
+      case "$D" in /) RP="/$(basename "$P")" ;; *) RP="$D/$(basename "$P")" ;; esac   # the last part stays as given
+      DV="$(_dev "$RP")"; IN="$(_inode "$RP")"
+      [ -n "$DV" ] && [ -n "$IN" ] || { echo "koji-scratch: mark: not marked — cannot read $P" >&2; exit 2; }
+      LINES="$LINES$DV$TAB$IN$TAB$RP$NL"
+    done
+    rest="$LINES"
+    while [ -n "$rest" ]; do
+      L="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
+      [ -n "$L" ] || continue
+      DV="${L%%"$TAB"*}"; RP="${L#*"$TAB"}"; IN="${RP%%"$TAB"*}"; RP="${RP#*"$TAB"}"
+      [ -n "$RP" ] || continue
+      [ -f "$RD/made" ] && awk -F'\t' -v p="$RP" '$3 == p { f = 1 } END { exit !f }' "$RD/made" && continue
+      printf '%s\t%s\t%s\n' "$DV" "$IN" "$RP" >> "$RD/made" || { echo "koji-scratch: mark: cannot write $RD/made" >&2; exit 2; }
+    done
+    exit 0 ;;
+
+  finish)
+    LIST=0; RDS=""; rest=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --list) LIST=1 ;;
+        *) if D="$(_real_dir "$1")"; then RDS="$RDS$D$NL"; EXCL="$EXCL$D$NL"; else echo "koji-scratch: finish: no such run dir: $1" >&2; fi ;;
+      esac
+      shift
+    done
+    [ -n "$RDS" ] || { echo "koji cleanup: nothing to finish"; exit 0; }
+    # Own list, no word splitting: a run dir path may hold a space.
+    RDARR=(); rest="$RDS"
+    while [ -n "$rest" ]; do
+      D="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
+      [ -n "$D" ] && RDARR+=("$D")
+    done
+    if [ "$LIST" = 1 ]; then
+      DRY=1; REMOVED=0; REMOVED_KB=0; KEPT=0; KEPT_LIST=""
+      KEEPER=""; for D in "${RDARR[@]}"; do [ -f "$D/keep" ] && { KEEPER="$D"; break; }; done
+      for D in "${RDARR[@]}"; do
+        echo "run $(basename "$D"):"
+        if [ -f "$D/keep" ]; then echo "  keep file: nothing would be removed"
+        elif [ -n "$KEEPER" ]; then echo "  keep file in $KEEPER: nothing would be removed for this batch"
+        elif [ ! -f "$D/koji-done" ]; then echo "  no koji-done yet: nothing would be removed"
+        elif [ -s "$D/made" ]; then
+          _live_init; _lsof_init
+          while IFS="$TAB" read -r DV IN RP; do
+            [ -n "${RP:-}" ] || continue
+            V="$(_verdict "$DV" "$IN" "$RP" "$D" </dev/null)"
+            printf '  marked\t%s\t%s\n' "${V:-would remove}" "$RP"
+          done < "$D/made"
+        fi
+      done
+      [ -z "$KEEPER" ] || exit 0
+      _new_entries "${RDARR[@]}" | while IFS="$TAB" read -r KB E; do printf '  new, not marked\t%s\t%s\n' "$(_human "$KB")" "$E"; done
+      exit 0
+    fi
+    for D in "${RDARR[@]}"; do
+      if [ -f "$D/keep" ]; then echo "koji cleanup: kept everything — $D/keep says keep"; exit 0; fi
+    done
+    DRY=0; REMOVED=0; REMOVED_KB=0; KEPT=0; KEPT_LIST=""
+    for D in "${RDARR[@]}"; do
+      if [ ! -f "$D/koji-done" ]; then   # an interrupted run keeps everything
+        KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$D (run not finished)"; continue
+      fi
+      _process_made "$D"
+    done
+    NEW="$(_new_entries "${RDARR[@]}")"   # before the run dirs go: it reads their snapshots
+    for D in "${RDARR[@]}"; do
+      [ -f "$D/koji-done" ] || continue
+      [ -f "$D/made" ] && mv -f "$D/made" "$D/made.done" 2>/dev/null
+      "$KOJI_BIN/koji-scratch" clean --run "$(basename "$D")" >/dev/null 2>&1 </dev/null   # the run dir, and builds registered for it the old way
+      # The registry may be unwritable (read-only, a sandbox), so clean could not
+      # act: the run dir was handed to us and is done, so it goes under add's rules.
+      if [ -d "$D" ]; then
+        _lock 0; LR=$?   # only when the registry cannot be written; a refusal by clean stands
+        if [ "$LR" = 0 ]; then rmdir "$LOCK" 2>/dev/null; trap - EXIT
+        elif [ "$LR" = 2 ] && [ -z "$(_why_not "$D")" ]; then rm -rf "$D" 2>/dev/null; fi
+      fi
+      if [ -e "$D" ]; then KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$D (run dir not removed)"; fi
+    done
+    _prune_index
+    OUT="koji cleanup: removed $REMOVED ($(_human "$REMOVED_KB"))"
+    [ "$KEPT" -gt 0 ] && OUT="$OUT · kept: $KEPT_LIST"
+    [ "$LSOF_STATE" = missing ] && OUT="$OUT · open files not checked (no lsof)"
+    if [ -n "$NEW" ]; then
+      N="$(printf '%s\n' "$NEW" | wc -l | tr -d ' ')"
+      TOP="$(printf '%s\n' "$NEW" | head -n 5 | while IFS="$TAB" read -r KB E; do printf '%s (%s), ' "$E" "$(_human "$KB")"; done)"
+      OUT="$OUT · new, not marked: ${TOP%, }"
+      [ "$N" -gt 5 ] && OUT="$OUT, +$((N - 5)) more"
+    fi
+    printf '%s\n' "$OUT"
+    exit 0 ;;
+
   clean)
     RUNS=" "; DRY=0
     while [ $# -gt 0 ]; do
@@ -204,16 +600,18 @@ case "$CMD" in
       esac
     done
     if [ ! -s "$REG" ]; then echo "koji cleanup: nothing registered"; exit 0; fi
-    _lock 30 || { echo "koji cleanup: skipped — another cleanup holds $LOCK"; exit 0; }
+    _lock 30; LR=$?
+    [ "$LR" = 2 ] && { echo "koji cleanup: skipped — cannot write $REG_DIR"; exit 0; }
+    [ "$LR" = 0 ] || { echo "koji cleanup: skipped — another cleanup holds $LOCK"; exit 0; }
     KEEP="$(mktemp "$REG_DIR/.keep.XXXXXX")" || { echo "koji cleanup: skipped — cannot write in $REG_DIR"; exit 0; }
     trap 'rm -f "$KEEP"; rmdir "$LOCK" 2>/dev/null' EXIT
     NOW="$(date +%s)"
     # Runs that are done: their dir holds koji-done, or was registered 7+ days ago.
     DONE_RUNS=" "; KNOWN_RUNS=" "
-    while IFS="$TAB" read -r ts run kind p _rest; do
+    while IFS="$TAB" read -r ts run kind p _pu _se _ino; do
       [ "${kind:-}" = run ] && [ "${run:--}" != - ] || continue
       KNOWN_RUNS="$KNOWN_RUNS$run "
-      if [ -f "$p/koji-done" ] || [ $((NOW - ${ts:-0})) -gt 604800 ]; then DONE_RUNS="$DONE_RUNS$run "; fi
+      if { [ -f "$p/koji-done" ] && _same_dir "$p" "${_ino:-}"; } || [ $((NOW - ${ts:-0})) -gt 604800 ]; then DONE_RUNS="$DONE_RUNS$run "; fi
     done < "$REG"
     REMOVED=0; REMOVED_KB=0; GONE=0; DROPPED=0; KEPT=0; KEPT_LIST=""
     while IFS="$TAB" read -r ts run kind p purpose sess ino; do
@@ -223,6 +621,11 @@ case "$CMD" in
       age=$((NOW - ${ts:-0}))
       # Is this entry done with? (the reason it is not, when it is not)
       WAIT=""
+      if [ "$kind" = run ] && [ -e "$p" ] && { [ "$RUNS" = " " ] || case "$RUNS" in *" $run "*) true ;; *) false ;; esac; } && ! _same_dir "$p" "$ino"; then   # not the run dir that was registered: its marks and koji-done are not trusted
+        DROPPED=$((DROPPED + 1))
+        [ "$DRY" = 1 ] || printf '%s\tdropped\t-\t%s\t%s\n' "$NOW" "$p" "replaced since it was registered" >> "$LOG"
+        continue
+      fi
       if [ "$RUNS" != " " ]; then
         case "$RUNS" in *" $run "*) ;; *) printf '%s\n' "$line" >> "$KEEP"; continue ;; esac
         [ "$kind" = run ] && [ ! -f "$p/koji-done" ] && WAIT="run not finished"
@@ -232,6 +635,14 @@ case "$CMD" in
         case "$DONE_RUNS" in *" $run "*) ;; *) WAIT="its run is not finished" ;; esac
       elif [ "$sess" != "$SID" ] || [ "$SID" = - ]; then
         [ "$age" -gt 86400 ] || WAIT="another session's, under a day old"
+      fi
+      if [ -z "$WAIT" ] && [ "$kind" = run ]; then   # a run that is done, or 7 days old
+        if [ -f "$p/keep" ]; then WAIT="has a keep file"
+        elif [ ! -f "$p/koji-done" ] && [ -s "$p/made" ]; then WAIT="unfinished run with marked paths"
+        elif [ -f "$p/koji-done" ]; then _process_made "$p"; fi
+        if [ -n "$WAIT" ]; then   # named in the line, whoever's it is
+          printf '%s\n' "$line" >> "$KEEP"; KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p ($WAIT)"; continue
+        fi
       fi
       if [ -n "$WAIT" ]; then   # this session's own waits are reported; others' stay quiet
         printf '%s\n' "$line" >> "$KEEP"
@@ -259,6 +670,12 @@ case "$CMD" in
       if [ "$DRY" = 1 ]; then
         REMOVED=$((REMOVED + 1)); REMOVED_KB=$((REMOVED_KB + kb)); printf '%s\n' "$line" >> "$KEEP"; continue
       fi
+      if [ "$(_inode "$p")" != "$ino" ] || [ "$(_real "$p")" != "$p" ]; then   # right before the rm, as _process_made does
+        KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p (replaced while measured)"
+        printf '%s\n' "$line" >> "$KEEP"
+        printf '%s\tkept\t-\t%s\t%s\n' "$NOW" "$p" "replaced while measured" >> "$LOG"
+        continue
+      fi
       rm -rf -- "$p" 2>/dev/null
       if [ -e "$p" ] || [ -L "$p" ]; then
         KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p (could not remove)"
@@ -271,6 +688,7 @@ case "$CMD" in
     done < "$REG"
     if [ "$DRY" = 0 ]; then
       if [ -s "$KEEP" ]; then mv -f "$KEEP" "$REG"; else rm -f "$REG" "$KEEP"; fi
+      _prune_index
     fi
     OUT="koji cleanup:"
     [ "$DRY" = 1 ] && OUT="koji cleanup (dry run):"

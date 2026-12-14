@@ -18,7 +18,7 @@
 # A fix review then gets the template's FIX REVIEW text and the findings, each
 # with its severity.
 #
-# --cross <family> (claude, agy or codex) writes that family's cross leg prompt
+# --cross <family> (claude, agy or codex, each with a -b form) writes that family's cross leg prompt
 # instead: the template's "## Cross-review prompt" block, filled from
 # gate-<gate_id>-attempt-<n>-<family>-cross-targets.json (required, a non-empty
 # array), the patch and known-issues.md, into
@@ -30,10 +30,10 @@
 # written. Exit 2: usage.
 set -euo pipefail
 
-USAGE="usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross claude|agy|codex]"
+USAGE="usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross claude|claude-b|agy|agy-b|codex|codex-b]"
 case "$#:${5:-}:${6:-}" in
   4::) ;;
-  6:--cross:claude|6:--cross:agy|6:--cross:codex) ;;
+  6:--cross:claude|6:--cross:claude-b|6:--cross:agy|6:--cross:agy-b|6:--cross:codex|6:--cross:codex-b) ;;
   *) echo "$USAGE" >&2; exit 2 ;;
 esac
 for a in "$1" "$2" "$3" "$4"; do [ -n "$a" ] || { echo "$USAGE" >&2; exit 2; }; done

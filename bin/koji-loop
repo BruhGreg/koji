@@ -28,7 +28,7 @@
 # lockable  exit 0 when the verdict may lock this plan round: AGREE always,
 #           PARTIAL from round 3 (bar, step-back). Else exit 1.
 # split     /duet-plan: move the drafter's "## Responses" section out of
-#           round-<N>-claude.md into ledger.md (the settled points every later
+#           round-<N>-<lead cli>.md into ledger.md (the settled points every later
 #           reviewer reads), so it never reaches the saved plan. Only from round
 #           2 (round 1 answers no critique), and only when it is the draft's
 #           FIRST heading: lines above it (a drafter's opening sentence) go to
@@ -53,6 +53,12 @@ usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] |
 [ $# -ge 2 ] || usage
 CMD="$1"; RUN="$2"
 [ -d "$RUN" ] || die "no run dir: $RUN"
+case "$CMD" in split|sizes|notes)   # the lead's own CLI and name; an unknown lead stops here
+  KL="${0%/*}"; case "$0" in */*) ;; *) KL=. ;; esac
+  KL="$(cd "$KL" 2>/dev/null && pwd)/koji-lead"
+  LEAD_CLI=$("$KL" cli) || die "the lead is unknown (koji-lead cli failed)"
+  LEAD_NAME=$("$KL" name) || die "the lead is unknown (koji-lead name failed)" ;;
+esac
 
 kpy() {   # the first real Python 3, next to this script
   local d; case "$0" in */*) d="${0%/*}" ;; *) d=. ;; esac
@@ -62,7 +68,7 @@ kpy() {   # the first real Python 3, next to this script
 if [ "$CMD" = split ]; then
   [ $# -eq 3 ] || usage
   case "$3" in ''|*[!0-9]*) die "round must be a number: $3" ;; esac
-  F="$RUN/round-$3-claude.md"
+  F="$RUN/round-$3-$LEAD_CLI.md"
   [ "$3" -ge 2 ] && [ -f "$F" ] && [ ! -e "$RUN/.split-$3" ] || exit 0
   kpy - "$F" "$RUN/ledger.md" "$3" "$RUN/.split-$3" <<'PY' || die "cannot split $F"
 import re, sys
@@ -107,8 +113,8 @@ fi
 if [ "$CMD" = sizes ]; then
   [ $# -eq 2 ] || usage
   OUT=""; N=1; FIRST=0; LAST=0
-  while [ -f "$RUN/round-$N-claude.md" ]; do
-    B=$(wc -c < "$RUN/round-$N-claude.md" | tr -d '[:space:]')
+  while [ -f "$RUN/round-$N-$LEAD_CLI.md" ]; do
+    B=$(wc -c < "$RUN/round-$N-$LEAD_CLI.md" | tr -d '[:space:]')
     [ "$N" = 1 ] && FIRST="$B"
     LAST="$B"
     OUT="${OUT}${OUT:+, }r$N $(( (B + 512) / 1024 )) KB"
@@ -127,14 +133,14 @@ if [ "$CMD" = notes ]; then
   [ $# -eq 4 ] || usage
   case "$3" in ''|*[!0-9]*) die "round must be a number: $3" ;; esac
   [ -f "$4" ] || die "no body file: $4"
-  kpy - "$RUN" "$3" "$4" <<'PY' || die "cannot add the open notes to $4"
+  kpy - "$RUN" "$3" "$4" "$LEAD_CLI" "$LEAD_NAME" <<'PY' || die "cannot add the open notes to $4"
 import re, sys
-run, rnd, body = sys.argv[1:4]
+run, rnd, body, lead_cli, lead_name = sys.argv[1:6]
 VERDICT = r'^[\s*_>#`-]*VERDICT[\s*_`]*:'
-voices = [('reviewer', f'{run}/round-{rnd}-codex.md'),
-          ('Claude critic', f'{run}/round-{rnd}-claude-critique.md'),
+voices = [('reviewer', f'{run}/round-{rnd}-critique.md'),
+          (lead_name + ' critic', f'{run}/round-{rnd}-{lead_cli}-critique.md'),
           ('second outside critic', f'{run}/outside2/round-{rnd}.md'),
-          ('drafter', f'{run}/round-{rnd}-claude.md')]
+          ('drafter', f'{run}/round-{rnd}-{lead_cli}.md')]
 notes, quotes, seen = [], [], {''}
 for name, path in voices:
     try:

@@ -89,7 +89,7 @@ test_the_guard_before_a_commit() {
 }
 
 test_the_cleanup_deletes_only_what_the_session_owns() {
-  _setup; _cut 'rm -f "$SESSION_DIR/start"' 1 "$TMP/clean.sh"
+  _setup; _cut 'rm "$SESSION_DIR/start" "$SESSION_DIR/start-session"' 1 "$TMP/clean.sh"
   mkdir -p "$S" "$WS"
   git -C "$M" rev-parse HEAD > "$S/start"; echo sess-1 > "$S/start-session"
   # the worktree has no marker of its own and the session id differs: main's files stay
@@ -124,4 +124,61 @@ test_the_guard_block_says_a_failure_whatever_the_exit_code() {
   sed "s|\"\$KOJI\"/bin/koji-memory|$TMP/fakek/bin/koji-memory|" "$TMP/guard.sh" > "$TMP/guard2.sh"
   out=$(_run "$M" "$TMP/guard2.sh")
   assert_contains "Memory guard failed (exit 2) — nothing committed; changes remain staged." "$out"
+}
+
+test_the_scratch_clean_runs_in_sub_step_7_not_8() {
+  # sub-step 8 is skipped after a failed gate or commit; the leftover cleanup must not be
+  local n7 n8
+  n7=$(grep -n '^7\. \*\*After committing' "$KOJI/wrap/SKILL.md" | cut -d: -f1)
+  n8=$(grep -n '^8\. \*\*Delete the session-start sentinel' "$KOJI/wrap/SKILL.md" | cut -d: -f1)
+  c=$(grep -n 'koji-scratch clean' "$KOJI/wrap/SKILL.md" | cut -d: -f1)
+  assert_eq "1" "$(printf '%s\n' "$c" | grep -c .)" "one clean line"
+  [ "$c" -gt "$n7" ] && [ "$c" -lt "$n8" ] && _ok || _fail "clean is not in sub-step 7 (7=$n7 clean=$c 8=$n8)"
+}
+
+test_k5_merged_branch_line() {
+  _setup; _cut 'is already merged into' 1 "$TMP/k5.sh"
+  local R="$TMP/k5r"; rm -rf "$R"; mkdir -p "$R"
+  ( cd "$R" && git init -q -b main && echo a > a && git add a && G commit -qm one )
+  # a fresh branch: silent
+  git -C "$R" checkout -q -b fresh
+  out=$(_run "$R" "$TMP/k5.sh"); assert_eq "" "$out" "a fresh branch"
+  # a branch with its own commit, merged into main: fires
+  git -C "$R" checkout -q -b feat; echo b > "$R/b"; git -C "$R" add b; G -C "$R" commit -qm two
+  git -C "$R" checkout -q main; G -C "$R" merge -q --ff-only feat
+  git -C "$R" checkout -q feat
+  out=$(_run "$R" "$TMP/k5.sh")
+  assert_contains "⚠ feat is already merged into main — this wrap's commit lands on feat, where a kick-off on main will not see it." "$out"
+  # a stale local main, but origin/main holds HEAD: fires
+  git -C "$R" update-ref refs/remotes/origin/main "$(git -C "$R" rev-parse feat)"
+  git -C "$R" update-ref refs/heads/main "$(git -C "$R" rev-parse main~1)"
+  out=$(_run "$R" "$TMP/k5.sh")
+  assert_contains "⚠ feat is already merged into main" "$out" "stale local default, remote holds HEAD"
+  git -C "$R" update-ref refs/heads/main "$(git -C "$R" rev-parse feat)"
+  # no origin/HEAD: a stale local main must not beat origin/master, the only remote default
+  git -C "$R" update-ref -d refs/remotes/origin/main
+  git -C "$R" update-ref refs/remotes/origin/master "$(git -C "$R" rev-parse feat)"
+  git -C "$R" update-ref refs/heads/main "$(git -C "$R" rev-parse main~1)"
+  out=$(_run "$R" "$TMP/k5.sh")
+  assert_contains "⚠ feat is already merged into master" "$out" "origin/master wins over a stale local main"
+  git -C "$R" update-ref -d refs/remotes/origin/master
+  git -C "$R" update-ref refs/remotes/origin/main "$(git -C "$R" rev-parse feat)"
+  git -C "$R" update-ref refs/heads/main "$(git -C "$R" rev-parse feat)"
+  # the default branch, with a child branch holding HEAD: silent
+  git -C "$R" checkout -q main
+  out=$(_run "$R" "$TMP/k5.sh"); assert_eq "" "$out" "on the default branch"
+  # detached: silent
+  git -C "$R" checkout -q --detach
+  out=$(_run "$R" "$TMP/k5.sh"); assert_eq "" "$out" "detached HEAD"
+}
+
+test_wrap_blocks_that_use_detected_variables_source_koji_detect_first() {
+  local a
+  for a in 'HANDOFF_LINES=$(' 'UNARCHIVED=$('; do
+    _cut "$a" 1 "$TMP/blk.sh"
+    case "$(sed -n 1p "$TMP/blk.sh")" in
+      'source "$KOJI"/bin/koji-source koji-detect') _ok ;;
+      *) _fail "block holding [$a] does not start with the koji-detect source: $(sed -n 1p "$TMP/blk.sh")" ;;
+    esac
+  done
 }

@@ -8,6 +8,7 @@
 #      guard stops a review that koji itself started, and an agy lead that has
 #      not declared its family. It lives in koji-dispatch-lib, shared with every
 #      dispatch wrapper, so the rules cannot drift.
+#   1c. A warning when koji's state dir cannot be written (non-blocking).
 #   2. The outside-voice order and which providers are installed (non-blocking).
 #   3. Known-bad codex CLI warning (non-blocking): codex-cli 0.120.0-0.120.2
 #      have stdin deadlock bugs, and stdin is exactly how koji feeds prompts.
@@ -35,7 +36,7 @@ koji_harness_guard koji || exit $?
 LEAD_FAM=$(koji_lead_family)
 if [ "$(koji_lead_name)" != Claude ]; then   # any lead but Claude Code, an agy lead on a Claude model too
   LEAD_MODEL=$("$KOJI_BIN/koji-lead" model 2>/dev/null || echo -)
-  echo "koji: lead: $(koji_lead_name) ($LEAD_FAM$([ "$LEAD_MODEL" = - ] || printf ', %s' "$LEAD_MODEL")). In these skills, Claude means the lead — you. Tool equivalents: ~/.claude/skills/koji/references/harness.md" >&2
+  echo "koji: lead: $(koji_lead_name) ($LEAD_FAM$([ "$LEAD_MODEL" = - ] || printf ', %s' "$LEAD_MODEL")). Tool equivalents: ~/.claude/skills/koji/references/agent-leads.md" >&2
   if [ "$("$KOJI_BIN/koji-lead" harness 2>/dev/null)" = agy ]; then
     echo "koji: that is the model this conversation declared. If it now runs another model, run koji-lead set <model id> before going on." >&2
   fi
@@ -44,11 +45,21 @@ if [ "$(koji_lead_name)" != Claude ]; then   # any lead but Claude Code, an agy 
   fi
 fi
 
+# --- 1c. Can koji write its state dir? ------------------------------------------
+# Settings, run records and the cleanup registry live there. A sandbox (Codex's
+# workspace-write) can leave it read-only; the loss is silent unless said here.
+STATE_DIR="${KOJI_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/koji}"
+if mkdir -p "$STATE_DIR" 2>/dev/null && PROBE=$(mktemp "$STATE_DIR/.koji-write-probe.XXXXXX" 2>/dev/null); then
+  rm -f "$PROBE"
+else
+  echo "koji: cannot write $STATE_DIR — settings, run records and the cleanup registry will not be saved (a sandbox?). Run Codex with full access, or add $STATE_DIR to sandbox_workspace_write.writable_roots in ~/.codex/config.toml." >&2
+fi
+
 # --- 2. Order and presence ----------------------------------------------------
 ORDER=""
 for p in $(koji_outside_order); do
   if koji_outside_eligible "$p"; then ORDER="${ORDER:+$ORDER }$p"
-  else echo "koji: $p is the lead's own family ($LEAD_FAM) — never its outside voice" >&2; fi
+  else echo "koji: $p is the lead's own family or CLI ($LEAD_FAM) — never its outside voice (each CLI serves one family: agy = Gemini, codex = GPT, claude = Claude)" >&2; fi
 done
 AVAILABLE=""
 for p in $ORDER; do
@@ -64,14 +75,14 @@ case " $AVAILABLE " in
     if [ "$("$KOJI_BIN/koji-config" get agy_bypass 2>/dev/null)" = yes ]; then
       echo "koji: agy bypass: on (koji-config agy_bypass yes) — agy may run shell tools, under koji's deny rules" >&2
     else
-      echo "koji: agy bypass: off — agy reads files only, and codex answers when it needs a shell. koji-config set agy_bypass yes to change it" >&2
+      echo "koji: agy bypass: off — agy reads files only, and another voice answers when it needs a shell. koji-config set agy_bypass yes to change it" >&2
     fi ;;
 esac
 if [ -z "$AVAILABLE" ]; then
   if [ "$LEAD_FAM" = claude ]; then
-    echo "koji: no outside voice is installed (agy or codex) — outside reviews will fail to start." >&2
+    echo "koji: no outside voice is installed (agy, codex or claude) — outside reviews will fail to start." >&2
   else
-    echo "koji: no outside voice outside the lead's family is installed — outside reviews will fail to start." >&2
+    echo "koji: no outside voice besides the lead's own family and CLI is installed — outside reviews will fail to start." >&2
   fi
   exit 0
 fi

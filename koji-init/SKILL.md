@@ -275,7 +275,7 @@ Set `docs_dir` to the value determined by the workflow: `.koji` for fresh instal
 
 ```bash
 source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-memory kickoff 2>/dev/null | grep -E '^MEM_(STATE|NOTES)='
+~/.claude/skills/koji/bin/koji-memory kickoff 2>/dev/null | grep -E '^MEM_(STATE|NOTES)=' || :
 ```
 
 > Keep this project's memory in the repo (`$DOCS_DIR/memory/`, for every agent)? The notes are committed with the docs.

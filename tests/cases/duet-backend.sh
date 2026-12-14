@@ -123,23 +123,29 @@ test_provider_reads_the_record() {
   assert_eq none "$("$BE" provider "$TMP/p.rec" 2>/dev/null)"
 }
 
-test_provider_with_no_record_is_codex() {
-  assert_eq codex "$("$BE" provider "$TMP/no-such.rec" 2>/dev/null)" "a run that started before 0.11.0"
+test_provider_with_no_record_is_none() {
+  assert_eq none "$("$BE" provider "$TMP/no-such.rec" 2>"$TMP/p.err")" "never codex: no record proves no provider"
+  assert_file_contains "is missing" "$TMP/p.err" "and it says so"
 }
 
 test_a_record_that_proves_no_provider_is_none() {
   local t
-  for t in '' 'claude x' 'gemini y' '   '; do
+  for t in '' 'gemini y' '   '; do
     printf '%s\n' "$t" > "$TMP/p.rec"
     assert_eq none "$("$BE" provider "$TMP/p.rec" 2>"$TMP/p.err")" "token [$t]"
     assert_file_contains "treating it as none" "$TMP/p.err" "token [$t] warns"
   done
 }
 
+test_provider_accepts_claude() {
+  printf 'claude high — ok\n' > "$TMP/p.rec"
+  assert_eq claude "$("$BE" provider "$TMP/p.rec" 2>/dev/null)"
+}
+
 test_b_provider_precedence() {
   local d="$TMP/run-bp"; rm -rf "$d"; mkdir -p "$d"
   printf 'codex|max|max|opus\n' > "$d/duet-setup"
-  assert_eq codex "$("$BE" b-provider "$d" 2>/dev/null)" "no record yet"
+  assert_eq none "$("$BE" b-provider "$d" 2>/dev/null)" "no record yet proves no provider"
   printf 'agy xhigh — ok\n' > "$d/codex.provider"
   assert_eq agy "$("$BE" b-provider "$d" 2>/dev/null)" "the record names the CLI"
   touch "$d/codex.unavailable"
@@ -292,6 +298,148 @@ test_fanout_exit_codes() {
   assert_exit 2 "$rc" "unknown family"
 }
 
+# _ld <claude|codex|agy|bogus> <command…> — run as that lead (run.sh clears the markers).
+_ld() {
+  local who="$1"; shift
+  local e=(KOJI_STATE_DIR="$TMP/state")
+  case "$who" in
+    codex) e+=(CODEX_THREAD_ID=t) ;;
+    agy) e+=(ANTIGRAVITY_CONVERSATION_ID=c) ;;
+    bogus) e+=(KOJI_LEAD_FAMILY=bogus) ;;
+  esac
+  env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID -u KOJI_LEAD_FAMILY "${e[@]}" "$@"
+}
+# _ldlegs <lead> <tuple> <subcommand> — the legs under that lead, space-joined
+_ldlegs() { printf '%s\n' "$2" > "$TMP/duet-setup"; PATH="$(_clis agy codex)" _ld "$1" "$BE" "$3" "$TMP/duet-setup" 2>/dev/null | paste -sd ' ' -; }
+
+test_gate_and_review_legs_carry_the_leads_cli() {
+  local lead s v
+  for lead in claude codex agy; do
+    for s in claude claude-then-codex both codex; do
+      case "$s" in
+        claude) g="$lead"; r="$lead-b" ;;
+        claude-then-codex) g="$lead"; r=outside ;;
+        both) g="$lead outside"; r=outside ;;
+        codex) g=outside; r=outside ;;
+      esac
+      assert_eq "$g" "$(_ldlegs "$lead" "$s|max|xhigh|opus|one|auto" gate-legs)" "$lead lead, gate-legs $s"
+      assert_eq "$r" "$(_ldlegs "$lead" "$s|max|xhigh|opus|one|auto" review-legs)" "$lead lead, review-legs $s"
+    done
+  done
+  assert_eq "claude agy codex" "$(_ldlegs claude 'both|max|xhigh|opus|both|auto' gate-legs)" "claude lead keeps both voices"
+  assert_eq "codex outside" "$(_ldlegs codex 'both|max|xhigh|opus|both|auto' gate-legs)" "codex lead: one voice"
+  assert_eq "codex-b" "$(_ldlegs codex 'claude|max|xhigh|opus|both|auto' review-legs)" "strategy claude under Codex: codex-b"
+}
+
+# _lp <lead> <PATH> <voices> — outside-legs under a lead: claude | codex | agy-gemini | agy-claude | agy-gpt
+_lp() {
+  local who="$1" model=""
+  local e=(KOJI_STATE_DIR="$TMP/state")
+  case "$who" in
+    codex) e+=(CODEX_THREAD_ID=t) ;;
+    agy-*) e+=(ANTIGRAVITY_CONVERSATION_ID="lp-$who")
+           case "$who" in agy-gemini) model=gemini-4-neon ;; agy-claude) model=claude-opus-5-5 ;; *) model=gpt-5.5 ;; esac
+           env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY "${e[@]}" "$KOJI/bin/koji-lead" set "$model" >/dev/null 2>&1 ;;
+  esac
+  env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID -u KOJI_LEAD_FAMILY \
+    "${e[@]}" PATH="$2" "$BE" outside-legs --voices "$3" 2>"$TMP/be.err" | paste -sd ' ' -
+}
+
+test_both_voices_are_the_pair_the_lead_allows() {
+  local p; p=$(_clis agy codex claude)
+  assert_eq "agy codex"   "$(_lp claude "$p" both)"      "Claude Code: agy + codex"
+  assert_eq "agy claude"  "$(_lp codex "$p" both)"       "Codex: agy + claude"
+  assert_eq "codex claude" "$(_lp agy-gemini "$p" both)" "agy on Gemini: codex + claude"
+  assert_eq "0" "$(grep -c . "$TMP/be.err")" "a pair says nothing"
+  assert_eq "outside" "$(_lp agy-claude "$p" both)" "agy on Claude: one voice"
+  assert_contains "only codex may serve" "$(cat "$TMP/be.err")"
+  assert_eq "outside" "$(_lp agy-gpt "$p" both)" "agy on GPT: one voice"
+  assert_contains "only claude may serve" "$(cat "$TMP/be.err")"
+  assert_eq "1" "$(grep -c . "$TMP/be.err")" "one stderr line"
+  assert_eq "outside" "$(_lp codex "$p" one)" "one voice is the walk under any lead"
+}
+
+test_the_pair_follows_outside_order_and_a_missing_cli_falls_back() {
+  local p; p=$(_clis agy codex claude)
+  KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" set outside_order claude,agy,codex >/dev/null
+  assert_eq "claude agy" "$(_lp codex "$p" both)" "Codex lead, order claude first"
+  KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" set outside_order agy,codex,claude >/dev/null
+  assert_eq "outside" "$(_lp codex "$(_clis agy codex)" both)" "claude missing under Codex"
+  assert_contains "claude is not on PATH" "$(cat "$TMP/be.err")"
+  assert_eq "outside" "$(_lp codex "$(_clis)" both)" "both missing"
+  assert_contains "agy and claude are not on PATH" "$(cat "$TMP/be.err")"
+  assert_eq "agy codex" "$(_lp claude "$(_clis agy codex)" both)" "Claude Code needs no claude CLI"
+}
+
+test_the_claude_voice_never_fans_out() {
+  local f
+  printf 'both|max|max|opus|both|claude:max+agy:high\n' > "$TMP/duet-setup"
+  f=$(env -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" CODEX_THREAD_ID=t "$BE" fanout "$TMP/duet-setup" claude 2>/dev/null)
+  assert_eq "single" "$f" "claude as an outside voice under a Codex lead: single"
+  f=$(env -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" CODEX_THREAD_ID=t "$BE" fanout "$TMP/duet-setup" codex 2>/dev/null)
+  assert_eq "max" "$f" "the saved claude:max still means the Codex lead's own review"
+}
+
+test_an_unknown_lead_fails_the_leg_subcommands_but_not_provider() {
+  local c rc
+  printf 'both|max|xhigh|opus|both|auto\n' > "$TMP/duet-setup"
+  for c in outside-legs gate-legs review-legs; do
+    rc=0; _ld bogus "$BE" "$c" "$TMP/duet-setup" >/dev/null 2>"$TMP/be.err" || rc=$?
+    assert_exit 1 "$rc" "$c under an unknown lead"
+    assert_eq 1 "$(grep -c . "$TMP/be.err")" "$c: one stderr line"
+  done
+  rc=0; _ld bogus "$BE" fanout "$TMP/duet-setup" claude >/dev/null 2>&1 || rc=$?
+  assert_exit 1 "$rc" "fanout under an unknown lead"
+  printf 'agy high — ok\n' > "$TMP/p.rec"
+  assert_eq agy "$(_ld bogus "$BE" provider "$TMP/p.rec" 2>/dev/null)" "provider needs no lead"
+  assert_eq codex "$(DUET_STRATEGY=codex _ld bogus "$BE" plan-round 2>/dev/null)" "plan-round needs no lead"
+  printf 'codex|max|max|opus\n' > "$TMP/duet-setup"
+  assert_eq codex "$(_ld bogus "$BE" review-b "$TMP/duet-setup" 2>/dev/null)" "review-b needs no lead"
+}
+
+test_b_provider_under_strategy_claude_names_the_lead() {
+  local d="$TMP/run-bl"; rm -rf "$d"; mkdir -p "$d"
+  printf 'claude|max|max|opus\n' > "$d/duet-setup"
+  assert_eq codex "$(_ld codex "$BE" b-provider "$d" 2>/dev/null)" "a Codex lead filled slot B"
+  assert_eq claude "$(_ld claude "$BE" b-provider "$d" 2>/dev/null)"
+  printf 'codex|max|max|opus\n' > "$d/duet-setup"; printf 'agy x — ok\n' > "$d/codex.provider"
+  assert_eq agy "$(_ld bogus "$BE" b-provider "$d" 2>/dev/null)" "other strategies need no lead"
+}
+
+# _ldfan <lead> <tuple> <leg> — fanout under that lead; exit code in FRC
+_ldfan() { printf '%s\n' "$2" > "$TMP/duet-setup"; FRC=0; _ld "$1" "$BE" fanout "$TMP/duet-setup" "$3" >"$TMP/fan.out" 2>/dev/null || FRC=$?; FAN=$(cat "$TMP/fan.out"); }
+
+test_fanout_of_a_codex_leads_own_leg_matches_the_old_claude_leg() {
+  local t o
+  t='codex|max|xhigh|opus|one|codex:high+claude:max'
+  _ldfan codex "$t" codex; o=$FAN; assert_eq max "$o" "two entries with an effort: the canonical order (claude first) decides"
+  t='codex|max|xhigh|opus|one|claude:max'
+  _ldfan codex "$t" codex; o=$FAN; assert_eq max "$o" "claude:max applies to the lead's leg"
+  t='codex|max|xhigh|opus|one|claude+codex:high'
+  _ldfan codex "$t" codex; o=$FAN; assert_eq high "$o" "codex:high beats a bare claude"
+  t='codex|max|xhigh|opus|one|claude'
+  _ldfan codex "$t" codex; o=$FAN; assert_eq xhigh "$o" "claude without an effort takes field 3"
+  t='codex|max|max|opus|one|auto'
+  _ldfan codex "$t" codex; o=$FAN; assert_eq max "$o" "auto, field 3 max"
+  t='codex|max|inherit|opus|one|auto'
+  _ldfan codex "$t" codex; o=$FAN; assert_eq single "$o" "auto, inherit: no session check outside Claude Code"
+  _ldfan codex "$t" codex-b; o=$FAN; assert_eq single "$o" "codex-b is single"
+  _ldfan codex "$t" outside; o=$FAN; assert_eq single "$o" "outside is single"
+  t='claude|max|max|opus|both|codex:high+agy:high'
+  _ldfan codex "$t" agy; o=$FAN; assert_eq single "$o" "an outside leg under strategy claude is single"
+  _ldfan agy 'codex|max|xhigh|opus|one|claude+agy:high' agy; o=$FAN; assert_eq high "$o" "an agy lead's own leg"
+}
+
+test_fanout_names_and_the_b_leg_of_another_lead() {
+  local o
+  _ldfan claude 'codex|max|max|opus|both|claude+codex:high' claude; o=$FAN; assert_eq max "$o" "claude lead's own leg"
+  _ldfan claude 'codex|max|max|opus|both|claude+codex:high' codex; o=$FAN; assert_eq high "$o" "an outside codex under a Claude lead"
+  _ldfan claude 'codex|max|max|opus|both|auto' codex-b; o=$FAN; assert_eq 2 "$FRC" "codex-b under a Claude lead: exit 2"
+  _ldfan claude 'codex|max|max|opus|both|auto' agy-b; o=$FAN; assert_eq 2 "$FRC" "agy-b under a Claude lead: exit 2"
+  _ldfan codex 'codex|max|max|opus|both|auto' claude-b; o=$FAN; assert_eq 2 "$FRC" "claude-b under a Codex lead: exit 2"
+  _ldfan codex 'codex|max|max|opus|both|auto' codex-b; o=$FAN; assert_eq 0 "$FRC" "codex-b under a Codex lead: ok"
+}
+
 test_old_contexts_read_a_6_field_setup_as_before() {
   # impl-gate, review-b and b-provider stay for skills already running.
   assert_eq "both"   "$(_bef 'both|max|max|inherit|both|claude+agy' impl-gate)"
@@ -301,4 +449,15 @@ test_old_contexts_read_a_6_field_setup_as_before() {
   printf 'codex|max|max|opus|both|claude+agy:high\n' > "$d/duet-setup"
   printf 'agy xhigh — ok\n' > "$d/codex.provider"
   assert_eq agy "$("$BE" b-provider "$d" 2>/dev/null)"
+}
+
+test_a_saved_order_with_no_voice_for_the_lead_gives_the_default_pair() {
+  local p; p=$(_clis agy codex claude) old="${KOJI_STATE_DIR-}"
+  mkdir -p "$TMP/state-order"
+  KOJI_STATE_DIR="$TMP/state-order" "$KOJI/bin/koji-config" set outside_order codex >/dev/null
+  # _lp pins KOJI_STATE_DIR to $TMP/state, so point that name at the saved order for this call
+  rm -rf "$TMP/state-keep"; [ ! -d "$TMP/state" ] || mv "$TMP/state" "$TMP/state-keep"
+  cp -R "$TMP/state-order" "$TMP/state"
+  assert_eq "agy claude" "$(_lp codex "$p" both)" "Codex lead, order codex: agy + claude"
+  rm -rf "$TMP/state"; [ ! -d "$TMP/state-keep" ] || mv "$TMP/state-keep" "$TMP/state"
 }

@@ -23,6 +23,10 @@
 #   FAKE_AGY_NET_ERR      neterr's stderr line (default: a dial tcp i/o timeout, DEADLINE_EXCEEDED)
 #   FAKE_AGY_NET_TOOL     a tool step neterr reports as done before it fails
 #   FAKE_AGY_NET_DENIED   neterr's denied_actions as JSON (default [])
+#   FAKE_AGY_CONV         the result event's conversation_id (default aaaaaaaa-0000-4000-8000-<call number>, so each call differs)
+#   FAKE_AGY_CLEAN_FAIL   `conversations clean` exits 1
+# `conversations clean` logs its args, one line per call, in FAKE_AGY_DIR/clean.log;
+# a flag after an id fails, as in the real agy.
 # Counters in FAKE_AGY_DIR: `lookups` gets one line per lookup (model, effort or
 # usage) and `stream.calls` one line per stream call.
 set -u
@@ -60,6 +64,19 @@ print(json.dumps({"status":"SUCCESS","command":{"name":"effort","data":{"adjusta
     python3 -c 'import json,os; f=float(os.environ.get("FAKE_AGY_USAGE","0.9"))
 print(json.dumps({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":f,"reset_time":"2026-11-27T07:00:00Z"}]}]}}}))' | _emit
     exit 0 ;;
+  "conversations clean "*)
+    printf '%s\n' "$ARGS" >> "$D/clean.log"
+    # As the real agy (probed 2026-12-14): flags end at the first id, and a later
+    # arg is read as an id, so `clean <id> --yes` fails and deletes nothing.
+    shift 2; _id=""
+    for _a in "$@"; do
+      case "$_a" in
+        -*) [ -n "$_id" ] && { echo "Error: conversation \"$_a\" not found" >&2; exit 1; } ;;
+        *)  _id=1 ;;
+      esac
+    done
+    [ -n "${FAKE_AGY_CLEAN_FAIL:-}" ] && exit 1
+    exit 0 ;;
 esac
 
 # --- stream mode ---
@@ -83,7 +100,8 @@ if m:
         pass' "$D/stream.stdin" "$D"
 result() {   # result <status> <response> <error> <denied-json>
   python3 -c 'import json,sys
-print(json.dumps({"event":"result","result":{"status":sys.argv[1],"response":sys.argv[2],"error":sys.argv[3],"denied_actions":json.loads(sys.argv[4])}}))' "$@"
+print(json.dumps({"event":"result","conversation_id":sys.argv[5],"result":{"status":sys.argv[1],"response":sys.argv[2],"error":sys.argv[3],"denied_actions":json.loads(sys.argv[4])}}))' "$@" \
+    "${FAKE_AGY_CONV:-aaaaaaaa-0000-4000-8000-$(printf '%012d' "$(grep -c . "$D/stream.calls")")}"
 }
 MODE="${FAKE_AGY_MODE:-success}"
 if [ "$MODE" = neterr-once ]; then

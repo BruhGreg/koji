@@ -3,7 +3,7 @@
 #
 #   koji-angle-prompt <run_dir> <leg> <single|N>
 #
-# leg: claude | claude-b | outside | agy | codex (koji-duet-backend's legs).
+# leg: claude | claude-b | agy | agy-b | codex | codex-b | outside (koji-duet-backend's legs).
 # Writes <run_dir>/<leg>.prompt (single) or <run_dir>/<leg>-angle-N.prompt and
 # prints its path. The Agent call or the outside block then reads that file:
 # "Read <file>: it is your whole task" — the orchestrator never copies a prompt.
@@ -18,17 +18,19 @@
 #   the diff, <run_dir>/diff.patch:
 #     outside, agy, codex  inline after a DIFF: line (single `outside` is
 #                          byte for byte the prompt /duet-review 2a built)
-#     claude, claude-b     by path, plus the read-only clause of
+#     the lead's own legs  (koji-lead cli, and -b) under a Claude Code lead:
+#                          by path, plus the read-only clause of
 #                          references/reviewer-backend.md (Claude legs hold
 #                          Edit/Write; the outside adapters add their own guard)
+#                          Any other lead runs its legs as CLI calls: inline.
 #
 # Exit 0: written. Exit 1: a part is missing (an empty diff included: a review
 # of nothing is never dispatched); nothing is written. Exit 2: usage.
 set -euo pipefail
 
-USAGE="usage: koji-angle-prompt <run_dir> <claude|claude-b|outside|agy|codex> <single|N>"
+USAGE="usage: koji-angle-prompt <run_dir> <claude|claude-b|agy|agy-b|codex|codex-b|outside> <single|N>"
 [ "$#" -eq 3 ] || { echo "$USAGE" >&2; exit 2; }
-case "$2" in claude|claude-b|outside|agy|codex) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+case "$2" in claude|claude-b|agy|agy-b|codex|codex-b|outside) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 case "$3" in single|[1-9]) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 BIN="$(cd "$(dirname "$0")" && pwd)"
 
@@ -80,14 +82,17 @@ if which != 'single':
 parts.append(rp.rstrip(b'\n') + b'\n\n---\n\n')
 # A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): no Read
 # tool, and agy cannot read outside the repo, so they get the diff inline.
+# Only a Claude Code lead reads the diff by path (the Agent tool).
 import subprocess
 try:
-    lead_name = subprocess.run([os.path.join(koji, 'bin', 'koji-lead'), 'name'],
-                               capture_output=True, text=True, timeout=30).stdout.strip()
+    lead = subprocess.run([os.path.join(koji, 'bin', 'koji-lead'), 'cli'],
+                          capture_output=True, text=True, timeout=30)
 except (OSError, subprocess.SubprocessError):
-    lead_name = ''
-lead_name = lead_name or 'Claude'   # no answer: the pre-0.15 prompt, as before
-if leg in ('claude', 'claude-b') and lead_name == 'Claude':
+    die('cannot run koji-lead cli')
+lead_cli = lead.stdout.strip()
+if lead.returncode != 0 or not lead_cli:
+    die('the lead is unknown (koji-lead cli failed) — no prompt built')
+if leg in (lead_cli, lead_cli + '-b') and lead_cli == 'claude':
     backend = ref(os.path.join(koji, 'references', 'reviewer-backend.md'), 'reviewer-backend.md')
     clause = quote_block(backend, br'^### Read-only clause')
     if clause is None:

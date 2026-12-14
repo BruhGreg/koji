@@ -436,7 +436,7 @@ test_the_boundary_closes_the_memory_folder() {
 }
 
 # ---------------------------------------------------------------- v0.14.0 review fixes
-_tree() { ( cd "$1" && find . -path ./.git -prune -o -print | LC_ALL=C sort | while read -r f; do printf '%s ' "$f"; [ -f "$f" ] && cksum < "$f" || echo; done ); }
+_tree() { ( cd "$1" 2>/dev/null && find . -path ./.git -prune -o -print | LC_ALL=C sort | while read -r f; do printf '%s ' "$f"; [ -f "$f" ] && cksum < "$f" || echo; done ); }
 
 test_adopt_refuses_a_symlinked_index_or_config_and_writes_nothing() {
   _proj
@@ -775,4 +775,62 @@ test_adopt_adds_nothing_for_a_hand_migrated_index_but_keeps_a_unique_rule() {
   idx="$P/docs/memory/MEMORY.md"
   assert_file_contains "Always run the suite before a ship." "$idx" "the unique rule is kept"
   n=$(grep -c '^# Memory' "$idx"); assert_eq 1 "$n" "the old heading is not copied"
+}
+
+# ---------------------------------------------------------------- a working autoMemoryDirectory
+_setting() { mkdir -p "$P/.claude"; printf '{"autoMemoryDirectory":"%s"}\n' "$1" > "$P/.claude/settings.local.json"; }
+
+test_a_working_setting_elsewhere_is_never_overwritten() {
+  _adopted
+  mkdir -p "$TMP/mine"; _setting "$TMP/mine"
+  before=$(_tree "$P"; _tree "$CF"; cat "$P/.claude/settings.local.json")
+  out=$(_km kickoff 2>&1)
+  assert_contains "link refused" "$out"
+  assert_eq "$before" "$(_tree "$P"; _tree "$CF"; cat "$P/.claude/settings.local.json")" "kickoff changed nothing"
+  _km link >/dev/null 2>&1; assert_exit 1 $? "link refuses"
+  assert_file_not_contains "docs/memory" "$P/.claude/settings.local.json"
+  # adopt: a project not yet adopted, with notes to copy
+  _proj; mkdir -p "$TMP/mine"; _setting "$TMP/mine"
+  _note "$CF/c.md" c-note feedback "c"; printf '# idx\n- [c-note](c.md) — c\n' > "$CF/MEMORY.md"
+  before=$(_tree "$P"; _tree "$CF"; cat "$P/.claude/settings.local.json")
+  _km adopt >/dev/null 2>&1; assert_exit 1 $? "adopt refuses"
+  assert_eq "$before" "$(_tree "$P"; _tree "$CF"; cat "$P/.claude/settings.local.json")" "adopt wrote nothing"
+  [ ! -e "$P/docs/memory" ] && [ ! -e "$P/.koji.yaml" ] && _ok || _fail "adopt left files"
+}
+
+test_a_relative_or_tilde_setting_that_resolves_to_the_folder_is_linked() {
+  _adopted
+  _setting "docs/memory"
+  s1=$(cat "$P/.claude/settings.local.json")
+  assert_eq "already linked" "$(_km link)" "relative"
+  assert_eq "$s1" "$(cat "$P/.claude/settings.local.json")" "relative value kept"
+  _setting "~/../p/docs/memory"   # HOME is $TMP/home, the project $TMP/p
+  s1=$(cat "$P/.claude/settings.local.json")
+  assert_eq "already linked" "$(_km link)" "tilde"
+  assert_eq "$s1" "$(cat "$P/.claude/settings.local.json")" "tilde value kept"
+}
+
+test_a_dead_setting_is_replaced() {
+  _adopted
+  _setting "$TMP/gone"
+  _km link >/dev/null; assert_exit 0 $?
+  assert_file_contains "$P/docs/memory" "$P/.claude/settings.local.json" "a missing folder is no working setting"
+}
+
+test_a_setting_with_dotdot_through_a_link_is_read_through_the_real_folders() {
+  _adopted
+  mkdir -p "$TMP/other/sub" "$TMP/other/memory"; ln -s "$TMP/other/sub" "$P/alias"
+  _setting "alias/../memory"   # really $TMP/other/memory, a working folder elsewhere
+  _km link >/dev/null 2>&1; assert_exit 1 $? "link refuses"
+  assert_file_not_contains "docs/memory" "$P/.claude/settings.local.json"
+}
+
+test_a_setting_in_an_unreadable_parent_is_not_missing() {
+  _adopted
+  mkdir -p "$TMP/locked/mem"; chmod 000 "$TMP/locked"
+  _setting "$TMP/locked/mem"
+  _km link >/dev/null 2>&1; rc=$?
+  chmod 755 "$TMP/locked"
+  assert_exit 1 "$rc" "link refuses"
+  assert_file_not_contains "docs/memory" "$P/.claude/settings.local.json"
 }

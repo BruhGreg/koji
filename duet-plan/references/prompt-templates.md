@@ -1,6 +1,6 @@
 # /duet-plan — Round Prompt Templates
 
-Both agents — Claude as drafter, and the critic(s) the run's duet setup chose (the outside voice — agy or codex — or a fresh-context Claude subagent, or both in parallel; see `../../references/reviewer-backend.md`) — end every turn with a `VERDICT:` line. The skill parses these to detect consensus. Every critic leg fills the same reviewer template; the backend never changes the prompt.
+Both agents — the lead as drafter, and the critic(s) the run's duet setup chose (the outside voice — agy, codex or claude, never the lead's family — or a fresh-context reviewer of the lead's own family, or both in parallel; see `../../references/reviewer-backend.md`) — end every turn with a `VERDICT:` line. The skill parses these to detect consensus. Every critic leg fills the same reviewer template; the backend never changes the prompt.
 
 ## Verdict markers
 
@@ -14,7 +14,7 @@ The plan locks when the drafter says `AGREE` and every critic says `AGREE`, or, 
 
 ---
 
-## CLAUDE — initial round (round 1)
+## DRAFTER — initial round (round 1)
 
 ```
 You are drafting a plan for a software engineering task. You will collaborate
@@ -51,17 +51,18 @@ Be specific. The reviewer will challenge this plan — bring reasoning, not just
 structure. If you reach for "we'll figure it out later", name it as a
 risk or unknown.
 
-Write the plan to {out_file} with the Write tool. Its very last line is the
+Write the plan to {out_file} with the Write tool (a drafter that has no file tools
+prints the whole plan as its reply instead). Its very last line is the
 VERDICT line — exactly one of `VERDICT: AGREE` (ready to lock as written),
 `VERDICT: PARTIAL: <reason>`, or `VERDICT: DISAGREE: <reason>`. Then reply with
 that VERDICT line only. If the write is refused or fails, reply with the full
 plan instead, VERDICT line last.
 ```
 
-## REVIEWER — every round (outside voice or Claude backend)
+## REVIEWER — every round (outside voice or lead-family backend)
 
 ```
-You are the adversarial reviewer for a plan drafted by another agent in a
+You are the adversarial reviewer for a plan drafted by {lead_name} in a
 separate context. Your goal:
 improve the plan through honest, adversarial review. The two of you must
 reach consensus before the plan is locked. Push back hard where you see
@@ -70,10 +71,10 @@ weakness; concede gracefully where the drafter has thought it through.
 TOPIC: {topic}
 REPOSITORY: {project_root}
 
-The drafter's current plan:
+{lead_name}'s current plan (the drafter):
 
 ---
-{claude_plan}
+{lead_plan}
 ---
 
 Your task: find what's missing, wrong, or over-engineered. Specifically check:
@@ -104,7 +105,9 @@ non-blocking points remain), or `VERDICT: DISAGREE: <the blocker>` (the plan
 would fail or do harm on a real run), as the very last line.
 ```
 
-## CLAUDE — subsequent rounds (round 2+)
+## DRAFTER — subsequent rounds (round 2+)
+
+`bin/koji-plan-draft` holds this template's form for a Codex or agy lead (inputs inlined, a reply instead of a file); change both together.
 
 ```
 You own this plan (your draft, or a saved plan this run started from); the
@@ -115,11 +118,11 @@ TOPIC: {topic}
 
 Read these files first.
 
-Your previous plan: {claude_previous}
+Your previous plan: {lead_previous}
 
 The previous round's critique(s) (one may come from a different reviewer than
 the one who will read your update — after a rejected lock gate it is the outside voice's):
-{codex_critique}
+{critique}
 
 {step_back}
 
@@ -157,7 +160,7 @@ TOPIC: {topic}
 
 The current plan:
 ---
-{claude_plan}
+{lead_plan}
 ---
 
 Settled points (the drafter's replies so far):

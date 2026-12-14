@@ -22,12 +22,19 @@ _case() {   # _case — a fresh repo with a committed saved plan, and a run dir 
       && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init )
   printf 'codex|high|high|inherit\n' > "$TMP/c/run/duet-setup"
   printf 'codex\n' > "$TMP/c/run/round-1-backend.txt"
-  printf 'agy xhigh — ok (gemini-4-neon)\n' > "$TMP/c/run/round-1-codex.md.provider"
+  printf 'agy xhigh — ok (gemini-4-neon)\n' > "$TMP/c/run/round-1-critique.md.provider"
   _block
 }
 _seed() { "$SEED" init "$TMP/c/repo/plans/cache.md" "$TMP/c/run" >/dev/null; }
 _save() {   # _save <ROUND as the agent would carry it> → RC, $TMP/c/out
   RC=0
+  local f n m=0   # every round up to the last draft has the backend record 2b writes, unless the case withholds them
+  for f in "$TMP"/c/run/round-*-claude.md "$TMP"/c/run/round-*-codex.md "$TMP"/c/run/round-*-agy.md; do
+    [ -f "$f" ] || continue; n="${f##*/round-}"; n="${n%%-*}"; [ "$n" -gt "$m" ] && m="$n"
+  done
+  n=1; while [ -z "${NO_FILL:-}" ] && [ "$n" -le "$m" ]; do
+    [ -s "$TMP/c/run/round-$n-backend.txt" ] || printf 'claude\n' > "$TMP/c/run/round-$n-backend.txt"; n=$((n + 1))
+  done
   ( export KOJI RUN_DIR="$TMP/c/run" DOCS_PATH="$TMP/c/docs" TOPIC="cache plan" ROUND="$1"
     cd "$TMP/c/repo" && bash "$TMP/step3.sh" ) > "$TMP/c/out" 2>&1 || RC=$?
 }
@@ -153,7 +160,7 @@ test_a_skipped_second_critic_keeps_the_yaml_plain() {
 test_open_notes_are_saved_with_the_plan() {
   _case
   printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-3-claude.md"
-  printf 'Fine overall.\n\nVERDICT: PARTIAL: name the owner of step 2\n' > "$TMP/c/run/round-3-codex.md"
+  printf 'Fine overall.\n\nVERDICT: PARTIAL: name the owner of step 2\n' > "$TMP/c/run/round-3-critique.md"
   printf 'codex\n' > "$TMP/c/run/round-3-backend.txt"
   _save 3
   assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
@@ -181,7 +188,7 @@ test_origin_session_is_the_local_date() {
 test_an_unattended_deadlock_is_named_in_the_plan() {
   _case
   printf '# New plan\n\nStep one.\n\nVERDICT: PARTIAL: my doubt\n' > "$TMP/c/run/round-2-claude.md"
-  printf 'Step 2 has no owner.\n\nVERDICT: DISAGREE: no owner\n' > "$TMP/c/run/round-2-codex.md"
+  printf 'Step 2 has no owner.\n\nVERDICT: DISAGREE: no owner\n' > "$TMP/c/run/round-2-critique.md"
   printf 'codex\n' > "$TMP/c/run/round-2-backend.txt"
   : > "$TMP/c/run/no-consensus"
   _save 3
@@ -197,33 +204,33 @@ test_a_lock_gate_that_never_answered_is_not_claimed() {
   # 2c armed the gate (it empties the slot), then the quota cap ended the run.
   _case
   printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
-  printf 'claude+codex-final\n' > "$TMP/c/run/round-2-backend.txt"
+  printf 'claude+lock-gate\n' > "$TMP/c/run/round-2-backend.txt"
   : > "$TMP/c/run/no-consensus"
   _save 3
   assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
   local saved; saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
   assert_contains "locked without consensus (unattended), no outside verdict at the lock gate" "$saved"
   assert_contains "r2=claude" "$saved"
-  assert_not_contains "codex-final" "$saved" "the header claims no gate that never answered"
+  assert_not_contains "lock-gate" "$saved" "the header claims no gate that never answered"
   # A gate that did answer keeps its record.
   _case
   printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
-  printf 'claude+codex-final\n' > "$TMP/c/run/round-2-backend.txt"
-  printf 'Good.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-codex.md"
-  printf 'codex high — ok\n' > "$TMP/c/run/round-2-codex.md.provider"
+  printf 'claude+lock-gate\n' > "$TMP/c/run/round-2-backend.txt"
+  printf 'Good.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"
+  printf 'codex high — ok\n' > "$TMP/c/run/round-2-critique.md.provider"
   _save 2
   saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
-  assert_contains "r2=claude+codex-final" "$saved"
+  assert_contains "r2=claude+lock-gate" "$saved"
   assert_contains "r2=codex high" "$saved" "the outside record still reads the provider"
   # ERROR or TIMEOUT at the gate: koji wrote the slot's DISAGREE, no provider answered.
   _case
   printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
-  printf 'claude+codex-final\n' > "$TMP/c/run/round-2-backend.txt"
-  printf 'VERDICT: DISAGREE: outside voice ERROR at the lock gate\n' > "$TMP/c/run/round-2-codex.md"
-  printf 'none - — codex: exit 1\n' > "$TMP/c/run/round-2-codex.md.provider"
+  printf 'claude+lock-gate\n' > "$TMP/c/run/round-2-backend.txt"
+  printf 'VERDICT: DISAGREE: outside voice ERROR at the lock gate\n' > "$TMP/c/run/round-2-critique.md"
+  printf 'none - — codex: exit 1\n' > "$TMP/c/run/round-2-critique.md.provider"
   _save 3
   saved=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
-  assert_not_contains "codex-final" "$saved" "a gate no provider answered is not claimed"
+  assert_not_contains "lock-gate" "$saved" "a gate no provider answered is not claimed"
   assert_contains "r2=none" "$saved"
   assert_contains "- reviewer: outside voice ERROR at the lock gate" "$saved" "the open note names the failure"
 }
@@ -231,7 +238,7 @@ test_a_lock_gate_that_never_answered_is_not_claimed() {
 test_open_notes_read_any_verdict_shape() {
   _case
   printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-3-claude.md"
-  printf 'Fine.\n\n**VERDICT: PARTIAL**: name the owner\n\nThanks.\n' > "$TMP/c/run/round-3-codex.md"
+  printf 'Fine.\n\n**VERDICT: PARTIAL**: name the owner\n\nThanks.\n' > "$TMP/c/run/round-3-critique.md"
   printf 'Points above.\n\nVERDICT: PARTIAL.\n' > "$TMP/c/run/round-3-claude-critique.md"
   mkdir -p "$TMP/c/run/outside2"; printf 'VERDICT: PARTIAL: guard close()\n' > "$TMP/c/run/outside2/round-3.md"
   printf 'codex\n' > "$TMP/c/run/round-3-backend.txt"
@@ -241,4 +248,77 @@ test_open_notes_read_any_verdict_shape() {
   assert_contains "- reviewer: name the owner" "$saved" "a decorated line, not the last line"
   assert_contains "- Claude critic: no reason on its verdict line" "$saved" "a bare PARTIAL still leaves a note"
   assert_contains "- second outside critic: guard close()" "$saved" "the reason keeps its own punctuation"
+}
+
+# 0.16: the saved round log says who led and who was the outside voice; the run files keep their tokens.
+_log_save() {   # _log_save <lead env VAR=value> <lead cli> <round-1 record> <round-2 record> → the saved plan in $SAVED
+  _case
+  printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-$3.md"
+  printf '%s\n' "$4" > "$TMP/c/run/round-1-backend.txt"; printf '%s\n' "$5" > "$TMP/c/run/round-2-backend.txt"
+  RC=0
+  local f n m=0   # every round up to the last draft has the backend record 2b writes, unless the case withholds them
+  for f in "$TMP"/c/run/round-*-claude.md "$TMP"/c/run/round-*-codex.md "$TMP"/c/run/round-*-agy.md; do
+    [ -f "$f" ] || continue; n="${f##*/round-}"; n="${n%%-*}"; [ "$n" -gt "$m" ] && m="$n"
+  done
+  n=1; while [ -z "${NO_FILL:-}" ] && [ "$n" -le "$m" ]; do
+    [ -s "$TMP/c/run/round-$n-backend.txt" ] || printf 'claude\n' > "$TMP/c/run/round-$n-backend.txt"; n=$((n + 1))
+  done
+  ( export KOJI RUN_DIR="$TMP/c/run" DOCS_PATH="$TMP/c/docs" TOPIC="cache plan" ROUND=2 KOJI_STATE_DIR="$TMP/c/state"
+    unset CODEX_THREAD_ID CODEX_SANDBOX ANTIGRAVITY_CONVERSATION_ID KOJI_LEAD_FAMILY; export "$1"
+    cd "$TMP/c/repo" && bash "$TMP/step3.sh" ) > "$TMP/c/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
+  SAVED=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+}
+
+test_the_round_log_keeps_claude_under_a_claude_lead() {
+  _log_save CLAUDE_CODE_SESSION_ID=s1 claude claude codex 'claude'
+  assert_contains "r1=outside r2=claude" "$SAVED"
+  printf '%s\n' 'claude+lock-gate' > "$TMP/c/run/round-2-backend.txt"
+  printf 'Good.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; printf 'codex high — ok\n' > "$TMP/c/run/round-2-critique.md.provider"
+  rm -rf "$TMP/c/docs/plans"; _save 2
+  SAVED=$(cat "$TMP/c/docs/plans/"*.md 2>/dev/null)
+  assert_contains "duet-lead: claude" "$SAVED"
+  assert_contains "r1=outside r2=claude+lock-gate" "$SAVED"
+}
+
+test_the_round_log_names_the_codex_lead_and_the_outside_voice() {
+  _log_save CODEX_THREAD_ID=t1 codex codex claude 'codex'
+  assert_contains "duet-lead: codex" "$SAVED"
+  assert_contains "r1=codex r2=outside" "$SAVED" "a lead-family round reads the lead's name, an outside round reads outside"
+  _log_save CODEX_THREAD_ID=t1 codex codex 'both:claude-unavailable' 'codex-quota-substituted'
+  assert_contains "r1=both:codex-unavailable r2=outside-quota-substituted" "$SAVED"
+  _log_save CODEX_THREAD_ID=t1 codex codex 'both:codex-unavailable' 'claude'
+  assert_contains "r1=both:outside-unavailable r2=codex" "$SAVED"
+  assert_file_contains "both:codex-unavailable" "$TMP/c/run/round-1-backend.txt" "the run file keeps its token"
+}
+
+test_a_missing_backend_record_stops_the_save_naming_the_round() {
+  _case; _seed
+  printf '# Cache plan\n\nRound two.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'claude\n' > "$TMP/c/run/round-2-backend.txt"
+  printf '# Cache plan\n\nRound three.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-3-claude.md"
+  NO_FILL=1 _save 3   # round 3 has no record
+  assert_exit 1 "$RC"
+  assert_contains "round-3-backend.txt is missing or empty" "$(cat "$TMP/c/out")"
+  assert_not_contains "Round three" "$(_plan)" "nothing was saved"
+: > "$TMP/c/run/round-3-backend.txt"
+  NO_FILL=1 _save 3
+  assert_exit 1 "$RC" "an empty record counts as missing"
+  rm "$TMP/c/run/round-1-backend.txt"; printf 'claude\n' > "$TMP/c/run/round-3-backend.txt"
+  NO_FILL=1 _save 3
+  assert_contains "round-1-backend.txt is missing or empty" "$(cat "$TMP/c/out")" "a gap in the middle is named"
+}
+
+test_a_newline_only_backend_record_stops_the_save() {
+  _case; _seed
+  printf 'claude\n' > "$TMP/c/run/round-1-backend.txt"
+  printf '\n' > "$TMP/c/run/round-2-backend.txt"
+  printf '# Cache plan\n\nRound two.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  NO_FILL=1 _save 2
+  assert_exit 1 "$RC" "a newline-only record is empty"
+  assert_contains "round-2-backend.txt is missing or empty" "$(cat "$TMP/c/out")"
+  assert_not_contains "r2=" "$(_plan)" "no empty r2= in the saved log"
+  printf '  \t\n' > "$TMP/c/run/round-2-backend.txt"
+  NO_FILL=1 _save 2
+  assert_exit 1 "$RC" "whitespace only is empty too"
 }

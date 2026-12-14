@@ -7,20 +7,28 @@
 #
 # The legs (0.13.0; any lead since 0.15.0). Each prints ONE LEG PER LINE — zsh never word-splits a
 # variable, so a caller loops with `while IFS= read -r LEG`, never `for x in $L`.
-# A leg is a family: `claude`, `claude-b` (the second Claude under strategy
-# claude), `agy` or `codex` (pinned), or `outside` (the outside_order walk).
+# A leg is named by its CLI: $LEAD_CLI (`koji-lead cli`: claude, codex or agy)
+# is the lead's own review, $LEAD_CLI-b its second reviewer (strategy claude),
+# `agy`, `codex` or `claude` a pinned outside voice (never the lead's CLI), `outside` the
+# outside_order walk. Under a Claude Code lead: claude, claude-b, as in 0.15.
+# An unknown lead (koji-lead cli fails) → one stderr line, exit 1, for the
+# leg subcommands and fanout; provider and b-provider (but for strategy claude)
+# and the old contexts never need the lead.
 #   outside-legs <setup-file> | outside-legs --voices one|both
-#       one → outside;  both → agy, codex — when both CLIs are on PATH; else
-#       outside plus one stderr line saying why. Strategy claude → nothing.
-#   gate-legs <setup-file>     codex → the outside legs; claude → claude;
-#       both → claude + the outside legs; claude-then-codex → claude (its
+#       one → outside;  both → the two CLIs this lead may use (outside_order
+#       order), when both are on PATH; else outside plus one stderr line saying why. Strategy claude → nothing.
+#   gate-legs <setup-file>     codex → the outside legs; claude → $LEAD_CLI;
+#       both → $LEAD_CLI + the outside legs; claude-then-codex → $LEAD_CLI (its
 #       confirm runs the outside legs)
-#   review-legs <setup-file>   claude → claude-b; otherwise the outside legs
-#   fanout <setup-file> <family>   how <family> reviews at the final review
-#       (agy/codex: single unless VOICES=both):
-#       single; an effort (max|xhigh|high, or inherit for claude: fan out on
-#       general-purpose agents); or session (auto under inherit: fan out only
-#       when the session is at /effort max). Exit 0 either way.
+#   review-legs <setup-file>   claude → $LEAD_CLI-b; otherwise the outside legs
+#   fanout <setup-file> <leg>  how <leg> reviews at the final review; <leg> is
+#       claude|claude-b|agy|agy-b|codex|codex-b|outside, and a -b other than
+#       $LEAD_CLI-b → exit 2. $LEAD_CLI is the lead's review; every other leg
+#       is single (an outside leg too under strategy claude or VOICES=one).
+#       Prints single; an effort (max|xhigh|high, or inherit for the lead's
+#       review under a Claude Code lead: fan out on general-purpose agents); or
+#       session (auto under inherit: fan out only when the session is at
+#       /effort max). Exit 0 either way.
 #   The setup file is authoritative here too: missing or invalid → exit 3.
 #
 # plan-round, impl-gate and review-b (kept for runs started before 0.13.0)
@@ -40,9 +48,9 @@
 #
 # Strategies:
 #   both                both families every time
-#   claude-then-codex   Claude reviews; one codex call confirms a pass / lock
+#   claude-then-codex   the lead reviews; one codex call confirms a pass / lock
 #   codex               codex reviews everything          (default)
-#   claude              a second Claude reviews everything
+#   claude              a second reviewer of the lead's CLI reviews everything
 #
 # The mapping below is the single source of truth for three skills
 # (/duet-plan, /duet-impl, /duet-review). Do not re-derive it in SKILL.md — a
@@ -55,7 +63,7 @@
 #   review-b    | codex | claude | codex             | codex | codex
 #
 # review-b never returns `both`: /duet-review is natively two-family (Reviewer
-# A is always Claude), so every strategy but `claude` puts codex in slot B.
+# A is always the lead), so every strategy but `claude` puts codex in slot B.
 set -euo pipefail
 
 CONTEXT="${1:-}"
@@ -79,17 +87,18 @@ Prints `codex`, `claude` or `both`. The strategy comes from <setup-file>
 (the run's duet-setup tuple; authoritative — missing/invalid → exit 3), else
 $DUET_STRATEGY, else codex.
 
-provider     who answered, from a provider record: agy | codex | none
-             (no record → codex; an empty or unknown token → none)
+provider     who answered, from a provider record: agy | codex | claude | none
+             (no record, an empty or unknown token → none, with a stderr line)
 b-provider   who filled /duet-review's slot B: agy | codex | claude | none
-             (lost duet-setup → exit 3; codex.unavailable → none)
+             (strategy claude → the lead's CLI; lost duet-setup → exit 3;
+             codex.unavailable → none)
 
        koji-duet-backend outside-legs <setup-file> | outside-legs --voices one|both
        koji-duet-backend gate-legs <setup-file>
        koji-duet-backend review-legs <setup-file>
-       koji-duet-backend fanout <setup-file> <claude|claude-b|agy|codex|outside>
-The leg subcommands print one leg per line (outside, agy, codex, claude,
-claude-b); fanout prints single, an effort, or session.
+       koji-duet-backend fanout <setup-file> <claude|claude-b|agy|agy-b|codex|codex-b|outside>
+The leg subcommands print one leg per line (outside, agy, codex, or the
+lead's CLI and CLI-b); fanout prints single, an effort, or session.
 USAGE
 }
 
@@ -99,38 +108,53 @@ _tuple() {   # _tuple <setup-file> — the validated tuple; exit 3 when run stat
   "$KOJI_BIN/koji-duet-setup" validate "$(head -n1 "$1")" \
     || { printf 'ERROR: duet setup file invalid: %s — run state lost\n' "$1" >&2; exit 3; }
 }
-# The lead (bin/koji-lead). The `claude` and `claude-b` legs are the lead's
-# family whoever leads; under a Codex or agy lead they run as fresh CLI calls
-# (koji-lead-exec). Two outside voices need two families besides the lead's,
-# and the pair is agy (Gemini) + codex (GPT): only a Claude Code lead has both
-# (under an agy lead, `agy` would name the lead's CLI and a voice at once).
-LEAD_FAM=$("$KOJI_BIN/koji-lead" family 2>/dev/null || echo unknown)
+# The lead (bin/koji-lead). Its legs carry its own CLI name ($LEAD_CLI); under
+# a Codex or agy lead they run as fresh CLI calls (koji-lead-exec). Two outside
+# voices are the two CLIs koji_outside_eligible allows under this lead (agy =
+# Gemini, codex = GPT, claude = Claude; never the lead's CLI or family).
 LEAD_NAME=$("$KOJI_BIN/koji-lead" name 2>/dev/null || echo Claude)
-LEAD_CLI=""   # the lead's own CLI, by who leads: an agy lead on a GPT model is agy
-case "$LEAD_NAME" in Codex) LEAD_CLI=codex ;; agy) LEAD_CLI=agy ;; esac
+LEAD_CLI=$("$KOJI_BIN/koji-lead" cli 2>/dev/null) || LEAD_CLI=""
+_need_lead() {   # the leg subcommands cannot name a leg without the lead
+  [ -n "$LEAD_CLI" ] && return 0
+  printf 'ERROR: koji-duet-backend %s: the lead is unknown (koji-lead cli fails) — no leg can be named\n' "$CONTEXT" >&2
+  exit 1
+}
+_eligible() (   # the CLIs this lead may use, outside_order first; a subshell keeps the lib's shell options out
+  local p seen=""
+  . "$KOJI_BIN/koji-dispatch-lib" 2>/dev/null || return 0
+  for p in $(koji_outside_order) agy codex claude; do
+    case " $seen " in *" $p "*) continue ;; esac
+    seen="$seen $p"
+    koji_outside_eligible "$p" && printf '%s ' "$p"
+  done
+  return 0
+)
 _outside_legs() {   # _outside_legs <one|both>
-  local a=0 c=0 why
-  if [ "$1" = both ] && [ "$LEAD_NAME" != Claude ]; then
-    printf 'koji-duet-backend: both outside voices asked, but the lead is %s — one outside voice (the outside_order walk, without the lead'"'"'s family) instead\n' "$LEAD_NAME" >&2
-    printf 'outside\n'; return 0
-  fi
+  local p el="" have="" miss="" n=0
   if [ "$1" = both ]; then
+    # The rule lives in koji-dispatch-lib (koji_outside_eligible).
+    el=$(_eligible) || el=""
+    for p in $el; do n=$((n+1)); done
+    if [ "$n" -lt 2 ]; then
+      printf 'koji-duet-backend: both outside voices asked, but under the %s lead only %s may serve — one outside voice (the outside_order walk) instead\n' "$LEAD_NAME" "${el% }" >&2
+      printf 'outside\n'; return 0
+    fi
     # command -v per CLI, not koji-outside-exec --available: that lists only
     # the providers in outside_order.
-    command -v agy >/dev/null 2>&1 && a=1
-    command -v codex >/dev/null 2>&1 && c=1
-    case "$a$c" in
-      11) printf 'agy\ncodex\n'; return 0 ;;
-      01) why="agy is" ;;
-      10) why="codex is" ;;
-      *)  why="agy and codex are" ;;
-    esac
-    printf 'koji-duet-backend: both outside voices asked, but %s not on PATH — one outside voice (the outside_order walk) instead\n' "$why" >&2
+    for p in $el; do
+      if command -v "$p" >/dev/null 2>&1; then have="$have $p"; else miss="${miss:+$miss and }$p"; fi
+    done
+    if [ -z "$miss" ]; then
+      for p in $el; do printf '%s\n' "$p"; done; return 0
+    fi
+    case "$miss" in *" and "*) miss="$miss are" ;; *) miss="$miss is" ;; esac
+    printf 'koji-duet-backend: both outside voices asked, but %s not on PATH — one outside voice (the outside_order walk) instead\n' "$miss" >&2
   fi
   printf 'outside\n'
 }
 case "$CONTEXT" in
   outside-legs|gate-legs|review-legs)
+    _need_lead
     if [ "$CONTEXT" = outside-legs ] && [ "$SETUP_FILE" = --voices ]; then
       case "${3:-}" in one|both) _outside_legs "$3"; exit 0 ;; esac
       printf 'ERROR: outside-legs --voices wants one or both\n' >&2; exit 2
@@ -141,42 +165,51 @@ case "$CONTEXT" in
     VOICES=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)
     case "$CONTEXT:$STRATEGY" in
       outside-legs:claude) ;;
-      gate-legs:claude) printf 'claude\n' ;;
-      gate-legs:claude-then-codex) printf 'claude\n'; _outside_legs "$VOICES" >/dev/null ;;   # the confirm's legs: say now when the pair cannot run
-      gate-legs:both) printf 'claude\n'; _outside_legs "$VOICES" ;;
-      review-legs:claude) printf 'claude-b\n' ;;
+      gate-legs:claude) printf '%s\n' "$LEAD_CLI" ;;
+      gate-legs:claude-then-codex) printf '%s\n' "$LEAD_CLI"; _outside_legs "$VOICES" >/dev/null ;;   # the confirm's legs: say now when the pair cannot run
+      gate-legs:both) printf '%s\n' "$LEAD_CLI"; _outside_legs "$VOICES" ;;
+      review-legs:claude) printf '%s-b\n' "$LEAD_CLI" ;;
       *) _outside_legs "$VOICES" ;;
     esac
     exit 0 ;;
   fanout)
     FAM="${3:-}"
-    case "$FAM" in claude|claude-b|agy|codex|outside) ;; *) printf 'ERROR: fanout <setup-file> <claude|claude-b|agy|codex|outside>\n' >&2; exit 2 ;; esac
+    case "$FAM" in claude|claude-b|agy|agy-b|codex|codex-b|outside) ;; *) printf 'ERROR: fanout <setup-file> <claude|claude-b|agy|agy-b|codex|codex-b|outside>\n' >&2; exit 2 ;; esac
     [ -n "$SETUP_FILE" ] || { printf 'ERROR: fanout needs the setup file\n' >&2; exit 2; }
+    _need_lead
+    case "$FAM" in *-b) [ "$FAM" = "$LEAD_CLI-b" ] || { printf 'ERROR: fanout: %s is not a leg of the %s lead\n' "$FAM" "$LEAD_CLI" >&2; exit 2; } ;; esac
     TUPLE=$(_tuple "$SETUP_FILE") || exit $?
     STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)
+    VOICES=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)
     FANOUT=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 6)
-    case "$FAM:$STRATEGY" in claude-b:*|outside:*|agy:claude|codex:claude) printf 'single\n'; exit 0 ;; esac
-    case "$FAM:$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)" in agy:one|codex:one) printf 'single\n'; exit 0 ;; esac   # a saved outside entry waits for both voices
+    # By role: only the lead's review fans out; the second reviewer and the walk never do.
+    case "$FAM" in "$LEAD_CLI-b"|outside) printf 'single\n'; exit 0 ;; esac
+    if [ "$FAM" != "$LEAD_CLI" ]; then
+      # An outside leg: single under strategy claude, and a saved entry waits for both voices.
+      [ "$STRATEGY" = claude ] || [ "$VOICES" = one ] && { printf 'single\n'; exit 0; }
+      # The Claude CLI voice (a non-Claude lead only) is always single in 0.16; a saved `claude` entry is the lead's family.
+      [ "$FAM" = claude ] && { printf 'single\n'; exit 0; }
+    fi
     case "$FANOUT" in
       none) printf 'single\n' ;;
       auto)
-        if [ "$FAM" = claude ]; then
+        if [ "$FAM" = "$LEAD_CLI" ]; then
           # `session` asks the lead to check its own /effort: only Claude Code can.
           case "$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3):$LEAD_NAME" in max:*) printf 'max\n' ;; inherit:Claude) printf 'session\n' ;; *) printf 'single\n' ;; esac
         else printf 'single\n'; fi ;;
       *)
-        # The lead's review takes a `claude` entry, or an entry for the lead's
-        # own CLI (a saved `codex:high` under a Codex lead), at the lead's effort.
-        # Two entries can name it (`claude` and the lead's CLI): one with an effort wins.
-        PAT="$FAM"; [ "$FAM" = claude ] && [ -n "$LEAD_CLI" ] && PAT="(claude|$LEAD_CLI)"
+        # The lead's review takes a `claude` entry (the lead's family), or an
+        # entry for the lead's own CLI, at the lead's effort. Two entries can name
+        # it: one with an effort wins. An outside leg reads only its own CLI's entry.
+        PAT="$FAM"; [ "$FAM" = "$LEAD_CLI" ] && PAT="(claude|$LEAD_CLI)"
         ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$PAT:" | head -n1 || true)
         [ -n "$ENTRY" ] || ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$PAT\$" | head -n1 || true)
         if [ -z "$ENTRY" ]; then printf 'single\n'
         else
-          case "$FAM:$ENTRY" in
-            *:*:*)   printf '%s\n' "${ENTRY#*:}" ;;
-            claude:*) "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3 ;;   # max|xhigh|high|inherit
-            *)        "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 2 ;;   # max|xhigh|high
+          case "$ENTRY" in
+            *:*) printf '%s\n' "${ENTRY#*:}" ;;
+            *) if [ "$FAM" = "$LEAD_CLI" ]; then "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3   # max|xhigh|high|inherit
+               else "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 2; fi ;;                          # max|xhigh|high
           esac
         fi ;;
     esac
@@ -189,24 +222,27 @@ esac
 # two contexts are the one resolver every SKILL.md uses — five inline copies had
 # already drifted apart.
 #
-#   koji-duet-backend provider <record>      agy | codex | none
-#       no file          → codex  (a run started before 0.11.0 wrote no record)
+#   koji-duet-backend provider <record>      agy | codex | claude | none
+#       no file          → none   (+ stderr; a missing record proves no provider)
 #       empty / unknown  → none   (+ stderr): an existing record that proves no
 #                          provider must never be read as one — the /duet-impl
 #                          consult pins its WITHDRAW rights to this answer
-#   koji-duet-backend b-provider <run-dir>   agy | codex | claude | none
+#   koji-duet-backend b-provider <run-dir>   agy | codex | claude | none (claude: any lead's CLI)
 #       duet-setup missing/invalid → exit 3 (run state lost), checked FIRST
 #       codex.unavailable exists    → none   (a degraded run, any backend)
-#       strategy role is claude     → claude
+#       strategy role is claude     → the lead's CLI (koji-lead cli; unknown → exit 1)
 #       otherwise                   → provider "$run_dir/codex.provider"
 _provider() {   # _provider <record>
   local rec="$1" p=""
-  if [ ! -e "$rec" ]; then printf 'codex\n'; return 0; fi
+  if [ ! -e "$rec" ]; then
+    printf 'koji-duet-backend: provider record %s is missing — treating it as none\n' "$rec" >&2
+    printf 'none\n'; return 0
+  fi
   # `|| true`: read returns 1 on a last line with no newline, and set -e would
   # abort with empty stdout.
   read -r p _ < "$rec" || true
   case "$p" in
-    agy|codex|none) printf '%s\n' "$p" ;;
+    agy|codex|claude|none) printf '%s\n' "$p" ;;
     *) printf 'koji-duet-backend: provider record %s has no usable token (%s) — treating it as none\n' "$rec" "${p:-empty}" >&2
        printf 'none\n' ;;
   esac
@@ -220,7 +256,7 @@ case "$CONTEXT" in
     [ -n "$SETUP_FILE" ] || { printf 'ERROR: b-provider needs a run directory\n' >&2; exit 2; }
     ROLE="$("$KOJI_BIN/koji-duet-backend" review-b "$SETUP_FILE/duet-setup")" || exit $?
     if [ -e "$SETUP_FILE/codex.unavailable" ]; then printf 'none\n'
-    elif [ "$ROLE" = "claude" ]; then printf 'claude\n'
+    elif [ "$ROLE" = "claude" ]; then _need_lead; printf '%s\n' "$LEAD_CLI"
     else _provider "$SETUP_FILE/codex.provider"; fi
     exit 0 ;;
 esac

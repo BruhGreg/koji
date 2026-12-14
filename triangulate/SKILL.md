@@ -1,6 +1,6 @@
 ---
 name: triangulate
-description: "Multi-side debate on one question — Claude + an outside voice (agy → codex), or Claude + agy + codex on request, argue in parallel, iterate across rounds as needed to converge. You synthesize the call. Web research per voice."
+description: "Multi-side debate on one question — the lead + an outside voice (agy, codex or claude, never your own family), or the lead + two outside voices on request, argue in parallel, iterate across rounds as needed to converge. You synthesize the call. Web research per voice."
 user-invocable: true
 disable-model-invocation: false
 allowed-tools:
@@ -15,7 +15,7 @@ allowed-tools:
 
 # /triangulate
 
-Three reference points → one decision. Claude voice + outside voice (agy → codex; or agy and codex both, on request) + **you**. Each AI runs in parallel with web + codebase research, presents its position, and you synthesize the call. **Multi-round when one pass isn't enough** — after the first synthesis you can dispatch another round (each voice gets the others' adversarial counter-prompts) until you've converged.
+Three reference points → one decision. Your own voice (a background subagent) + outside voice (agy, codex or claude, never your own family; or both of your two outside CLIs, on request) + **you**. Each AI runs in parallel with web + codebase research, presents its position, and you synthesize the call. **Multi-round when one pass isn't enough** — after the first synthesis you can dispatch another round (each voice gets the others' adversarial counter-prompts) until you've converged.
 
 Family relationship to `/duet-plan`: same multi-side debate pattern, but `/duet-plan` lets the agents detect `VERDICT: AGREE` and locks a plan file, while `/triangulate` keeps **you** as the synthesizer — user inside the loop, not just approver.
 
@@ -38,8 +38,8 @@ source ~/.claude/skills/koji/bin/koji-source koji-detect
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
-# It runs under NO_CODEX too: inside such a harness the "Claude" voice is that
-# agent's model, so even a Claude-only run would be mislabeled.
+# It runs under NO_CODEX too: inside such a harness the lead's voice is that
+# agent's model, so even a lead-only run would be mislabeled.
 # Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
 ~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
 echo "=== koji triangulate ==="
@@ -48,11 +48,11 @@ echo "Project: $PROJECT_NAME"
 
 **If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
-If no outside voice is installed (neither agy nor codex on PATH, in the configured order), warn and continue in Claude-only mode (degraded — true triangulation needs both AI voices):
+If no outside voice is installed (none of the outside CLIs your lead may use is on PATH, in the configured order), warn and continue in lead-only mode (degraded — true triangulation needs both AI voices):
 
 ```bash
 if ! ~/.claude/skills/koji/bin/koji-outside-exec --available >/dev/null 2>&1; then
-  echo "WARN: no outside voice on PATH (agy or codex). Running in Claude-only mode (no triangulation)."
+  echo "WARN: no outside voice on PATH (agy, codex or claude, never your own family). Running in lead-only mode (no triangulation)."
   NO_CODEX=1
 fi
 ```
@@ -69,15 +69,15 @@ The question is whatever the user provided after the skill name:
 | "/triangulate" (no question) | ask user once via AskUserQuestion — unattended: ask nothing; stop and return `triangulate: no question given` to the caller |
 
 Flags (all optional — most users never need any):
-- `--stances=<a>,<b>` — assign opposing stances: `<a>` to Claude, `<b>` to every outside voice (e.g., `convention,principled`). Default: every voice gets the same prompt and forms its own take from its own priors.
+- `--stances=<a>,<b>` — assign opposing stances: `<a>` to your own voice, `<b>` to every outside voice (e.g., `convention,principled`). Default: every voice gets the same prompt and forms its own take from its own priors.
 - `--rounds N` — max rounds (default 1). The user opts into additional rounds via prompt after each synthesis.
-- `--no-codex` — Claude only, no outside voice at all (degraded — not really triangulation, but useful when no outside voice is available). The name predates agy; it turns off agy too.
+- `--no-codex` — your own voice only, no outside voice at all (degraded — not really triangulation, but useful when no outside voice is available). The name predates agy; it turns off agy too.
 - `--keep` — keep `/tmp/triangulate-<sha>/` for debugging (default: cleaned at end of run).
-- **Both outside voices** ("with agy and codex", "three voices", "both outside voices") → `VOICES=both`, this run only (there is no saved setup here): Claude + agy + codex, each CLI pinned. With one CLI installed, one outside voice, and a line says why.
+- **Both outside voices** ("with agy and codex", "three voices", "both outside voices") → `VOICES=both`, this run only (there is no saved setup here): you + your two outside CLIs, each pinned. With one CLI installed, one outside voice, and a line says why.
 - **agy model** ("agy on gemini-4-carbon") → `AGY_MODEL`: every agy call of the run uses that Gemini model.
 - **Unattended** (the phrase "unattended", or a call from an unattended run) → set `UNATTENDED=1` in the Preamble block and in Step 1's block. The run asks nothing: a missing question is an error to the caller, Step 3 asks no question (the rounds run to the limit), Step 5 saves nothing, Step 6 keeps the run dir, and the report says `unattended: the caller decides and saves`.
 
-**Outside-voice effort: default xhigh, opt down by saying so.** The outside voice runs at `xhigh` (~30-min timeout per provider, ~2.5× tokens; agy clamps to the highest level its model offers). Drop to `high` ONLY when the user's invocation phrase signals lighter effort — e.g., "quick triangulate", "lighter pass", "use high effort", "save tokens", "fast pass". Don't downgrade for "the question seems simple" or similar heuristics; only on explicit user signal. Claude inherits the parent session's effort level — set `/effort max` once before running if you want max-tier Claude.
+**Outside-voice effort: default xhigh, opt down by saying so.** The outside voice runs at `xhigh` (~30-min timeout per provider, ~2.5× tokens; agy clamps to the highest level its model offers). Drop to `high` ONLY when the user's invocation phrase signals lighter effort — e.g., "quick triangulate", "lighter pass", "use high effort", "save tokens", "fast pass". Don't downgrade for "the question seems simple" or similar heuristics; only on explicit user signal. Your own voice inherits the session's effort level — set it (for Claude Code, `/effort max`) before running if you want a max-effort voice.
 - `--no-save` — in-session only; skip persistence entirely (no fold-in, no prompt, no file write).
 - `--save-as plans/<slug>.md` or `--save-as research/<slug>.md` — explicit override; skip the judgment and write a new file directly.
 - `--update <path>` — explicit override; skip the judgment and append a synthesis section to an existing plan/research file.
@@ -89,7 +89,9 @@ Flags (all optional — most users never need any):
 
 ```bash
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # claude | codex | agy; the lead's files are round-N-$LEAD_CLI.md
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/triangulate-XXXXXX")
+~/.claude/skills/koji/bin/koji-scratch snap "$RUN_DIR" || true   # prints one line: show it to the lead
 QUESTION="<question from invocation>"
 echo "$QUESTION" > "$RUN_DIR/question.txt"
 
@@ -111,8 +113,8 @@ ROUND_LIMIT="${ROUNDS:-1}"
 # verbatim, exactly as duet-setup works for the duet skills.
 printf '%s|%s\n' "$EFFORT" "$TIMEOUT" > "$RUN_DIR/codex-settings"
 
-# The outside legs, one per line — `outside` (the agy → codex walk), or `agy` and
-# `codex` (VOICES=both) — read by every later block. NO_CODEX: one `outside` leg,
+# The outside legs, one per line — `outside` (the agy → codex walk), or your two
+# pinned CLIs (VOICES=both) — read by every later block. NO_CODEX: one `outside` leg,
 # filled by 2b's placeholder.
 if [ "${NO_CODEX:-0}" = "1" ]; then
   echo outside > "$RUN_DIR/legs"
@@ -121,25 +123,26 @@ else
 fi
 if [ -n "${AGY_MODEL:-}" ]; then printf '%s\n' "$AGY_MODEL" > "$RUN_DIR/agy-model"; fi   # every agy call of the run (2b)
 if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # Step 6 reads it in its own shell
+if [ "${KEEP:-0}" = "1" ] || [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/keep"; fi   # finish honors it
 
 # Optional opposing stances
-STANCE_CLAUDE=""
-STANCE_CODEX=""
+STANCE_LEAD=""
+STANCE_OUTSIDE=""
 if [ -n "${STANCES:-}" ]; then
-  STANCE_CLAUDE="${STANCES%,*}"
-  STANCE_CODEX="${STANCES#*,}"
-  echo "Stances: Claude=$STANCE_CLAUDE, outside voice=$STANCE_CODEX"
+  STANCE_LEAD="${STANCES%,*}"
+  STANCE_OUTSIDE="${STANCES#*,}"
+  echo "Stances: $LEAD_CLI=$STANCE_LEAD, outside voice=$STANCE_OUTSIDE"
 fi
 
 PROJECT_CONTEXT="(repo: $(basename "$PROJECT_ROOT"); branch: $(git branch --show-current 2>/dev/null || echo unknown))"
 # 2b runs in fresh shells: it reads the outside stance (line 1, may be empty)
 # and the project context (line 2) from this file.
-printf '%s\n%s\n' "$STANCE_CODEX" "$PROJECT_CONTEXT" > "$RUN_DIR/outside-context"
+printf '%s\n%s\n' "$STANCE_OUTSIDE" "$PROJECT_CONTEXT" > "$RUN_DIR/outside-context"
 
 echo "Question: $QUESTION"
 echo "Run dir: $RUN_DIR"
 echo "Round limit: $ROUND_LIMIT, effort: $EFFORT$([ -f "$RUN_DIR/unattended" ] && echo ", unattended")"
-echo "Voices: claude $(paste -s -d ' ' - < "$RUN_DIR/legs")$([ -f "$RUN_DIR/agy-model" ] && echo " (agy on $(cat "$RUN_DIR/agy-model"))")"
+echo "Voices: $LEAD_CLI $(paste -s -d ' ' - < "$RUN_DIR/legs")$([ -f "$RUN_DIR/agy-model" ] && echo " (agy on $(cat "$RUN_DIR/agy-model"))")"
 # A pinned agy has no next provider, and without bypass no web tools: say so now.
 if grep -qx agy "$RUN_DIR/legs" && [ "$(~/.claude/skills/koji/bin/koji-config get agy_bypass 2>/dev/null)" != yes ]; then
   echo "⚠ agy cannot search the web this run (agy_bypass is off) — its leg may drop out; koji-config set agy_bypass yes enables it"
@@ -155,16 +158,16 @@ fi
 
 Every voice runs as a **background task** so the user can keep working. After launching, briefly tell the user what's running and return control. Resume when the harness re-invokes with completion notifications.
 
-### 2a. Claude voice (Agent tool, background)
+### 2a. Your own voice (Agent tool, background)
 
 Call the `Agent` tool with `run_in_background: true`:
 
 - `subagent_type`: `general-purpose`
-- `description`: `Triangulate round 1: Claude voice`
+- `description`: `Triangulate round 1: lead voice`
 - `prompt`: see template below
 - `run_in_background`: `true`
 
-Claude voice prompt (substitute `{question}`, `{project_root}`, `{project_context}`, optionally `{stance}`, and from Step 1's `Voices:` line `{n}`, its number of voices, and `{outside}`: `agy and codex` for those two legs, else `an outside model (agy or codex)`):
+Lead voice prompt (substitute `{question}`, `{project_root}`, `{project_context}`, optionally `{stance}`, and from Step 1's `Voices:` line `{n}`, its number of voices, and `{outside}`: the real names of the two legs (for example `agy and codex`), else `an outside model (<its CLI name>)`):
 
 ```
 You are one of {n} AI voices being asked the same question in parallel. Also
@@ -210,7 +213,7 @@ mush to defer to.
 
 **Do NOT return control yet** — Step 2b still has to dispatch the outside legs (or write the NO_CODEX placeholder). Proceed to Step 2b before any user-facing "I'll come back with the synthesis" message; otherwise the outside voices never start.
 
-When the Claude Agent completion notification eventually arrives, write the result to `$RUN_DIR/round-${ROUND}-claude.md` via the Write tool.
+When the Agent completion notification eventually arrives, write the result to `$RUN_DIR/round-${ROUND}-$LEAD_CLI.md` via the Write tool (`LEAD_CLI` is the first word after `Voices:` in Step 1's output; or run `koji-lead cli`).
 
 ### 2b. Outside voices — one block per leg (Bash, background)
 
@@ -218,11 +221,11 @@ When the Claude Agent completion notification eventually arrives, write the resu
 
 ```bash
 if [ "${NO_CODEX:-0}" = "1" ]; then
-  CODEX_FILE="$RUN_DIR/round-${ROUND:?ROUND unset — re-substitute it in this block}-outside.md"   # the one leg Step 1 wrote
-  printf '## Position\n\n(outside voice unavailable — Claude-only triangulation; this is degraded mode, the user is the second perspective)\n' > "$CODEX_FILE"
-  echo "0" > "$CODEX_FILE.exit"
-  printf 'none - — skipped (NO_CODEX=1)\n' > "$CODEX_FILE.provider"   # the record the persisted headings read
-  echo "Skipped the outside-voice dispatch (NO_CODEX=1). Synthesis will use Claude position + user judgment only."
+  OUTSIDE_FILE="$RUN_DIR/round-${ROUND:?ROUND unset — re-substitute it in this block}-outside.md"   # the one leg Step 1 wrote
+  printf '## Position\n\n(outside voice unavailable — lead-only triangulation; this is degraded mode, the user is the second perspective)\n' > "$OUTSIDE_FILE"
+  echo "0" > "$OUTSIDE_FILE.exit"
+  printf 'none - — skipped (NO_CODEX=1)\n' > "$OUTSIDE_FILE.provider"   # the record the persisted headings read
+  echo "Skipped the outside-voice dispatch (NO_CODEX=1). Synthesis will use the lead's position + user judgment only."
   # Skip the rest of Step 2b.
 fi
 ```
@@ -239,26 +242,26 @@ Otherwise dispatch normally:
 : "${QUESTION:?QUESTION unset — re-substitute it in this block}"
 : "${ROUND:?ROUND unset — re-substitute it in this block}"
 : "${LEG:?LEG unset — run this block once per line of $RUN_DIR/legs, with LEG set to it}"
-CODEX_FILE="$RUN_DIR/round-${ROUND}-${LEG}.md"
-{ IFS= read -r STANCE_CODEX; IFS= read -r PROJECT_CONTEXT; } < "$RUN_DIR/outside-context" \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CODEX_FILE.exit" 79 "cannot read the run's outside-context (Step 1) — stance and project context unresolved"
+OUTSIDE_FILE="$RUN_DIR/round-${ROUND}-${LEG}.md"
+{ IFS= read -r STANCE_OUTSIDE; IFS= read -r PROJECT_CONTEXT; } < "$RUN_DIR/outside-context" \
+  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "cannot read the run's outside-context (Step 1) — stance and project context unresolved"
 
 # Build STANCE_LINE outside the prompt — inline `$(…echo "Don't hedge"…)`
 # substitution explodes on the apostrophe inside the double-quoted prompt.
-if [ -n "$STANCE_CODEX" ]; then
-  STANCE_LINE="Your assigned stance: argue strongly for the \"$STANCE_CODEX\" position. Make the strongest case you can; do not hedge."
+if [ -n "$STANCE_OUTSIDE" ]; then
+  STANCE_LINE="Your assigned stance: argue strongly for the \"$STANCE_OUTSIDE\" position. Make the strongest case you can; do not hedge."
 else
   STANCE_LINE="Pick the angle from which your answer feels most clear — and commit to it. Do not try to cover every consideration; trust the other voices to bring the angles you skip. Bring your strongest reasoning from one viewpoint, not a balanced survey. Do not hedge."
 fi
-# The voices this prompt names: Claude, and the other leg of a pair.
-N=1; OTHERS=Claude
+# The voices this prompt names: the lead (by its real name), and the other leg of a pair.
+N=1; OTHERS=$(~/.claude/skills/koji/bin/koji-lead name) || exit 1
 while IFS= read -r L; do N=$((N + 1)); [ "$L" = "$LEG" ] || OTHERS="$OTHERS and $L"; done < "$RUN_DIR/legs"
 # Round N > 1: every voice's last position, read here from the run dir. Never
 # paste a position into this block: a backtick or `$` in it would run.
 PREVIOUS=""
 if [ "$ROUND" -gt 1 ]; then
   PREVIOUS=$(~/.claude/skills/koji/bin/koji-triangulate-persist positions "$RUN_DIR" "$((ROUND - 1))" '#') \
-    || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CODEX_FILE.exit" 79 "a round-$((ROUND - 1)) position is missing — not dispatching round $ROUND without it"
+    || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "a round-$((ROUND - 1)) position is missing — not dispatching round $ROUND without it"
   PREVIOUS="
 This is round $ROUND. Every voice's round-$((ROUND - 1)) position follows. Defend or revise your position against them, and answer the question each one ends with.
 
@@ -266,7 +269,7 @@ $PREVIOUS
 "
 fi
 
-CODEX_PROMPT="You are one of $N AI voices being asked the same question in parallel. Also answering: $OTHERS. Each voice is a different model family, with different training and priors. The user will read every position and synthesize the call — you do NOT need to reach consensus. Argue from your strongest reasoning.
+OUTSIDE_PROMPT="You are one of $N AI voices being asked the same question in parallel. Also answering: $OTHERS. Each voice is a different model family, with different training and priors. The user will read every position and synthesize the call — you do NOT need to reach consensus. Argue from your strongest reasoning.
 
 QUESTION: $QUESTION
 REPOSITORY: $PROJECT_ROOT
@@ -292,24 +295,24 @@ Output structure (markdown):
 
 # Fresh shell: restore the pair Step 1 resolved, never re-default it here.
 IFS='|' read -r EFFORT TIMEOUT < "$RUN_DIR/codex-settings" \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CODEX_FILE.exit" 79 "cannot read the run's codex settings — effort/timeout unresolved"
+  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "cannot read the run's outside-voice settings — effort/timeout unresolved"
 
 # Prompt to a file, then the outside voice reads it from stdin. A prompt on argv
 # can exceed the argv ceiling (macOS ARG_MAX ~1MB shared with env); printf is a
 # builtin and has no such limit. A regular-file redirect EOFs immediately, so no
 # provider blocks on stdin.
-PROMPT_TXT="$CODEX_FILE.prompt"
-printf '%s\n' "$CODEX_PROMPT" > "$PROMPT_TXT"
+PROMPT_TXT="$OUTSIDE_FILE.prompt"
+printf '%s\n' "$OUTSIDE_PROMPT" > "$PROMPT_TXT"
 
-# --leg outside walks the order (agy → codex; --expect prose moves a blank reply
-# on); agy or codex pins that CLI. The run's Gemini model (Step 1; empty = agy's
+# --leg outside walks the order (agy → codex → claude; --expect prose moves a blank reply
+# on); agy, codex or claude pins that CLI. The run's Gemini model (Step 1; empty = agy's
 # own) reaches every agy call. The .provider record says who answered.
 AGY_MODEL=$(cat "$RUN_DIR/agy-model" 2>/dev/null || true)
-KOJI_AGY_MODEL="$AGY_MODEL" ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CODEX_FILE.provider" --expect prose --leg "$LEG" \
-  < "$PROMPT_TXT" > "$CODEX_FILE.raw" 2> "$CODEX_FILE.err"
-CE=$?; echo "$CE" > "$CODEX_FILE.exit"
+KOJI_AGY_MODEL="$AGY_MODEL" ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$OUTSIDE_FILE.provider" --expect prose --leg "$LEG" \
+  < "$PROMPT_TXT" > "$OUTSIDE_FILE.raw" 2> "$OUTSIDE_FILE.err"
+CE=$?; echo "$CE" > "$OUTSIDE_FILE.exit"
 # Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
-# missing coverage, and do not substitute a Claude reviewer. An `if` block, not
+# missing coverage, and do not substitute a reviewer of your own family. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
 # SUCCESSFUL review, so the harness would report every good dispatch as failed.
 if [ "$CE" = "78" ]; then
@@ -317,64 +320,69 @@ if [ "$CE" = "78" ]; then
 fi
 ```
 
-Run this Bash block once per line of `$RUN_DIR/legs`, with `LEG` set to it, each with **`run_in_background: true`** (only when `NO_CODEX` is unset). Every background task (Claude and each outside leg) runs truly in parallel — no sequential dependency in round 1.
+Run this Bash block once per line of `$RUN_DIR/legs`, with `LEG` set to it, each with **`run_in_background: true`** (only when `NO_CODEX` is unset). Every background task (yours and each outside leg) runs truly in parallel — no sequential dependency in round 1.
 
-**Only now (after every task has been created — Claude Agent + one outside-voice Bash per leg, OR Claude Agent + NO_CODEX placeholder)** tell the user: *"Round ${ROUND}: Claude + the outside voice(s) dispatched in parallel. Each will research and present a position. I'll come back with the synthesis when all finish."* Then return control.
+**Only now (after every task has been created — your Agent + one outside-voice Bash per leg, OR your Agent + NO_CODEX placeholder)** tell the user: *"Round ${ROUND}: the lead voice + the outside voice(s) dispatched in parallel. Each will research and present a position. I'll come back with the synthesis when all finish."* Then return control.
 
 When an outside leg's notification arrives (or immediately, in `NO_CODEX` mode where the placeholder file was already written), run this with that leg's `LEG`:
 
 ```bash
-CODEX_FILE="$RUN_DIR/round-${ROUND}-${LEG}.md"   # fresh shell: re-substitute RUN_DIR, ROUND and LEG
+OUTSIDE_FILE="$RUN_DIR/round-${ROUND}-${LEG}.md"   # fresh shell: re-substitute RUN_DIR, ROUND and LEG
+# Lead-only mode wrote this leg's placeholder itself (the exact record below, and the .md): nothing ran, so there is no .raw to collect.
+# A breaker record ("none - — skipped: <voice> timed out earlier in this run") is a real failure and falls through.
+if [ "$(cat "$OUTSIDE_FILE.provider" 2>/dev/null)" = "none - — skipped (NO_CODEX=1)" ] && [ -s "$OUTSIDE_FILE" ]; then
+  sed 's/^/outside voice: /' "$OUTSIDE_FILE.provider"; exit 0
+fi
 # 2>/dev/null plus an explicit empty branch: a dispatch block that died before
 # writing .exit would otherwise fall through to the "outside voice failed to
 # respond" placeholder and let Step 3 synthesize a one-voice debate.
-CODEX_EXIT=$(cat "$CODEX_FILE.exit" 2>/dev/null)
-if [ -z "$CODEX_EXIT" ]; then
+OUTSIDE_EXIT=$(cat "$OUTSIDE_FILE.exit" 2>/dev/null)
+if [ -z "$OUTSIDE_EXIT" ]; then
   echo "FATAL: the outside-voice dispatch block never ran to completion — no status recorded. Fix the block; do not synthesize." >&2
   exit 79
 fi
-if [ "$CODEX_EXIT" = "79" ]; then
+if [ "$OUTSIDE_EXIT" = "79" ]; then
   # The dispatch block was malformed (bad timeout/effort/root/record/prompt).
   # That is not an outside-voice failure, so an "unavailable position"
   # placeholder would send the run on to synthesize a one-voice debate. Fix the
   # block instead.
   echo "FATAL: the outside-voice dispatch block was malformed — no call was made. Fix the block; do not synthesize." >&2
   exit 79
-elif [ "$CODEX_EXIT" = "78" ]; then
+elif [ "$OUTSIDE_EXIT" = "78" ]; then
   # Harness mismatch: no outside voice exists here, so a one-voice debate is not
   # a degraded debate, it is no debate. Stop rather than synthesize.
   echo "FATAL: dispatch refused (exit 78, reason above) — no outside voice. Stop the run." >&2
   exit 78
 fi
-sed 's/^/outside voice: /' "$CODEX_FILE.provider" 2>/dev/null || echo "outside voice: (no record)"
+sed 's/^/outside voice: /' "$OUTSIDE_FILE.provider" 2>/dev/null || echo "outside voice: (no record)"
 # Any other non-zero (75 no usable reply, 127 none installed, …) is the LAST
 # provider's status: every provider in the order failed.
-if [ "$CODEX_EXIT" = "124" ]; then
+if [ "$OUTSIDE_EXIT" = "124" ]; then
   echo "WARN: the outside voice timed out. Treating as empty position."
-  printf '## Position\n(outside voice timeout — no position available)\n' > "$CODEX_FILE"
-elif [ "$CODEX_EXIT" != "0" ]; then
-  echo "WARN: outside voice exit $CODEX_EXIT. See $CODEX_FILE.err"
-  printf '## Position\n(outside voice failed to respond)\n' > "$CODEX_FILE"
+  printf '## Position\n(outside voice timeout — no position available)\n' > "$OUTSIDE_FILE"
+elif [ "$OUTSIDE_EXIT" != "0" ]; then
+  echo "WARN: outside voice exit $OUTSIDE_EXIT. See $OUTSIDE_FILE.err"
+  printf '## Position\n(outside voice failed to respond)\n' > "$OUTSIDE_FILE"
 else
-  cp "$CODEX_FILE.raw" "$CODEX_FILE"
+  cp "$OUTSIDE_FILE.raw" "$OUTSIDE_FILE"
 fi
 ```
 
-**Proceed to Step 3 only after every voice's file exists** (Claude's, and one per leg). In normal mode that means waiting for every notification (Claude's Agent + each outside leg's Bash). In `NO_CODEX` mode the placeholder file was written synchronously, so you only wait for Claude. If a task is still running when you're re-invoked by another's notification, confirm collection of the finished one and return control again — the next notification re-invokes you.
+**Proceed to Step 3 only after every voice's file exists** (yours, and one per leg). In normal mode that means waiting for every notification (your Agent + each outside leg's Bash). In `NO_CODEX` mode the placeholder file was written synchronously, so you only wait for your own voice. If a task is still running when you're re-invoked by another's notification, confirm collection of the finished one and return control again — the next notification re-invokes you.
 
 ## Step 3 — Synthesis
 
 Read every voice's file. Present to the user:
 
 ```
-=== Claude's position ===
-<truncated to ~30 lines or first H2 sections; full text at $RUN_DIR/round-1-claude.md>
+=== <lead's name>'s position ===
+<truncated to ~30 lines or first H2 sections; full text at $RUN_DIR/round-1-$LEAD_CLI.md>
 
 === Outside voice's position (<provider>) ===          (one per leg)
 <same truncation; full text at $RUN_DIR/round-1-<leg>.md>
 ```
 
-`<provider>` names the leg, as Steps 5 and 6 do: a pinned leg by its `LEG` (`agy`, `codex`), also when it failed; the `outside` walk by the first word after `outside voice:` in the record line its collection printed (`agy`, `codex`, or `none` when no provider answered).
+`<provider>` names the leg, as Steps 5 and 6 do: a pinned leg by its `LEG` (`agy`, `codex` or `claude`), also when it failed; the `outside` walk by the first word after `outside voice:` in the record line its collection printed (`agy`, `codex`, `claude`, or `none` when no provider answered).
 
 Then write a **one-paragraph synthesis** identifying:
 
@@ -399,9 +407,9 @@ Options (single-select):
 
 If user picked "Another round" (unattended: while `ROUND < ROUND_LIMIT`):
 
-1. **Increment ROUND first** — `ROUND=$((ROUND + 1))` — and substitute the new value in every block of the round: the 2b blocks derive their files from it (`round-${ROUND}-<leg>.md`), and Claude's is `round-${ROUND}-claude.md`. Without this, round-N writes would clobber round-1 artifacts and persistence/synthesis would read the wrong positions.
-2. Re-dispatch every voice with the original question, every voice's previous position, its own included (`$RUN_DIR/round-$((ROUND-1))-<voice>.md`: `claude`, or a leg), and each other voice's "what I'd want the other voices to defend" question as adversarial prompt. The Claude voice gets them in its Agent prompt. The 2b block adds them to an outside voice's prompt itself, from the run dir: never paste a position into a bash block, where a backtick or `$` in it would run.
-3. Same parallel-background pattern as Step 2: the Claude voice, and the 2b block once per leg.
+1. **Increment ROUND first** — `ROUND=$((ROUND + 1))` — and substitute the new value in every block of the round: the 2b blocks derive their files from it (`round-${ROUND}-<leg>.md`), and yours is `round-${ROUND}-$LEAD_CLI.md`. Without this, round-N writes would clobber round-1 artifacts and persistence/synthesis would read the wrong positions.
+2. Re-dispatch every voice with the original question, every voice's previous position, its own included (`$RUN_DIR/round-$((ROUND-1))-<voice>.md`: `$LEAD_CLI`, or a leg), and each other voice's "what I'd want the other voices to defend" question as adversarial prompt. Your own voice gets them in its Agent prompt. The 2b block adds them to an outside voice's prompt itself, from the run dir: never paste a position into a bash block, where a backtick or `$` in it would run.
+3. Same parallel-background pattern as Step 2: your own voice, and the 2b block once per leg.
 4. Same synthesis + AskUserQuestion at end (Step 3 reads `round-${ROUND}-*.md` rather than hard-coded round-1 paths).
 5. Step 5 persistence also reads the latest round's positions.
 
@@ -642,10 +650,10 @@ printf '%s\n' "$NEW_SECTION" > "$NEW_SECTION_FILE"
 # when it succeeded; otherwise surface the failure (the helper already printed
 # the specifics to stderr). Render-safe: $? / || only, no awk field refs.
 if ~/.claude/skills/koji/bin/koji-triangulate-persist decisions-merge "$APPEND_TARGET" "$NEW_SECTION_FILE"; then
-  rm -f "$NEW_SECTION_FILE"
+  rm "$NEW_SECTION_FILE" 2>/dev/null || :
   echo "Research appended: ${APPEND_TARGET#"$PROJECT_ROOT/"} (## Decisions)"
 else
-  rm -f "$NEW_SECTION_FILE"
+  rm "$NEW_SECTION_FILE" 2>/dev/null || :
   echo "ERROR: decisions-merge failed; ${APPEND_TARGET#"$PROJECT_ROOT/"} was NOT updated (see message above)." >&2
 fi
 ```
@@ -723,10 +731,11 @@ echo "Appended synthesis to: ${ABS#"$PROJECT_ROOT/"}"
 # UNATTENDED from an earlier block does not reach this fresh shell: its marker is
 # a file. An unattended run keeps every position for the caller.
 if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/unattended" ]; then
+  : > "$RUN_DIR/keep"
   echo "Process artifacts kept at: $RUN_DIR"
-else
-  rm -rf "$RUN_DIR"
 fi
+: > "$RUN_DIR/koji-done"
+~/.claude/skills/koji/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead
 ```
 
 ## Step 7 — Report
@@ -734,12 +743,12 @@ fi
 ```
 triangulate: <locked | aborted | unattended: the caller decides and saves>
 Question: <question>
-Voices:   Claude + <provider(s) from Step 6's "outside voice" lines, e.g. agy, or agy + codex; none in Claude-only mode> (effort: <the records' effort, e.g. xhigh>)
+Voices:   <lead's name> + <provider(s) from Step 6's "outside voice" lines, e.g. agy, or agy + codex; none in lead-only mode> (effort: <the records' effort, e.g. xhigh>)
 Rounds:   <N>
 Saved to: <folded into <anchor> | <new plan/research file> | in-session only | not saved — run dir kept: <path>>
 ```
 
-**Unattended:** after the report, the synthesis for the caller: each agreement and each difference, with the voices that hold it (`claude`, `agy`, `codex`), and the recommendation.
+**Unattended:** after the report, the synthesis for the caller: each agreement and each difference, with the voices that hold it (`$LEAD_CLI` and each outside CLI by name), and the recommendation.
 
 ## Failure modes
 
@@ -747,7 +756,7 @@ Saved to: <folded into <anchor> | <new plan/research file> | in-session only | n
 |---|---|---|
 | Outside voice hangs past its deadline | The dispatch no longer goes through `koji-outside-exec` (a hand-rolled CLI call), or stdin not redirected from the prompt file | The wrapper's adapters enforce the deadline (`koji-timeout`) and read the prompt from `$PROMPT_TXT`; each provider researches through its own agent loop. Restore the dispatch block. Kill PID; treat as empty position. |
 | Outside voice exits 124 (timeout) | Web research took too long, or xhigh ran past 30 min (each provider in the order gets the full deadline) | Re-run with `--rounds 1` only, or invoke with a "use high effort" / "lighter pass" phrase to opt down from the xhigh default. Round prompts are kept small (single question, no cumulative round context). |
-| The agy voice "failed to respond" with both outside voices | A pinned leg has no fallback: agy has no web tools without `agy_bypass` (its record says so), or the named model is not a plain `gemini-…` id | Claude and codex still answer. `koji-config set agy_bypass yes`, or name a `gemini-…` model. |
+| The agy voice "failed to respond" with both outside voices | A pinned leg has no fallback: agy has no web tools without `agy_bypass` (its record says so), or the named model is not a plain `gemini-…` id | You and the other outside voice still answer. `koji-config set agy_bypass yes`, or name a `gemini-…` model. |
 | The voices produce nearly-identical positions | Question framing didn't differentiate them, despite the default "pick an angle and commit" nudge | Re-run with `--stances=convention,principled` (or other opposing pair) — the harder forcing function when the soft nudge isn't enough. |
 | Voices each ran heavy web research, total wallclock too slow | Every voice researched the web independently | Acceptable for foundational decisions (the whole point is depth). For faster runs, invoke with a "use high effort" / "lighter pass" phrase to opt down, and set `--rounds 1`. |
 | `--save-as plans/foo/bar.md` rejected | Nested subdirs not supported in v1 | Use a flat slug: `--save-as plans/foo-bar.md`. |

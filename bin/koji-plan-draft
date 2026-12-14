@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# koji-plan-draft — /duet-plan step 2d for a Codex or agy lead: the drafter's
+# response round, one koji-lead-exec call.
+#
+#   koji-plan-draft <run_dir> <round> <root>      round >= 2
+#
+# Why: the call is read-only and may read only the repository, so it can neither
+# read the run dir by path nor write the round file. This script inlines the
+# previous draft, the previous round's critiques and any step-back proposal
+# into the prompt, and writes the reply to round-N-<lead cli>.md itself. The
+# topic comes from <run_dir>/topic.txt. Keep the prompt in step with the DRAFTER
+# template in duet-plan/references/prompt-templates.md.
+# Exit: 0 round file written; 1 failed, nothing written; 2 bad usage;
+# 78/79 passed through from the call (stop the run).
+set -uo pipefail
+
+case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
+KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji-plan-draft: cannot resolve its own directory" >&2; exit 1; }
+
+[ "$#" -eq 3 ] || { echo "usage: koji-plan-draft <run_dir> <round> <root>" >&2; exit 2; }
+RUN_DIR="$1"; ROUND="$2"; PROJECT_ROOT="$3"
+[ -d "$RUN_DIR" ] || { echo "koji-plan-draft: run dir not found: $RUN_DIR" >&2; exit 2; }
+case "$ROUND" in ''|*[!0-9]*) echo "koji-plan-draft: round must be a number: $ROUND" >&2; exit 2 ;; esac
+[ "$ROUND" -ge 2 ] || { echo "koji-plan-draft: round must be 2 or more: $ROUND" >&2; exit 2; }
+[ -d "$PROJECT_ROOT" ] || { echo "koji-plan-draft: root not found: $PROJECT_ROOT" >&2; exit 2; }
+[ -s "$RUN_DIR/topic.txt" ] || { echo "koji-plan-draft: $RUN_DIR/topic.txt is missing or empty" >&2; exit 2; }
+TOPIC=$(cat "$RUN_DIR/topic.txt")
+LEAD_CLI=$("$KOJI_BIN/koji-lead" cli) || exit 1
+P=$((ROUND - 1))
+OUT_FILE="$RUN_DIR/round-$ROUND-$LEAD_CLI.md"
+PREV="$RUN_DIR/round-$P-$LEAD_CLI.md"
+[ -s "$PREV" ] || { echo "FATAL: the previous draft is missing or empty ($PREV)" >&2; exit 1; }
+LEAD_NAME=$("$KOJI_BIN/koji-lead" name) || exit 1
+# Every critique of the previous round, one labeled section each: the slot, the
+# lead-family critic of a `both` round, the second outside critic when counted.
+CRIT=""
+for E in "outside voice or reviewer|$RUN_DIR/round-$P-critique.md" \
+         "$LEAD_NAME critic|$RUN_DIR/round-$P-$LEAD_CLI-critique.md" \
+         "outside voice 2|$RUN_DIR/outside2/round-$P.md"; do
+  L="${E%%|*}"; F="${E#*|}"
+  [ -s "$F" ] || continue
+  case "$L" in
+    "$LEAD_NAME critic") case "$(cat "$RUN_DIR/round-$P-backend.txt" 2>/dev/null)" in both) ;; *) continue ;; esac ;;
+    "outside voice 2") case "$(head -n1 "$RUN_DIR/round-$P-pair.txt" 2>/dev/null)" in counted*) ;; *) continue ;; esac ;;
+  esac
+  CRIT="$CRIT
+--- $L ---
+$(cat "$F")
+"
+done
+STEP=""
+[ -s "$RUN_DIR/round-$ROUND-stepback.md" ] && STEP="
+A fresh reader stepped back from the whole loop; its proposal follows. Decide first whether its simpler design should replace the patched one: adopt it unless it breaks a stated goal, and say which you chose under ## Responses.
+--- step back ---
+$(cat "$RUN_DIR/round-$ROUND-stepback.md")
+"
+PROMPT_TXT="$RUN_DIR/round-$ROUND-draft.prompt"
+printf '%s\n' "You own this plan (your draft, or a saved plan this run started from); the reviewer critiqued it. Update your plan to address the reviewer's points where you agree, and push back where you disagree (with reasons). You cannot read or write files: everything you need is below, and your reply is saved as the round file.
+
+TOPIC: $TOPIC
+
+Your previous plan:
+---
+$(cat "$PREV")
+---
+
+The previous round's critique(s):
+$CRIT
+$STEP
+Reply with your whole output, in this order:
+1. A '## Responses' section, as the first heading: for each reviewer point, accept, partially accept, or reject, with a brief reason. Do not reflexively agree or defend.
+2. The FULL updated plan (not a diff).
+3. The VERDICT line as the very last line: exactly one of 'VERDICT: AGREE', 'VERDICT: PARTIAL: <reason>', or 'VERDICT: DISAGREE: <reason>'.
+Reply with nothing else." > "$PROMPT_TXT" || exit 1
+EFFORT=$("$KOJI_BIN/koji-duet-setup" field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || { echo "FATAL: cannot read the run's duet setup" >&2; exit 79; }
+DE=0
+"$KOJI_BIN/koji-lead-exec" 1800 "$EFFORT" "$PROJECT_ROOT" < "$PROMPT_TXT" > "$OUT_FILE.raw" 2> "$OUT_FILE.err" || DE=$?
+case "$DE" in
+  0) ;;
+  78|79) echo "FATAL: the drafter call exited $DE (see $OUT_FILE.err) — stop the run" >&2; exit "$DE" ;;
+  *) echo "FATAL: the drafter call failed (exit $DE, see $OUT_FILE.err) — the drafter wrote no file" >&2; exit 1 ;;
+esac
+# An empty reply is refused, never written over a round file.
+grep -q '[^[:space:]]' "$OUT_FILE.raw" 2>/dev/null || { echo "FATAL: the drafter returned an empty reply — the drafter wrote no file" >&2; exit 1; }
+cp "$OUT_FILE.raw" "$OUT_FILE" || exit 1
+echo "Round $ROUND draft saved: $OUT_FILE ($("$KOJI_BIN/koji-duet-verdict" "$OUT_FILE"))"

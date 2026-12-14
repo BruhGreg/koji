@@ -5,6 +5,8 @@
 #   koji-lead family              claude | gpt | gemini | unknown
 #   koji-lead harness             claude | codex | agy | env
 #   koji-lead name                Claude | Codex | agy   (for the session log's agent tag)
+#   koji-lead cli                 claude | codex | agy   the lead's own CLI, the name its
+#                                 run files and records carry; exit 1 when unknown
 #   koji-lead model               the declared model id, or -
 #   koji-lead session             this conversation's id (Claude Code, Codex or agy), or nothing
 #   koji-lead set <family|model>  declare the lead for this agy conversation (once)
@@ -94,11 +96,22 @@ _name() {
   esac
 }
 
+# The lead's CLI, never a guess: a shell with no marker and no known family has
+# no lead name, and a record that says "claude" for it would be a false one.
+_cli() {
+  case "$HARNESS" in
+    codex|agy|claude) echo "$HARNESS" ;;
+    env) case "$FAMILY" in gpt) echo codex ;; gemini) echo agy ;; claude) echo claude ;;
+           *) echo "koji-lead: the lead is unknown — no CLI name" >&2; return 1 ;; esac ;;
+  esac
+}
+
 case "${1:-}" in
   "")       _resolve; printf '%s %s %s\n' "$HARNESS" "$FAMILY" "$SOURCE" ;;
   family)   _resolve; printf '%s\n' "$FAMILY" ;;
   harness)  _resolve; printf '%s\n' "$HARNESS" ;;
   name)     _resolve; _name ;;
+  cli)      _resolve; _cli ;;
   model)    _resolve; printf '%s\n' "$MODEL" ;;
   session)  # the one definition koji-detect and kick-off share; nothing when none
     printf '%s\n' "${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-${ANTIGRAVITY_ROOT_CONVERSATION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}}}" ;;

@@ -64,6 +64,56 @@ _zsplit() {   # _zsplit <file> — the lines of its bash blocks that need a spli
     }' "$1"
 }
 
+# Codex refuses any shell block holding `rm -f` / `rm -rf`: print file:line of each.
+_rmf() {
+  LC_ALL=C awk '/^[[:space:]]*```bash/{b=1;next} /^[[:space:]]*```/{b=0;next}
+    b && !/^[[:space:]]*#/ {
+      # Walk the line once: drop an unquoted " #" comment, and turn each unquoted
+      # command boundary ( ) { ; & | into a separator. "${" is not a boundary.
+      line = $0; out = ""; q = ""; inb = 0; L = length(line)
+      for (k = 1; k <= L; k++) {
+        c = substr(line, k, 1)
+        if (q != "") { if (c == q) q = ""; out = out c; continue }
+        if (c == "\"" || c == "\047") { q = c; out = out c; continue }
+        if (c == "#" && (k == 1 || substr(line, k-1, 1) ~ /[[:space:]]/)) break
+        if (inb) { if (c == "}") inb = 0; out = out c; continue }   # inside ${...}: no boundary, the closing brace included
+        if (c == "{" && k > 1 && substr(line, k-1, 1) == "$") { inb = 1; out = out c; continue }
+        if (c == "&" && k > 1 && substr(line, k-1, 1) ~ /[<>]/) { out = out c; continue }   # 2>&1
+        if (c == "&" && substr(line, k+1, 1) == ">") { out = out c; continue }              # &>file
+        if (c ~ /[;&|(){}]/) { out = out "\001"; continue }
+        out = out c
+      }
+      ns = split(out, seg, "\001"); hit = 0
+      for (s = 1; s <= ns && !hit; s++) {
+        n = split(seg[s], t, /[[:space:]]+/); i = 1
+        # Skip what comes before the executable: keywords, VAR=val, redirections, and env with its options and VAR=val.
+        while (i <= n) {
+          w = t[i]
+          if (w == "" || w ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || w ~ /^(then|do|else|elif|if|while|until|!|time|command|exec)$/) { i++; continue }
+          if (w ~ /^[0-9]*[<>]+$/) { i += 2; continue }   # "> file" as two words
+          if (w ~ /^[0-9]*[<>&]/) { i++; continue }       # 2>/dev/null, >x, <x, 2>&1, &>x
+          x = w; sub(/^\\/, "", x); sub(/.*\//, "", x)
+          if (x == "env") { i++; while (i <= n && (t[i] == "" || t[i] ~ /^-/ || t[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=/)) i++; continue }
+          break
+        }
+        if (i > n) continue
+        e = t[i]; sub(/^\\/, "", e); sub(/.*\//, "", e)
+        if (e != "rm") continue   # git rm -f is git, not the shell rm
+        for (j = i + 1; j <= n; j++) {
+          o = t[j]; gsub(/^["\047]|["\047]$/, "", o)
+          if (o == "--") break
+          if (o ~ /^--force$/ || o ~ /^-[A-Za-z]*f[A-Za-z]*$/) { hit = 1; break }
+        }
+      }
+      if (hit) print FNR": "$0
+    }' "$1"
+}
+
+# A lead-name literal in a skill block: the lead's files and legs carry $LEAD_CLI, never "claude".
+_leadlit() {
+  awk '/^[[:space:]]*```bash/{b=1;next} /^[[:space:]]*```/{b=0;next} b && !/^[[:space:]]*#/ && /-claude\.(md|json|fp|txt)|-claude-(verdict|critique|angle|cross)|"claude=|claude\*\)|claude\|claude-b\)/{print FNR": "$0}' "$1"
+}
+
 if [ -z "${1:-}" ]; then
   rc=0
   for s in "${ALL_WITH_MARKERS[@]}"; do
@@ -80,6 +130,10 @@ if [ -z "${1:-}" ]; then
     [ -f "$f" ] || continue
     Z=$(_zsplit "$f")
     [ -z "$Z" ] || { printf 'A WORD SPLIT ZSH DOES NOT DO, IN A BASH BLOCK OF %s:\n%s\n' "${f#"$KOJI_DIR"/}" "$Z"; rc=1; }
+    RMF=$(_rmf "$f")
+    [ -z "$RMF" ] || { printf 'RM WITH -f IN A BASH BLOCK (Codex refuses the block): %s\n%s\n' "${f#"$KOJI_DIR"/}" "$RMF"; rc=1; }
+    LL=$(_leadlit "$f")
+    [ -z "$LL" ] || { printf 'THE LEAD NAME HARDCODED IN A BASH BLOCK (use $LEAD_CLI): %s\n%s\n' "${f#"$KOJI_DIR"/}" "$LL"; rc=1; }
   done
   exit "$rc"
 fi
@@ -99,6 +153,16 @@ POS=$(awk '/^[[:space:]]*```bash/{b=1;next} /^[[:space:]]*```/{b=0;next} b && !/
 POS_FAIL=0
 if [ -n "$POS" ]; then
   printf 'POSITIONAL REF IN A BASH BLOCK (the renderer strips it):\n%s\n' "$POS"
+  POS_FAIL=1
+fi
+RMF=$(_rmf "$FILE")
+if [ -n "$RMF" ]; then
+  printf 'RM WITH -f IN A BASH BLOCK (Codex refuses the block): %s\n%s\n' "$SKILL/SKILL.md" "$RMF"
+  POS_FAIL=1
+fi
+LL=$(_leadlit "$FILE")
+if [ -n "$LL" ]; then
+  printf 'THE LEAD NAME HARDCODED IN A BASH BLOCK (use $LEAD_CLI): %s\n%s\n' "$SKILL/SKILL.md" "$LL"
   POS_FAIL=1
 fi
 ZSPLIT=$(_zsplit "$FILE")
@@ -137,10 +201,10 @@ case "$SKILL" in
       "before you assess, triage, or apply ANY finding"
       "There is no verdict without the synthesizer"
       "Fan-out priming trap"
-      "codex quota is not zero findings"
+      "outside-voice quota is not zero findings"
       "Never substitute a fresh-context reviewer of the lead's own family"
       # 2e consolidates Claude's angles; another family's slot meets it only in the synthesizer.
-      "Claude's angles only, never another family's slot"
+      "The lead's angles only, never another family's slot"
     )
     # Claude dispatch sites: 2b (every first-pass Claude call, claude-b included)
     # and 4b (each Claude cross leg). Both carry the never-a-fork rule.
@@ -228,7 +292,7 @@ case "$SKILL" in
     MARKERS=(
       "Never substitute a fresh-context reviewer of the lead's own family"
       "CONSENSUS REACHED at round"
-      'rm "$CODEX_FILE"'
+      'rm "$CRITIQUE_FILE"'
       "--prose"
       "exactly one codex call"
       # The round lives on disk; the bar, the step back, the checkpoint and the limit are koji-loop's.

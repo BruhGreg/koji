@@ -181,3 +181,20 @@ test_output_is_one_line() {
   assert_eq "1" "$(_ds validate 'both|max|max|inherit' | wc -l | tr -d ' ')"
   assert_eq "1" "$(_ds summary 'codex|max|xhigh|opus|both|claude+agy:high' | wc -l | tr -d ' ')"
 }
+
+test_summary_names_the_voices_the_lead_allows() {
+  local t='codex|max|xhigh|opus|both|auto' e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state")
+  assert_contains "(agy + codex)" "$("${e[@]}" "$DS" summary "$t")" "Claude Code"
+  assert_contains "(agy + claude)" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary "$t")" "Codex"
+  assert_contains "(codex + claude)" "$("${e[@]}" KOJI_LEAD_FAMILY=gemini "$DS" summary "$t")" "agy on Gemini"
+  "${e[@]}" ANTIGRAVITY_CONVERSATION_ID=ds-c "$KOJI/bin/koji-lead" set claude-opus-5-5 >/dev/null 2>&1
+  assert_contains "(one voice: under the agy lead only codex may serve)" "$("${e[@]}" ANTIGRAVITY_CONVERSATION_ID=ds-c "$DS" summary "$t")" "agy on Claude"
+  "${e[@]}" ANTIGRAVITY_CONVERSATION_ID=ds-g "$KOJI/bin/koji-lead" set gpt-5.5 >/dev/null 2>&1
+  assert_contains "(one voice: under the agy lead only claude may serve)" "$("${e[@]}" ANTIGRAVITY_CONVERSATION_ID=ds-g "$DS" summary "$t")" "agy on GPT"
+}
+
+test_summary_shows_an_active_outside_fanout_entry_under_a_codex_lead() {
+  local e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state")
+  assert_contains "fan-out agy:high" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary 'both|xhigh|high|opus|both|agy:high')" "Codex lead, both voices: agy's entry runs"
+  assert_contains "no fan-out" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary 'both|xhigh|high|opus|one|agy:high')" "one voice: the entry waits"
+}

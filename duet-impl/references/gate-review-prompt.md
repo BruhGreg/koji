@@ -1,6 +1,6 @@
 # Gate Review Prompt (intermediate gates)
 
-Used by `/duet-impl` at each intermediate gate (agent identifies gates from plan structure per `/duet-impl` SKILL.md "Review checkpoint strategy"). The implementer's diff for that gate is reviewed by the gate legs the run's duet setup chose — Claude, the outside voice (agy → codex) or agy and codex, in parallel or as a confirmation; see `../../references/reviewer-backend.md`. Every leg fills this same template; the backend never changes the prompt. The FINAL phase (cumulative diff at end of run) uses `/duet-review` instead.
+Used by `/duet-impl` at each intermediate gate (agent identifies gates from plan structure per `/duet-impl` SKILL.md "Review checkpoint strategy"). The implementer's diff for that gate is reviewed by the gate legs the run's duet setup chose — the lead's own reviewer (`$LEAD_CLI`), the outside voice (the `outside_order` walk) or the two outside voices your lead may use, in parallel or as a confirmation; see `../../references/reviewer-backend.md`. Every leg fills this same template; the backend never changes the prompt. The FINAL phase (cumulative diff at end of run) uses `/duet-review` instead.
 
 ## Reviewer prompt
 

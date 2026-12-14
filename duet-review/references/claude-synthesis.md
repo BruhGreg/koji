@@ -1,7 +1,8 @@
-# Claude's angle synthesis (fan-out)
+# The lead's angle synthesis (fan-out)
 
-This is the spec for `/duet-review` **Step 2e**: the **main agent** consolidating Claude's angle
-reviewers' findings (when Claude fans out) into ONE Claude finding-set written to `$RUN_DIR/claude.json`.
+This is the spec for `/duet-review` **Step 2e**: the **main agent** consolidating the lead's angle
+reviewers' findings (when the lead fans out) into ONE finding-set written to `$RUN_DIR/$LEAD_CLI.json`
+(`$LEAD_CLI` is `koji-lead cli`: `claude`, `codex` or `agy`).
 
 You (the main agent) do this **yourself — not via a subagent** — because you hold the diff and the
 task intent in context, and because adjudicating disagreement and verifying against the code
@@ -11,19 +12,19 @@ job is the part it cannot do.
 
 ## Input / output contract
 
-- **Inputs:** Claude's validated angle files, `$RUN_DIR/claude-angle-N.json` (`angle-N.json` in a run begun before 0.13.0), ONLY — each a JSON
+- **Inputs:** the lead's validated angle files, `$RUN_DIR/$LEAD_CLI-angle-N.json` (`angle-N.json` in a run begun before 0.13.0), ONLY — each a JSON
   array of findings in the `reviewer-prompt.md` schema (any may be `[]`; a failed angle has no
   file). The diff is at `$RUN_DIR/diff.patch`; have it in context.
-  **Claude's angles only, never another family's slot.** Never read or pool `outside.json`,
-  `agy*.json`, `codex*.json` or `claude-b*.json` here: the Step 3 synthesizer
+  **The lead's angles only, never another family's slot.** Never read or pool `outside.json`,
+  `agy*.json`, `codex*.json` or `$LEAD_CLI-b*.json` here (or any `*.json` that is not the lead's): the Step 3 synthesizer
   (`koji-duet-synthesize`) is the *only* place families meet, and an outside family's angles merge
-  there mechanically, by exact fingerprint. Folding another family into Claude's slot does two
+  there mechanically, by exact fingerprint. Folding another family into the lead's slot does two
   kinds of damage: it manufactures false consensus (its findings exact-match themselves →
-  a spurious `agreed_by: ["claude", "<family>"]`), and that fake consensus then **suppresses
-  cross-review** — consensus findings skip Step 4, so contaminating Claude's slot shrinks the solo
-  set that should have triggered it. Keep Claude's slot strictly its own angles.
+  a spurious `agreed_by: ["$LEAD_CLI", "<family>"]`), and that fake consensus then **suppresses
+  cross-review** — consensus findings skip Step 4, so contaminating the lead's slot shrinks the solo
+  set that should have triggered it. Keep the lead's slot strictly its own angles.
 - **Output:** ONE JSON array, in the **exact same per-finding schema**, written to
-  `$RUN_DIR/claude.json` via the Write tool. `[]` is valid. Downstream strictly requires only
+  `$RUN_DIR/$LEAD_CLI.json` via the Write tool. `[]` is valid. Downstream strictly requires only
   `severity` and `category` per finding, but fill `fingerprint`, `file`, `line`, `description`,
   `trigger`, `likelihood` and `suggested_fix` whenever known (merged angles: the more likely
   `likelihood`) — the richer the A-set, the better the cross-model synthesis.
@@ -32,7 +33,7 @@ This is the same file the single-pass path writes directly; once it exists, Step
 
 ## Rules (apply in order)
 
-**A. Gather.** Read every `claude-angle-N.json`. Pool every finding; remember which angle each came from.
+**A. Gather.** Read every `$LEAD_CLI-angle-N.json`. Pool every finding; remember which angle each came from.
 
 **B. Semantically dedup.** Merge findings that describe the **same underlying issue** even when
 file, line, or wording differ — e.g. Angle 1 flags `foo.ts:42` and Angle 3 flags the caller
@@ -60,7 +61,7 @@ add cost and a nesting level; you already have the diff and context to verify in
 When angles disagreed on severity, you decide — lean to the higher severity when a genuine ship
 risk exists (matching the synthesizer's downstream max-severity-wins instinct). Pre-dedup by exact
 `file:line:category` fingerprint for hygiene (the synthesizer also dedups, but don't rely on it).
-Write the consolidated array to `$RUN_DIR/claude.json`. Confirm it parses as a JSON array.
+Write the consolidated array to `$RUN_DIR/$LEAD_CLI.json`. Confirm it parses as a JSON array.
 
 ## Non-goals / guardrails
 
@@ -82,7 +83,7 @@ IN (pooled from angles):
   [A3] (trace)        src/io.ts:7    "caller already guards null before use"                ← contradicts A1
   [A4] perf           src/io.ts:30   "reads file twice; could cache"                        ← low-confidence guess
 
-OUT (claude.json):
+OUT ($LEAD_CLI.json):
   correctness  high    src/parse.ts:42  "Off-by-one on the final element (len <= vs <); callers
                                           read one past the end." (merged A1+A3, B)
   error-handling medium src/io.ts:7     "Unchecked fopen result; the caller guard exists but is

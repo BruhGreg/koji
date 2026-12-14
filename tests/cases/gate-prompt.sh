@@ -95,7 +95,15 @@ test_a_cross_prompt_holds_the_targets_the_diff_and_known_issues() {
   RC=0; "$GP" "$TMP/run" g1 0 parser --cross agy > "$TMP/out" 2>&1 || RC=$?
   assert_exit 1 "$RC"; assert_file_contains "a cross-review of nothing" "$TMP/out"
   [ ! -e "$P" ]; assert_exit 0 $? "nothing is written for empty targets"
-  RC=0; "$GP" "$TMP/run" g1 0 parser --cross claude-b > /dev/null 2>&1 || RC=$?
+  # 0.16: the six family names are accepted (a Codex lead's own checker is `codex`)
+  local f
+  for f in claude claude-b agy-b codex codex-b; do
+    printf '[{"severity":"medium","file":"s.c","line":1,"category":"bug","description":"d"}]' > "$TMP/run/gate-g1-attempt-0-$f-cross-targets.json"
+    RC=0; "$GP" "$TMP/run" g1 0 parser --cross "$f" > /dev/null 2>&1 || RC=$?
+    assert_exit 0 "$RC" "--cross $f"
+    [ -s "$TMP/run/gate-g1-attempt-0-$f.cross.prompt" ] && _ok || _fail "--cross $f wrote no prompt"
+  done
+  RC=0; "$GP" "$TMP/run" g1 0 parser --cross gemini > /dev/null 2>&1 || RC=$?
   assert_exit 2 "$RC" "a family the gate does not have"
 }
 

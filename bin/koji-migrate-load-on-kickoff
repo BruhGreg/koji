@@ -14,7 +14,7 @@
 set -euo pipefail
 
 if [ -z "${DOCS_PATH:-}" ] || [ -z "${PROJECT_ROOT:-}" ]; then
-  eval "$(~/.claude/skills/koji/bin/koji-detect)"
+  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="$HOME/.claude/skills/koji/bin/koji-detect"; eval "$("$_kd")"
 fi
 
 HANDOFF="$DOCS_PATH/AI_HANDOFF.md"

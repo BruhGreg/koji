@@ -4,7 +4,7 @@ Shared across all `/duet-*` skills. The duet skills execute autonomously. Humans
 
 ## Don't ask the human about
 
-- **Technical correctness** — agents (Claude + the outside voice — agy or codex) decide together. If one is uncertain, consult the OTHER agent first.
+- **Technical correctness** — agents (you + the outside voice — agy, codex or claude, never your own family) decide together. If one is uncertain, consult the OTHER agent first.
 - **Planning details during dialogue rounds** — keep debating until consensus or until the round limit is hit. Don't bail out mid-round.
 - **Implementation choices at a gate** — if the outside voice flags an issue, fix-and-proceed is the default. Ask only if the fix would require user judgment.
 - **Routine clarifications** that reading code, running tests, or checking the diff would answer. Read the code first.
@@ -20,11 +20,11 @@ Shared across all `/duet-*` skills. The duet skills execute autonomously. Humans
 
 ### /duet-plan (Phase 3, future)
 
-Multi-round Claude ↔ outside-voice dialogue with consensus detection. Default round limit: 5. From round 3 a critic's non-blocking points are notes, not blocks; round 4 opens with a fresh reader looking for a simpler root design; after round 4 the owner is asked once (lock now, or one last round). On deadlock, surface the disagreement summary with options to break the tie; an unattended run asks nothing and locks the drafter's last plan, marked as locked without consensus. Within rounds, agents debate freely without consulting the user.
+Multi-round you ↔ outside-voice dialogue with consensus detection. Default round limit: 5. From round 3 a critic's non-blocking points are notes, not blocks; round 4 opens with a fresh reader looking for a simpler root design; after round 4 the owner is asked once (lock now, or one last round). On deadlock, surface the disagreement summary with options to break the tie; an unattended run asks nothing and locks the drafter's last plan, marked as locked without consensus. Within rounds, agents debate freely without consulting the user.
 
 ### /duet-impl (Phase 2, future)
 
-At each gate (foundation / mid / final), the reviewer(s) the duet setup chose review — the outside voice (agy → codex), a fresh-context Claude, both, or Claude with an outside-voice confirmation. The implementer fixes the HIGHs and the gate reviews the fix once; then the reviewer withdraws or reconfirms each remaining HIGH (the consult). Intermediate gates never block: an unresolved finding is recorded as a deferral and the walk proceeds. The final review gets one fix round and one review of the fixes; then an arbiter recommends fix / covered / accept for what is open, and the owner decides.
+At each gate (foundation / mid / final), the reviewer(s) the duet setup chose review — the outside voice, a fresh reviewer of your own family, both, or yours with an outside-voice confirmation. The implementer fixes the HIGHs and the gate reviews the fix once; then the reviewer withdraws or reconfirms each remaining HIGH (the consult). Intermediate gates never block: an unresolved finding is recorded as a deferral and the walk proceeds. The final review gets one fix round and one review of the fixes; then an arbiter recommends fix / covered / accept for what is open, and the owner decides.
 
 ### /duet-review (Phase 1, shipped v0.6.0)
 

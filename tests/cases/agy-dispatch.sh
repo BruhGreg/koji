@@ -12,6 +12,8 @@ CLASSIFY="$KOJI/bin/koji-codex-classify"
 # Harness markers would make every call here return 78 before the fake runs.
 unset CODEX_THREAD_ID CODEX_SANDBOX ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID
 export KOJI_STATE_DIR="$TMP/state"   # never read the user's real koji config
+# A temp HOME for every test: koji_forget_session removes $HOME/.gemini/antigravity-cli/brain/<id>, never a real one.
+export HOME="$TMP/home"; mkdir -p "$HOME"
 
 _setup() {
   rm -f "$TMP/state/config.yaml"   # bypass off unless a test opts in (_bypass_on)
@@ -24,7 +26,7 @@ _setup() {
   rm -rf "$TMP/att"; mkdir -p "$TMP/att"   # KOJI_ATTEMPT_EVENTS files, as koji-outside-exec names them
   export FAKE_AGY_DIR="$TMP/rec"
   unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY \
-    FAKE_AGY_LOOKUP_FAIL_ONCE FAKE_AGY_LOOKUP_SLOW FAKE_AGY_NET_ERR FAKE_AGY_NET_TOOL FAKE_AGY_NET_DENIED FAKE_AGY_ON_EFFORT
+    FAKE_AGY_LOOKUP_FAIL_ONCE FAKE_AGY_LOOKUP_SLOW FAKE_AGY_NET_ERR FAKE_AGY_NET_TOOL FAKE_AGY_NET_DENIED FAKE_AGY_ON_EFFORT FAKE_AGY_CONV FAKE_AGY_CLEAN_FAIL
   PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
   printf 'REVIEW-PROMPT-HEAD\nReview the diff.\nREVIEW-PROMPT-TAIL\n' > "$TMP/prompt"
 }
@@ -235,6 +237,92 @@ test_notes_never_mention_quota_without_a_quota() {
   assert_file_not_contains "quota" "$TMP/err" "clamp/lookup notes are quota-free"
 }
 
+# --- the saved conversation is deleted after a usable reply -----------------------
+test_a_reply_deletes_its_one_conversation() {
+  _setup
+  _run xhigh
+  assert_exit 0 "$RC" "answered"
+  assert_eq "conversations clean --yes aaaaaaaa-0000-4000-8000-000000000001" "$(cat "$TMP/rec/clean.log")" "one clean, with --yes"
+  assert_file_contains "koji-note: session deleted" "$TMP/err"
+  assert_eq OK "$(_classify --json-out "$TMP/j")" "a success with a note line is OK"
+}
+
+test_no_conversation_is_deleted_without_a_usable_reply() {
+  local m
+  for m in error empty quota noresult hang; do
+    _setup
+    TIMEOUT_S=2 _run xhigh FAKE_AGY_MODE="$m"
+    if [ -f "$TMP/rec/clean.log" ]; then _fail "agy $m: a conversation was deleted"; else _ok; fi
+  done
+}
+
+test_after_a_retry_only_the_usable_tries_conversation_goes() {
+  _setup
+  TIMEOUT_S=300 _run xhigh FAKE_AGY_MODE=neterr-once
+  assert_exit 0 "$RC" "the fresh call answered"
+  assert_eq "conversations clean --yes aaaaaaaa-0000-4000-8000-000000000002" "$(cat "$TMP/rec/clean.log")" "the second try's id only"
+}
+
+test_a_failing_clean_keeps_exit_0_and_notes_it() {
+  _setup
+  _run xhigh FAKE_AGY_CLEAN_FAIL=1
+  assert_exit 0 "$RC" "still ok"
+  assert_file_contains "koji-note: kept: aaaaaaaa-0000-4000-8000-000000000001 (delete failed)" "$TMP/err"
+}
+
+test_a_clean_also_removes_the_brain_folder() {
+  local b="$TMP/bhome/.gemini/antigravity-cli/brain" id=aaaaaaaa-0000-4000-8000-000000000001
+  _setup; rm -rf "$TMP/bhome"; mkdir -p "$b/$id" "$b/other"; echo t > "$b/$id/log.txt"; echo t > "$b/other/log.txt"
+  _run xhigh HOME="$TMP/bhome"
+  assert_exit 0 "$RC"
+  assert_file_contains "koji-note: session deleted" "$TMP/err"
+  [ -e "$b/$id" ] && _fail "the brain folder stayed" || _ok
+  [ -e "$b/other/log.txt" ] && _ok || _fail "another folder was touched"
+}
+
+test_a_failed_clean_keeps_the_brain_folder() {
+  local b="$TMP/bhome/.gemini/antigravity-cli/brain" id=aaaaaaaa-0000-4000-8000-000000000001
+  _setup; rm -rf "$TMP/bhome"; mkdir -p "$b/$id"; echo t > "$b/$id/log.txt"
+  _run xhigh HOME="$TMP/bhome" FAKE_AGY_CLEAN_FAIL=1
+  assert_exit 0 "$RC"
+  assert_file_contains "(delete failed)" "$TMP/err"
+  [ -e "$b/$id/log.txt" ] && _ok || _fail "the brain folder was removed after a failed clean"
+}
+
+test_the_tests_run_under_a_temp_home() {
+  case "$HOME" in "$TMP"/*) _ok ;; *) _fail "HOME is not under the test TMP: $HOME" ;; esac
+}
+
+test_an_unremovable_brain_folder_is_named_in_the_note() {
+  local b="$TMP/bhome/.gemini/antigravity-cli/brain" id=aaaaaaaa-0000-4000-8000-000000000001
+  _setup; rm -rf "$TMP/bhome"; mkdir -p "$b/$id"; echo t > "$b/$id/log.txt"
+  chmod 555 "$b/$id" "$b"   # read-only folder and parent: nothing can be unlinked
+  _run xhigh HOME="$TMP/bhome"
+  chmod 755 "$b" "$b/$id"
+  assert_exit 0 "$RC"
+  assert_file_contains "koji-note: session deleted; transcript kept: $b/$id" "$TMP/err"
+  [ -e "$b/$id/log.txt" ] && _ok || _fail "the folder went despite the read-only parent"
+}
+
+test_a_symlinked_brain_folder_is_left_alone() {
+  local b="$TMP/bhome/.gemini/antigravity-cli/brain" id=aaaaaaaa-0000-4000-8000-000000000001
+  _setup; rm -rf "$TMP/bhome" "$TMP/elsewhere"; mkdir -p "$b" "$TMP/elsewhere"; echo t > "$TMP/elsewhere/keep.txt"
+  ln -s "$TMP/elsewhere" "$b/$id"
+  _run xhigh HOME="$TMP/bhome"
+  assert_exit 0 "$RC"
+  [ -L "$b/$id" ] && [ -e "$TMP/elsewhere/keep.txt" ] && _ok || _fail "a symlinked brain folder was followed or removed"
+}
+
+test_a_malformed_or_lead_id_is_never_cleaned() {
+  local v
+  for v in FAKE_AGY_CONV=not-a-uuid FAKE_AGY_CONV=cccccccc-0000-4000-8000-000000000009; do
+    _setup
+    _run xhigh "$v" CODEX_THREAD_ID=cccccccc-0000-4000-8000-000000000009
+    assert_exit 0 "$RC" "ok with $v"
+    if [ -f "$TMP/rec/clean.log" ]; then _fail "a clean ran with $v"; else _ok; fi
+  done
+}
+
 # --- one fresh call on a transient network error; the stream kept by the record -----
 # A fresh call needs at least 120 s of the deadline left, so these runs pass 300.
 test_a_network_error_gets_one_fresh_call() {
@@ -349,6 +437,33 @@ test_a_nested_review_or_an_undeclared_agy_lead_stops_it_before_any_lookup() {
     assert_exit 78 "$RC" "$v"
     if [ -n "$(ls "$TMP/rec")" ]; then _fail "$v: agy was started"; else _ok; fi
   done
+}
+
+test_an_agy_lead_can_never_use_agy_as_its_outside_voice() {
+  # 0.16: each CLI serves one family and an outside voice is never the lead's CLI.
+  _setup
+  local f
+  for f in gemini-4-neon claude-opus-5-5 gpt-5.5; do
+    ANTIGRAVITY_CONVERSATION_ID="c-$f" KOJI_STATE_DIR="$TMP/lead-state" "$KOJI/bin/koji-lead" set "$f" 2>/dev/null
+    rm -f "$TMP/rec/"*
+    _run xhigh ANTIGRAVITY_CONVERSATION_ID="c-$f" KOJI_STATE_DIR="$TMP/lead-state"
+    assert_exit 78 "$RC" "agy lead on $f"
+    assert_file_contains "lead CLI" "$TMP/err"
+    if [ -n "$(ls "$TMP/rec")" ]; then _fail "$f: agy was started"; else _ok; fi
+  done
+}
+
+test_a_claude_model_is_not_an_outside_voice_under_a_codex_lead() {
+  # 0.16: agy's Claude lane moved to the claude CLI.
+  _setup
+  rm -f "$TMP/rec/stream.argv"
+  _run xhigh CODEX_THREAD_ID=t FAKE_AGY_MODEL=claude-opus-5-5-high
+  assert_exit 75 "$RC"
+  assert_file_contains "Claude model" "$TMP/err"
+  if [ -f "$TMP/rec/stream.argv" ]; then _fail "a stream run was started"; else _ok; fi
+  _run xhigh CODEX_THREAD_ID=t KOJI_AGY_MODEL=claude-opus-5-5
+  assert_exit 75 "$RC" "a Claude pin"
+  assert_file_contains "pick a Gemini model with KOJI_AGY_MODEL" "$TMP/err"
 }
 
 test_a_codex_lead_may_use_agy() {
@@ -736,14 +851,22 @@ test_an_empty_pin_is_the_lookup() {
   assert_eq 1 "$(_lookups model)" "an empty value is no pin"
 }
 
-test_a_lead_that_declares_again_mid_call_stops_it() {
-  # 0.15.0: a Gemini lead's outside agy runs a Claude model. If the lead declares
-  # Claude while the call is being set up, the review would be Claude on Claude.
+test_an_agy_leads_own_review_stops_when_it_declares_again_mid_call() {
+  # The lead's own review (KOJI_ROLE=lead) is the one agy call an agy lead may make.
   _setup
-  ANTIGRAVITY_CONVERSATION_ID=c-mid "$KOJI/bin/koji-lead" set gemini-4-neon 2>/dev/null
-  _run high ANTIGRAVITY_CONVERSATION_ID=c-mid FAKE_AGY_MODEL=claude-opus-5-5 \
-    FAKE_AGY_ON_EFFORT="ANTIGRAVITY_CONVERSATION_ID=c-mid $KOJI/bin/koji-lead set claude-opus-5-5"
+  ANTIGRAVITY_CONVERSATION_ID=c-mid "$KOJI/bin/koji-lead" set claude-opus-5-5 2>/dev/null
+  _run high KOJI_ROLE=lead ANTIGRAVITY_CONVERSATION_ID=c-mid FAKE_AGY_MODEL=claude-opus-5-5 \
+    FAKE_AGY_ON_EFFORT="ANTIGRAVITY_CONVERSATION_ID=c-mid $KOJI/bin/koji-lead set gemini-4-neon"
   assert_exit 78 "$RC" "a changed family is a refusal"
   assert_file_contains "family changed during the call" "$TMP/err"
   assert_eq 0 "$(_calls)" "agy never ran the review"
+}
+
+test_an_inherited_lead_role_does_not_open_agy_for_a_codex_lead() {
+  # KOJI_ROLE=lead is for the lead's own CLI. A Codex lead (GPT) must not use agy's GPT model through it.
+  _setup
+  rm -f "$TMP/rec/stream.argv"
+  _run xhigh CODEX_THREAD_ID=t KOJI_ROLE=lead KOJI_AGY_MODEL=gpt-5.5
+  assert_exit 78 "$RC" "the outside rules apply: the lead's family is refused"
+  if [ -f "$TMP/rec/stream.argv" ]; then _fail "a stream run was started"; else _ok; fi
 }

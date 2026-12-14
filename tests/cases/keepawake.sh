@@ -25,7 +25,7 @@ EOF
 }
 _ka() {   # LINUX=1 _ka … runs the Linux branch; DENIED=1 refuses its inhibitor
   local os=darwin; [ -n "${LINUX:-}" ] && os=linux
-  env PATH="$TMP/$os:${DENIED:+$TMP/fail:}$TMP/fake:$PATH" KOJI_KEEPAWAKE_BACKSTOP="${BACKSTOP:-30}" \
+  env PATH="$TMP/$os:${DENIED:+$TMP/fail:}$TMP/fake:${ONLYPATH:-$PATH}" KOJI_KEEPAWAKE_BACKSTOP="${BACKSTOP:-30}" \
     KOJI_KEEPAWAKE_POLL=0.1 "$KA" "$@"
 }
 _pid() { printf '%s\n' "$1" | sed -n 's/.*pid \([0-9][0-9]*\).*/\1/p'; }
@@ -134,4 +134,62 @@ test_no_record_means_no_hold() {
   sleep 0.3
   [ ! -e "$TMP/fake/last-tool" ]; assert_exit 0 $? "no hold was spawned"
   _ka >/dev/null 2>&1; assert_exit 2 $? "a call without a record is a usage error"
+}
+
+_pgid() { ps -o pgid= -p "$1" | tr -d ' '; }
+
+test_a_setsid_on_path_starts_the_hold_in_its_own_session() {
+  _setup
+  printf '#!/bin/sh\necho "$*" > "$(dirname "$0")/setsid-args"\nexec "$@"\n' > "$TMP/fake/setsid"
+  chmod +x "$TMP/fake/setsid"
+  P=$(_pid "$(_ka start "$TMP/a/keepawake")")
+  _alive "$P"; assert_exit 0 $? "the hold runs"
+  assert_contains "caffeinate -i bash -c" "$(cat "$TMP/fake/setsid-args")" "setsid ran the tool"
+  assert_eq "$P" "$(head -n 1 "$TMP/a/keepawake")" "the record holds the hold's pid"
+  _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
+}
+
+test_perl_alone_starts_the_hold_in_its_own_session() {
+  _setup
+  command -v perl >/dev/null 2>&1 || { _ok; return 0; }
+  _nosid_path
+  P=$(ONLYPATH="$TMP/min:$(dirname "$(command -v perl)")" _ka start "$TMP/a/keepawake")
+  P=$(_pid "$P")
+  _alive "$P"; assert_exit 0 $? "the hold runs"
+  assert_eq "$P" "$(head -n 1 "$TMP/a/keepawake")" "the record holds the hold's pid"
+  assert_eq "$P" "$(_pgid "$P")" "the hold leads its own process group"
+  _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
+}
+
+test_without_setsid_or_perl_the_hold_still_starts() {
+  _setup
+  _nosid_path
+  P=$(_pid "$(ONLYPATH="$TMP/min" _ka start "$TMP/a/keepawake")")
+  _alive "$P"; assert_exit 0 $? "the hold runs"
+  assert_eq "$P" "$(head -n 1 "$TMP/a/keepawake")" "the record holds the hold's pid"
+  _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
+}
+
+# $TMP/min: the tools the script needs, with no setsid and no perl.
+_nosid_path() {
+  rm -rf "$TMP/min"; mkdir -p "$TMP/min"
+  local t p
+  for t in bash env sh sleep dirname basename cat head rm mkdir ps tr sed awk grep uname; do
+    p=$(command -v "$t" 2>/dev/null) && [ -x "$p" ] && ln -s "$p" "$TMP/min/$t"
+  done
+  return 0
+}
+
+test_inherited_monitor_mode_still_gives_the_hold_its_own_session() {
+  _setup
+  local out P pg
+  out=$(env SHELLOPTS=monitor PATH="$TMP/darwin:$TMP/fake:$PATH" KOJI_KEEPAWAKE_BACKSTOP=30 KOJI_KEEPAWAKE_POLL=0.1 "$KA" start "$TMP/a/keepawake"); P=$(_pid "$out")
+  _alive "$P"; assert_exit 0 $? "the hold runs"
+  assert_eq "$P" "$(head -n 1 "$TMP/a/keepawake")" "the record holds the hold's pid"
+  pg=$(ps -o pgid= -p "$P" | tr -d ' ')
+  assert_eq "$P" "$pg" "the hold leads its own group"
+  if command -v python3 >/dev/null 2>&1; then
+    assert_eq "$P" "$(python3 -c 'import os,sys; print(os.getsid(int(sys.argv[1])))' "$P")" "the hold leads its own session"
+  fi
+  _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
 }

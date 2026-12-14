@@ -9,7 +9,7 @@
 set -euo pipefail
 
 if [ -z "${PLANS_DIR:-}" ] || [ -z "${RESEARCH_DIR:-}" ]; then
-  eval "$(~/.claude/skills/koji/bin/koji-detect)"
+  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="$HOME/.claude/skills/koji/bin/koji-detect"; eval "$("$_kd")"
 fi
 
 # --- frontmatter primitives ---

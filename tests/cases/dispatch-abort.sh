@@ -169,3 +169,95 @@ test_selfcheck_lints_the_bash_blocks_of_the_references() {
   assert_exit 1 "$rc" "a no-argument run reads references/*.md too"
   assert_file_contains "IN A BASH BLOCK OF references/r.md" "$TMP/sc.out"
 }
+
+test_selfcheck_fails_on_rm_f_in_a_bash_block() {
+  # Codex refuses a shell block holding rm -f / rm -rf.
+  mkdir -p "$TMP/sc/bin" "$TMP/sc/foo" "$TMP/sc/references"; cp "$KOJI/bin/koji-selfcheck" "$TMP/sc/bin/"
+  local fl rc out
+  for fl in -f -rf -fr --force "-r --force" "-r -f"; do
+    printf '# foo\n\n```bash\nrm %s "$X"\n```\n' "$fl" > "$TMP/sc/foo/SKILL.md"
+    rc=0; out=$("$TMP/sc/bin/koji-selfcheck" foo 2>&1) || rc=$?
+    assert_exit 1 "$rc" "rm $fl in a SKILL.md block"
+    assert_contains "RM WITH -f IN A BASH BLOCK" "$out" "rm $fl named"
+  done
+  printf '# foo\n\n```bash\ngit rm -f "$F"\nrm my-file.txt "$D/-fx" 2>/dev/null || :\ngit rm -rf --cached "$D"\n```\n' > "$TMP/sc/foo/SKILL.md"
+  rc=0; out=$("$TMP/sc/bin/koji-selfcheck" foo 2>&1) || rc=$?
+  assert_exit 0 "$rc" "git rm -f and a file name holding -f pass: $out"
+  printf '# foo\n\n```bash\n# rm -f is refused\nrm -r "$D" 2>/dev/null || :\nrm "$X" 2>/dev/null || :\n```\n\nprose: rm -rf "$X"\n' > "$TMP/sc/foo/SKILL.md"
+  rc=0; "$TMP/sc/bin/koji-selfcheck" foo >/dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "a comment, plain rm and prose are not flagged"
+  printf '# r\n\n```bash\nrm -rf "$X"\n```\n' > "$TMP/sc/references/r.md"
+  rc=0; out=$("$TMP/sc/bin/koji-selfcheck" 2>&1) || rc=$?
+  assert_exit 1 "$rc" "rm -rf in a references block"
+  assert_contains "references/r.md" "$out" "the reference file is named"
+  local line
+  while IFS= read -r line; do
+    printf '# foo\n\n```bash\n%s\n```\n' "$line" > "$TMP/sc/foo/SKILL.md"
+    rc=0; "$TMP/sc/bin/koji-selfcheck" foo >/dev/null 2>&1 || rc=$?
+    assert_exit 1 "$rc" "flagged: $line"
+  done <<'BAD'
+(rm -f "$X")
+{ rm -f "$X"; }
+/bin/rm -rf "$X"
+\rm -f "$X"
+true && rm -rf "$X"
+true || rm -f "$X"
+echo a | rm -f "$X"
+if true; then rm -rf "$X"; fi
+2>/dev/null rm -f "$X"
+>/dev/null rm -rf "$X"
+2>&1 rm -f "$X"
+2> /dev/null rm -f "$X"
+env LC_ALL=C rm -f "$X"
+env -i FOO=1 rm -rf "$X"
+/usr/bin/env rm -f "$X"
+LC_ALL=C rm -f "$X"
+git -C ${PWD} rm -f "$X" && rm -f "$X"
+BAD
+  while IFS= read -r line; do
+    printf '# foo\n\n```bash\n%s\n```\n' "$line" > "$TMP/sc/foo/SKILL.md"
+    rc=0; "$TMP/sc/bin/koji-selfcheck" foo >/dev/null 2>&1 || rc=$?
+    assert_exit 0 "$rc" "passes: $line"
+  done <<'GOOD'
+git -C "$PWD" rm -f "$X"
+git -C ${PWD} rm -f "$X"
+git -C ${PWD:-.} rm -rf "$X"
+2>/dev/null git rm -f "$X"
+env LC_ALL=C git rm -f "$X"
+git --no-pager rm -rf "$X"
+rm "$X" # -f is refused
+echo "a # b" && rm "$X"
+rm -- -f
+GOOD
+  rc=0; "$KOJI/bin/koji-selfcheck" >/dev/null 2>&1 || rc=$?
+  assert_exit 0 "$rc" "the real repo passes"
+}
+
+test_selfcheck_fails_on_a_hardcoded_lead_name_in_a_bash_block() {
+  # 0.16: the lead's files, slots and case patterns carry $LEAD_CLI, never "claude".
+  mkdir -p "$TMP/sc/bin" "$TMP/sc/foo"; cp "$KOJI/bin/koji-selfcheck" "$TMP/sc/bin/"
+  local line rc out
+  while IFS= read -r line; do
+    printf '# foo\n\n```bash\n%s\n```\n' "$line" > "$TMP/sc/foo/SKILL.md"
+    rc=0; out=$("$TMP/sc/bin/koji-selfcheck" foo 2>&1) || rc=$?
+    assert_exit 1 "$rc" "$line"
+    assert_contains "THE LEAD NAME HARDCODED" "$out" "$line"
+  done <<'BAD'
+cat "$S-claude.json"
+echo x > "$G-claude.txt"
+rm "$X-claude.fp" 2>/dev/null || :
+cat "$G-claude-verdict.json"
+f="$RUN_DIR/round-1-claude-critique.md"
+ARGS+=(--slot "claude=$F")
+case "$LEG" in claude*) ;; esac
+case "$F" in claude|claude-b) ;; esac
+BAD
+  printf '# foo\n\n```bash\n%s\n```\n' '# the -claude.json file is the lead'"'"'s
+ls ~/.claude/skills/koji/bin/koji-duet-backend .claude/settings.json
+case "$S" in claude-then-codex) ;; esac
+case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; esac
+touch "$RUN_DIR/claude-effort-fallback"
+echo "$S-$LEAD_CLI.json" "$G-$LEAD_CLI-verdict.json"' > "$TMP/sc/foo/SKILL.md"
+  rc=0; out=$("$TMP/sc/bin/koji-selfcheck" foo 2>&1) || rc=$?
+  assert_exit 0 "$rc" "paths, strategy names, a comment and \$LEAD_CLI are not flagged: $out"
+}

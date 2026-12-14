@@ -12,7 +12,7 @@
 #   OUTSIDE_EFFORT  max | xhigh | high
 #   CLAUDE_EFFORT   max | xhigh | high | inherit
 #   CLAUDE_MODEL    inherit | fable | opus | sonnet
-#   VOICES          one (the agy → codex order walk) | both (agy and codex, each pinned, in parallel)
+#   VOICES          one (the outside_order walk) | both (the lead's two outside voices, each pinned, in parallel)
 #   FANOUT          auto | none | FAMILY[:EFFORT]+…  — the final review's angle reviewers.
 #                   FAMILY claude, agy or codex; EFFORT max|xhigh|high (claude also inherit).
 #                   auto: Claude fans out at max (inherit: at the session's /effort max).
@@ -165,11 +165,16 @@ case "${1:-}" in
     KB="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
     LEAD_FAM="$("$KB/koji-lead" family 2>/dev/null || echo claude)"
     LEAD="$("$KB/koji-lead" name 2>/dev/null || echo Claude)"
-    VOICES=""
+    VOICES=""; EL=""
     if [ "$F1" != claude ]; then
       if [ "$F5" != both ]; then VOICES=" (one voice)"
-      elif [ "$LEAD" = Claude ]; then VOICES=" (agy + codex)"
-      else VOICES=" (one voice: the lead is $LEAD)"; fi
+      else
+        EL=$( KOJI_BIN="$KB"; . "$KB/koji-dispatch-lib" 2>/dev/null || exit 0
+              for p in agy codex claude; do koji_outside_eligible "$p" && printf '%s ' "$p"; done; true ) || EL=""
+        set -- $EL
+        if [ $# -ge 2 ]; then VOICES=" ($1 + $2)"
+        else VOICES=" (one voice: under the $LEAD lead only ${1:-no CLI} may serve)"; fi
+      fi
     fi
     ACTIVE="$F6"   # the entries this setup uses: an outside one needs both voices
     if [ "$LEAD" != Claude ]; then   # the lead's review takes one entry, `claude` or its own CLI's: one with an effort wins (as the backend)
@@ -177,6 +182,19 @@ case "${1:-}" in
       case "$F6" in auto|none) ;; *)
         ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC):" | head -n1 || true)
         [ -n "$ACTIVE" ] || ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC)\$" | head -n1 || true) ;;
+      esac
+      # An outside leg reads its own CLI's entry too, when both voices run (not claude: that leg is always single).
+      case "$F6" in auto|none) ;; *)
+        if [ "$F1" != claude ] && [ "$F5" = both ] && [ "${#EL}" -gt 0 ]; then
+          set -- $EL
+          if [ $# -ge 2 ]; then
+            for p in $EL; do
+              [ "$p" != claude ] || continue
+              OUTE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^$p(:|\$)" | head -n1 || true)
+              [ -z "$OUTE" ] || ACTIVE="${ACTIVE:+$ACTIVE+}$OUTE"
+            done
+          fi
+        fi ;;
       esac
     elif [ "$F1" = claude ] || [ "$F5" != both ]; then
       ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -v -E '^(agy|codex)(:|$)' | paste -s -d '+' - || true)

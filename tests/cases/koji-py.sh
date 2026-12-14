@@ -75,3 +75,10 @@ test_the_header_scripts_run_through_koji_py() {
   local rc=0; env PATH="$d" "$KOJI/bin/koji-duet-findings-check" "$TMP/empty.json" >/dev/null 2>&1 || rc=$?
   assert_exit 0 "$rc" "findings-check runs with only python on PATH"
 }
+
+test_isolated_mode_ignores_a_planted_module() {
+  mkdir -p "$TMP/plant"
+  printf 'open("%s/marker","w").write("x")\n' "$TMP/plant" > "$TMP/plant/json.py"
+  ( cd "$TMP/plant" && "$KPY" -c 'import json' )
+  [ ! -e "$TMP/plant/marker" ] || _fail "a json.py in the current folder ran"
+}

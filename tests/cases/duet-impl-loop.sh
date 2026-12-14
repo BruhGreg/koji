@@ -407,12 +407,14 @@ SH
   } > "$TMP/fk/bin/koji-outside-exec"; chmod +x "$TMP/fk/bin/koji-outside-exec"
 }
 _pyk() {   # _pyk <<'PY' … PY — a koji tree whose koji-py loads that Python first, as a sitecustomize
-  local f; rm -rf "$TMP/pk"; mkdir -p "$TMP/pk/bin" "$TMP/pk/site"
+  local f; rm -rf "$TMP/pk"; mkdir -p "$TMP/pk/bin" "$TMP/pk/site" "$TMP/pk/shim"
   for f in "$KOJI"/*; do [ "${f##*/}" = bin ] || ln -s "$f" "$TMP/pk/"; done
   for f in "$KOJI"/bin/*; do [ "${f##*/}" = koji-py ] || ln -s "$f" "$TMP/pk/bin/"; done
   cat > "$TMP/pk/site/sitecustomize.py"
-  printf '#!/bin/sh\nPYTHONPATH=%s; export PYTHONPATH; exec %s "$@"\n' "'$TMP/pk/site'" "'$KOJI/bin/koji-py'" > "$TMP/pk/bin/koji-py"
-  chmod +x "$TMP/pk/bin/koji-py"
+  # The real koji-py runs Python isolated (-I), which ignores PYTHONPATH: a python3 shim drops -I so the stub loads.
+  printf '#!/bin/sh\n[ "$1" = -I ] && shift\nexec %s "$@"\n' "'$(command -v python3)'" > "$TMP/pk/shim/python3"
+  printf '#!/bin/sh\nPYTHONPATH=%s; export PYTHONPATH; PATH=%s:$PATH; export PATH; exec %s "$@"\n' "'$TMP/pk/site'" "'$TMP/pk/shim'" "'$KOJI/bin/koji-py'" > "$TMP/pk/bin/koji-py"
+  chmod +x "$TMP/pk/bin/koji-py" "$TMP/pk/shim/python3"
 }
 _clis() {   # _clis <agy|codex ...> — a PATH with fakes of just those CLIs (command -v is the check)
   local d="$TMP/clis-$(printf '%s' "$*" | tr ' ' '-')" c
@@ -621,7 +623,7 @@ test_no_family_answered_substitutes_once_then_defers() {
   printf 'agy\ncodex\n' > "$(_g backend.txt)"
   printf 'QUOTA\n' > "$(_g agy.unavailable)"; printf 'ERROR\n' > "$(_g codex.unavailable)"
   _run "$TMP/merge.sh" attempt=0
-  assert_file_contains "reviewed by a fresh-context Claude" "$TMP/out"
+  assert_file_contains "reviewed by a fresh-context reviewer of your own family" "$TMP/out"
   assert_eq codex-quota-substituted "$(cat "$(_g backend.txt)")"
   _run "$TMP/merge.sh" attempt=0
   assert_file_contains "the claude leg has no result yet" "$TMP/out" "the substitute is a Claude leg"
@@ -669,7 +671,7 @@ test_a_confirm_with_no_outside_answer_passes_on_the_archive() {
   printf '[%s]' "$(_f medium 5 style)" > "$(_s claude.json)"; printf 'ERROR\n' > "$(_g outside.unavailable)"
   printf '{"reviewers":["claude"],"yield":{"claude":{"raised":1,"agreed":0}}}' > "$(_g claude-verdict.json)"   # 2d set it aside when it armed the confirm
   _run "$TMP/merge.sh" attempt=0
-  assert_file_contains "passes on the Claude verdict alone" "$TMP/out"
+  assert_file_contains "passes on the lead's verdict alone" "$TMP/out"
   assert_eq claude+codex-unavailable "$(cat "$(_g backend.txt)")"
   [ ! -e "$(_g claude-verdict.json)" ]; assert_exit 0 $? "the verdict holds Claude's review now: no second copy"
   _run "$TMP/merge.sh" attempt=0
@@ -678,6 +680,64 @@ test_a_confirm_with_no_outside_answer_passes_on_the_archive() {
   assert_file_contains "PASS (1 medium noted)" "$TMP/out" "one medium, not counted twice"
   _run "$TMP/s6.sh"
   assert_file_contains "Yield:     claude 1 raised, 0 agreed in 1 review(s)" "$TMP/out" "Claude's review counts once"
+}
+
+# 0.16: under a Codex lead the lead's own legs are `codex`: its slot, verdict and
+# archive carry that name, and the confirm clears only the OUTSIDE slots.
+test_a_codex_lead_confirms_and_keeps_its_own_archive() {
+  local L=CODEX_THREAD_ID=t1
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "$C2" 6 "$TMP/merge.sh"; _cut "$D2" 1 "$TMP/2d.sh"
+  printf 'line two\n' >> "$P/a.txt"
+  printf 'claude-then-codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"
+  _run "$TMP/2c.sh" "$L" PATH="$(_clis agy)"
+  assert_file_contains "legs = codex" "$TMP/out" "the lead's leg carries the lead's CLI"
+  printf '[%s]' "$(_f medium 5 style)" > "$(_s codex.json)"
+  _run "$TMP/merge.sh" "$L" attempt=0; assert_file_contains "go to 2d" "$TMP/out"
+  _run "$TMP/2d.sh" "$L"
+  assert_file_contains "the outside voice confirms on the same snapshot" "$TMP/out" "a Codex lead's pass is confirmed too"
+  assert_eq "claude+codex-confirm" "$(head -n1 "$(_g backend.txt)")"
+  [ -s "$(_g codex-verdict.json)" ] && [ -s "$(_s codex.json)" ]; assert_exit 0 $? "the lead's verdict is set aside, its slot kept"
+  printf '[]' > "$(_s agy.json)"; printf '[]' > "$(_s claude.json)"; printf 'QUOTA\n' > "$(_g agy.unavailable)"; printf 'x\n' > "$(_g codex.retried)"
+  _run "$TMP/2c.sh" "$L" PATH="$(_clis agy)"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "legs = outside" "$TMP/out"
+  [ ! -e "$(_s agy.json)" ] && [ ! -e "$(_s claude.json)" ] && [ ! -e "$(_g agy.unavailable)" ]; assert_exit 0 $? "the outside slots are cleared"
+  [ -s "$(_s codex.json)" ] && [ -e "$(_g codex.retried)" ]; assert_exit 0 $? "the lead's archive (codex) survives the re-entry"
+  printf 'ERROR\n' > "$(_g outside.unavailable)"
+  _run "$TMP/merge.sh" "$L" attempt=0
+  assert_file_contains "passes on the lead's verdict alone" "$TMP/out"
+  assert_eq "['codex'] ['outside']" "$(_v "'%s %s' % (v['reviewers'], v['unavailable'])")" "the archive stands in as the codex slot"
+}
+
+test_a_codex_lead_substitutes_its_own_family_once() {
+  local L=CODEX_THREAD_ID=t1
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'outside\n' > "$(_g backend.txt)"; printf 'QUOTA\n' > "$(_g outside.unavailable)"
+  _run "$TMP/merge.sh" "$L" attempt=0
+  assert_file_contains "reviewed by a fresh-context reviewer of your own family" "$TMP/out"
+  _run "$TMP/merge.sh" "$L" attempt=0
+  assert_file_contains "the codex leg has no result yet" "$TMP/out" "the substitute is the lead's own leg"
+  printf '[]' > "$(_s codex.json)"
+  _run "$TMP/merge.sh" "$L" attempt=0
+  assert_eq "['codex'] ['outside']" "$(_v "'%s %s' % (v['reviewers'], v['unavailable'])")"
+}
+
+test_the_consult_never_names_the_lead_as_an_outside_voice() {
+  local L=CODEX_THREAD_ID=t1
+  _repo; _fk; _cut "$D2" 3 "$TMP/ask.sh"; _cut "$D2" 4 "$TMP/consult.sh"
+  "$KL" start "$TMP/run" gate-g1 gate 0
+  printf '[%s,%s]' "$(_f high 1 bug agy,codex)" "$(_f high 2 race codex-b)" > "$TMP/run/findings-g1-attempt-0.json"
+  printf '{"yield": {}}' > "$TMP/run/gate-g1-attempt-0-verdict.json"
+  _run "$TMP/ask.sh" "$L" attempt=0
+  assert_file_contains "codex (lead) 1 HIGH(s)" "$TMP/out" "the lead's family is marked"
+  rm -f "$TMP/oe.args"
+  _run "$TMP/consult.sh" "$L" KOJI="$TMP/fk" attempt=0 FAM=codex CONSULT_PROMPT="Reconsider these."
+  assert_exit 79 "$RC" "the lead is asked by a lead call, never koji-outside-exec"
+  [ ! -e "$TMP/oe.args" ]; assert_exit 0 $? "nothing was dispatched"
+  _run "$TMP/consult.sh" "$L" KOJI="$TMP/fk" attempt=0 FAM=agy CONSULT_PROMPT="Reconsider these."
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "--only agy" "$TMP/oe.args"
 }
 
 test_a_high_withdrawn_before_the_confirm_stays_withdrawn() {
@@ -711,7 +771,7 @@ test_the_consult_asks_each_family_in_agreed_by() {
   assert_file_contains "no family to ask" "$TMP/out" "no 0.13 verdict (an attempt from 0.12, roles not families): the HIGHs stand"
   printf '{"yield": {}}' > "$TMP/run/gate-g1-attempt-0-verdict.json"
   _run "$TMP/ask.sh" attempt=0
-  assert_file_contains "consult: claude 1 HIGH(s), agy 1 HIGH(s), codex 1 HIGH(s)" "$TMP/out"
+  assert_file_contains "consult: claude (lead) 1 HIGH(s), agy 1 HIGH(s), codex 1 HIGH(s)" "$TMP/out"
   assert_file_contains "bug at 1" "$(_g consult-ask-agy.json)"; assert_file_not_contains "race at 2" "$(_g consult-ask-agy.json)"
   assert_file_contains "race at 2" "$(_g consult-ask-claude.json)"
   assert_eq "" "$(grep -l 'leak at 3' "$TMP/run"/gate-g1-attempt-0-consult-ask-*.json)" "a HIGH with no family is asked of no one"

@@ -50,11 +50,18 @@ case "${1:-}" in
     if ! { : > "$REC"; } 2>/dev/null; then
       echo "keep-awake: not started — cannot write $REC" >&2; exit 1
     fi
+    # Its own session, so a lead that kills a call's process group (Codex) cannot
+    # kill the hold. setsid (Linux), else perl (macOS), else none. $! stays the hold's pid.
+    set +m   # an inherited monitor mode makes the background job a group leader: setsid then fails or forks
+    SID=()
+    if command -v setsid >/dev/null 2>&1; then SID=(setsid)
+    elif command -v perl >/dev/null 2>&1; then SID=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die')
+    fi
     WAIT='SECONDS=0; while [ -e "$1" ] && [ "$SECONDS" -lt "$2" ]; do sleep "$3"; done'
     if [ "$TOOL" = caffeinate ]; then
-      caffeinate -i bash -c "$WAIT" koji-keepawake "$REC" "$BACKSTOP" "$POLL" </dev/null >/dev/null 2>&1 &
+      "${SID[@]+"${SID[@]}"}" caffeinate -i bash -c "$WAIT" koji-keepawake "$REC" "$BACKSTOP" "$POLL" </dev/null >/dev/null 2>&1 &
     else
-      systemd-inhibit --what=idle:sleep --who=koji --why="koji autonomous session" \
+      "${SID[@]+"${SID[@]}"}" systemd-inhibit --what=idle:sleep --who=koji --why="koji autonomous session" \
         bash -c "$WAIT" koji-keepawake "$REC" "$BACKSTOP" "$POLL" </dev/null >/dev/null 2>&1 &
     fi
     P=$!

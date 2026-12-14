@@ -9,7 +9,7 @@
 #   koji-plan-pair verdict <run-dir> <round>
 #   koji-plan-pair log     <run-dir> <round>
 #
-# The second critic is best-effort. The main outside slot (round-N-codex.md and
+# The second critic is best-effort. The main outside slot (round-N-critique.md and
 # every rule around it) is unchanged; when pair mode is on, each dispatch of the
 # main slot also dispatches the second provider, pinned with --only. Its critique
 # COUNTS when it classifies OK. When the main walk fell back to the same provider,
@@ -25,11 +25,13 @@
 #                                  parallel dispatches never touch each other's.
 #
 # setup    Pair mode on (exit 0, writes outside-pair) or off (exit 1, one line
-#          saying why). Off when the run's strategy is `claude` or fewer than
-#          two CLIs are installed. Installs are checked with `command -v` — not
+#          saying why). Off when the run's strategy is `claude`, when this lead
+#          has only one eligible CLI, or when either is not installed. The pair
+#          is the two CLIs koji_outside_eligible allows under the lead (the rule,
+#          in koji-dispatch-lib). Installs are checked with `command -v` — not
 #          `koji-outside-exec --available`, which lists only providers in
-#          outside_order. The second provider is the installed CLI that is not
-#          the first installed one in the order; the saved order never changes.
+#          outside_order. The main slot is the first eligible CLI in the order;
+#          the second is the other one; the saved order never changes.
 # begin    Run in the foreground BEFORE a dispatch is launched.
 #            exit  normal mode                          --second-only (MISSING recovery)
 #            0     launch both slots                    launch the second slot
@@ -62,7 +64,7 @@ CMD="${1:-}"; RUN="${2:-}"
 [ -n "$CMD" ] && [ -n "$RUN" ] || usage
 [ -d "$RUN" ] || die "run dir '$RUN' does not exist"
 PAIR="$RUN/outside-pair"
-p2() { local p; p=$(head -n1 "$PAIR" 2>/dev/null); case "$p" in agy|codex) printf '%s' "$p" ;; *) return 1 ;; esac; }
+p2() { local p; p=$(head -n1 "$PAIR" 2>/dev/null); case "$p" in agy|codex|claude) printf '%s' "$p" ;; *) return 1 ;; esac; }
 
 case "$CMD" in
   setup)
@@ -74,18 +76,20 @@ case "$CMD" in
     fi
     # shellcheck source=koji-dispatch-lib
     . "$KOJI_BIN/koji-dispatch-lib" 2>/dev/null || die "cannot load koji-dispatch-lib"
-    # Two critics need two families besides the lead's: only a Claude Code lead has them.
+    # The pair: the two CLIs eligible under this lead (koji_outside_eligible), both installed.
     LEAD=$(koji_lead_name)
-    [ "$LEAD" = Claude ] || { echo "⚠ both outside voices asked — the lead is $LEAD, so one outside voice"; exit 1; }
-    HAVE=""; for p in agy codex; do command -v "$p" >/dev/null 2>&1 && HAVE="${HAVE:+$HAVE }$p"; done
-    case "$HAVE" in
-      "agy codex") ;;
-      "") echo "⚠ both outside voices asked — neither agy nor codex is installed; one outside voice"; exit 1 ;;
-      *)  echo "⚠ both outside voices asked — only $HAVE is installed; one outside voice"; exit 1 ;;
-    esac
-    MAIN=""; for p in $(koji_outside_order); do case "$p" in agy|codex) MAIN="$p"; break ;; esac; done
-    [ -n "$MAIN" ] || MAIN=agy
-    case "$MAIN" in agy) SECOND=codex ;; *) SECOND=agy ;; esac
+    EL=""; for p in agy codex claude; do koji_outside_eligible "$p" && EL="${EL:+$EL }$p"; done
+    set -- $EL
+    [ "$#" -ge 2 ] || { echo "⚠ both outside voices asked — under the $LEAD lead only ${1:-no CLI} may serve; one outside voice"; exit 1; }
+    HAVE=""; for p in $EL; do command -v "$p" >/dev/null 2>&1 && HAVE="${HAVE:+$HAVE }$p"; done
+    if [ "$HAVE" != "$EL" ]; then
+      if [ -z "$HAVE" ]; then echo "⚠ both outside voices asked — neither $1 nor $2 is installed; one outside voice"
+      else echo "⚠ both outside voices asked — only $HAVE is installed; one outside voice"; fi
+      exit 1
+    fi
+    MAIN=""; for p in $(koji_outside_order); do case " $EL " in *" $p "*) MAIN="$p"; break ;; esac; done
+    [ -n "$MAIN" ] || MAIN="$1"
+    case "$MAIN" in "$1") SECOND=$2 ;; *) SECOND=$1 ;; esac
     printf '%s\n' "$SECOND" > "$PAIR" || die "cannot write $PAIR"
     echo "Both outside voices: the main walk ($(koji_outside_order | tr ' ' ',')) + $SECOND, pinned"
     ;;
@@ -106,7 +110,7 @@ case "$CMD" in
       [ "$#" -eq 3 ] || usage
     fi
     REC="$RUN/round-${ROUND}-pair.txt"
-    MAIN_SLOT="$RUN/round-${ROUND}-codex.md"
+    MAIN_SLOT="$RUN/round-${ROUND}-critique.md"
     S2="$RUN/outside2/round-${ROUND}.md"
     STATE=$(head -n1 "$REC" 2>/dev/null || true)
 

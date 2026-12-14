@@ -26,6 +26,17 @@ test_lead_resolution() {
   assert_eq "Codex" "$(_lead CODEX_THREAD_ID=t1 -- "$KL" name)" "name"
 }
 
+# 0.16: run files and records carry the lead's own CLI name, never a guess.
+test_cli_names_the_leads_own_cli() {
+  assert_eq "claude" "$(_lead -- "$KL" cli)" "Claude Code"
+  assert_eq "codex"  "$(_lead CODEX_THREAD_ID=t1 -- "$KL" cli)" "Codex"
+  assert_eq "agy"    "$(_lead ANTIGRAVITY_CONVERSATION_ID=c1 -- "$KL" cli)" "agy, even undeclared"
+  assert_eq "codex"  "$(_lead KOJI_LEAD_FAMILY=gpt -- "$KL" cli)" "ssh override: gpt"
+  assert_eq "agy"    "$(_lead KOJI_LEAD_FAMILY=gemini -- "$KL" cli)" "ssh override: gemini"
+  local rc=0; _lead KOJI_LEAD_FAMILY=bogus -- "$KL" cli >/dev/null 2>&1 || rc=$?
+  assert_exit 1 "$rc" "an unknown lead has no CLI name"
+}
+
 test_markers_win_over_the_override_and_codex_is_always_gpt() {
   assert_eq "codex gpt marker" "$(_lead CODEX_THREAD_ID=t1 KOJI_LEAD_FAMILY=claude -- "$KL")" "override cannot relabel codex"
   _lead CODEX_THREAD_ID=t1 -- "$KL" set claude 2>/dev/null; assert_exit 2 $? "no declaration under codex"
@@ -101,8 +112,30 @@ test_lead_exec_routes_by_family() {
 
 test_child_env_drops_the_leads_identity() {
   local out
-  out=$(bash -c '. "$1/bin/koji-dispatch-lib"; ANTIGRAVITY_CONVERSATION_ID=x KOJI_ROLE=lead KOJI_LEAD_FAMILY=gpt "${KOJI_CHILD_ENV[@]}" sh -c "echo \$KOJI_OUTSIDE_DEPTH/\${ANTIGRAVITY_CONVERSATION_ID:-}/\${KOJI_ROLE:-}/\${KOJI_LEAD_FAMILY:-}"' _ "$KOJI")
-  assert_eq "1///" "$out"
+  out=$(bash -c '. "$1/bin/koji-dispatch-lib"; ANTIGRAVITY_CONVERSATION_ID=x KOJI_ROLE=lead KOJI_LEAD_FAMILY=gpt CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=s "${KOJI_CHILD_ENV[@]}" sh -c "echo \$KOJI_OUTSIDE_DEPTH/\${ANTIGRAVITY_CONVERSATION_ID:-}/\${KOJI_ROLE:-}/\${KOJI_LEAD_FAMILY:-}/\${CLAUDECODE:-}/\${CLAUDE_CODE_SESSION_ID:-}"' _ "$KOJI")
+  assert_eq "1/////" "$out"
+}
+
+# 0.16: each CLI serves one family (agy = Gemini, codex = GPT, claude = Claude);
+# an outside voice is never the lead's CLI or family. One row per lead.
+test_eligibility_row_by_row() {
+  local bin="$TMP/allbin" p
+  mkdir -p "$bin"
+  for p in agy codex claude; do printf '#!/bin/sh\nexit 0\n' > "$bin/$p"; chmod +x "$bin/$p"; done
+  _el() { _lead "$@" PATH="$bin:/usr/bin:/bin" -- "$KOJI/bin/koji-outside-exec" --available 2>/dev/null; }
+  assert_eq "agy codex" "$(_el)" "Claude Code"
+  assert_eq "agy claude" "$(_el CODEX_THREAD_ID=t)" "Codex"
+  _lead ANTIGRAVITY_CONVERSATION_ID=r1 -- "$KL" set gemini-4-neon 2>/dev/null
+  assert_eq "codex claude" "$(_el ANTIGRAVITY_CONVERSATION_ID=r1)" "agy on Gemini"
+  _lead ANTIGRAVITY_CONVERSATION_ID=r2 -- "$KL" set claude-opus-5-5 2>/dev/null
+  assert_eq "codex" "$(_el ANTIGRAVITY_CONVERSATION_ID=r2)" "agy on Claude"
+  _lead ANTIGRAVITY_CONVERSATION_ID=r3 -- "$KL" set gpt-5.5 2>/dev/null
+  assert_eq "claude" "$(_el ANTIGRAVITY_CONVERSATION_ID=r3)" "agy on GPT"
+  RC=0; _el ANTIGRAVITY_CONVERSATION_ID=undeclared >/dev/null || RC=$?
+  assert_exit 1 "$RC" "an unknown lead has no outside voice"
+  assert_eq "agy codex" "$(_el KOJI_LEAD_FAMILY=claude)" "KOJI_LEAD_FAMILY=claude"
+  assert_eq "agy claude" "$(_el KOJI_LEAD_FAMILY=gpt)" "KOJI_LEAD_FAMILY=gpt"
+  assert_eq "codex claude" "$(_el KOJI_LEAD_FAMILY=gemini)" "KOJI_LEAD_FAMILY=gemini"
 }
 
 test_backend_legs_and_fanout_follow_the_lead() {
@@ -111,32 +144,49 @@ test_backend_legs_and_fanout_follow_the_lead() {
   printf 'both|xhigh|max|opus|both|codex+agy\n' > "$TMP/s2"
   printf 'both|xhigh|inherit|opus|one|auto\n' > "$TMP/s3"
   assert_eq "claude agy codex" "$(_lead -- "$B" gate-legs "$TMP/s1" 2>/dev/null | paste -sd' ' -)" "claude lead: both voices"
-  assert_eq "claude outside" "$(_lead CODEX_THREAD_ID=t -- "$B" gate-legs "$TMP/s1" 2>/dev/null | paste -sd' ' -)" "codex lead: one voice"
+  assert_eq "codex agy claude" "$(_lead CODEX_THREAD_ID=t PATH="$(_lead_bin agy codex claude)" -- "$B" gate-legs "$TMP/s1" 2>/dev/null | paste -sd' ' -)" "codex lead: its leg, then agy + claude"
   assert_eq "single" "$(_lead -- "$B" fanout "$TMP/s1" claude)" "claude lead ignores a codex entry for claude"
-  assert_eq "high" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s1" claude)" "codex entry → the codex lead's review"
-  assert_eq "max" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s2" claude)" "bare entry → the lead's effort"
+  assert_eq "high" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s1" codex)" "codex entry → the codex lead's review"
+  assert_eq "max" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s2" codex)" "bare entry → the lead's effort"
   assert_eq "session" "$(_lead -- "$B" fanout "$TMP/s3" claude)" "auto+inherit under Claude"
-  assert_eq "single" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s3" claude)" "no session check outside Claude Code"
+  assert_eq "single" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s3" codex)" "no session check outside Claude Code"
+  # 0.16: the lead's legs carry its CLI name; saved entries keep their spelling
+    assert_eq "agy outside" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c -- "$B" gate-legs "$TMP/s1" 2>/dev/null | paste -sd' ' -)" "agy lead: its leg is agy"
+  printf 'claude|xhigh|max|opus|one|codex:high+claude:max\n' > "$TMP/s4"
+  assert_eq "codex-b" "$(_lead CODEX_THREAD_ID=t -- "$B" review-legs "$TMP/s4" 2>/dev/null)" "strategy claude under Codex: codex-b"
+  assert_eq "max" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s4" codex)" "two entries with an effort: the canonical order decides"
+  printf 'both|xhigh|max|opus|one|claude:max\n' > "$TMP/s5"
+  assert_eq "max" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s5" codex)" "a saved claude:max applies to the Codex lead"
+  printf 'both|xhigh|high|opus|one|claude\n' > "$TMP/s6"
+  assert_eq "high" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s6" codex)" "a bare claude takes field 3"
+  assert_eq "2" "$(_lead -- "$B" fanout "$TMP/s6" codex-b >/dev/null 2>&1; echo $?)" "codex-b under a Claude lead: exit 2"
+  assert_eq "1" "$(_lead KOJI_LEAD_FAMILY=bogus -- "$B" gate-legs "$TMP/s6" >/dev/null 2>&1; echo $?)" "an unknown lead: exit 1"
+}
+
+_lead_bin() {   # a dir of fake CLIs on PATH: _lead_bin agy codex claude
+  local d="$TMP/lb-$*" c; d="${d// /-}"; mkdir -p "$d"
+  for c in "$@"; do printf '#!/bin/sh\nexit 0\n' > "$d/$c"; chmod +x "$d/$c"; done
+  printf '%s' "$d:/usr/bin:/bin"
 }
 
 test_summary_names_the_lead() {
   local S="$KOJI/bin/koji-duet-setup"
   assert_eq "both families · outside xhigh (agy + codex) · claude high/opus · fan-out agy:high+codex:high" \
     "$(_lead -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "claude: unchanged"
-  assert_eq "both families · outside xhigh (one voice: the lead is Codex) · codex lead high · fan-out codex:high" \
-    "$(_lead CODEX_THREAD_ID=t -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "codex lead"
+  assert_eq "both families · outside xhigh (agy + claude) · codex lead high · fan-out codex:high+agy:high" \
+    "$(_lead CODEX_THREAD_ID=t -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "codex lead: agy + claude"
   assert_eq "Codex only · outside xhigh · codex lead inherit · fan-out auto" \
     "$(_lead CODEX_THREAD_ID=t -- "$S" summary 'claude|xhigh|inherit|opus|one|auto')" "codex only"
 }
 
-test_plan_pair_pairs_nothing_under_a_gpt_lead() {
+test_plan_pair_pairs_agy_and_claude_under_a_gpt_lead() {
   local bin="$TMP/pp-bin" out rc
-  mkdir -p "$bin" "$TMP/pp"; for c in agy codex; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; chmod +x "$bin/$c"; done
+  mkdir -p "$bin" "$TMP/pp"; for c in agy codex claude; do printf '#!/bin/sh\nexit 0\n' > "$bin/$c"; chmod +x "$bin/$c"; done
   printf 'both|xhigh|high|opus|both|none\n' > "$TMP/pp/duet-setup"
   out=$(_lead CODEX_THREAD_ID=t PATH="$bin:$PATH" -- "$KOJI/bin/koji-plan-pair" setup "$TMP/pp" 2>&1); rc=$?
-  assert_exit 1 "$rc" "one voice"
-  assert_contains "the lead is Codex" "$out"
-  [ ! -e "$TMP/pp/outside-pair" ]; assert_exit 0 $? "no pair written"
+  assert_exit 0 "$rc" "$out"
+  assert_contains "+ claude, pinned" "$out"
+  assert_eq claude "$(cat "$TMP/pp/outside-pair")" "the second critic is the Claude CLI; the main walk starts at agy"
 }
 
 test_koji_source_sets_on_success_and_fails_loudly() {
@@ -173,7 +223,7 @@ test_an_agy_lead_on_a_claude_model_is_not_claude_code() {
   local B="$KOJI/bin/koji-duet-backend"
   _lead ANTIGRAVITY_CONVERSATION_ID=c7 -- "$KL" set claude-opus-5-5 2>/dev/null
   printf 'both|xhigh|inherit|opus|both|auto\n' > "$TMP/s7"
-  assert_eq "claude outside" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c7 -- "$B" gate-legs "$TMP/s7" 2>/dev/null | paste -sd' ' -)" "one voice under agy"
+  assert_eq "agy outside" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c7 -- "$B" gate-legs "$TMP/s7" 2>/dev/null | paste -sd' ' -)" "one voice under agy"
   assert_eq "single" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c7 -- "$B" fanout "$TMP/s7" claude)" "no session check outside Claude Code"
   assert_contains "lead: agy (claude" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c7 -- "$KOJI/bin/koji-outside-preflight" 2>&1)" "the preflight names the agy lead"
 }
@@ -193,7 +243,7 @@ test_fix_round_two() {
   # an agy lead on a GPT model: its own CLI is agy, so an agy entry is its review's
   _lead ANTIGRAVITY_CONVERSATION_ID=c8 -- "$KL" set gpt-oss-120b 2>/dev/null
   printf 'both|xhigh|high|opus|one|agy:high\n' > "$TMP/s8"
-  assert_eq "high" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c8 -- "$KOJI/bin/koji-duet-backend" fanout "$TMP/s8" claude)" "agy entry → the agy lead's review"
+  assert_eq "high" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c8 -- "$KOJI/bin/koji-duet-backend" fanout "$TMP/s8" agy)" "agy entry → the agy lead's review"
   # koji-scratch: `file/` is not a directory; clean refuses an ambiguous run id
   local P="$TMP/sp3" f out; mkdir -p "$P"; git -C "$P" init -q
   f=$(mktemp "${TMPDIR:-/tmp}/koji-scratch-file.XXXXXX")
@@ -208,10 +258,22 @@ test_fix_round_two() {
 test_an_entry_with_an_effort_wins_for_the_lead() {
   _lead ANTIGRAVITY_CONVERSATION_ID=c10 -- "$KL" set gpt-oss-120b 2>/dev/null
   printf 'both|xhigh|max|opus|one|claude+agy:high\n' > "$TMP/s10"
-  assert_eq "high" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c10 -- "$KOJI/bin/koji-duet-backend" fanout "$TMP/s10" claude)" "agy:high beats a bare claude"
+  assert_eq "high" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c10 -- "$KOJI/bin/koji-duet-backend" fanout "$TMP/s10" agy)" "agy:high beats a bare claude"
   assert_contains "fan-out agy:high" "$(_lead ANTIGRAVITY_CONVERSATION_ID=c10 -- "$KOJI/bin/koji-duet-setup" summary "$TMP/s10")" "the summary shows the entry used"
   # a Claude lead: one entry per family, as before
   printf 'both|xhigh|max|opus|both|claude+agy:high\n' > "$TMP/s11"
   assert_eq "max" "$("$KOJI/bin/koji-duet-backend" fanout "$TMP/s11" claude)" "a Claude lead's claude entry"
   assert_eq "high" "$("$KOJI/bin/koji-duet-backend" fanout "$TMP/s11" agy)" "and its agy entry"
+}
+
+test_forget_session_compares_lead_ids_case_insensitively() {
+  local bindir="$TMP/fsbin" log="$TMP/fs.log"
+  mkdir -p "$bindir"; : > "$log"
+  printf '#!/bin/sh\necho "$0 $*" >> "%s"\n' "$log" > "$bindir/koji-timeout"; chmod +x "$bindir/koji-timeout"
+  cp "$KOJI/bin/koji-dispatch-lib" "$bindir/koji-dispatch-lib"
+  CODEX_THREAD_ID=ABCDEF01-2345-4678-89AB-CDEF01234567 KOJI_BIN="$bindir" \
+    bash -c '. "$KOJI_BIN/koji-dispatch-lib"; koji_forget_session codex abcdef01-2345-4678-89ab-cdef01234567' 2>/dev/null
+  assert_eq "" "$(cat "$log")" "a lead id in another case is still the lead's: no delete call"
+  KOJI_BIN="$bindir" env -u CODEX_THREAD_ID bash -c '. "$KOJI_BIN/koji-dispatch-lib"; koji_forget_session codex abcdef01-2345-4678-89ab-cdef01234567' 2>/dev/null
+  assert_contains "delete" "$(cat "$log")" "another id is deleted"
 }
