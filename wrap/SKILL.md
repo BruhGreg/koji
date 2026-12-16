@@ -554,7 +554,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    - koji scripts: `source ~/.claude/skills/koji/bin/koji-source <script>`, one exact rule per script — e.g. `Bash(source ~/.claude/skills/koji/bin/koji-source koji-detect)`. Never a `*` in the path: with a trailing `:*`, Claude Code reads it as literal text and the rule never matches.
 
    **Auto-skip** (never promote):
-   - Absolute paths specific to this machine (e.g., `/Users/h.b./specific/file`)
+   - Absolute paths specific to this machine (e.g., `/Users/alice/specific/file`)
    - One-time exploratory commands (ad-hoc `find`, `grep` with very specific patterns)
    - Destructive commands: `rm -rf`, `git push --force`, `git reset --hard`, `git checkout .`
    - Commands that should always prompt for safety
