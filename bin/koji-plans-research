@@ -80,18 +80,25 @@ _fm_quote() {
   printf '"%s"' "$enc"
 }
 
+# Probe the first five records, including partially edited headers. Windows
+# text-mode grep can strip the very carriage return we need to detect.
+_fm_uses_crlf() {
+  awk -v BINMODE=3 '/\r$/ { found=1; exit } NR==5 { exit } END { exit !found }' "$1"
+}
+
 # Set one top-level frontmatter key to an already-encoded value: replace its
 # line, or insert it before the closing fence. The key and value travel
 # through ENVIRON, not `awk -v`, because -v processes escape sequences and
 # would corrupt a backslash in the text. Keeps the file's line endings.
 _fm_put() {
-  local abs="$1" key="$2" val="$3" crlf="" tmp
-  if head -5 "$abs" 2>/dev/null | grep -q $'\r$'; then
-    crlf=$'\r'
-  fi
+  local abs="$1" key="$2" val="$3" use_crlf=0 tmp
+  if _fm_uses_crlf "$abs"; then use_crlf=1; fi
   tmp=$(mktemp "${abs}.XXXXXX")
-  KOJI_FM_KEY="$key" KOJI_FM_VAL="$val" awk -v crlf="$crlf" '
-    BEGIN { in_fm = 0; done = 0; key = ENVIRON["KOJI_FM_KEY"]; val = ENVIRON["KOJI_FM_VAL"]; kl = length(key) }
+  KOJI_FM_KEY="$key" KOJI_FM_VAL="$val" awk -v BINMODE=3 -v use_crlf="$use_crlf" '
+    BEGIN {
+      crlf = use_crlf ? "\r" : ""
+      in_fm = 0; done = 0; key = ENVIRON["KOJI_FM_KEY"]; val = ENVIRON["KOJI_FM_VAL"]; kl = length(key)
+    }
     { sub(/\r$/, "") }
     NR == 1 {
       if ($0 == "---") { in_fm = 1 }
@@ -603,18 +610,6 @@ cmd_set_status() {
   today=$(date +%Y-%m-%d)
   tmp=$(mktemp "${abs}.XXXXXX")
 
-  # Preserve line endings: if the original file uses CRLF, keep CRLF on output.
-  # The awk below strips `\r$` for pattern matching; without re-adding it on
-  # write, a Windows-authored file would be silently rewritten to LF.
-  #
-  # Probe the first 5 lines (not just line 1) — handles the empty-file case
-  # (a brand-new plan stub) and the mixed-line-endings case (where line 1 may
-  # be LF but later lines are CRLF after a partial edit).
-  local crlf=""
-  if head -5 "$abs" 2>/dev/null | grep -q $'\r$'; then
-    crlf=$'\r'
-  fi
-
   if _has_fm "$abs"; then
     # Frontmatter exists: replace the `status:` line, or insert it before the
     # closing fence. _fm_put keeps the file's line endings.
@@ -633,6 +628,8 @@ cmd_set_status() {
     fi
     # No frontmatter. Prepend a minimal block. Honor the file's existing line
     # endings when re-appending the body (cat preserves CRLF/LF as-is).
+    local crlf=""
+    if _fm_uses_crlf "$abs"; then crlf=$'\r'; fi
     {
       printf -- '---%s\n' "$crlf"
       printf 'status: %s%s\n' "$new_status" "$crlf"

@@ -66,6 +66,28 @@ test_crlf_preserved() {
   assert_eq new "$(_next "$f")"
 }
 
+test_windows_text_mode_does_not_change_plan_bytes() {
+  local f="$PLANS_DIR/flags & spaces.md" v='verify --label A & B #123: run $job (one)'
+  # A Windows text-mode grep sees LF for a CRLF pair.
+  mkdir -p "$TMP/text-tools"
+  cat > "$TMP/text-tools/grep" <<'SH'
+#!/usr/bin/env bash
+if [ "$#" = 2 ] && [ "$2" = $'\r$' ]; then
+  tr -d '\r' | "$GREP_BIN" "$@"
+else
+  exec "$GREP_BIN" "$@"
+fi
+SH
+  chmod +x "$TMP/text-tools/grep"
+  printf -- '---\r\nstatus: pending\r\n---\r\n\r\nbody\r\n' > "$f"
+  GREP_BIN="$(command -v grep)" PATH="$TMP/text-tools:$PATH" "$PR" --set-next-step "$f" "$v" >/dev/null
+  printf -- '---\r\nstatus: pending\r\nnext-step: "%s"\r\n---\r\n\r\nbody\r\n' "$v" | cmp - "$f"
+  assert_exit 0 $? 'insert with unchanged CRLF'
+  printf 'title\r\n' > "$f"
+  GREP_BIN="$(command -v grep)" PATH="$TMP/text-tools:$PATH" "$PR" --set-status "$f" pending >/dev/null
+  assert_eq 6 "$(grep -c $'\r$' "$f")" 'prepend with unchanged CRLF'
+}
+
 test_reader_still_handles_unquoted_and_single_quoted() {
   local f
   f="$(_plan e "status: pending" "next-step: do the thing  # trailing comment")"
