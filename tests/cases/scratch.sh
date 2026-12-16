@@ -81,6 +81,43 @@ test_a_folder_made_later_at_the_same_path_is_left_alone() {
   rm -rf "$d"
 }
 
+test_linux_reused_inode_with_a_different_birth_time_is_left_alone() {
+  case "$OSTYPE" in linux*) ;; *) return 0 ;; esac
+  _proj
+  local r d m legacy out
+  r=$(_tmpd); _sc s1 snap "$r" >/dev/null
+  d=$(_tmpd); m=$(_tmpd); legacy=$(_tmpd)
+  echo '4102444800.200000000' > "$r/started"
+  # Hold device and inode fixed. Simulate a replacement just one nanosecond
+  # later, including on filesystems that do not recycle inodes in this test.
+  mkdir "$TMP/stat-bin"
+  cat > "$TMP/stat-bin/stat" <<'SH'
+#!/bin/sh
+if [ "$2" = '%.9W' ] && { [ "$3" = "$BUILD_PATH" ] || [ "$3" = "$MARK_PATH" ] || [ "$3" = "$LEGACY_PATH" ]; }; then
+  echo "4102444800.80000000$GENERATION"
+else
+  exec /usr/bin/stat "$@"
+fi
+SH
+  chmod +x "$TMP/stat-bin/stat"
+  local -x PATH="$TMP/stat-bin:$PATH" BUILD_PATH="$d" MARK_PATH="$m" LEGACY_PATH="$legacy" GENERATION=1
+  _sc s1 add "$d"; _sc s1 mark "$r" "$m" "$legacy"; : > "$r/koji-done"
+  # An unfinished 0.18 run has only device, inode and path in its mark.
+  awk -F '\t' 'BEGIN { OFS = FS } NR == 2 { NF = 3 } { print }' "$r/made" > "$r/legacy"
+  mv "$r/legacy" "$r/made"
+  assert_contains "would remove" "$(_sc s1 finish --list "$r" | grep -F "$m")"
+  GENERATION=2
+  echo keep > "$d/x"; echo keep > "$m/x"; echo keep > "$legacy/x"
+  out=$(_sc s1 finish "$r")
+  assert_contains "replaced since it was marked" "$out"
+  assert_file_contains keep "$m/x"
+  assert_file_contains keep "$legacy/x"
+  out=$(_sc s1 clean)
+  assert_contains "replaced since registered" "$out"
+  assert_file_contains keep "$d/x"
+  rm -rf "$d" "$m" "$legacy" "$r"
+}
+
 test_dry_run_removes_nothing_and_clean_always_exits_0() {
   _proj
   local d out

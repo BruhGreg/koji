@@ -21,7 +21,7 @@
 #
 # The registry lives outside git, one per checkout:
 #   $KOJI_STATE_DIR/scratch/<checkout>-<hash>.tsv
-#       epoch  run  kind  path  purpose  session  inode
+#       epoch  run  kind  path  purpose  session  inode  [Linux birth time]
 #   $KOJI_STATE_DIR/scratch/<checkout>-<hash>.log   cleanup decisions (tab-separated)
 #       epoch  action  KB  path  reason  run  checkout  purpose
 #
@@ -244,7 +244,7 @@ _summary() {
 # <run_dir>/snapshot  `# root <dir>` lines, then `inode<TAB>path` for each depth-1
 #                     entry of those roots, then `# end` (no end line: never trusted)
 # <run_dir>/started   float epoch   <run_dir>/work/  the run's own files
-# <run_dir>/made      device, inode, real path and optional purpose (tab-separated)
+# <run_dir>/made      device, inode, real path, purpose, optional Linux birth time (tab-separated)
 # $KOJI_STATE_DIR/runs/<id>   `run dir real path<TAB>checkout`, one per run
 _dev() { stat -c %d "$1" 2>/dev/null || stat -f %d "$1" 2>/dev/null; }
 _birth() {   # birth time of the path itself (float), or nothing when unknown
@@ -255,16 +255,32 @@ except AttributeError: sys.exit(1)' "$1" 2>/dev/null)" && [ -n "$b" ] && { print
   # GNU stat's plain %W loses the fraction. Keep it for same-second builds.
   b="$(LC_ALL=C stat -c '%.9W' "$1" 2>/dev/null)"
   if [[ "$b" =~ ^[1-9][0-9]*\.[0-9]+$ ]]; then printf '%s\n' "$b"; return; fi
+  # Ubuntu's uutils stat returns whole seconds for %.9W. Its %w still
+  # carries nanoseconds. Take both fields from the same stat call.
+  b="$(LC_ALL=C stat -c '%W %w' "$1" 2>/dev/null)"
+  if [[ "$b" =~ ^([1-9][0-9]*)[[:space:]].*\.([0-9]{9})[[:space:]] ]]; then
+    printf '%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    return
+  fi
   b="$(stat -c %W "$1" 2>/dev/null)"
   case "$b" in ''|0|*[!0-9]*) return ;; esac
   printf '%s\n' "$b"
 }
-_same_dir() {   # _same_dir <path> <registered inode> — still the folder that was registered
+# Linux can recycle an inode immediately. Append the birth time when available,
+# keeping the old columns intact. Compare as text to retain all nine digits.
+_linux_birth() {
+  case "$OSTYPE" in linux*) _birth "$1" ;; esac
+}
+_same_path() {   # <path> <registered inode> [birth time]
   case "${2:-}" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$(_real "$1")" = "$1" ] && [ "$(_inode "$1")" = "$2" ]
+  [ "$(_real "$1")" = "$1" ] && [ "$(_inode "$1")" = "$2" ] &&
+    { [ -z "${3:-}" ] || [ "$(_linux_birth "$1")" = "$3" ]; }
 }
 _registered_run() {
-  [ -s "$REG" ] && P="$1" I="$(_inode "$1")" awk -F'\t' '$3=="run" && $4==ENVIRON["P"] && $7==ENVIRON["I"] {ok=1} END{exit !ok}' "$REG"
+  [ -s "$REG" ] && P="$1" I="$(_inode "$1")" B="$(_linux_birth "$1")" awk -F'\t' '
+    $3=="run" && $4==ENVIRON["P"] && ("i" $7)==("i" ENVIRON["I"]) &&
+    ($8=="" || ("b" $8)==("b" ENVIRON["B"])) {ok=1}
+    END{exit !ok}' "$REG"
 }
 _inside() {   # _inside <path> <folder>, including the folder itself
   local p="$1" a b
@@ -331,7 +347,7 @@ _live_init() {
     fi
     paths="$(awk -F'\t' 'NF >= 4 {print $4}' "$f")" || LIVE_ERROR="cannot read other registrations"
     LIVE_PATHS="$LIVE_PATHS$paths$NL"
-    paths="$(awk -F'\t' '($3 == "build" || $3 == "run") && NF >= 7 {print $4 "\t" $7}' "$f")" || LIVE_ERROR="cannot read other registrations"
+    paths="$(awk -F'\t' '($3 == "build" || $3 == "run") && NF >= 7 {print $4 "\t" $7 "\t" $8}' "$f")" || LIVE_ERROR="cannot read other registrations"
     OTHER_CLAIMS="$OTHER_CLAIMS$paths$NL"
   done
   for f in "$KOJI_STATE_DIR/runs"/*; do
@@ -355,19 +371,19 @@ _live_init() {
 # A run keeps priority at its own path. Only a completed run whose marks
 # have been processed may yield to a strictly enclosing directory.
 _other_owner() {
-  local dir ino
+  local dir ino birth
   if [ "$2" != build ]; then
     [ "$2" = run ] && [ -f "$1/koji-done" ] && [ ! -f "$1/keep" ] || return 1
   fi
-  while IFS="$TAB" read -r dir ino; do
+  while IFS="$TAB" read -r dir ino birth; do
     [ -n "$dir" ] || continue
     [ "$2" = run ] && [ "$dir" -ef "$1" ] && continue
-    _inside "$1" "$dir" && _same_dir "$dir" "$ino" && return 0
+    _inside "$1" "$dir" && _same_path "$dir" "$ino" "$birth" && return 0
   done < <(printf '%s\n' "$OTHER_CLAIMS")
   return 1
 }
 
-# _verdict <dev> <inode> <real path> <run dir> — empty when the path may be removed;
+# _verdict <dev> <inode> <real path> <run dir> [birth time] — empty when the path may be removed;
 # else the reason it is kept ("gone" when it is not there).
 _verdict() {
   local dev="$1" ino="$2" rp="$3" rd="$4" why par inroot=0 snap_ino="" b started prot=0
@@ -399,6 +415,14 @@ _verdict() {
   # case-insensitive volume spells the same file two ways), and not born before `started`.
   par="$(dirname "$rp")"
   b="$(_birth "$rp")"; started="$(cat "$rd/started" 2>/dev/null)"
+  [ -z "${5:-}" ] || [ "$b" = "$5" ] || { echo "replaced since it was marked"; return; }
+  # A pre-upgrade Linux mark lacks the creation time needed to distinguish
+  # a recycled inode. A precise timestamp read now cannot supply that proof.
+  case "$OSTYPE" in
+    linux*) if [ -z "${5:-}" ] && [ -n "$b" ]; then
+      echo "cannot verify the marked path (no recorded birth time)"; return
+    fi ;;
+  esac
   if grep -qFx -- "# root $par" "$rd/snapshot"; then
     inroot=1
     snap_ino="$(P="$par/" I="$ino" awk -F'\t' '$1 == ENVIRON["I"] && index($2, ENVIRON["P"]) == 1 && index(substr($2, length(ENVIRON["P"]) + 1), "/") == 0 { print $1; exit }' "$rd/snapshot")"
@@ -442,20 +466,20 @@ _busy() {
 # _process_made <run dir> — the run's `made` list through the rules; adds to
 # REMOVED, REMOVED_KB, KEPT, KEPT_LIST. DRY is honored.
 _process_made() {
-  local rd="$1" dev ino rp v kb purpose
+  local rd="$1" dev ino rp v kb purpose birth
   [ -s "$rd/made" ] || return 0
   _live_init; _lsof_init
-  while IFS="$TAB" read -r dev ino rp purpose; do
+  while IFS="$TAB" read -r dev ino rp purpose birth; do
     [ -n "${rp:-}" ] || continue
     purpose="${purpose:-run output}"
-    v="$(_verdict "$dev" "$ino" "$rp" "$rd" </dev/null)"
+    v="$(_verdict "$dev" "$ino" "$rp" "$rd" "$birth" </dev/null)"
     case "$v" in
       gone) _record gone - "$rp" "already gone" "${rd##*/}" "$purpose" ;;
       "")
         kb="$(_size_kb "$rp")"; kb="${kb:-0}"
         if [ "$DRY" = 0 ]; then
           v="$(_tree_hold "$rp")"
-          if ! { [ "$(_dev "$rp")" = "$dev" ] && [ "$(_inode "$rp")" = "$ino" ] && [ "$(_real "$rp")" = "$rp" ]; }; then
+          if ! { [ "$(_dev "$rp")" = "$dev" ] && _same_path "$rp" "$ino" "$birth"; }; then
             v="replaced while measured"
           fi
           if [ -n "$v" ]; then
@@ -544,6 +568,30 @@ _discover() {
   fi
 }
 
+# A top-level add or mark captures its inputs before waiting. A nested add
+# inherits snap's lock result, including a timeout or a failed lock attempt.
+_registration_lock() {
+  if [ -z "$LR" ]; then LR=0; _lock 10 || LR=$?; fi
+  [ "$LR" != 1 ] || { echo "koji-scratch: the registry is locked ($LOCK)" >&2; exit 2; }
+  [ "$LR" = 0 ] || { echo "koji-scratch: not registered — cannot write $REG_DIR" >&2; exit 2; }
+}
+
+_mark_lines() {
+  local P D RP DV IN BIRTH
+  for P in "$@"; do
+    case "$P" in *"$TAB"*|*"$NL"*) echo "koji-scratch: mark: not marked — a tab or a newline in the path" >&2; exit 2 ;; esac
+    P="$(_norm "$P")"
+    { [ -e "$P" ] || [ -L "$P" ]; } || { echo "koji-scratch: mark: not marked — $P does not exist" >&2; exit 2; }
+    case "$(basename "$P")" in .|..|/) echo "koji-scratch: mark: not marked — $P" >&2; exit 2 ;; esac
+    D="$(_real_dir "$(dirname "$P")")" || { echo "koji-scratch: mark: not marked — cannot resolve the folder of $P" >&2; exit 2; }
+    case "$D" in /) RP="/$(basename "$P")" ;; *) RP="$D/$(basename "$P")" ;; esac   # the last part stays as given
+    DV="$(_dev "$RP")"; IN="$(_inode "$RP")"
+    [ -n "$DV" ] && [ -n "$IN" ] || { echo "koji-scratch: mark: not marked — cannot read $P" >&2; exit 2; }
+    BIRTH="$(_linux_birth "$RP")"
+    printf '%s\n' "$DV$TAB$IN$TAB$RP$TAB${PURPOSE:-run output}${BIRTH:+$TAB$BIRTH}"
+  done
+}
+
 # snap reuses add, finish reuses clean. Subshells run under the caller's
 # lock and never reacquire or release it.
 _scratch() {
@@ -574,15 +622,18 @@ case "$CMD" in
     # No empty field: tab is IFS whitespace, so `read` would merge two tabs and shift the rest.
     [ -n "$RUN" ] || RUN="-"; [ -n "$PURPOSE" ] || PURPOSE="-"
     P="$(_norm "$P")"
+    RP="$(_real "$P")" || { echo "koji-scratch: not registered — $P: gone" >&2; exit 2; }
+    DV="$(_dev "$RP")"; INO="$(_inode "$RP")"; BIRTH="$(_linux_birth "$RP")"
+    _registration_lock
     WHY="$(_why_not "$P")"
     [ -z "$WHY" ] || { echo "koji-scratch: not registered — $P: $WHY" >&2; exit 2; }
-    RP="$(_real "$P")"; INO="$(_inode "$RP")"; [ -n "$INO" ] || INO="-"
-    [ "$LR" != 1 ] || { echo "koji-scratch: the registry is locked ($LOCK)" >&2; exit 2; }
-    [ "$LR" = 0 ] || { echo "koji-scratch: not registered — cannot write $REG_DIR" >&2; exit 2; }
+    [ "$(_real "$P")" = "$RP" ] && [ -n "$DV" ] && [ "$(_dev "$RP")" = "$DV" ] &&
+      _same_path "$RP" "$INO" "$BIRTH" ||
+      { echo "koji-scratch: not registered — $P changed while waiting" >&2; exit 2; }
     if [ -f "$REG" ] && awk -F'\t' -v p="$RP" '$4 == p { f = 1 } END { exit !f }' "$REG"; then
       exit 0   # already registered
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$RUN" "$KIND" "$RP" "$PURPOSE" "$SID" "$INO" >> "$REG" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$RUN" "$KIND" "$RP" "$PURPOSE" "$SID" "$INO${BIRTH:+$TAB$BIRTH}" >> "$REG" \
       || { echo "koji-scratch: cannot write $REG" >&2; exit 2; }
     exit 0 ;;
 
@@ -705,32 +756,28 @@ with it:
   mark)
     [ $# -ge 2 ] || _usage
     RD="$(_real_dir "$1")" && [ -f "$RD/snapshot" ] || { echo "koji-scratch: mark: $1 is not a run dir with a snapshot (run koji-scratch snap first)" >&2; exit 2; }
-    shift
+    RUN_PATH="$1"; shift
+    DV="$(_dev "$RD")"; INO="$(_inode "$RD")"; BIRTH="$(_linux_birth "$RD")"
     PURPOSE="run output"
     if [ "$1" = --purpose ]; then
       [ $# -ge 3 ] || _usage
       PURPOSE="$(printf '%s' "$2" | tr '\t\n' '  ')"; shift 2
     fi
-    LINES=""
-    for P in "$@"; do
-      case "$P" in *"$TAB"*|*"$NL"*) echo "koji-scratch: mark: not marked — a tab or a newline in the path" >&2; exit 2 ;; esac
-      P="$(_norm "$P")"
-      { [ -e "$P" ] || [ -L "$P" ]; } || { echo "koji-scratch: mark: not marked — $P does not exist" >&2; exit 2; }
-      case "$(basename "$P")" in .|..|/) echo "koji-scratch: mark: not marked — $P" >&2; exit 2 ;; esac
-      D="$(_real_dir "$(dirname "$P")")" || { echo "koji-scratch: mark: not marked — cannot resolve the folder of $P" >&2; exit 2; }
-      case "$D" in /) RP="/$(basename "$P")" ;; *) RP="$D/$(basename "$P")" ;; esac   # the last part stays as given
-      DV="$(_dev "$RP")"; IN="$(_inode "$RP")"
-      [ -n "$DV" ] && [ -n "$IN" ] || { echo "koji-scratch: mark: not marked — cannot read $P" >&2; exit 2; }
-      LINES="$LINES$DV$TAB$IN$TAB$RP$NL"
-    done
+    LINES="$(_mark_lines "$@")" || exit 2
+    _registration_lock
+    # Check the destination and the whole batch before appending even one mark.
+    [ "$(_real_dir "$RUN_PATH")" = "$RD" ] && [ -f "$RD/snapshot" ] &&
+      [ -n "$DV" ] && [ "$(_dev "$RD")" = "$DV" ] && _same_path "$RD" "$INO" "$BIRTH" &&
+      CURRENT="$(_mark_lines "$@")" && [ "$LINES" = "$CURRENT" ] ||
+      { echo "koji-scratch: mark: run or output changed while waiting" >&2; exit 2; }
     rest="$LINES"
     while [ -n "$rest" ]; do
       L="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
       [ -n "$L" ] || continue
-      DV="${L%%"$TAB"*}"; RP="${L#*"$TAB"}"; IN="${RP%%"$TAB"*}"; RP="${RP#*"$TAB"}"
+      RP="${L#*"$TAB"}"; RP="${RP#*"$TAB"}"; RP="${RP%%"$TAB"*}"
       [ -n "$RP" ] || continue
       [ -f "$RD/made" ] && awk -F'\t' -v p="$RP" '$3 == p { f = 1 } END { exit !f }' "$RD/made" && continue
-      printf '%s\t%s\t%s\t%s\n' "$DV" "$IN" "$RP" "$PURPOSE" >> "$RD/made" || { echo "koji-scratch: mark: cannot write $RD/made" >&2; exit 2; }
+      printf '%s\n' "$L" >> "$RD/made" || { echo "koji-scratch: mark: cannot write $RD/made" >&2; exit 2; }
     done
     exit 0 ;;
 
@@ -760,9 +807,9 @@ with it:
         elif [ ! -f "$D/koji-done" ]; then echo "  no koji-done yet: nothing would be removed"
         elif [ -s "$D/made" ]; then
           _live_init; _lsof_init
-          while IFS="$TAB" read -r DV IN RP _purpose; do
+          while IFS="$TAB" read -r DV IN RP _purpose BIRTH; do
             [ -n "${RP:-}" ] || continue
-            V="$(_verdict "$DV" "$IN" "$RP" "$D" </dev/null)"
+            V="$(_verdict "$DV" "$IN" "$RP" "$D" "$BIRTH" </dev/null)"
             printf '  marked\t%s\t%s\n' "${V:-would remove}" "$RP"
           done < "$D/made"
         fi
@@ -838,21 +885,21 @@ with it:
     trap 'rm -f "$KEEP"' EXIT
     # A pending external run's linked builds must wait too.
     DONE_RUNS=" "; KNOWN_RUNS=" "
-    while IFS="$TAB" read -r ts run kind p _pu _se _ino; do
+    while IFS="$TAB" read -r ts run kind p _pu _se _ino birth; do
       [ "${kind:-}" = run ] && [ "${run:--}" != - ] || continue
       KNOWN_RUNS="$KNOWN_RUNS$run "
       _holds_external "$p" && continue
-      if { [ -f "$p/koji-done" ] && _same_dir "$p" "${_ino:-}"; } || [ $((NOW - ${ts:-0})) -gt 604800 ]; then DONE_RUNS="$DONE_RUNS$run "; fi
+      if { [ -f "$p/koji-done" ] && _same_path "$p" "${_ino:-}" "$birth"; } || [ $((NOW - ${ts:-0})) -gt 604800 ]; then DONE_RUNS="$DONE_RUNS$run "; fi
     done < "$REG"
     REMOVED=0; REMOVED_KB=0; GONE=0; DROPPED=0; KEPT=0; KEPT_LIST=""
-    while IFS="$TAB" read -r ts run kind p purpose sess ino; do
+    while IFS="$TAB" read -r ts run kind p purpose sess ino birth; do
       [ -n "${p:-}" ] || continue
       sess="${sess:--}"; ino="${ino:--}"
-      line="$ts$TAB$run$TAB$kind$TAB$p$TAB$purpose$TAB$sess$TAB$ino"
+      line="$ts$TAB$run$TAB$kind$TAB$p$TAB$purpose$TAB$sess$TAB$ino${birth:+$TAB$birth}"
       age=$((NOW - ${ts:-0}))
       # Is this entry done with? (the reason it is not, when it is not)
       WAIT=""
-      if [ "$kind" = run ] && [ -e "$p" ] && { [ "$RUNS" = " " ] || case "$RUNS" in *" $run "*) true ;; *) false ;; esac; } && ! _same_dir "$p" "$ino"; then   # not the run dir that was registered: its marks and koji-done are not trusted
+      if [ "$kind" = run ] && [ -e "$p" ] && { [ "$RUNS" = " " ] || case "$RUNS" in *" $run "*) true ;; *) false ;; esac; } && ! _same_path "$p" "$ino" "$birth"; then   # not the run dir that was registered: its marks and koji-done are not trusted
         DROPPED=$((DROPPED + 1))
         _record dropped - "$p" "replaced since it was registered" "$run" "$purpose"
         continue
@@ -886,9 +933,7 @@ with it:
       WHY="$(_why_not "$p" remove)"
       if [ "$WHY" = gone ]; then GONE=$((GONE + 1)); _record gone - "$p" "already gone" "$run" "$purpose"; continue; fi
       if [ -z "$WHY" ]; then
-        rp="$(_real "$p")"; cur="$(_inode "$p")"
-        case "$ino" in ''|*[!0-9]*) ino="none" ;; esac   # no identity recorded: never removed
-        if [ "$rp" != "$p" ] || [ "$cur" != "$ino" ]; then
+        if ! _same_path "$p" "$ino" "$birth"; then
           DROPPED=$((DROPPED + 1))   # not the folder that was registered: never ours to remove
           _record dropped - "$p" "replaced since it was registered" "$run" "$purpose"
           continue
@@ -915,7 +960,7 @@ with it:
         REMOVED=$((REMOVED + 1)); REMOVED_KB=$((REMOVED_KB + kb)); printf '%s\n' "$line" >> "$KEEP"; continue
       fi
       WHY="$(_tree_hold "$p")"
-      if [ "$(_inode "$p")" != "$ino" ] || [ "$(_real "$p")" != "$p" ]; then WHY="replaced while measured"; fi
+      if ! _same_path "$p" "$ino" "$birth"; then WHY="replaced while measured"; fi
       if [ -n "$WHY" ]; then
         KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p ($WHY)"
         printf '%s\n' "$line" >> "$KEEP"
@@ -958,7 +1003,8 @@ case " $* " in
   " clean "*) [ ! -d "$REG_DIR" ] || _watch reset ;;
 esac
 case "${1:-}" in
-  add|mark|watch|finish|clean)
+  add|mark) LR="" ;;   # capture identity first, then take the lock
+  watch|finish|clean)
     WAIT_FOR=10
     case "$1" in finish|clean) WAIT_FOR=30 ;; watch) [ "${2:-}" = --clear ] || WAIT_FOR=0 ;; esac
     _lock "$WAIT_FOR" || LR=$?
@@ -968,7 +1014,7 @@ case "${1:-}" in
         *) echo "koji-scratch: the registry is locked ($LOCK)" >&2; exit 2 ;;
       esac
     fi
-    case "$1:$LR" in mark:2|watch:2) echo "koji-scratch: cannot write $REG_DIR" >&2; exit 2 ;; esac ;;
+    case "$1:$LR" in watch:2) echo "koji-scratch: cannot write $REG_DIR" >&2; exit 2 ;; esac ;;
 esac
 ( _scratch "$@" )
 exit $?

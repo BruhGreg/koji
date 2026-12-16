@@ -60,6 +60,37 @@ test_shared_lock_covers_the_gap_between_check_and_delete() {
   [ ! -e "$d" ] && [ ! -s "$b/made" ] && _ok || _fail "a stale mark remained"
 }
 
+test_waiting_registration_cannot_claim_a_replacement() {
+  local cmd d="$TMP/tmp/build" r="$TMP/tmp/run" stable="$TMP/tmp/stable" out
+  for cmd in add mark run; do
+    _projects
+    mkdir "$r"; _in b snap "$r" >/dev/null
+    mkdir "$d" "$stable" "$TMP/state/scratch/.cleanup.lock"
+    if [ "$cmd" = run ]; then echo "$r"; else echo "$d"; fi > "$TMP/tools/replace"
+    # Replace the original at the first lock wait, then let the waiter enter.
+    cat > "$TMP/tools/sleep" <<'EOF'
+#!/bin/sh
+set -e
+p=$(cat "$TMP/tools/replace")
+mv "$p" "$p.old"; mkdir "$p"; echo other > "$p/output"
+if [ -f "$p.old/snapshot" ]; then cp "$p.old/snapshot" "$p/snapshot"; fi
+rmdir "$TMP/state/scratch/.cleanup.lock"
+EOF
+    chmod +x "$TMP/tools/sleep"
+    if [ "$cmd" = add ]; then
+      out=$(_in b add "$d" 2>&1)
+    else
+      out=$(_in b mark "$r" --purpose compile "$stable" "$d" 2>&1)
+    fi
+    assert_exit 2 $? "$cmd must reject a changed path: $out"
+    rm "$TMP/tools/sleep"
+    [ ! -s "$r/made" ] && _ok || _fail "$cmd published part of a stale batch"
+    assert_not_contains "$d" "$(_in b list)" "no stale build registration"
+    : > "$r/koji-done"; _in b clean >/dev/null
+    assert_file_contains other "$(cat "$TMP/tools/replace")/output" "$cmd cleanup"
+  done
+}
+
 test_nested_snap_protects_its_run_before_waiting_for_cleanup() {
   local a="$TMP/tmp/run-a" d="$TMP/tmp/build" r="$TMP/tmp/build/duet-child" pid other i step rc
   for step in register replace caller; do
@@ -219,16 +250,17 @@ test_unregistered_review_is_reported_only_to_its_checkout() {
 test_linux_birth_precision_and_fallback() {
   _projects
   local r="$TMP/tmp/run" out f
-  mkdir "$r"; _in a snap "$r" >/dev/null
-  mkdir -p "$TMP/a/out"/{new,old,coarse} "$TMP/tmp/direct"
-  echo '100.500000' > "$r/started"
   # Supply the Linux stat interface even on a Mac.
   cat > "$TMP/tools/stat" <<'EOF'
 #!/bin/sh
 case "$2:$3" in
+  *:*/run) exec /usr/bin/stat "$@" ;;
   %.9W:*/new) echo 100.800000000 ;;
   %.9W:*/old) echo 100.200000000 ;;
+  %.9W:*/uutils) echo 100 ;;
   %.9W:*) exit 1 ;;
+  '%W %w':*/uutils) echo '100 1970-01-01 00:01:40.800000009 +0000' ;;
+  '%W %w':*) echo '100 -' ;;
   %W:*) echo 100 ;;
   *) exec /usr/bin/stat "$@" ;;
 esac
@@ -238,9 +270,13 @@ EOF
   for f in "$KOJI"/bin/*; do [ "${f##*/}" = koji-py ] || ln -s "$f" "$TMP/tools/bin/"; done
   printf '%s\n' '#!/bin/sh' 'case "$2" in *st_birthtime*) exit 1 ;; esac' 'exec "$KOJI/bin/koji-py" "$@"' > "$TMP/tools/bin/koji-py"
   chmod +x "$TMP/tools/bin/koji-py"
-  _in a mark "$r" "$TMP/a/out"/{new,old,coarse} "$TMP/tmp/direct"
+  mkdir "$r"; SC="$TMP/tools/bin/koji-scratch" _in a snap "$r" >/dev/null
+  mkdir -p "$TMP/a/out"/{new,old,coarse,uutils} "$TMP/tmp/direct"
+  echo '100.500000' > "$r/started"
+  SC="$TMP/tools/bin/koji-scratch" _in a mark "$r" "$TMP/a/out"/{new,old,coarse,uutils} "$TMP/tmp/direct"
   : > "$r/koji-done"; out=$(SC="$TMP/tools/bin/koji-scratch" _in a finish "$r")
   [ ! -d "$TMP/a/out/new" ] && _ok || _fail "lost timestamp precision: $out"
+  [ ! -d "$TMP/a/out/uutils" ] && _ok || _fail "lost the uutils timestamp fraction: $out"
   [ -d "$TMP/a/out/old" ] && _ok || _fail "ignored an earlier timestamp"
   [ -d "$TMP/a/out/coarse" ] && _ok || _fail "guessed an ambiguous birth time"
   [ ! -d "$TMP/tmp/direct" ] && _ok || _fail "ignored the complete root snapshot: $out"

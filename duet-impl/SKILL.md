@@ -1570,7 +1570,8 @@ def load(name):
     except (OSError, ValueError):
         return None
 last = {}   # gate id -> its last attempt, in walk order
-for p in sorted(glob.glob(os.path.join(run, 'gate-*-attempt-*-backend.txt')), key=os.path.getmtime):
+backends = glob.glob(os.path.join(run, 'gate-*-attempt-*-backend.txt'))
+for p in sorted(backends, key=lambda path: (os.stat(path).st_mtime_ns, path)):
     g, n = re.match(r'gate-(.+)-attempt-(\d+)-backend\.txt$', os.path.basename(p)).groups()
     last[g] = max(last.get(g, -1), int(n))
 rev, alone, meds, total = [], [], [], {}

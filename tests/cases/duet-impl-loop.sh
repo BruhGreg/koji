@@ -873,8 +873,13 @@ test_step_6_reads_new_and_old_gates() {
   assert_file_contains "same-model review at n2, o1 —" "$TMP/out" "from the verdict, else the old record"
   assert_file_contains "Yield:     claude 3 raised, 1 agreed in 1/2 multi-family review(s) · agy 1 raised, 1 agreed in 1 review(s)" "$TMP/out"
   assert_file_contains "n1: 1 (perf ×1); o1: 1 (style ×1); o2: 1 (deadcode ×1)" "$TMP/out"
+  # Files written in one clock tick can be returned in either directory order.
+  touch -r "$TMP/run/gate-n2-attempt-0-backend.txt" "$TMP/run/gate-o1-attempt-0-backend.txt"
+  touch -t 202001010000 "$TMP/run/gate-o2-attempt-0-backend.txt"
   _pyk <<'PY'
-import os, sys
+import glob, os, sys
+_glob = glob.glob
+glob.glob = lambda *a, **kw: sorted(_glob(*a, **kw), reverse=True)
 _listdir = os.listdir
 def _listdir_logged(*a):   # a call the report itself makes, not one inside a module it imports
     if sys._getframe(1).f_globals.get('__name__') == '__main__':
@@ -884,6 +889,8 @@ os.listdir = _listdir_logged
 PY
   _run "$TMP/s6.sh" KOJI="$TMP/pk"
   assert_eq 1 "$(grep -c '^os.listdir$' "$TMP/out")" "the run dir is listed once, not once per gate"
+  assert_file_contains "Reviewers: o2=" "$TMP/out" "earlier gates keep their place"
+  assert_file_contains "same-model review at n2, o1 —" "$TMP/out" "tied timestamps have a stable order"
 }
 
 _low() { printf '{"severity":"low","file":"%s","line":%s,"category":"%s","description":"%s"}' "$1" "$2" "$3" "$4"; }
