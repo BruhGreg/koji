@@ -33,7 +33,7 @@ KOJI_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # Skills that carry load-bearing markers (defined in the case below). A no-arg
 # run checks them ALL; adding a newly-pinned skill here is all it takes to wire
 # it into install-time lint (setup calls this script with no argument).
-ALL_WITH_MARKERS=(plan-triangulate-review duet-review duet-impl duet-plan triangulate)
+ALL_WITH_MARKERS=(plan-triangulate-review duet-review duet-impl duet-plan triangulate kick-off)
 
 # The blocks run in the user's shell — zsh on macOS — which never splits a
 # variable into words (the tests run bash, which does): `${P:+--only "$P"}`
@@ -176,6 +176,10 @@ fi
 # marker into the prose and asserting it here are two halves of one guard.
 COUNTED=()
 case "$SKILL" in
+  kick-off)
+    MARKERS=('  - Edit' 'koji-scratch" watch')
+    COUNTED=()
+    ;;
   plan-triangulate-review)
     MARKERS=(
       "consensus (both AGREE) auto-locks"
@@ -281,7 +285,7 @@ case "$SKILL" in
       # Consult ownership: only a family in a HIGH's agreed_by is asked (pinned),
       # and the HIGH goes only when that set is not empty and all of it withdrew.
       1 '--expect consult --only "$FAM"'
-      1 "if f.get('severity') == 'high' and owners and all("
+      1 'koji-run-record consult "$RUN_DIR" "$gate_id" "$attempt" || exit 1'
       # Tree binding: 2c, 3b and the deferred fallback freeze the tree; 2d and
       # 3b-gate compare it.
       3 'koji-tree-snapshot capture'
@@ -398,6 +402,10 @@ while [ "$i" -lt "${#COUNTED[@]}" ]; do
   i=$((i+2))
 done
 
+if [ "$SKILL" = duet-impl ] && ! grep -qF 'if finding.get("severity") == "high" and owners and all(' "$KOJI_DIR/bin/koji-run-record"; then
+  echo "MISSING MARKER: unanimous HIGH withdrawal in koji-run-record"
+  MISSING=1
+fi
 if [ "$MISSING" = "1" ]; then
   echo "koji-selfcheck: $SKILL FAILED — load-bearing markers missing (see above)." >&2
   exit 1

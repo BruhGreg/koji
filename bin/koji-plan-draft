@@ -12,6 +12,8 @@
 # template in duet-plan/references/prompt-templates.md.
 # Exit: 0 round file written; 1 failed, nothing written; 2 bad usage;
 # 78/79 passed through from the call (stop the run).
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
 set -uo pipefail
 
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
@@ -84,3 +86,5 @@ esac
 grep -q '[^[:space:]]' "$OUT_FILE.raw" 2>/dev/null || { echo "FATAL: the drafter returned an empty reply — the drafter wrote no file" >&2; exit 1; }
 cp "$OUT_FILE.raw" "$OUT_FILE" || exit 1
 echo "Round $ROUND draft saved: $OUT_FILE ($("$KOJI_BIN/koji-duet-verdict" "$OUT_FILE"))"
+exit $?
+}

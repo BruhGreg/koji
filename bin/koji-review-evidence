@@ -1,0 +1,111 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""Print a bounded map of the review scope from the patch, frozen tree and check receipts.
+
+Run from the checkout: koji-review-evidence <run_dir> [<gate> <attempt>].
+No working file contents, history messages or raw logs are copied into a prompt.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+
+
+def git(*args):
+    try:
+        result = subprocess.run(["git", *args], capture_output=True, timeout=10)
+        if not result.returncode:
+            return result.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+def checks(path, attempt, frozen, external):
+    if not path.is_file():
+        return []
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(rows, list):
+            raise ValueError()
+        result = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError()
+            if (str(row.get("attempt")) != attempt or row.get("tree_sha") != frozen[0]
+                    or row.get("head_sha") != frozen[1] or row.get("external_sha256") != external):
+                continue
+            # The lead supplies a shareable command. Never forward arbitrary shell arguments.
+            info = {key: row[key] for key in ("review_command", "target", "selector", "status", "exit",
+                                             "tests", "skips", "required_skips") if row.get(key) is not None}
+            result.append(json.dumps(info, ensure_ascii=False))
+        return result
+    except (OSError, ValueError):
+        return ["Receipt file unreadable. Treat the checks as unverified."]
+
+
+def evidence(run, gate=None, attempt=None):
+    stem = "gate-%s-attempt-%s" % (gate, attempt) if gate else "review"
+    patch = run / ("diff-%s-attempt-%s.patch" % (gate, attempt) if gate else "diff.patch")
+    tree = run / (stem + ".tree")
+    frozen = tree.read_text(encoding="utf-8").split()[:2] if tree.is_file() else []
+    if frozen and (len(frozen) != 2 or not re.fullmatch(r"[a-f0-9]{40,64}", frozen[0])):
+        raise ValueError("invalid tree record")
+    paths = []
+    with patch.open(encoding="utf-8", errors="replace") as diff:
+        for line in diff:
+            if line.startswith(("diff --git ", "diff --extra ")):
+                paths.append(line.rstrip())
+    print("REVIEW EVIDENCE (context only)")
+    print("File map (%d entries)" % len(paths))
+    for line in paths[:60]:
+        print(line[:240])
+    if len(paths) > 60:
+        print("... %d more entries in the patch" % (len(paths)-60))
+    if frozen:
+        print("Frozen tree %s at HEAD %s. Inspect enclosing guards with git show %s:<path>." %
+              (frozen[0], frozen[1], frozen[0]))
+        names = git("ls-tree", "-rz", "--name-only", frozen[0]).split("\0")
+        manifests = {"Package.swift", "package.json", "pyproject.toml", "Cargo.toml", "go.mod",
+                     "build.gradle", "build.gradle.kts", "pom.xml", "pubspec.yaml", "Makefile",
+                     "project.pbxproj", "CMakeLists.txt"}
+        items = [p for p in names if PurePosixPath(p).name in manifests]
+        if items:
+            print("Build manifests", json.dumps(items[:20], ensure_ascii=False))
+    ref = frozen[1] if frozen else "HEAD"
+    if re.fullmatch(r"[a-f0-9]{40,64}|HEAD", ref):
+        tags = git("tag", "--merged", ref, "--sort=-creatordate").splitlines()
+        print("Recent reachable tags", json.dumps(tags[:5]) if tags else "none visible")
+    print("Check the cited owner decisions for later changes. Verify shipped behavior against release tags.")
+    if gate:
+        # Restarting this attempt can replace the external scope without
+        # changing either Git ID. Never expose receipts from the old snapshot.
+        manifest = run / ("gate-%s-extra-paths" % gate)
+        snapshot = run / (stem + ".extra")
+        external = None
+        index = run / "external-gates.json"
+        if any(os.path.lexists(p) for p in (manifest, snapshot, run / ("gate-%s.extra-start" % gate))):
+            if not manifest.is_file() or manifest.is_symlink() or not snapshot.is_file() or snapshot.is_symlink():
+                raise ValueError("missing or invalid external snapshot")
+            external = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+        elif index.is_file():
+            gates = json.loads(index.read_text(encoding="utf-8"))
+            if not isinstance(gates, list) or "gate-" + gate in gates:
+                raise ValueError("missing external snapshot")
+        rows = checks(run / ("gate-%s-receipts.json" % gate), attempt, frozen, external) if frozen else []
+        print("Checks on this snapshot", "\n".join(rows[-20:]) if rows else "none recorded")
+    decisions = run / ("gate-%s-decisions.md" % gate if gate else "decisions.md")
+    if decisions.is_file() and not decisions.is_symlink():
+        print("Owner decisions supplied by the lead", decisions.read_text(encoding="utf-8")[:3000], sep="\n")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 4):
+        sys.exit(__doc__)
+    try:
+        evidence(Path(sys.argv[1]), *sys.argv[2:])
+    except (ValueError, OSError) as err:
+        sys.exit("koji-review-evidence: %s" % err)

@@ -290,3 +290,56 @@ test_prune_boundary_match_and_literal_paths_and_plan_exclusion() {
   [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-api-2" ] && _ok || _fail "exact-boundary api-2 was not retired"
   [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-literal" ] && _ok || _fail "literal trailing-space + plan-excluded run was not retired"
 }
+
+test_replaced_rounds_survive_cleanup_without_raw_prompts() {
+  _proj
+  local old="$R/verdict-history/replaced-123" file dest
+  mkdir -p "$old/verdict-history"
+  echo PASS > "$R/final-result"
+  for file in final-result final-scope.json final-open-1.json gate-final-fixes-1-attempt-0-verdict.json \
+           gate-final-fixes-1-attempt-0.prior.json verdict-history/final-open-1.pre-arbiter.json \
+           verdict-history/findings-final-fixes-1-attempt-0.pre-consult.json \
+           verdict-history/findings-final-fixes-1-attempt-0.consult-1.json \
+           gate-final-fixes-1-attempt-0-consult-codex.json gate-final-fixes-1-attempt-0-consult-agy.failed; do
+    echo OLD > "$old/$file"
+  done
+  echo private > "$old/prompt-final-fixes-1-attempt-0.txt"
+  _rk replaced
+  dest="$P/$(cat "$TMP/out")/verdict-history/replaced-123"
+  for file in final-result final-scope.json final-open-1.json gate-final-fixes-1-attempt-0-verdict.json \
+           gate-final-fixes-1-attempt-0.prior.json verdict-history/final-open-1.pre-arbiter.json \
+           verdict-history/findings-final-fixes-1-attempt-0.pre-consult.json \
+           verdict-history/findings-final-fixes-1-attempt-0.consult-1.json \
+           gate-final-fixes-1-attempt-0-consult-codex.json gate-final-fixes-1-attempt-0-consult-agy.failed; do
+    assert_file_contains OLD "$dest/$file"
+  done
+  [ ! -e "$dest/prompt-final-fixes-1-attempt-0.txt" ] && _ok || _fail "kept a raw prompt"
+  chmod 000 "$old/final-result"
+  _rk replaced
+  chmod 644 "$old/final-result"
+  [ ! -e "$R/kept-dir" ] && _ok || _fail "lost archive earned removal"
+}
+
+test_blocked_external_run_holds_private_baselines_for_recovery() {
+  _proj
+  local gate="$R/gate-scope" file="$(cd "$TMP" && pwd -P)/selected" next="$TMP/resumed"
+  mkdir -p "$next"
+  echo 'BLOCKED (gate scope: 1 unresolved HIGH)' > "$R/final-result"
+  printf '{"skill":"duet-impl","plan":"plan","walk":"","base_sha":"same","worktree":"%s"}\n' "$P" > "$R/run-record.json"
+  cp "$R/run-record.json" "$next/run-record.json"
+  echo original > "$file"; echo "$file" > "$gate-extra-paths"
+  (cd "$P" && "$KOJI/bin/koji-extra-paths" start "$gate")
+  echo modified > "$file"
+  _rk blocked
+  assert_exit 0 "$RC"
+  local dest="$P/$(cat "$TMP/out")"
+  [ -f "$R/keep" ] && [ ! -f "$R/kept-dir" ] && _ok || _fail "allowed removal of private baselines"
+  assert_file_contains "$R" "$TMP/err"
+  [ ! -e "$dest/gate-scope.extra-start" ] && [ ! -e "$dest/gate-scope-extra-paths" ] && _ok || _fail "copied private snapshots"
+  (cd "$P" && "$KOJI/bin/koji-extra-paths" carry "$next" "$R" && "$KOJI/bin/koji-extra-paths" diff "$next/gate-scope" 0) > "$TMP/diff"
+  assert_file_contains '-original' "$TMP/diff"
+  assert_file_contains '+modified' "$TMP/diff"
+  echo 'owner choice' > "$R/keep"
+  _rk blocked
+  assert_file_contains 'owner choice' "$R/keep"
+}

@@ -28,7 +28,7 @@ else
 fi
 case "$_ks_self" in
   */*) _ks_bin=${_ks_self%/*} ;;
-  *)   _ks_bin="$HOME/.claude/skills/koji/bin" ;;
+  *)   _ks_bin="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin" ;;
 esac
 
 if [ "$#" -lt 1 ] || [ -z "${1:-}" ]; then

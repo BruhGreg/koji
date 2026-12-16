@@ -59,7 +59,7 @@ s = open(sys.argv[1], encoding="utf-8").read()
 pos = s.index(sys.argv[2])
 j = s.rindex("```bash\n", 0, pos) + len("```bash\n")
 k = re.compile(r"\n[ ]*```").search(s, pos).start()
-open(sys.argv[3], "w", encoding="utf-8").write(textwrap.dedent(s[j:k]).replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[3], "w", encoding="utf-8").write(textwrap.dedent(s[j:k]).replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 

@@ -6,6 +6,7 @@ disable-model-invocation: false
 allowed-tools:
   - Bash
   - Read
+  - Edit
   - Grep
   - Glob
   - AskUserQuestion
@@ -18,14 +19,14 @@ allowed-tools:
 Run the preamble to detect project configuration and environment.
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-if ! KICKOFF_CHILDREN=$(~/.claude/skills/koji/bin/koji-detect --kickoff-children); then
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+if ! KICKOFF_CHILDREN=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-detect --kickoff-children); then
   printf '%s\n' 'Could not check this folder for child projects. Stop kick-off here.' >&2
 elif [ -n "$KICKOFF_CHILDREN" ]; then
   printf 'Found child projects. Stop kick-off here.\n%s\n' "$KICKOFF_CHILDREN"
   printf '%s\n' 'Start Claude in the chosen repo. Its project memory may be missing in this session.'
 else
-  ~/.claude/skills/koji/bin/koji-update-check
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check
 
   echo "=== koji kick-off ==="
   echo "Project: $PROJECT_NAME"
@@ -37,7 +38,7 @@ else
   echo "Has TODO: $HAS_TODO"
 
   # --- Standing session instructions (optional, user-level) ---
-  SESSION_INSTRUCTIONS=$(~/.claude/skills/koji/bin/koji-config get session_instructions 2>/dev/null || true)
+  SESSION_INSTRUCTIONS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get session_instructions 2>/dev/null || true)
   if [ -n "$SESSION_INSTRUCTIONS" ]; then echo "Session instructions: $SESSION_INSTRUCTIONS"; fi
 
   # --- Detect gstack ---
@@ -52,6 +53,13 @@ else
 
   # Step 2d adds up the tally. Each source records one "<label> <bytes>" line.
   mkdir -p "$SESSION_DIR"
+  if [ "$HAS_SESSION_LOG" = true ] && [ "$HAS_HANDOFF" = true ] && [ -d "$PROJECT_ROOT/.git" ] &&
+     "$KOJI_SKILLS/bin/koji-py" --version >/dev/null 2>&1; then
+    "$KOJI_SKILLS/bin/koji-session-move" "$PROJECT_ROOT" "$SESSION_DIR" || :
+  fi
+  if [ "$HAS_SESSION_LOG" = true ] && [ "$HAS_HANDOFF" = true ]; then
+    "$KOJI_SKILLS/bin/koji-scratch" watch || :
+  fi
   : > "$SESSION_DIR/context-sizes"
 fi
 ```
@@ -71,7 +79,7 @@ If `HAS_SESSION_LOG` is `false` or `HAS_HANDOFF` is `false`, tell the user to ru
 Run the migration detection script:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-migrate-check
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-migrate-check
 echo "Needs migration: $KOJI_NEEDS_MIGRATION"
 echo "Legacy files: $KOJI_LEGACY_FILES"
 ```
@@ -109,7 +117,7 @@ If `$TODO_NEEDS_MIGRATION` is `false`, skip silently.
 Run the one-shot migrator, then print its summary message **only** when something actually migrated:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-migrate-load-on-kickoff
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-migrate-load-on-kickoff
 case "${KOJI_MIGRATED_LOAD_KO:-false}" in
   true|cleanup) echo "$KOJI_MIGRATION_MSG" ;;
 esac
@@ -131,12 +139,12 @@ Write a session-start sentinel so `/wrap` can find "files touched this session" 
 The sentinel lives at `$SESSION_DIR/start` (`~/.config/koji/sessions/<project>-<hash>/start`). Global state, NEVER in the repo, so it can't be committed by accident. This step reads and writes that own file only, never `$SESSION_START_FILE` (which in a linked worktree may be the main checkout's marker). With each write it records the agent session in `start-session`, so a later `/wrap` can tell its own marker from another session's.
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 mkdir -p "$SESSION_DIR"
 START="$SESSION_DIR/start"
 _mark() {   # one line in the marker; the session id (when set) in its own file
   printf '%s\n' "$HEAD_SHA" > "$START"
-  _sid=$(~/.claude/skills/koji/bin/koji-lead session)   # Claude Code's, Codex's or agy's conversation id
+  _sid=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead session)   # Claude Code's, Codex's or agy's conversation id
   if [ -n "$_sid" ]; then printf '%s\n' "$_sid" > "$SESSION_DIR/start-session"; else rm "$SESSION_DIR/start-session" 2>/dev/null || :; fi
 }
 # --verify so empty repos skip cleanly. Without it, `git rev-parse HEAD`
@@ -168,7 +176,7 @@ Earlier koji versions (< v0.5.0) wrote a 3-instruction auto-read block into proj
 Detect the old block:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 OLD_BLOCK_DETECTED=false
 if [ -f "$PROJECT_ROOT/CLAUDE.md" ] && awk '
   /^## Session Management \(koji\)/ { in_block=1; next }
@@ -179,7 +187,7 @@ if [ -f "$PROJECT_ROOT/CLAUDE.md" ] && awk '
   OLD_BLOCK_DETECTED=true
 fi
 
-CLAUDE_MD_DECLINED=$(~/.claude/skills/koji/bin/koji-config get "claude_md_migration_declined_$SESSION_HASH" 2>/dev/null || true)
+CLAUDE_MD_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "claude_md_migration_declined_$SESSION_HASH" 2>/dev/null || true)
 echo "MIGRATE_NEEDED=$OLD_BLOCK_DETECTED DECLINED=${CLAUDE_MD_DECLINED:-false}"
 ```
 
@@ -199,15 +207,15 @@ original until the new content is fully written; cleans up both temps on every
 path):
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 NEW_BLOCK_FILE=$(mktemp)
 cat > "$NEW_BLOCK_FILE" <<EOF
 ## Session Management (koji)
 
-Session docs in \`$DOCS_DIR/\` (handoff, lessons, session log + Load on Kick-Off) and \`$TODO_FILE\` at project root. Use \`/kick-off\` to start a session, \`/wrap\` to end, \`/take-note\` mid-session. For substantial research worth keeping, capture to \`$DOCS_DIR/research/\` — see \`~/.claude/skills/koji/references/research-capture-eval.md\` for criteria.
+Session docs in \`$DOCS_DIR/\` (handoff, lessons, session log + Load on Kick-Off) and \`$TODO_FILE\` at project root. Use \`/kick-off\` to start a session, \`/wrap\` to end, \`/take-note\` mid-session. For substantial research worth keeping, capture to \`$DOCS_DIR/research/\` — see \`references/research-capture-eval.md\` in the koji installation for criteria.
 EOF
 
-~/.claude/skills/koji/bin/koji-migrate-claude-block "$PROJECT_ROOT/CLAUDE.md" "$NEW_BLOCK_FILE" \
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-migrate-claude-block "$PROJECT_ROOT/CLAUDE.md" "$NEW_BLOCK_FILE" \
   || { echo "ERROR: migration failed; CLAUDE.md unchanged" >&2; return 1 2>/dev/null || exit 1; }
 ```
 
@@ -218,8 +226,8 @@ Tell the user (only after the helper succeeded — i.e. after the `mv` landed): 
 **If C**: persist the decline so this prompt never fires again for this project:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-config set "claude_md_migration_declined_$SESSION_HASH" true
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "claude_md_migration_declined_$SESSION_HASH" true
 ```
 
 Tell the user: `Won't ask again FOR THIS PROJECT. Edit CLAUDE.md manually if you change your mind, or unset with: koji-config set claude_md_migration_declined_$SESSION_HASH false` (the `$SESSION_HASH` namespacing keeps the decline project-scoped).
@@ -231,7 +239,7 @@ Tell the user: `Won't ask again FOR THIS PROJECT. Edit CLAUDE.md manually if you
 Detect:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 RC_BLOCK_DETECTED=false
 if [ -f "$PROJECT_ROOT/CLAUDE.md" ]; then
   awk '
@@ -246,7 +254,7 @@ if [ -f "$PROJECT_ROOT/CLAUDE.md" ]; then
   ' "$PROJECT_ROOT/CLAUDE.md" 2>/dev/null && RC_BLOCK_DETECTED=true
 fi
 
-RC_DECLINED=$(~/.claude/skills/koji/bin/koji-config get "claude_md_research_capture_declined_$SESSION_HASH" 2>/dev/null || true)
+RC_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "claude_md_research_capture_declined_$SESSION_HASH" 2>/dev/null || true)
 echo "MIGRATE_NEEDED=$RC_BLOCK_DETECTED DECLINED=${RC_DECLINED:-false}"
 ```
 
@@ -265,15 +273,15 @@ the research-capture-eval pointer, so this step and 0f write identical content;
 they differ only in the success message below):
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 NEW_BLOCK_FILE=$(mktemp)
 cat > "$NEW_BLOCK_FILE" <<EOF
 ## Session Management (koji)
 
-Session docs in \`$DOCS_DIR/\` (handoff, lessons, session log + Load on Kick-Off) and \`$TODO_FILE\` at project root. Use \`/kick-off\` to start a session, \`/wrap\` to end, \`/take-note\` mid-session. For substantial research worth keeping, capture to \`$DOCS_DIR/research/\` — see \`~/.claude/skills/koji/references/research-capture-eval.md\` for criteria.
+Session docs in \`$DOCS_DIR/\` (handoff, lessons, session log + Load on Kick-Off) and \`$TODO_FILE\` at project root. Use \`/kick-off\` to start a session, \`/wrap\` to end, \`/take-note\` mid-session. For substantial research worth keeping, capture to \`$DOCS_DIR/research/\` — see \`references/research-capture-eval.md\` in the koji installation for criteria.
 EOF
 
-~/.claude/skills/koji/bin/koji-migrate-claude-block "$PROJECT_ROOT/CLAUDE.md" "$NEW_BLOCK_FILE" \
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-migrate-claude-block "$PROJECT_ROOT/CLAUDE.md" "$NEW_BLOCK_FILE" \
   || { echo "ERROR: migration failed; CLAUDE.md unchanged" >&2; return 1 2>/dev/null || exit 1; }
 ```
 
@@ -284,8 +292,8 @@ Tell the user (only after the helper succeeded — i.e. after the `mv` landed): 
 **If C**: persist the decline:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-config set "claude_md_research_capture_declined_$SESSION_HASH" true
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "claude_md_research_capture_declined_$SESSION_HASH" true
 ```
 
 Tell the user: `Won't ask again FOR THIS PROJECT. Edit CLAUDE.md manually if you change your mind, or unset with: koji-config set claude_md_research_capture_declined_$SESSION_HASH false`.
@@ -297,9 +305,9 @@ The codebase-fit feature (`/duet-plan` Fit Contract, `/duet-impl` review) reads 
 Detect:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 if [ -f "$DOCS_PATH/CODEBASE_CONVENTIONS.md" ]; then CBF_EXISTS=true; else CBF_EXISTS=false; fi
-CBF_DECLINED=$(~/.claude/skills/koji/bin/koji-config get "codebase_conventions_declined_$SESSION_HASH" 2>/dev/null || true)
+CBF_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "codebase_conventions_declined_$SESSION_HASH" 2>/dev/null || true)
 echo "CODEBASE_CONVENTIONS.md exists: $CBF_EXISTS | declined: ${CBF_DECLINED:-false}"
 ```
 
@@ -308,7 +316,7 @@ If `CBF_EXISTS` is `true` OR `CBF_DECLINED` is `true`, **skip this step silently
 Otherwise, scan for the project's existing convention docs:
 
 ```bash
-CANDIDATES=$(~/.claude/skills/koji/bin/koji-scan-conventions)
+CANDIDATES=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scan-conventions)
 [ -n "$CANDIDATES" ] && printf 'Convention candidates:\n%s\n' "$CANDIDATES" || echo "Convention candidates: (none)"
 ```
 
@@ -323,10 +331,10 @@ Options:
 
 **If `$CANDIDATES` is empty** — nothing to confirm; treat it as choice B with no prompt.
 
-**On A / B / empty** — scaffold the hub by running `koji-scaffold-conventions` with the confirmed convention-doc paths as arguments — `koji-scaffold-conventions CONTRIBUTING.md .cursorrules` for choice A, or with **no arguments** for choice B / no candidates. The helper (`~/.claude/skills/koji/bin/koji-scaffold-conventions`) owns the canonical stub format and skips silently if `CODEBASE_CONVENTIONS.md` already exists:
+**On A / B / empty** — scaffold the hub by running `koji-scaffold-conventions` with the confirmed convention-doc paths as arguments — `koji-scaffold-conventions CONTRIBUTING.md .cursorrules` for choice A, or with **no arguments** for choice B / no candidates. The helper (`"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scaffold-conventions`) owns the canonical stub format and skips silently if `CODEBASE_CONVENTIONS.md` already exists:
 
 ```bash
-~/.claude/skills/koji/bin/koji-scaffold-conventions [confirmed-source-path ...]
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scaffold-conventions [confirmed-source-path ...]
 ```
 
 Tell the user: `Set up CODEBASE_CONVENTIONS.md (codebase-fit). Sources: <comma-list, or "none">.`
@@ -334,8 +342,8 @@ Tell the user: `Set up CODEBASE_CONVENTIONS.md (codebase-fit). Sources: <comma-l
 **On C** — persist the decline so the prompt never fires again for this project:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-config set "codebase_conventions_declined_$SESSION_HASH" true
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "codebase_conventions_declined_$SESSION_HASH" true
 ```
 
 Tell the user: `Won't set up codebase-fit FOR THIS PROJECT. Re-enable with: koji-config set codebase_conventions_declined_$SESSION_HASH false`.
@@ -347,9 +355,9 @@ Pre-v0.8.0 `/koji-init` offered to write `permissions.defaultMode: bypassPermiss
 Detect (the helper resolves the *effective* mode the way Claude Code does and names any inert project-scope value; it never edits anything in report mode):
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-source ~/.claude/skills/koji/bin/koji-source koji-permission-mode
-BYPASS_DECLINED=$(~/.claude/skills/koji/bin/koji-config get "bypass_migration_declined_$SESSION_HASH" 2>/dev/null || true)
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-permission-mode
+BYPASS_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "bypass_migration_declined_$SESSION_HASH" 2>/dev/null || true)
 echo "Inert bypass key — local: ${INERT_LOCAL_MODE:-none} | project: ${INERT_PROJECT_MODE:-none} | effective: $EFFECTIVE_MODE ($MODE_SOURCE) | declined: ${BYPASS_DECLINED:-false}"
 ```
 
@@ -357,7 +365,7 @@ If `INERT_LOCAL_MODE` and `INERT_PROJECT_MODE` are both empty, OR `BYPASS_DECLIN
 
 Otherwise, if AskUserQuestion is not callable, print one line naming the file(s) that carry the key (`INERT_LOCAL_MODE` → `.claude/settings.local.json`, `INERT_PROJECT_MODE` → `.claude/settings.json`) and continue:
 
-> note: `.claude/settings.local.json` sets `permissions.defaultMode=bypassPermissions` — inert since Claude Code 2.1.257. Remove with: `~/.claude/skills/koji/bin/koji-permission-mode --remove-inert`
+> note: `.claude/settings.local.json` sets `permissions.defaultMode=bypassPermissions` — inert since Claude Code 2.1.257. Remove with: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-permission-mode --remove-inert`
 
 Otherwise use AskUserQuestion:
 
@@ -370,7 +378,7 @@ Options:
 **If A**:
 
 ```bash
-~/.claude/skills/koji/bin/koji-permission-mode --remove-inert
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-permission-mode --remove-inert
 ```
 
 Tell the user: `Removed inert bypass key from <file(s)>. To actually run in bypass mode, set permissions.defaultMode in ~/.claude/settings.json yourself or launch with claude --permission-mode bypassPermissions — koji never writes ~/.claude/settings.json.`
@@ -378,8 +386,8 @@ Tell the user: `Removed inert bypass key from <file(s)>. To actually run in bypa
 **If B**: persist the decline so the prompt never fires again for this project:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-config set "bypass_migration_declined_$SESSION_HASH" true
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "bypass_migration_declined_$SESSION_HASH" true
 ```
 
 Tell the user: `Won't ask again FOR THIS PROJECT. Re-enable with: koji-config set bypass_migration_declined_$SESSION_HASH false`.
@@ -389,12 +397,12 @@ Tell the user: `Won't ask again FOR THIS PROJECT. Re-enable with: koji-config se
 koji keeps the project's memory in the repo (`<docs dir>/memory/`), for every agent. This step reports it, links this machine to it, and adopts it when the user asks.
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-source ~/.claude/skills/koji/bin/koji-source koji-memory kickoff
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-memory kickoff
 printf 'MEM_STATE=%s\nMEM_READ=%s\nMEM_PATH=%s\nMEM_CHANGED=%s\nMEM_LINE=%s\nMEM_HOWTO=%s\n' "$MEM_STATE" "$MEM_READ" "$MEM_PATH" "$MEM_CHANGED" "$MEM_LINE" "$MEM_HOWTO"
 ```
 
-If the user's phrase asks to keep memory in the repo ("move memory into the repo", "koji owns the memory"), run `koji-memory kickoff --adopt` instead. Never adopt unasked. Steps 2 and 3 use `MEM_READ` and `MEM_LINE`.
+Use `koji-memory kickoff --adopt` only when asked to keep memory in the repo. For an explicit request to read Claude's configured memory, use `kickoff --read-configured` instead. Read its index once. Never copy or commit custom notes. Steps 2 and 3 use `MEM_READ` and `MEM_LINE`.
 
 ### 1. Check for user-provided focus
 
@@ -411,7 +419,7 @@ Read these files and internalize the content — do NOT dump them back to the us
 3. **Lessons (focus-filtered).** For every file size, run this block once. Set `USER_FOCUS` to the user's focus text, if any. The helper combines it with the last session's notes, up to ten open TODO items and active plan names.
 
    ```bash
-   ~/.claude/skills/koji/bin/koji-kickoff-lessons "${USER_FOCUS:-}"
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-kickoff-lessons "${USER_FOCUS:-}"
    ```
 
    Judge which candidates matter. The helper includes recent lessons and matches, or the newest ten without focus. It limits the entire result to 24,576 bytes and records the exact size. On selection failure it supplies a bounded excerpt. Mention any warning in one line in the brief. Accept an empty result. Do not read `lessons.md` again.
@@ -421,8 +429,8 @@ Read these files and internalize the content — do NOT dump them back to the us
 Then record what this step read (bytes per source, for 2d; each block is a fresh shell):
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-source ~/.claude/skills/koji/bin/koji-source koji-memory kickoff
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-memory kickoff
 SZ="$SESSION_DIR/context-sizes"
 { [ -f "$DOCS_PATH/AI_HANDOFF.md" ] && printf 'handoff %s\n' "$(wc -c < "$DOCS_PATH/AI_HANDOFF.md" | tr -d ' ')"
   [ "$HAS_TODO" = true ] && [ -f "$TODO_PATH" ] && printf 'todo %s\n' "$(wc -c < "$TODO_PATH" | tr -d ' ')"
@@ -454,7 +462,7 @@ for filter in active-plan active-research invalid; do
     active-research) label="Active research" ;;
     invalid) label="Frontmatter warnings" ;;
   esac
-  if records=$(~/.claude/skills/koji/bin/koji-plans-research --filter "$filter"); then
+  if records=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter "$filter"); then
     count=0
     if [ -n "$records" ]; then
       count=$(printf '%s\n' "$records" | wc -l | tr -d ' ')
@@ -463,13 +471,16 @@ for filter in active-plan active-research invalid; do
     fi
     printf '%s: %s\n' "$label" "$count"
     [ "$count" = 0 ] || printf '%s\n' "$records"
+    if [ "$filter" = active-plan ] && [ "$count" != 0 ]; then
+      "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --check-bases
+    fi
   else
     printf 'Could not list %s records.\n' "$filter" >&2
   fi
 done
 ```
 
-Include the branch in the brief header. Warn if there are uncommitted changes.
+Include the branch, uncommitted changes and any printed plan warnings in the brief. Respect optional `branch:` and `base:` fields. Never switch branches automatically.
 
 Use the printed records in the brief. The seven tab-separated fields are `path\tkind\tstatus\tstatus_source\torigin\ttarget\tnext_step`.
 
@@ -491,10 +502,10 @@ If the printed active-plan count is `1` or `2`, read each printed plan path and 
 Record each loaded plan's size as `plan:<project-relative path>`. Step 2c can then count the same file once.
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 while IFS=$'\t' read -r ap_path ap_rest; do
   [ -f "$PROJECT_ROOT/$ap_path" ] && printf 'plan:%s %s\n' "$ap_path" "$(wc -c < "$PROJECT_ROOT/$ap_path" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"
-done <<< "$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)"
+done <<< "$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter active-plan 2>/dev/null || true)"
 ```
 
 `<slug>` = `basename "$p_path" .md`. Skip silently when count is `0` (nothing to do) or `> 2` (the user should curate via `## Load on Kick-Off` directly; auto-loading 3+ plans inflates kick-off context unpredictably).
@@ -509,7 +520,7 @@ If the "Notes for Next Session" from step 2 mentions specific files, directories
 2. Grep `$DOCS_PATH/$ARCHIVE_DIR/` for archived sessions matching the focus topic — read the top 2 matches (headers + summary only, not full entries)
 3. If the note mentions specific file paths, read them if they exist and are <200 lines
 
-Internalize all findings — do not dump raw content to user. Record each file read: `source ~/.claude/skills/koji/bin/koji-source koji-detect; printf 'tier2:%s %s\n' "<file, relative to $PROJECT_ROOT>" "$(wc -c < "<file>" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"` (for a plan or research file, use the label `plan:<file, relative to $PROJECT_ROOT>`: `plans/auth.md` and `research/auth.md` stay two entries). The 2d line reports the total.
+Internalize all findings — do not dump raw content to user. Record each file read: `source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect; printf 'tier2:%s %s\n' "<file, relative to $PROJECT_ROOT>" "$(wc -c < "<file>" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"` (for a plan or research file, use the label `plan:<file, relative to $PROJECT_ROOT>`: `plans/auth.md` and `research/auth.md` stay two entries). The 2d line reports the total.
 
 **Skip** if session note is generic ("continue from where we left off") or absent.
 
@@ -523,7 +534,7 @@ Triggers when ANY of:
 Run:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 # Tech stack
 for f in package.json go.mod Cargo.toml pyproject.toml Gemfile pom.xml composer.json; do
   [ -f "$PROJECT_ROOT/$f" ] && echo "STACK_FILE: $f"
@@ -551,24 +562,25 @@ Projects can opt specific docs into kick-off context by adding a section to `age
 ## Load on Kick-Off
 
 - [<label>](docs/FOO.md)
-- [<label>](docs/BAR.md)
+- [Deployment](docs/BAR.md#deployment) <!-- pin -->
 - docs/BAZ.md
 - /QUX.md
 ```
 
-The section is optional. If it's absent, skip this entire step silently. Bullets accept markdown-link form `[label](path.md)` or plain path form; paths starting with `/` are treated as project-rooted.
+Skip this step if the section is absent. Use Markdown links or paths relative to the project root. An optional `#heading` selects a section. A trailing `<!-- pin -->` protects a bullet from automatic removal.
 
 **Query per-bullet status via the shared helper** (`koji-doc-status`, also used by `/inspect-doc-drift`):
 
 ```bash
-LOKO_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --load-on-kickoff) || exit $?
+LOKO_REPORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --load-on-kickoff) || exit $?
 # stale_action read via the helper, NOT an inline awk: the skill renderer
 # strips awk `$N`/`$0` field refs, which would break the quote-stripping below
 # and silently fall back to `warn` regardless of the configured value.
-STALE_ACTION=$(~/.claude/skills/koji/bin/koji-doc-status --get-docs-key stale_action 2>/dev/null | grep -E '^[a-z_]+$' || true)
+STALE_ACTION=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --get-docs-key stale_action 2>/dev/null | grep -E '^[a-z_]+$' || true)
 [ -n "${STALE_ACTION:-}" ] || STALE_ACTION=warn
 printf 'STALE_ACTION=%s\n' "$STALE_ACTION"
 if [ -n "$LOKO_REPORT" ]; then printf '%s\n' "$LOKO_REPORT"; fi
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-ranges
 ```
 
 Use the printed policy and the tab-separated records from `LOKO_REPORT`.
@@ -592,29 +604,31 @@ with `status ∈ {fresh, stale, orphan, exempt, untagged, working-doc, missing, 
 - `untagged` → Read the file silently; count as `untagged` (loaded but no drift signal).
 - `working-doc` → Read the file silently, unless 2b's auto-load already read it this kick-off; count as `working-doc` (file under `$PLANS_DIR/` or `$RESEARCH_DIR/` — koji working docs, never code-coverage docs; drift bookkeeping doesn't apply).
 
-Use the `Read` tool for each file that should load — internalize content, do NOT dump it back to the user.
+Read only the printed ranges for each selected document (`path, first line, last line, bytes`, inclusive). For `full`, warn about the missing heading and read the whole file. A document without ranges loads in full. Do not print the contents.
 
-**Compute the load size** after reading:
+**Compute the load size** after reading. Fill the two arrays with the normalized paths read in Step 2c, quoted separately. Exclude files already read in 2b.
 
 ```bash
-# Every doc read in this step except working docs (the session's own plans and
-# research: on their own line, never in the budget). </dev/null: no path → 0.
-TOTAL_CHARS=$(cat <loaded_paths> </dev/null | wc -c | tr -d ' ')
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+loaded_paths=()       # budgeted documents
+working_doc_paths=()  # additional plans and research
+TOTAL_CHARS=$("$KOJI_SKILLS/bin/koji-doc-status" --loko-bytes "${loaded_paths[@]}")
 TOTAL_TOKENS=$((TOTAL_CHARS / 4))   # standard ~4 chars/token approximation
-WORK_CHARS=$(cat <working_doc_paths> </dev/null | wc -c | tr -d ' ')   # 2b's auto-loaded plans included
-echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS / 4)) tokens, not counted"
-# the 2d tally: the loaded docs as one source, each working doc under its plan: label
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+# Working docs stay out of the budget. Step 2b already recorded auto-loaded plans.
 printf 'load-on-kick-off %s\n' "$TOTAL_CHARS" >> "$SESSION_DIR/context-sizes"
-for wd in <working_doc_paths>; do printf 'plan:%s %s\n' "${wd#"$PROJECT_ROOT"/}" "$(wc -c < "$wd" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"; done
+for wd in "${working_doc_paths[@]}"; do
+  printf 'plan:%s %s\n' "${wd#"$PROJECT_ROOT"/}" "$("$KOJI_SKILLS/bin/koji-doc-status" --loko-bytes "$wd")" >> "$SESSION_DIR/context-sizes"
+done
+WORK_CHARS=$(awk '/^plan:/ {sum+=$NF} END {print sum+0}' "$SESSION_DIR/context-sizes")
+echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS / 4)) tokens, not counted"
 ```
 
-Also build a per-doc size list (path → chars, working docs left out) — keep it sorted by size descending, used if the budget warning fires.
+Keep a descending per-doc size list for the budget warning. Use each selected range's byte count. Exclude working docs.
 
 **Read budget config from `.koji.yaml`** (both keys optional). Keys MUST live inside the top-level `docs:` block to be honored. `budget_silent` accepts `true`/`yes`/`on`/`1` (case-insensitive); anything else is false. Read via the `koji-doc-status` helper — NOT an inline awk. The reader needs a *dynamic* `$0 ~ "..."key"..."` match, and the skill renderer strips awk `$N`/`$0` field refs from this body; inlined, it would syntax-error to empty and the fallbacks below would silently win, ignoring your `.koji.yaml` config (the exact failure mode step 2b's helper-script note warns about):
 
 ```bash
-_kds=~/.claude/skills/koji/bin/koji-doc-status
+_kds="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status
 
 BUDGET_WARN=$("$_kds" --get-docs-key budget_warn_tokens 2>/dev/null | grep -E '^[0-9]+$' || true)
 [ -n "${BUDGET_WARN:-}" ] || BUDGET_WARN=15000
@@ -708,8 +722,8 @@ Skip the menu. Emit a single actionable line alongside the brief, then continue 
 One real total over everything kick-off loaded, whatever 2c did. Print it and put the line in the brief.
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-py -c "
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "
 import os, sys
 roots = []
 if len(sys.argv) > 2 and sys.argv[2]:

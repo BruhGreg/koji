@@ -260,3 +260,48 @@ print("ok")
 ' "$run/run-record.json" "$run/final.tree")"
   assert_eq "ok" "$chk" "finish captures fresh tree and preserves trailing whitespace"
 }
+
+test_rechecks_link_a_fix_to_multiple_findings_across_trees() {
+  local d run="$TMP/rechecks" n
+  d=$(_mk_repo rechecks); mkdir "$run"
+  "$RR" start "$run" --skill duet-impl --worktree "$d" >/dev/null
+  for n in 1 2; do
+    echo "$n" >> "$d/a.txt"
+    (cd "$d" && "$SNAP" capture "$run/tree") >/dev/null
+    "$RR" receipt "$run" g --attempt "$n" --tree "$run/tree" --cmd verify --exit 0 \
+      --fix-id one --finding a.txt:1:bug --finding a.txt:2:race >/dev/null
+    assert_exit 0 $?
+  done
+  python3 - "$run" <<'PY'
+import json, sys
+for path, key in (("gate-g-receipts.json", None), ("run-record.json", "receipts")):
+    data = json.load(open(sys.argv[1]+"/"+path))
+    rows = data[key] if key else data
+    assert len({r["tree_sha"] for r in rows}) == 2
+    assert all(r["fix_id"] == "one" and r["findings"] == ["a.txt:1:bug","a.txt:2:race"] for r in rows)
+PY
+  assert_exit 0 $? "test evidence remains tied to each revision"
+  "$RR" receipt "$run" g --attempt 2 --tree "$run/tree" --cmd verify --exit 0 --fix-id orphan >/dev/null 2>&1
+  assert_exit 2 $?
+}
+
+test_external_audit_staleness_survives_a_new_final_snapshot() {
+  local d run="$TMP/run-outside" ep="$KOJI/bin/koji-extra-paths" file
+  d="$(_mk_repo outside)"
+  mkdir -p "$run"
+  file="$(cd "$TMP" && pwd -P)/selected"
+  echo "$file" > "$run/gate-first-extra-paths"
+  ( cd "$d" && "$ep" start "$run/gate-first" && "$SNAP" capture "$run/audit.tree" >/dev/null )
+  "$RR" start "$run" --skill duet-impl --plan docs/plans/demo.md --worktree "$d" >/dev/null
+  echo 'audited version' > "$file"
+  (cd "$d" && "$ep" final "$run")
+  cp "$run/external.patch" "$run/final-diff.patch"
+  echo '[]' > "$run/promise-audit.json"
+  "$RR" audit "$run" "$run/promise-audit.json" --tree "$run/audit.tree" --diff "$run/final-diff.patch" >/dev/null
+  assert_eq fresh "$("$RR" audit-stale "$run" --root "$d")" "original bytes"
+  echo 'new version' > "$file"
+  assert_eq stale "$("$RR" audit-stale "$run" --root "$d")" "file changed"
+  (cd "$d" && "$ep" final "$run")
+  cp "$run/external.patch" "$run/final-diff.patch"
+  assert_eq stale "$("$RR" audit-stale "$run" --root "$d")" "refreshing final scope does not refresh the audit"
+}

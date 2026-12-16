@@ -307,3 +307,17 @@ test_grant_extends_gate_limit_and_records_grants() {
   rc=0; "$KL" next "$r" g1 >/dev/null || rc=$?
   assert_exit 1 "$rc" "exhausted again at cap 2"
 }
+
+test_unattended_open_notes_are_dated_before_cleanup() {
+  _notes_run erratum
+  touch "$N/unattended"
+  printf 'Verify the migration.\nVERDICT: PARTIAL: check step 2\n' > "$N/round-3-critique.md"
+  "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $?
+  assert_file_contains "### Erratum — $(date +%F) (round 3)" "$N/body"
+  assert_file_contains "FIX-IN-PLAN, WALK-NOTE or REJECT" "$N/body"
+  assert_file_contains "> Verify the migration." "$N/body"
+  _notes_run green
+  touch "$N/unattended"
+  "$KL" notes "$N" 3 "$N/body"; assert_exit 0 $?
+  assert_file_not_contains 'Erratum' "$N/body"
+}

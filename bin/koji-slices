@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Start detached worktrees from one reviewable tree. Export the changes in
+# each as a patch. Both commands run from anywhere in the lead checkout.
+set -euo pipefail
+unset CDPATH
+BIN=$(cd "$(dirname "$0")" && pwd -P)
+SNAP="$BIN/koji-tree-snapshot"
+die() { echo "koji-slices: $*" >&2; exit 1; }
+usage() { echo "usage: koji-slices start <name> <name> ... | patch|verify <slice-path>" >&2; exit 2; }
+
+# A worker may lack the local settings that identify the lead's private notes.
+# Always carry the lead exclusions forward, including on a later patch export.
+exclusions() {
+  local private notes
+  private=$("$BIN/koji-memory" private-paths --slices) || return 1
+  # A docs_dir move can leave notes under either the committed or staged path.
+  notes=$(unset KOJI_MEMORY_EXCLUDE; "$BIN/koji-memory-path" --all --ref HEAD --ref :0) || return 1
+  printf '%s\n' .claude/settings.local.json "$private" "$notes" "${KOJI_MEMORY_EXCLUDE:-}"
+}
+worker_tree() {
+  local paths path
+  paths=$(exclusions) || return 1
+  # A new exclusion could turn an existing product file into a deletion.
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case $'\n'"$omit"$'\n' in
+      *$'\n'"$path"$'\n'*) ;;
+      *) die "worker memory settings changed" ;;
+    esac
+  done <<< "$paths"
+  "$SNAP" capture /dev/null --omit "$omit"
+}
+verify_lead() {
+  local current
+  current=$(exclusions) || die "cannot resolve private paths"
+  [ "$current" = "$omit" ] || die "lead memory settings changed"
+  "$SNAP" same "$group/.source-tree" --omit "$omit" || die "lead changed, reconcile the slices manually"
+}
+
+# Do not let index flags silently suppress working files. Submodule contents
+# cannot travel in a tree object, even when the gitlink itself is current.
+check_index() {
+  git ls-files --stage -v | LC_ALL=C awk '/^[a-zSM] / || /^. 160000 / {bad=1} END{exit bad}' ||
+    die "resolve conflicts or use a full checkout without submodules or hidden index entries"
+}
+check_tree() {
+  # Git preserves symlink text. A link back into the lead would defeat isolation.
+  git ls-tree -rz "$1" | "$BIN/koji-py" -c '
+import ntpath, os, subprocess, sys
+from pathlib import PurePath
+root = os.path.realpath(os.getcwd())
+for entry in sys.stdin.buffer.read().split(b"\0"):
+    if entry.startswith(b"160000 "):
+        sys.exit("koji-slices: a nested repository cannot be copied into a slice")
+    if not entry.startswith(b"120000 "):
+        continue
+    meta, name = entry.split(b"\t", 1)
+    obj = meta.split()[-1].decode("ascii")
+    target = os.fsdecode(subprocess.check_output(["git", "cat-file", "blob", obj]))
+    # A path that leaves and returns via the slice name points elsewhere
+    # after git apply. Require every prefix to stay in the checkout.
+    if ntpath.isabs(target) or ntpath.splitdrive(target)[0]:
+        sys.exit("koji-slices: link outside the worktree: " + os.fsdecode(name))
+    dest = os.path.join(root, os.path.dirname(os.fsdecode(name)))
+    for part in PurePath(target).parts:
+        dest = os.path.realpath(os.path.join(dest, part))
+        if os.path.commonpath([root, dest]) != root:
+            sys.exit("koji-slices: link outside the worktree: " + os.fsdecode(name))
+'
+}
+
+[ -z "${GIT_INDEX_FILE:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_COMMON_DIR:-}" ] ||
+  die "run from a checkout without Git directory or index overrides"
+lead=$(git rev-parse --show-toplevel) || die "run from the lead checkout"
+case "$lead" in *$'\n'*) die "checkout path contains a newline" ;; esac
+
+case "${1:-}" in
+  start)
+    shift
+    [ "$#" -ge 2 ] || usage
+    seen=" "
+    for name in "$@"; do
+      [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "invalid slice name: $name"
+      case "$seen" in *" $name "*) die "duplicate slice name: $name" ;; esac
+      seen="$seen$name "
+    done
+    cd "$lead"
+    check_index
+    # Use the main checkout only to locate a stable sibling directory.
+    # A linked checkout can itself be under the main checkout.
+    main=$("$BIN/koji-main-root")
+    [ -n "$main" ] || die "cannot find the main checkout"
+    parent=$(dirname "$main")
+    if git -C "$parent" rev-parse --git-dir >/dev/null 2>&1; then
+      die "cannot put slices inside an enclosing repository"
+    fi
+    omit=$(exclusions) || die "cannot resolve private paths"
+    group=$(mktemp -d "$parent/.koji-slices.XXXXXX")
+    echo "koji-slices: keeping worktrees and records in $group" >&2
+    printf '%s\n' "$lead" > "$group/.lead"
+    printf '%s\n' "$omit" > "$group/.omit"
+    tree=$("$SNAP" capture "$group/.source-tree" --omit "$omit")
+    read -r _ head < "$group/.source-tree"
+    [ "$head" != unborn ] || die "the lead needs a commit"
+    check_tree "$tree"
+    base="$head"
+    if [ "$tree" != "$(git rev-parse "$head^{tree}")" ]; then
+      # A parent diff would print the contents of omitted, tracked notes.
+      base=$(git -c user.name=Koji -c user.email=koji@example.invalid -c commit.gpgSign=false \
+        commit-tree "$tree" -m "Base for isolated implementation slices")
+    fi
+    printf '%s\n' "$base" > "$group/.base"
+    for name in "$@"; do
+      git worktree add --quiet --detach "$group/$name" "$base" >&2
+      (cd "$group/$name" && check_tree "$tree" && [ "$(worker_tree)" = "$tree" ]) ||
+        die "checkout differs from the base in $group/$name"
+    done
+    verify_lead
+    for name in "$@"; do printf '%s/%s\n' "$group" "$name"; done
+    ;;
+  patch|verify)
+    [ "$#" -eq 2 ] || usage
+    slice=$(git -C "$2" rev-parse --show-toplevel)
+    cd "$lead"
+    group=$(dirname "$slice")
+    [ -f "$group/.lead" ] && [ "$(cat "$group/.lead")" = "$lead" ] ||
+      die "run from the original lead checkout and supply a slice path"
+    check_index
+    omit=$(cat "$group/.omit")
+    verify_lead
+    [ "$1" != verify ] || exit 0
+    base=$(cat "$group/.base")
+    cd "$slice"
+    [ "$(git rev-parse --verify HEAD)" = "$base" ] && ! git symbolic-ref -q HEAD >/dev/null ||
+      die "slice HEAD changed, keep the worktree and reconcile manually"
+    check_index
+    tree=$(worker_tree)
+    check_tree "$tree"
+    # Two individually local links can form an escaping chain when combined.
+    # Keep the complete link graph fixed until the lead integrates the patches.
+    git diff-tree -r --raw --no-renames "$base" "$tree" -- |
+      awk '$1 == ":120000" || $2 == "120000" {bad=1} END{exit bad}' ||
+      die "keep symlink changes in the lead checkout"
+    git diff --no-color --no-ext-diff --no-textconv --binary --full-index --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" --
+    ;;
+  *) usage ;;
+esac

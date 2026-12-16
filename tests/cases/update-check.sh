@@ -2,6 +2,8 @@
 # tests/cases/update-check.sh — koji-update-check and koji-upgrade.
 # Everything runs against a copied layout and file:// URLs; no real network, no real state.
 
+unset CODEX_HOME  # setup must only see each fixture's own installation
+
 L="$TMP/koji"
 mkdir -p "$L/bin"
 cp "$KOJI/bin/koji-update-check" "$KOJI/bin/koji-upgrade" "$L/bin/"

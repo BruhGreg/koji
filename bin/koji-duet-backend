@@ -193,8 +193,6 @@ case "$CONTEXT" in
     if [ "$FAM" != "$LEAD_CLI" ]; then
       # An outside leg: single under strategy claude, and a saved entry waits for both voices.
       [ "$STRATEGY" = claude ] || [ "$VOICES" = one ] && { printf 'single\n'; exit 0; }
-      # The Claude CLI voice (a non-Claude lead only) is always single in 0.16; a saved `claude` entry is the lead's family.
-      [ "$FAM" = claude ] && { printf 'single\n'; exit 0; }
     fi
     case "$FANOUT" in
       none) printf 'single\n' ;;
@@ -207,7 +205,10 @@ case "$CONTEXT" in
         # The lead's review takes a `claude` entry (the lead's family), or an
         # entry for the lead's own CLI, at the lead's effort. Two entries can name
         # it: one with an effort wins. An outside leg reads only its own CLI's entry.
-        PAT="$FAM"; [ "$FAM" = "$LEAD_CLI" ] && PAT="(claude|$LEAD_CLI)"
+        PAT="$FAM"
+        if [ "$FAM" = "$LEAD_CLI" ]; then PAT="(claude|$LEAD_CLI)"
+        elif [ "$FAM" = claude ]; then PAT=claude-cli   # `claude` alone always means the lead
+        fi
         ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$PAT:" | head -n1 || true)
         [ -n "$ENTRY" ] || ENTRY=$(printf '%s\n' "$FANOUT" | tr '+' '\n' | grep -E "^$PAT\$" | head -n1 || true)
         if [ -z "$ENTRY" ]; then printf 'single\n'
@@ -215,7 +216,7 @@ case "$CONTEXT" in
           case "$ENTRY" in
             *:*) printf '%s\n' "${ENTRY#*:}" ;;
             *) if [ "$FAM" = "$LEAD_CLI" ]; then "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3   # max|xhigh|high|inherit
-               else "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 2; fi ;;                          # max|xhigh|high
+               else "$KOJI_BIN/koji-duet-setup" resolve "$TUPLE" "$FAM" | cut -d' ' -f2; fi ;;
           esac
         fi ;;
     esac

@@ -9,6 +9,44 @@ test_defaults() {
   assert_eq "codex|xhigh|xhigh|inherit|one|auto" "$(_ds defaults)" "defaults"
 }
 
+test_outside_choices_per_gate_and_final() {
+  local gate='codex|max|max|opus|both|none|agy=gemini-4-carbon:high,arbiter=agy:gemini-4-carbon:high'
+  local final='codex|xhigh|max|opus|both|agy:xhigh+codex:xhigh|agy=gemini-4-neon:xhigh,agy.all=high:600,agy.2=max:2400'
+  assert_eq "$gate" "$(_ds validate "$gate")"
+  assert_eq 'agy high gemini-4-carbon 900' "$(_ds resolve "$gate" agy)"
+  assert_eq 'codex max inherit 1800' "$(_ds resolve "$gate" codex)"
+  assert_eq 'agy high gemini-4-carbon 900' "$(_ds resolve "$gate" arbiter)"
+  assert_eq 'lead max opus 1800' "$(_ds resolve "$final" arbiter)"
+  assert_eq 'agy xhigh gemini-4-neon 1800' "$(_ds resolve "$final" agy single)"
+  assert_eq 'agy high gemini-4-neon 600' "$(_ds resolve "$final" agy 1)"
+  assert_eq 'agy max gemini-4-neon 2400' "$(_ds resolve "$final" agy 2)"
+  assert_eq 'codex xhigh inherit 1800' "$(_ds resolve "$final" codex 2)"
+  assert_eq 'codex high gpt-5.5 900' "$(_ds resolve "$gate,codex=gpt-5.5:high" codex)"
+  assert_eq 'claude high sonnet 900' "$(_ds resolve "$gate,claude=sonnet:high" claude)"
+  assert_eq 'agy max gemini-4-neon 1800' "$(_ds resolve 'both|high|high|inherit|both|agy:max|agy=gemini-4-neon:high' agy 4)"
+  assert_contains "overrides agy=gemini-4-carbon:high,arbiter=agy:gemini-4-carbon:high" "$(_ds summary "$gate")"
+}
+
+test_override_merge_and_clear() {
+  local t='both|max|xhigh|inherit|both|codex|agy=gemini-4-neon:xhigh,arbiter=agy'
+  assert_eq "$t" "$(_ds merge "$t" '|||')" "a legacy overlay keeps the saved reviewer choices"
+  assert_eq 'agy xhigh gemini-4-neon 1800' "$(_ds resolve "$t" arbiter)"
+  assert_eq 'agy high gemini-4-carbon 900' "$(_ds resolve "$(_ds merge "$t" '||||||agy=gemini-4-carbon:high')" arbiter)"
+  assert_eq 'both|max|xhigh|inherit|both|claude+codex|agy=gemini-4-neon:xhigh,arbiter=agy' "$(_ds merge "$t" '|||||+claude')"
+  assert_eq 'both|max|xhigh|inherit|both|codex' "$(_ds merge "$t" '||||||clear')"
+}
+
+test_refuse_invalid_overrides_and_deadlines() {
+  local opt t='both|max|xhigh|inherit|both|agy' rc
+  for opt in 'unknown=inherit:high' 'agy=gemini-4-neon:low' 'agy=claude-opus-5:high' 'codex=gemini-4-neon:max' \
+    'agy=--model:high' 'codex=gpt-5;bad:max' 'arbiter=foo' 'arbiter=agy:gpt-5:high' 'arbiter=lead,arbiter=codex' \
+    'agy=inherit:high,agy=inherit:high' 'agy=inherit:high,' 'agy.0=max:900' 'agy.6=max:900' 'agy.all=xhigh:0' \
+    'codex.3=high:-1' 'claude.4=high:1000000000' 'claude.4=high:1.5' 'agy.1=high:9:1'; do
+    rc=0; _ds validate "$t|$opt" >/dev/null || rc=$?
+    assert_exit 1 "$rc" "invalid setting [$opt]"
+  done
+}
+
 test_validate_accepts_every_value() {
   assert_eq "both|max|max|inherit|one|auto"                "$(_ds validate 'both|max|max|inherit')"
   assert_eq "claude-then-codex|xhigh|high|sonnet|one|auto" "$(_ds validate 'claude-then-codex|xhigh|high|sonnet')"
@@ -230,4 +268,11 @@ test_summary_respects_path_and_exclude_families() {
   printf 'claude\n' > "$TMP/run-excl/exclude-families"
   out="$(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" PATH="$p_all" CODEX_THREAD_ID=t "$DS" summary "$TMP/run-excl/duet-setup")"
   assert_contains "(one voice: under the Codex lead only agy may serve)" "$out" "exclude-families excludes claude in summary"
+}
+
+test_lead_only_drops_an_inherited_outside_arbiter() {
+  local t='both|max|xhigh|inherit|both|codex|agy=gemini-4-neon:xhigh,arbiter=agy'
+  assert_eq 'lead xhigh inherit 1800' "$(_ds resolve "$(_ds merge "$t" 'claude|||')" arbiter)"
+  assert_eq 'agy xhigh gemini-4-neon 1800' "$(_ds resolve "$(_ds merge "$t" 'claude||||||arbiter=agy')" arbiter)" "explicit independent arbiter"
+  assert_eq 'lead high inherit 900' "$(_ds resolve "$(_ds merge "$t" 'claude||high||||clear')" arbiter)"
 }

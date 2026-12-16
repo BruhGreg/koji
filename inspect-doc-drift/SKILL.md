@@ -31,8 +31,8 @@ The skill also surfaces **untagged docs listed in `## Load on Kick-Off`** and of
 ## Preamble
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check
 ```
 
 If `HAS_HANDOFF` is `false`, tell the user to run `/koji-init` first and stop.
@@ -56,7 +56,7 @@ Three lists drive the dashboard. The shared helper `koji-doc-status` emits tab-s
 
 ```bash
 cd "$PROJECT_ROOT"
-TAGGED_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --scan-tagged 2>/dev/null || true)
+TAGGED_REPORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --scan-tagged 2>/dev/null || true)
 ```
 
 In `--scan-tagged` mode, `status` is `fresh`, `stale`, `orphan`, `exempt`, or `malformed`. (`working-doc` only appears via explicit-path mode or `--load-on-kickoff` — `--scan-tagged` skips `$PLANS_DIR/`/`$RESEARCH_DIR/` entries and `$DOCS_PATH/memory/`.) The helper honors `docs.stale_threshold` from `.koji.yaml` (default `10`). `exempt` = doc declared `covers: none` (intentionally untagged — narrative/ops/process content with no code to track).
@@ -70,7 +70,7 @@ ALL_MD=$(git ls-files '*.md' | sort -u)
 **C. Load on Kick-Off entries** (for the high-priority untagged bucket):
 
 ```bash
-LOKO_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --load-on-kickoff 2>/dev/null || true)
+LOKO_REPORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --load-on-kickoff 2>/dev/null || true)
 ```
 
 Column 1 of each record is the bullet's resolved `.md` path.
@@ -135,7 +135,7 @@ Doc                                     Covers                            Drift 
 **For each stale or orphan row**, append the top 3 commit subjects from covered paths (helps the user triage whether the drift is meaningful or mostly noise). Call the helper:
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --commits <path> --limit 3
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --commits <path> --limit 3
 ```
 
 Indent the commit lines under their row. Example with commits:
@@ -367,7 +367,7 @@ If no stale and no orphan docs, **AND at least one `fresh` row exists**, say `Al
 For each problem doc (stale or orphan, in that priority order), pull its `drift`, `last_commit`, `covers`, and `missing` fields from the `TAGGED_REPORT` record. Fetch recent commits via the helper:
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --commits "$doc_path" --limit 5
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --commits "$doc_path" --limit 5
 ```
 
 **For stale docs**, print a per-doc briefing:
@@ -425,7 +425,7 @@ Resolve the given path. Accept either the doc's full path or a unique substring 
 Fetch the status record via the shared helper:
 
 ```bash
-RECORD=$(~/.claude/skills/koji/bin/koji-doc-status "$doc_path" 2>/dev/null | head -1)
+RECORD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status "$doc_path" 2>/dev/null | head -1)
 ```
 
 Parse tab-separated fields: `<path>\t<status>\t<drift>\t<last_commit>\t<covers>\t<missing>`.
@@ -443,7 +443,7 @@ If `status` is `malformed`:
 Otherwise print a detail view using the record fields, plus recent commits via the helper:
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --commits "$doc_path" --limit 10
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --commits "$doc_path" --limit 10
 ```
 
 Drill-in uses the default (recent + noise filter). If the user wants the unfiltered or size-ranked view, they can re-invoke the helper directly with `--by-size` or `--per-path`.
@@ -496,4 +496,4 @@ After the user picks an action (or Exit), print a one-line summary: `<path>: <ac
 - `/kick-off` — parses `## Load on Kick-Off` in `agent-session.md` to decide which docs to load. Stale tagged docs still load (with a warning) — skipping is a `/inspect-doc-drift` user decision.
 - `/wrap` — suggests tagged docs to add/remove from Load on Kick-Off based on the session's git diff.
 
-**Shared primitives:** doc drift via `~/.claude/skills/koji/bin/koji-doc-status` (run with `--help` for modes); plans/research status via `~/.claude/skills/koji/bin/koji-plans-research`.
+**Shared primitives:** doc drift via `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status` (run with `--help` for modes); plans/research status via `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research`.

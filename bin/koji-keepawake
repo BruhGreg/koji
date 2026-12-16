@@ -17,6 +17,9 @@
 # own caffeinate is activity-scoped (`-t 300`) and lapses during a walk-away.
 # The owner can turn it off: `koji-config set keepawake off` makes start a no-op.
 #
+# On Git Bash, native Python holds a Windows thread execution request. The
+# display can still sleep. A Bash wrapper remains the pid used by status.
+#
 # The backstop is the crash net: a run that never stops releases after
 # KOJI_KEEPAWAKE_BACKSTOP seconds, default 86400 (24 h) — a /duet-impl walk can
 # run 10 h, and its final gate can wait about 5 h for quota. The loop checks
@@ -24,6 +27,36 @@
 # hold (Linux with no logind, a denied inhibitor) exits at once: start says so.
 
 set -uo pipefail
+
+_windows_hold() {
+  local record starting
+  record="$(cygpath -aw "$REC")" && starting="$(cygpath -aw "$STARTING")" || return 1
+  "$KOJI_BIN/koji-py" - "$record" "$starting" "$BACKSTOP" "$POLL" <<'PY'
+import ctypes
+import os
+import sys
+import time
+
+record, starting, backstop, poll = sys.argv[1:]
+deadline = time.monotonic() + int(backstop)
+poll = float(poll)
+set_state = ctypes.windll.kernel32.SetThreadExecutionState
+set_state.argtypes = [ctypes.c_uint32]
+set_state.restype = ctypes.c_uint32
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 1
+if not set_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED):
+    sys.exit(1)
+try:
+    os.unlink(starting)  # Tell the caller only after Windows accepted the request.
+    while os.path.isfile(record):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(poll, left))
+finally:
+    set_state(ES_CONTINUOUS)
+PY
+}
 
 BACKSTOP="${KOJI_KEEPAWAKE_BACKSTOP:-86400}"
 POLL="${KOJI_KEEPAWAKE_POLL:-5}"
@@ -41,6 +74,7 @@ case "${1:-}" in
     case "$(uname -s)" in
       Darwin) TOOL=caffeinate ;;
       Linux)  TOOL=systemd-inhibit ;;
+      MINGW*|MSYS*|CYGWIN*) TOOL=_windows_hold ;;
       *)      TOOL="" ;;
     esac
     if [ -z "$TOOL" ] || ! command -v "$TOOL" >/dev/null 2>&1; then
@@ -58,7 +92,10 @@ case "${1:-}" in
     elif command -v perl >/dev/null 2>&1; then SID=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die')
     fi
     WAIT='SECONDS=0; while [ -e "$1" ] && [ "$SECONDS" -lt "$2" ]; do sleep "$3"; done'
-    if [ "$TOOL" = caffeinate ]; then
+    if [ "$TOOL" = _windows_hold ]; then
+      STARTING="$(mktemp "$REC.starting.XXXXXX")" || { rm -f "$REC"; exit 1; }
+      _windows_hold </dev/null >/dev/null 2>&1 &
+    elif [ "$TOOL" = caffeinate ]; then
       "${SID[@]+"${SID[@]}"}" caffeinate -i bash -c "$WAIT" koji-keepawake "$REC" "$BACKSTOP" "$POLL" </dev/null >/dev/null 2>&1 &
     else
       "${SID[@]+"${SID[@]}"}" systemd-inhibit --what=idle:sleep --who=koji --why="koji autonomous session" \
@@ -66,7 +103,20 @@ case "${1:-}" in
     fi
     P=$!
     echo "$P" > "$REC"   # for status only: stop needs just the file
-    sleep 1
+    if [ "$TOOL" = _windows_hold ]; then
+      # A running Python interpreter alone does not prove a Windows hold.
+      for ((i=0; i<100; i++)); do
+        [ -e "$STARTING" ] && kill -0 "$P" 2>/dev/null || break
+        sleep 0.1
+      done
+      if [ -e "$STARTING" ]; then
+        rm -f "$STARTING" "$REC"
+        echo "keep-awake: not held — Windows needs native Python 3 and a power request" >&2
+        exit 1
+      fi
+    else
+      sleep 1
+    fi
     if ! kill -0 "$P" 2>/dev/null; then
       rm -f "$REC"; echo "keep-awake: not held — $TOOL exited at once" >&2; exit 1
     fi
@@ -80,6 +130,7 @@ case "${1:-}" in
 
   status)
     P=$(head -n 1 "$REC" 2>/dev/null)
+    P="${P%$'\r'}"
     case "$P" in ''|*[!0-9]*) echo "keep-awake: inactive"; exit 1 ;; esac
     if kill -0 "$P" 2>/dev/null; then echo "keep-awake: active (pid $P)"; exit 0; fi
     echo "keep-awake: inactive"; exit 1

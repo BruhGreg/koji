@@ -19,8 +19,8 @@ allowed-tools:
 Run the preamble to detect current state:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check
 echo "=== koji init ==="
 echo "Project: $PROJECT_NAME ($PROJECT_ROOT)"
 echo "Has .koji.yaml: $HAS_PROJECT_CONFIG"
@@ -117,7 +117,7 @@ Options:
 Resolve the *effective* mode first — the two project files are no longer where bypass lives:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-permission-mode
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-permission-mode
 echo "Effective mode: $EFFECTIVE_MODE (source: $MODE_SOURCE) | bypass: $EFFECTIVE_BYPASS | Claude Code: $CLAUDE_VERSION"
 ```
 
@@ -179,7 +179,7 @@ $DOCS_DIR/
     └── (INDEX.md if dated strategy)
 ```
 
-Copy templates from `~/.claude/skills/koji/templates/$TEMPLATE/` to `$PROJECT_ROOT/$DOCS_DIR/`.
+Copy templates from `$KOJI_SKILLS/templates/$TEMPLATE/` to `$PROJECT_ROOT/$DOCS_DIR/`.
 
 **Note:** `TODO.md` is NOT created here. It gets created automatically by `/wrap` the first time task-related work is done — no empty scaffolding.
 
@@ -237,14 +237,14 @@ next-step: brief one-line hint surfaced at /kick-off
 First, discover the project's existing convention docs — run the scanner and read the lines it prints (one path per line on stdout; do **not** `source` it):
 
 ```bash
-CANDIDATES=$(~/.claude/skills/koji/bin/koji-scan-conventions)
+CANDIDATES=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scan-conventions)
 [ -n "$CANDIDATES" ] && printf 'Convention candidates:\n%s\n' "$CANDIDATES" || echo "Convention candidates: (none)"
 ```
 
 - **If `$CANDIDATES` is non-empty:** fire one `AskUserQuestion` — list the candidate paths and ask which are the project's *authoritative code conventions* (multi-select; the user may pick a subset, or none). koji will only *point at* the confirmed docs — never copy or edit them.
 - **If empty:** skip the prompt; there is nothing to confirm.
 
-Then scaffold the hub by running `koji-scaffold-conventions` with the confirmed convention-doc paths as arguments — e.g. `koji-scaffold-conventions CONTRIBUTING.md .cursorrules` — or with **no arguments** when there are none. The helper (`~/.claude/skills/koji/bin/koji-scaffold-conventions`) owns the canonical `CODEBASE_CONVENTIONS.md` stub format and **skips silently if the file already exists** — it never clobbers an existing hub.
+Then scaffold the hub by running `koji-scaffold-conventions` with the confirmed convention-doc paths as arguments — e.g. `koji-scaffold-conventions CONTRIBUTING.md .cursorrules` — or with **no arguments** when there are none. The helper (`"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scaffold-conventions`) owns the canonical `CODEBASE_CONVENTIONS.md` stub format and **skips silently if the file already exists** — it never clobbers an existing hub.
 
 ### 4. Generate `.koji.yaml`
 
@@ -274,15 +274,15 @@ Set `docs_dir` to the value determined by the workflow: `.koji` for fresh instal
 `.koji.yaml` is written, so the memory can be adopted now (the key goes into it). Re-source the detection, then ask once with AskUserQuestion:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-memory kickoff 2>/dev/null | grep -E '^MEM_(STATE|NOTES)=' || :
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory kickoff 2>/dev/null | grep -E '^MEM_(STATE|NOTES)=' || :
 ```
 
 > Keep this project's memory in the repo (`$DOCS_DIR/memory/`, for every agent)? The notes are committed with the docs.
 
 Options:
-- **Yes (private repo)** — run `~/.claude/skills/koji/bin/koji-memory adopt`; it copies Claude's machine-local notes, links this machine, and writes `memory: repo` last.
-- **No** — the answer for a public repo. Run `~/.claude/skills/koji/bin/koji-memory decline`; it writes `memory: off`, so /kick-off stops offering.
+- **Yes (private repo)** — run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory adopt`; it copies Claude's machine-local notes, links this machine, and writes `memory: repo` last.
+- **No** — the answer for a public repo. Run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory decline`; it writes `memory: off`, so /kick-off stops offering.
 
 Skip the question when `MEM_STATE` is `adopted` or the project already says `memory: off`. When AskUserQuestion is not callable, ask nothing and do not adopt.
 
@@ -298,7 +298,7 @@ Check if `CLAUDE.md` exists in the project root.
 
 ## Session Management (koji)
 
-Session docs in `$DOCS_DIR/` (handoff, lessons, session log + Load on Kick-Off) and `$TODO_FILE` at project root. Use `/kick-off` to start a session, `/wrap` to end, `/take-note` mid-session. For substantial research worth keeping, capture to `$DOCS_DIR/research/` — see `~/.claude/skills/koji/references/research-capture-eval.md` for criteria.
+Session docs in `$DOCS_DIR/` (handoff, lessons, session log + Load on Kick-Off) and `$TODO_FILE` at project root. Use `/kick-off` to start a session, `/wrap` to end, `/take-note` mid-session. For substantial research worth keeping, capture to `$DOCS_DIR/research/` — see `references/research-capture-eval.md` in the koji installation for criteria.
 ```
 
 **If `CLAUDE.md` does not exist:**
@@ -309,7 +309,7 @@ Session docs in `$DOCS_DIR/` (handoff, lessons, session log + Load on Kick-Off) 
 
 ## Session Management (koji)
 
-Session docs in `$DOCS_DIR/` (handoff, lessons, session log + Load on Kick-Off) and `$TODO_FILE` at project root. Use `/kick-off` to start a session, `/wrap` to end, `/take-note` mid-session. For substantial research worth keeping, capture to `$DOCS_DIR/research/` — see `~/.claude/skills/koji/references/research-capture-eval.md` for criteria.
+Session docs in `$DOCS_DIR/` (handoff, lessons, session log + Load on Kick-Off) and `$TODO_FILE` at project root. Use `/kick-off` to start a session, `/wrap` to end, `/take-note` mid-session. For substantial research worth keeping, capture to `$DOCS_DIR/research/` — see `references/research-capture-eval.md` in the koji installation for criteria.
 ```
 
 (Substitute the actual resolved values — `$DOCS_DIR` to e.g. `.koji` or `docs`, `$TODO_FILE` to e.g. `TODO.md` or `TODOS.md` — when writing to CLAUDE.md. Do not write the literal `$DOCS_DIR` / `$TODO_FILE` strings.)

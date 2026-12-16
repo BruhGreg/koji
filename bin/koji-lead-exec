@@ -16,6 +16,8 @@
 # becomes xhigh. KOJI_ROLE=lead makes each adapter check the reverse rule: the
 # voice must BE the lead's family. Exit codes are the adapters' (78 refused,
 # 79 the caller is broken, 75 skipped, 124 timed out).
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
 set -uo pipefail
 
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
@@ -52,3 +54,5 @@ if [ "$ADAPTER" = agy ]; then
   if [ "$M" != "-" ]; then export KOJI_AGY_MODEL="$M"; else unset KOJI_AGY_MODEL; fi
 fi
 KOJI_ROLE=lead exec "$KOJI_BIN/koji-$ADAPTER-exec" "$TIMEOUT" "$EFFORT" "$ROOT"
+exit $?
+}

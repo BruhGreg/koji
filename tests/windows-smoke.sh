@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Run under Git Bash with native Python 3 and Windows PowerShell 5.1.
+set -euo pipefail
+case "$(uname -s)" in MINGW*|MSYS*) ;; *) echo "Requires Git Bash on Windows" >&2; exit 2 ;; esac
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/koji-windows.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+export KOJI_STATE_DIR="$tmp/state"
+export PROJECT_ROOT="$(cygpath -am "$tmp")"
+export PLANS_DIR="$PROJECT_ROOT/plans" RESEARCH_DIR="$PROJECT_ROOT/research"
+mkdir -p "$PLANS_DIR" "$RESEARCH_DIR"
+
+# PowerShell invokes Git Bash with distinct arguments. Never splice a value
+# into shell source. Check the result and the original line endings in Bash.
+export KOJI_TEST_BASH="$(cygpath -am /usr/bin/bash.exe)"
+export KOJI_TEST_HELPER="$(cygpath -am "$root/bin/koji-plans-research")"
+export KOJI_TEST_PLAN='plans/flags & spaces.md'
+export KOJI_TEST_VALUE='verify --label A & B #123: run $job (one)'
+plan="$PROJECT_ROOT/$KOJI_TEST_PLAN"
+printf -- '---\r\nstatus: pending\r\n---\r\n\r\nbody\r\n' > "$plan"
+powershell.exe -NoProfile -NonInteractive -Command - <<'PS'
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { exit 51 }
+$options = @('--set-next-step', $env:KOJI_TEST_PLAN, $env:KOJI_TEST_VALUE)
+& $env:KOJI_TEST_BASH $env:KOJI_TEST_HELPER @options
+exit $LASTEXITCODE
+PS
+printf -- '---\r\nstatus: pending\r\nnext-step: "%s"\r\n---\r\n\r\nbody\r\n' "$KOJI_TEST_VALUE" | cmp - "$plan"
+[ "$("$root/bin/koji-plans-research" --get "$KOJI_TEST_PLAN" | cut -f7)" = "$KOJI_TEST_VALUE" ]
+[ "$("$root/bin/koji-py" -c 'import sys; print(sys.platform)')" = win32 ]
+echo "Windows PowerShell 5.1 to Git Bash, CRLF and native Python OK"
+
+# Windows may return a different drive case from the manifest on each read.
+ep="$root/bin/koji-extra-paths"
+prefix="$tmp/gate-case"
+printf 'original\n' > "$tmp/Outside File"
+# Expand 8.3 names in the runner's temp root before varying path case.
+"$root/bin/koji-py" -c 'import os, sys; print(os.path.realpath(sys.argv[1]).lower())' \
+  "$tmp/Outside File" > "$prefix-extra-paths"
+(
+  cd "$root"
+  "$ep" start "$prefix"
+  printf 'updated\n' > "$tmp/Outside File"
+  "$ep" diff "$prefix" 0 > "$tmp/patch"
+  grep -F '+updated' "$tmp/patch"
+  "$ep" same "$prefix" 0
+  # A change in line endings alone must invalidate the reviewed snapshot.
+  printf 'updated\r\n' > "$tmp/Outside File"
+  if "$ep" same "$prefix" 0 2>"$tmp/changed"; then exit 1; fi
+  grep -F 'an extra file changed during review' "$tmp/changed"
+  "$ep" diff "$prefix" 1 > "$tmp/crlf.patch"
+  grep -F '+updated\r' "$tmp/crlf.patch"
+)
+
+# Native Python sees C:/... arguments, while Git Bash writes /c/... into
+# the scratch registry. Only the unregistered ignored directory should show.
+(
+  mkdir "$tmp/Watch Repo"
+  cd "$tmp/Watch Repo"
+  git init -q
+  printf '/build/\n/held/\n' > .gitignore
+  reg="$tmp/watch.tsv"
+  watcher=("$root/bin/koji-scratch-watch" "$(cygpath -am "$PWD")" "$reg" "session" "hash")
+  "${watcher[@]}" start "$PWD"
+  mkdir build held
+  touch source.py tracked.txt
+  git add tracked.txt
+  printf '1\t-\tbuild\t%s\t-\t-\t42\n' "$(cygpath -au "$PWD/held")" > "$reg"
+  out=$("${watcher[@]}" scan preview)
+  printf '%s\n' "$out"
+  [[ "$out" == "new ignored output"$'\t'*\\build && "$out" != *$'\n'* ]]
+  if (unset TMPDIR && "${watcher[@]}" start /tmp) 2>"$tmp/shared-error"; then exit 1; fi
+  grep -F 'private output directory' "$tmp/shared-error"
+  export TMPDIR="$tmp"
+  mkdir "$tmp/duet-unregistered"
+  KOJI_BIN="$root/bin"
+  SESSION_HASH=hash
+  sed -n '/^_origin() {$/,/^}$/p' "$KOJI_BIN/koji-scratch" > "$tmp/origin.sh"
+  source "$tmp/origin.sh"
+  _origin "$tmp/duet-unregistered" > "$tmp/duet-unregistered/.koji-unregistered"
+  "${watcher[@]}" scan preview | grep -F 'unfinished unregistered run'
+)
+
+# Only some NTFS volumes publish a second, short name for new files.
+(
+  export TMPDIR="$tmp" CLAUDE_CODE_SESSION_ID=aliases
+  long="$tmp/Disposable build output.txt"
+  : > "$long"
+  dos="$(cygpath -d "$long" 2>/dev/null || :)"
+  short="$tmp/${dos##*\\}"
+  if [ "$short" != "$long" ] && [ -f "$short" ]; then
+    [ "$long" -ef "$short" ]
+    git init -q "$tmp/a"; git init -q "$tmp/b"
+    sc="$root/bin/koji-scratch"
+    (cd "$tmp/a" && "$sc" add "$long")
+    (cd "$tmp/b" && "$sc" add "$short")
+    (cd "$tmp/a" && "$sc" clean)
+    [ -f "$short" ]
+    (cd "$tmp/b" && "$sc" clean)
+    [ ! -e "$long" ]
+  fi
+)
+
+# This requires a real Windows power request. The worker reports readiness
+# only after the OS accepts it. Limit its lifetime even if the test aborts.
+export KOJI_KEEPAWAKE_BACKSTOP=30 KOJI_KEEPAWAKE_POLL=0.1
+ka="$root/bin/koji-keepawake"
+record="$tmp/run's file & [1]"
+"$ka" start "$record"
+"$ka" status "$record"
+pid="$(head -n 1 "$record")"
+"$ka" stop "$record"
+for ((i=0; i<50; i++)); do
+  kill -0 "$pid" 2>/dev/null || { echo "Windows keep-awake released"; exit 0; }
+  sleep 0.1
+done
+echo "Windows keep-awake process still running after stop" >&2
+exit 1

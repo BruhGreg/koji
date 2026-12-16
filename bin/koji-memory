@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # koji-memory — the project's memory notes, kept in the repo for every agent.
 #
-#   koji-memory kickoff [--adopt]    kick-off step 0j: adopt, link, report (key=value lines)
+#   koji-memory kickoff [--adopt | --read-configured]   adopt, link, report or read a local index once
 #   koji-memory adopt                move Claude's machine-local notes into <docs_dir>/memory
 #   koji-memory link                 point Claude Code's autoMemoryDirectory at the repo folder
 #   koji-memory decline              write `memory: off` to .koji.yaml: stop offering to adopt
 #   koji-memory adopted              exit 0 when the project is adopted, 1 when not
+#   koji-memory private-paths [--slices]   local memory directories, plus marked stores for workers
 #   koji-memory check [--secrets]    print "<file>: <problem>" lines
 #   koji-memory changed [ref]        print "A|M|D <file> — <description>"
 #   koji-memory guard-staged         unstage staged notes with a likely secret or an email
@@ -33,8 +34,8 @@ BIN="$(cd "$BIN" 2>/dev/null && pwd)" || { echo "koji-memory: cannot resolve its
 
 SUB="${1:-}"
 case "$SUB" in
-  kickoff|adopt|link|decline|adopted|check|changed|guard-staged|seen|rules) shift ;;
-  *) echo "usage: koji-memory kickoff [--adopt] | adopt | link | decline | check [--secrets] | changed [ref] | guard-staged | seen | rules <rev> [max_bytes]" >&2; exit 2 ;;
+  kickoff|adopt|link|decline|adopted|private-paths|check|changed|guard-staged|seen|rules) shift ;;
+  *) echo "usage: koji-memory kickoff [--adopt | --read-configured] | adopt | link | decline | private-paths | check [--secrets] | changed [ref] | guard-staged | seen | rules <rev> [max_bytes]" >&2; exit 2 ;;
 esac
 
 # Where we are. Outside git there is nothing to do (rules: print nothing).
@@ -90,6 +91,8 @@ fi
 
 exec "$BIN/koji-py" - "$SUB" "$@" <<'PY'
 import datetime, json, os, re, shutil, stat, subprocess, sys, tempfile
+from pathlib import Path
+from urllib.parse import unquote
 
 SUB = sys.argv[1]
 ARGS = sys.argv[2:]
@@ -359,8 +362,8 @@ def note_line(fn, text):
 
 
 # ---------------------------------------------------------------- settings
-def settings_path():
-    return os.path.join(MAIN, SETTINGS_REL.replace("/", os.sep))
+def settings_path(root=MAIN):
+    return os.path.join(root, SETTINGS_REL.replace("/", os.sep))
 
 
 def settings_value(md):
@@ -373,12 +376,12 @@ def settings_value(md):
     return norm(v) if os.sep == "\\" else v
 
 
-def resolve_setting(v):
-    """A setting's path: ~ expanded, a relative one against the main checkout."""
+def resolve_setting(v, root=MAIN):
+    """A setting's path: ~ expanded, a relative one against the owning checkout."""
     v = os.path.expanduser(v)
     # Resolved through the real folders, never collapsed lexically: alias/../memory
     # is read from the alias target's parent.
-    return os.path.realpath(v if os.path.isabs(v) else os.path.join(MAIN, v))
+    return os.path.realpath(v if os.path.isabs(v) else os.path.join(root, v))
 
 
 def same_dir(a, b):
@@ -388,10 +391,10 @@ def same_dir(a, b):
         return a == b
 
 
-def settings_preflight(md=None):
-    sp = settings_path()
-    if git(MAIN, "ls-files", "--error-unmatch", "--", SETTINGS_REL).returncode == 0:
-        raise Refuse("%s is tracked by git; refusing to edit it" % sp)
+def settings_preflight(md=None, root=MAIN):
+    sp = settings_path(root)
+    if git(root, "ls-files", "--", SETTINGS_REL, check=True).stdout:
+        raise Refuse("%s is tracked by git; refusing to use it" % sp)
     if os.path.islink(sp) or os.path.islink(os.path.dirname(sp)):
         raise Refuse("%s is a symlink" % sp)
     if os.path.exists(sp):
@@ -416,6 +419,70 @@ def settings_preflight(md=None):
                 raise Refuse("autoMemoryDirectory in %s already points at %s; not overwriting it" % (sp, rc))
         return data
     return {}
+
+
+def configured_folder():
+    """Only trust the owner's untracked, local settings for an external read."""
+    setting = settings_preflight().get("autoMemoryDirectory")
+    if isinstance(setting, str) and setting and not any(c in setting for c in "\r\n\0"):
+        path = resolve_setting(setting)
+        if os.path.isdir(path):
+            return path
+    return None
+
+
+def slice_memory_folders():
+    """Find memory stores even when no current setting points to them."""
+    insensitive = same_dir(os.path.join(CUR, ".git"), os.path.join(CUR, ".GIT"))
+    component = re.compile(r"(?:^|/)memory(?=/)", re.I if insensitive else 0)
+    candidates, marked = set(), set()
+    # The marker may have been deleted from either the index or working tree.
+    for args in (("ls-tree", "-rz", "--name-only", "HEAD"),
+                 ("ls-files", "-z", "--cached", "--others", "--exclude-standard")):
+        for raw in git(CUR, *args, check=True).stdout.split(b"\0"):
+            if b"memory/" not in raw.lower():
+                continue
+            name = os.fsdecode(raw)
+            for match in component.finditer(name):
+                folder = name[:match.end()]
+                candidates.add(folder)
+                tail = name[match.end() + 1:]
+                if tail == INDEX or (insensitive and tail.lower() == INDEX.lower()):
+                    marked.add(folder)
+    # An ignored index can still sit beside tracked or non-ignored notes.
+    for folder in candidates - marked:
+        if os.path.lexists(os.path.join(CUR, folder, INDEX)):
+            marked.add(folder)
+    if any("\n" in path or "\r" in path for path in marked):
+        raise Refuse("unrepresentable memory directory")
+    return marked
+
+
+def cmd_private_paths():
+    """Exclude the resolved directory before git grep touches any private note."""
+    roots = {MAIN, CUR}
+    paths = slice_memory_folders() if "--slices" in ARGS else set()
+    for root in roots:
+        setting = settings_preflight(root=root).get("autoMemoryDirectory")
+        if not setting:
+            continue
+        if not isinstance(setting, str) or any(c in setting for c in "\r\n\0"):
+            raise Refuse("cannot resolve autoMemoryDirectory safely")
+        folder = Path(resolve_setting(setting, root))
+        for checkout in roots:
+            base = Path(checkout).resolve()
+            if any(same_dir(folder, parent) for parent in (base, *base.parents)):
+                raise Refuse("checkout is inside autoMemoryDirectory")
+            # samefile also recognizes alternate case on case-insensitive disks.
+            for parent in folder.parents:
+                if same_dir(parent, base):
+                    rel = folder.relative_to(parent).as_posix()
+                    if "\r" in rel or "\n" in rel:
+                        raise Refuse("unrepresentable autoMemoryDirectory")
+                    paths.add(rel)
+                    break
+    for path in sorted(paths):
+        out(path)
 
 
 def linked_ok(md):
@@ -456,6 +523,61 @@ def write_settings(md):
 
 
 # ---------------------------------------------------------------- commands
+def markdown_units(text):
+    """Yield each prose line or whole fenced example with a flag for code."""
+    lines = iter(text.splitlines())
+    for line in lines:
+        marker = re.match(r"^(`{3,}|~{3,})", line.strip())
+        if not marker:
+            yield line, False
+            continue
+        fence = marker.group()
+        block = [line]
+        for inner in lines:
+            block.append(inner)
+            s = inner.strip()
+            if s.startswith(fence) and not s.strip(fence[0]):
+                break
+        yield "\n".join(block), True
+
+
+def link_text(text):
+    """Leave visible links. Examples in code and the **Why:** paragraph are illustrative."""
+    why = False
+    for line, fenced in markdown_units(text):
+        if fenced:
+            continue
+        s = line.strip()
+        if not s or s.startswith("**") or re.match(r"^[-*+]\s+", s):
+            why = s.startswith(("**Why:**", "**Why**:"))
+        if not why:
+            yield re.sub(r"`+[^`]*`+", "", line)
+
+
+def placeholder(path):
+    return any(c in path for c in "*<>{}$…") or re.search(r"(?<![A-Za-z0-9])(?:NN+|\.\.\.)(?![A-Za-z0-9])", path)
+
+
+def local_links(text):
+    seen = set()
+    for m in re.finditer(r'\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^\s)]+)(?:[ \t]+"[^"\n]*")?\)', text):
+        p = unquote(re.split(r"[?#]", m.group(1).strip("<>"), 1)[0])
+        if not p or p.startswith("//"):
+            continue
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", p) and not re.match(r"^[A-Za-z]:/", p):
+            continue
+        if p.startswith("./"):
+            p = p[2:]
+        if p not in seen:
+            seen.add(p)
+            yield p
+
+
+def indexed_notes(text):
+    """A link to ../manual/policy.md does not list this folder's policy.md."""
+    return {p for p in local_links("\n".join(link_text(text))) if p.endswith(".md") and "/" not in p}
+
+
 def problems(d, only_secrets=False):
     """List of (file, problem) for the working tree of the CURRENT checkout."""
     res = []
@@ -487,37 +609,25 @@ def problems(d, only_secrets=False):
             res.append((n, "missing description"))
         if not note_type(fm):
             res.append((n, "missing type"))
-        for m in re.finditer(r"\[\[([^\]\n]+)\]\]", texts[n]):
+    listed = set()
+    for fn in sorted(files):
+        text = "\n".join(link_text(files[fn]))
+        for m in re.finditer(r"\[\[([^\]\n]+)\]\]", text):
             tgt = m.group(1).split("|")[0].strip()
-            if tgt and tgt not in names:
-                res.append((n, "link [[%s]] matches no note" % tgt))
+            if tgt and not placeholder(tgt) and tgt not in names:
+                res.append((fn, "link [[%s]] matches no note" % tgt))
+        for p in local_links(text):
+            real = os.path.join(d, os.path.expanduser(p))
+            if fn == INDEX and p.endswith(".md") and "/" not in p:
+                listed.add(p)
+                if not placeholder(p) and not os.path.isfile(real):
+                    res.append((INDEX, "lists %s, which is missing" % p))
+            elif not placeholder(p) and not os.path.exists(real):
+                res.append((fn, "path not found: %s" % p))
     if idx is not None:
-        listed = set()
-        for m in re.finditer(r"\]\(([^)\s]+)\)", idx):
-            f = m.group(1)
-            if f.endswith(".md"):
-                listed.add(f)
-                if "/" not in f and not os.path.isfile(os.path.join(d, f)):
-                    res.append((INDEX, "lists %s, which is missing" % f))
         for n in notes:
             if n not in listed:
                 res.append((n, "not listed in %s" % INDEX))
-    roots = ("~/", "/Users/", "/home/", "/Volumes/", "/opt/", "/etc/", "/var/", "/tmp/")
-    for fn in sorted(files):
-        seen = set()
-        for m in re.finditer(r"`([^`\n]+)`", files[fn]):
-            tok = m.group(1).strip().split()
-            if not tok:
-                continue
-            p = tok[0].rstrip(".,;:)")
-            if not (p.startswith(roots) or re.match(r"^[A-Za-z]:/", p)):
-                continue
-            if any(c in p for c in "*<>{}$") or p in seen:
-                continue
-            seen.add(p)
-            real = os.path.expanduser(p) if p.startswith("~/") else p
-            if not os.path.exists(real):
-                res.append((fn, "path not found: %s" % p))
     return res
 
 
@@ -810,19 +920,34 @@ def cmd_adopt(quiet=False):
         # The owner's own lines: not a note link (the notes are merged below),
         # not a heading, not a line the repo index already has — so a copied or
         # hand-migrated index adds nothing, and a unique rule is kept.
-        have = set(ln.strip() for ln in base.split("\n"))
-        own = [ln for ln in ctext.split("\n")
-               if ln.strip() and not re.search(r"\]\([^)\s]+\.md\)", ln) and not ln.startswith("> MOVED to ")
-               and not ln.lstrip().startswith("#") and ln.strip() not in have]
-        if own and heading not in base:
-            base = base.rstrip("\n") + "\n\n%s (%s)\n\n%s\n" % (heading, TODAY, "\n".join(own))
+        # Compare examples as a whole. Repeated lines inside them, including
+        # identical opening and closing fences, must survive the merge.
+        have = {unit.strip() for unit, _ in markdown_units(base)}
+        notes = set(note_files(md))
+        indexed = indexed_notes(base)
+        complete = bool(notes) and notes <= indexed
+        own = []
+        for unit, _ in markdown_units(ctext):
+            s = unit.strip()
+            if not s or s.startswith(("#", "> MOVED to ")) or s in have:
+                continue
+            if complete and re.match(r"^[-*+]\s+[*_`\[]*MOVED\b", s):
+                continue
+            link = re.match(r"^(?:[-*+]\s+)?\[[^]]*\]\((?:\./)?([^/)\s]+\.md)\)", s)
+            if link and link.group(1) in notes:
+                continue
+            own.append(unit)
+            have.add(s)
+        if own:
+            title = "" if heading in base else "%s (%s)\n\n" % (heading, TODAY)
+            base = base.rstrip("\n") + "\n\n%s%s\n" % (title, "\n".join(own))
     elif have_cidx:
         base = ctext
     else:
         base = "# Memory\n"
     if base and not base.endswith("\n"):
         base += "\n"
-    listed = set(m.group(1).split("/")[-1] for m in re.finditer(r"\]\(([^)\s]+\.md)\)", base))
+    listed = indexed_notes(base)
     for fn in note_files(md):
         if fn not in listed:
             base += note_line(fn, read(os.path.join(md, fn))) + "\n"
@@ -859,6 +984,21 @@ def emit(k, v):
 
 
 def cmd_kickoff():
+    if ARGS and ARGS not in (["--adopt"], ["--read-configured"]):
+        raise Refuse("kickoff takes either --adopt or --read-configured")
+    if ARGS == ["--read-configured"]:
+        folder = configured_folder()
+        index = os.path.join(folder, INDEX) if folder else None
+        if not index or os.path.islink(index) or not os.path.isfile(index) or not os.access(index, os.R_OK):
+            raise Refuse("no readable local autoMemoryDirectory index")
+        emit("MEM_STATE", "configured")
+        emit("MEM_PATH", folder)
+        emit("MEM_NOTES", len(note_files(folder)))
+        emit("MEM_LINE", "Memory: using Claude's configured index for this session only")
+        emit("MEM_READ", "1")
+        for key in ("MEM_DIR", "MEM_CHANGED", "MEM_HOWTO"):
+            emit(key, "")
+        return
     ran = False
     in_claude = os.environ.get("CLAUDECODE") == "1"
     refused = False
@@ -881,6 +1021,12 @@ def cmd_kickoff():
     state, notes, changed, line, howto = "none", 0, "", "", ""
     is_ad = adopted()
     off = memory_key() == "off"
+    custom = None
+    if not is_ad:
+        try:
+            custom = configured_folder()
+        except Refuse:
+            pass   # An unusable local setting is never a source of memory.
     linked = False
     if is_ad:
         try:
@@ -906,6 +1052,10 @@ def cmd_kickoff():
             howto = ("To save a note: write %s/<slug>.md with front matter (name, description, "
                      "metadata.type: user|feedback|project|reference), then add one line for it to %s/%s."
                      % (md, md, INDEX))
+    elif custom and not same_dir(custom, md):
+        state = "configured"
+        if not off and not in_claude:
+            line = 'Memory: Claude has a custom folder. Say "read configured memory" to use its index once.'
     elif os.path.isfile(os.path.join(md, INDEX)):
         state = "found"
         notes = len(note_files(md))
@@ -940,6 +1090,8 @@ try:
         cmd_decline()
     elif SUB == "adopted":
         cmd_adopted()
+    elif SUB == "private-paths":
+        cmd_private_paths()
     elif SUB == "check":
         cmd_check()
     elif SUB == "changed":

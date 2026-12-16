@@ -67,6 +67,10 @@ rules = read(rules_path, 'rules') if os.path.isfile(rules_path) else b''
 if rules.strip():
     known = (known.rstrip(b'\n') + b'\n\n' if known else b'') + rules.rstrip(b'\n') + b'\n'
 
+evidence = os.path.join(run, 'review.evidence')
+if os.path.isfile(evidence):
+    known += read(evidence, 'review evidence').rstrip(b'\n') + b'\n'
+
 parts = []
 if which != 'single':
     angles = ref(os.path.join(refs, 'claude-angles.md'), 'angle lenses')

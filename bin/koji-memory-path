@@ -83,14 +83,23 @@ if [ "$ALL" = 1 ]; then
   CAND=(docs/memory .koji/memory)
   for r in ${REFS[@]+"${REFS[@]}"}; do
     dd="$(git -C "$TOP" show "$r:.koji.yaml" 2>/dev/null | sed -n 's/^docs_dir[[:space:]]*:[[:space:]]*//p' | tail -1)"
-    dd="$(printf '%s' "$dd" | sed -E "s/[[:space:]]+#.*$//; s/^[\"']//; s/[\"'][[:space:]]*$//; s/[[:space:]]+$//")"
+    # As in koji-detect, a hash inside quotes is part of the directory name.
+    case "$dd" in
+      \"*) dd="$(printf '%s' "$dd" | sed -E 's/^"((\\.|[^"\\])*)".*$/\1/; s/\\(["\\])/\1/g')" ;;
+      \'*) dd="${dd#\'}"; dd="${dd%%\'*}" ;;
+      *) dd="$(printf '%s' "$dd" | sed -E 's/[[:space:]]+#.*$//')" ;;
+    esac
+    dd="${dd%"${dd##*[![:space:]]}"}"
     [ -n "$dd" ] || continue
-    c="$(_norm "$dd/memory")"; [ -n "$c" ] && CAND+=("$c")
+    c="$(_norm "${dd%/}/memory")"; [ -n "$c" ] && CAND+=("$c")
   done
+  DONE=()
   for x in ${CAND[@]+"${CAND[@]}"}; do
     [ "$x" = "$M" ] && continue
-    case " ${DONE:-} " in *" $x "*) continue ;; esac
-    DONE="${DONE:-} $x"
+    for seen in ${DONE[@]+"${DONE[@]}"}; do
+      [ "$x" != "$seen" ] || continue 2
+    done
+    DONE+=("$x")
     ! _holds "$x" || printf '%s\n' "$x"
   done
 fi

@@ -15,8 +15,8 @@ s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index(sys.argv[2]); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
 b = s[j:k]
 if sys.argv[4]:
-    b = b.replace("~/.claude/skills/koji/bin/koji-outside-exec", '"' + sys.argv[4] + '"/koji-outside-exec')
-open(sys.argv[3], "w").write(b.replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+    b = b.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-outside-exec", '"' + sys.argv[4] + '"/koji-outside-exec')
+open(sys.argv[3], "w").write(b.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _run_dir() {   # _run_dir <leg…> — round 1 answered by Claude and by each leg; the run dir is $R

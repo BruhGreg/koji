@@ -24,6 +24,8 @@
 # --bare: it skips OAuth. The model is the CLI's own unless KOJI_CLAUDE_MODEL
 # pins one. The reply is the LAST `result` event's text; the stream is kept as
 # the attempt's events file.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
 set -uo pipefail
 
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
@@ -157,3 +159,4 @@ sys.exit(75)
 PYRC=$?
 case "$PYRC" in 0|75) ;; *)  echo "koji-claude-exec: cannot read claude's stream — no usable reply" >&2; exit 75 ;; esac
 exit "$PYRC"
+}

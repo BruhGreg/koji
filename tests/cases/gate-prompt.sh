@@ -11,6 +11,32 @@ _run_dir() {   # a run folder with a phase file and a patch for gate g1, attempt
 }
 _gp() { RC=0; "$GP" "$TMP/run" g1 "${1:-0}" "parser" > "$TMP/out" 2>&1 || RC=$?; }
 
+test_external_prompt_distinguishes_line_endings() {
+  local ep="$KOJI/bin/koji-extra-paths" outside prefix prompt diff
+  _run_dir
+  prefix="$R/gate-g1"; prompt="$R/prompt-g1-attempt-0.txt"
+  diff="$R/diff-g1-attempt-0.patch"
+  outside="$(cd "$TMP" && pwd -P)/outside"
+  printf '%s\n' "$outside" > "$prefix-extra-paths"
+  printf 'before\n' > "$outside"
+  "$ep" start "$prefix" || { _fail baseline; return; }
+  printf 'updated\n' > "$outside"
+  "$ep" diff "$prefix" 0 > "$diff"; _gp
+  assert_exit 0 "$RC" 'first prompt'
+  cp "$prompt" "$TMP/first"
+  printf 'updated\r\n' > "$outside"
+  "$ep" diff "$prefix" 0 > "$diff"; _gp
+  assert_exit 0 "$RC" 'second prompt'
+  assert_file_contains '+updated\r' "$prompt"
+  assert_file_contains 'External snapshot SHA-256' "$prompt"
+  cmp -s "$TMP/first" "$prompt"
+  assert_exit 1 $? 'a new external snapshot cannot replay the prior approval'
+  printf '[{"description":"check newlines"}]' > "$prefix-attempt-0-agy-cross-targets.json"
+  "$GP" "$R" g1 0 parser --cross agy || { _fail cross; return; }
+  assert_file_contains "$(grep 'External snapshot SHA-256' "$prompt")" "$prefix-attempt-0-agy.cross.prompt"
+  assert_file_contains '+updated\r' "$prefix-attempt-0-agy.cross.prompt"
+}
+
 test_fills_every_placeholder_from_files() {
   _run_dir; _gp
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
@@ -145,4 +171,28 @@ test_an_empty_or_missing_rules_file_changes_nothing() {
   printf '\n\n' > "$TMP/run/rules.md"; _gp
   if cmp -s "$TMP/a1" "$TMP/run/prompt-g1-attempt-0.txt"; then _ok; else _fail "a blank rules.md changed the prompt"; fi
   assert_file_not_contains "PROJECT RULES (the" "$TMP/a1"
+}
+
+test_evidence_is_frozen_and_scoped_to_the_reviewed_attempt() {
+  _run_dir
+  local root="$TMP/tree" record="$R/gate-g1-attempt-0.tree" ev="$R/gate-g1-attempt-0.evidence"
+  mkdir "$root"; git -C "$root" init -q
+  echo '{}' > "$root/package.json"
+  git -C "$root" add .
+  git -C "$root" -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm base
+  git -C "$root" -c tag.gpgsign=false tag v1
+  (cd "$root" && "$KOJI/bin/koji-tree-snapshot" capture "$record") >/dev/null
+  rm "$root/package.json"
+  echo 'Use a local cache — ADR 12, 2026-01-01' > "$R/gate-g1-decisions.md"
+  "$KOJI/bin/koji-run-record" receipt "$R" g1 --tree "$record" --attempt 0 --cmd 'private arguments' \
+    --review-command 'npm test' --target 'mobile' --tests 2 --skips 1 --exit 0 >/dev/null
+  "$KOJI/bin/koji-run-record" receipt "$R" g1 --tree "$record" --attempt 1 --cmd 'later' \
+    --review-command 'wrong revision' --exit 0 >/dev/null
+  (cd "$root" && "$KOJI/bin/koji-review-evidence" "$R" g1 0) > "$ev"; assert_exit 0 $?
+  _gp; assert_exit 0 "$RC"
+  for expected in 'Frozen tree' 'src/p.c' 'package.json' 'v1' 'npm test' '"skips": 1' mobile 'ADR 12' 'combined states' 'reachable caller'; do
+    assert_file_contains "$expected" "$R/prompt-g1-attempt-0.txt"
+  done
+  assert_file_not_contains 'private arguments' "$ev"
+  assert_file_not_contains 'wrong revision' "$ev"
 }

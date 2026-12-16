@@ -20,15 +20,15 @@ allowed-tools:
 Run the preamble to detect project configuration:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check --notice
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check --notice
 echo "=== koji wrap ==="
 echo "Project: $PROJECT_NAME ($PROJECT_ROOT)"
 echo "Docs: $DOCS_PATH"
 echo "Template: $TEMPLATE"
 echo "Archive: $ARCHIVE_STRATEGY (threshold=$ARCHIVE_THRESHOLD, keep=$ARCHIVE_KEEP)"
 echo "Has docs: $HAS_DOCS | Session log: $HAS_SESSION_LOG | Handoff: $HAS_HANDOFF | Lessons: $HAS_LESSONS"
-echo "Commit gate: $WRAP_COMMIT_GATE"
+case "$WRAP_COMMIT_GATE" in auto|none) echo "Commit gate: $WRAP_COMMIT_GATE" ;; *) echo "Commit gate: configured" ;; esac
 ```
 
 `/wrap` runs without prompts. Every step below applies its auto policy and prints the one-line summary that policy defines; there is no interactive branch. One exception: the commit-strategy question in Step 5 (sub-step 6), asked until a preference is saved — a policy choice that persists, not a per-wrap confirmation.
@@ -84,13 +84,15 @@ If only Claude would write this entry, it's noise.
 
 If project state or architecture rules changed (new decisions, gotchas, phase changes):
 
+For a new decision, check related docs before editing. Search by its specific term with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --decision-sources "<term>"` and read the matching sections. Flag contradictions with both sources and dates. Label a Git line date as such if no decision date exists. Preserve the earlier entry. Append a dated superseding decision only when the owner has settled it. Otherwise record the conflict as open.
+
 1. Read `$DOCS_PATH/AI_HANDOFF.md`
 2. Update the relevant sections (state, rules, gotchas). Do NOT put task/roadmap items here — those go in TODO.
 3. Do NOT rewrite unchanged sections. Only update what changed.
 4. **Size constraint: keep AI_HANDOFF.md under ~80 lines / ~500 words.** This file is read on every session start — it must be a tight operational snapshot, not a knowledge base. If detail is needed, reference external docs rather than inlining.
 5. **After writing**, check the file size:
    ```bash
-   source ~/.claude/skills/koji/bin/koji-source koji-detect
+   source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
    HANDOFF_LINES=$(wc -l < "$DOCS_PATH/AI_HANDOFF.md")
    echo "AI_HANDOFF.md: $HANDOFF_LINES lines"
    ```
@@ -105,7 +107,7 @@ Review the session for task-related changes: completed work, new tasks discovere
 **Run the completion-reconcile check first** — it is deterministic and runs even when you think nothing changed, so shipped work can no longer silently miss the archive:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 if [ "$HAS_TODO" = "true" ] && [ "$TODO_COMPLETED" = "archive" ]; then
   UNARCHIVED=$(grep -nE '^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+(\[[xX]\]|✅|DONE[[:space:]]+[0-9]{4}-[0-9]{2}-[0-9]{2})' "$TODO_PATH" 2>/dev/null | grep -viE '\[archived[^]]*\][[:space:]]*$' || true)
   UNARCHIVED_COUNT=$(printf '%s' "$UNARCHIVED" | grep -c '[^[:space:]]' || true)
@@ -141,16 +143,16 @@ The grep is a **best-effort hint, not the authority**: it catches checkbox-style
 
 **Flip status on shipped work — run this whenever a plan or research doc's work shipped this session, even if no TODO line changed** (a plan can ship without a TODO edit). Step 2c *reads* plan status but never *sets* it — close that gap here:
 
-- `~/.claude/skills/koji/bin/koji-plans-research --filter active` lists active plans **and** research (tab-separated; field 1 is the path, field 2 is `plan` or `research`).
-- For each **plan** whose work shipped: `~/.claude/skills/koji/bin/koji-plans-research --set-status <path> completed`. Whether it shipped is your judgment; the helper does the write; the file stays in place (the archive points *at* it — only the `status:` field flips). If the helper exits 2 (open `pending-checks:` or unpassed `walks:`), print its one-line reason and carry on without prompting.
-- For each **research** doc whose validation condition clearly fired this session: `~/.claude/skills/koji/bin/koji-plans-research --set-status <path> validated`. If it's ambiguous, leave it and note it. No auto-validation on a hunch. If the helper exits 2 (open `pending-checks:`), print its one-line reason and carry on without prompting.
+- `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter active` lists active plans **and** research (tab-separated; field 1 is the path, field 2 is `plan` or `research`).
+- For each **plan** whose work shipped: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --set-status <path> completed`. Whether it shipped is your judgment; the helper does the write; the file stays in place (the archive points *at* it — only the `status:` field flips). If the helper exits 2 (open `pending-checks:` or unpassed `walks:`), print its one-line reason and carry on without prompting.
+- For each **research** doc whose validation condition clearly fired this session: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --set-status <path> validated`. If it's ambiguous, leave it and note it. No auto-validation on a hunch. If the helper exits 2 (open `pending-checks:`), print its one-line reason and carry on without prompting.
 
 **Re-check each still-active plan's `next-step` (v0.8.0).** A `next-step:` line survives wraps untouched by default, so a step that was actually done this session keeps being rendered at every `/kick-off` until someone notices. Run this after the status flips:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 [ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
-ACTIVE_PLANS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan) || exit $?
+ACTIVE_PLANS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter active-plan) || exit $?
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
 SESSION_RANGE=""
 SESSION_SUBJECTS=""
@@ -192,7 +194,7 @@ For a touched plan with no recorded step, suggest a first action if session cont
 Use the helper to rewrite a recorded step.
 
 ```bash
-~/.claude/skills/koji/bin/koji-plans-research --set-next-step "<path>" "<one line>"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --set-next-step "<path>" "<one line>"
 ```
 
 Use one line of text. The helper stores it as a quoted scalar so `#` and `:` survive `--get`. If the helper exits 3, keep the file as it is and report that it has no frontmatter. Summarize recorded-step decisions as `next-step: rewrote N, kept M` when there were candidates.
@@ -212,10 +214,10 @@ A and B propose **adds**. C proposes **removes**. All three feed one proposal �
 **Check the gate and show the document reports.**
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect || exit $?
-TAGGED_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --scan-tagged) || exit $?
-LOKO_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --load-on-kickoff) || exit $?
-ACTIVE_PLAN_COUNT=$(~/.claude/skills/koji/bin/koji-plans-research --count active-plan) || exit $?
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect || exit $?
+TAGGED_REPORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --scan-tagged) || exit $?
+LOKO_REPORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --load-on-kickoff) || exit $?
+ACTIVE_PLAN_COUNT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --count active-plan) || exit $?
 TAGGED_EXISTS=$(printf '%s\n' "$TAGGED_REPORT" | cut -f1 | sed -n '1p')
 LOKO_HAS_BULLETS=$(printf '%s\n' "$LOKO_REPORT" | cut -f1 | sed -n '1p')
 printf 'TAGGED_EXISTS=%s\nACTIVE_PLAN_COUNT=%s\nLOKO_HAS_BULLETS=%s\n' \
@@ -223,6 +225,8 @@ printf 'TAGGED_EXISTS=%s\nACTIVE_PLAN_COUNT=%s\nLOKO_HAS_BULLETS=%s\n' \
 printf 'Plans directory %s\n' "${PLANS_DIR#"$PROJECT_ROOT/"}"
 if [ -n "$TAGGED_REPORT" ]; then printf 'Tagged docs\n%s\n' "$TAGGED_REPORT"; fi
 if [ -n "$LOKO_REPORT" ]; then printf 'Load on Kick-Off\n%s\n' "$LOKO_REPORT"; fi
+PINS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-pins) || exit $?
+if [ -n "$PINS" ]; then printf 'Pinned paths\n%s\n' "$PINS"; fi
 ```
 
 If `TAGGED_EXISTS` empty AND `ACTIVE_PLAN_COUNT` is `0` AND `LOKO_HAS_BULLETS` empty → nothing to add, nothing to review. If the repo has any tracked `.md` files, print the one-line nudge below; otherwise skip silently. Exit.
@@ -245,7 +249,7 @@ Each record is tab-separated: `<path>\t<status>\t<drift>\t<last_commit>\t<covers
 The session boundary lives in `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.config/koji/sessions/<project>-<hash>/start` — global state, never in the repo; in a linked worktree with no marker of its own, the main checkout's marker when it names an ancestor of HEAD). Read it — do NOT use `HEAD@{1}`, which is reflog movement (branch switches, rebases, amends all break it).
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect || exit $?
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect || exit $?
 [ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
 SESSION_SUBJECTS=
@@ -257,6 +261,8 @@ else
   TOUCHED=$(git diff --name-only HEAD 2>/dev/null || git diff --cached --name-only 2>/dev/null || true)
 fi
 printf 'Touched paths\n%s\nSession commit subjects\n%s\n' "$TOUCHED" "$SESSION_SUBJECTS"
+printf 'Changes for covers suggestions\n'
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --covers-changes "$SESSION_START" || echo 'Could not filter changes. Skip Pass A.1.'
 ```
 
 ---
@@ -270,7 +276,7 @@ Two deterministic sub-rules. Both feed the same Pass A candidate set and flow th
 For each tagged doc:
 
 1. Take its `covers` paths (column 5 of `TAGGED_REPORT`).
-2. Check if any touched file matches any covered path prefix.
+2. Match only the printed **Changes for covers suggestions** against each covered file or directory. Ignore any remaining test-only or comment-only edits in both A.1 and B. Keep the full touched list for Pass C.
 3. If yes AND the doc is NOT already listed in `## Load on Kick-Off`, mark it a **Pass A candidate**.
 
 Label each candidate with the reason: `covers <path> — <N> files changed`.
@@ -280,7 +286,7 @@ Label each candidate with the reason: `covers <path> — <N> files changed`.
 Fetch active plans (only when `ACTIVE_PLAN_COUNT > 0` per the gate above):
 
 ```bash
-~/.claude/skills/koji/bin/koji-plans-research --filter active-plan
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter active-plan
 ```
 
 Each record has seven tab-separated fields (`<path>\t<kind>\t<status>\t<status_source>\t<origin>\t<target>\t<next_step>`). Compare the project-relative plan paths with field 1 of the printed `LOKO_REPORT`. Mark each unlisted plan as a **Pass A candidate** with this label.
@@ -319,7 +325,7 @@ Pass C asks the inverse question: which currently-loaded docs are likely irrelev
 - The LOKO section was just created by this wrap (Pass A/B added the first entries on a previously-empty section — no review needed).
 - This is the first `/wrap` on a fresh koji install. Detect via `agent-session.md` git history: if the file has never been committed, or the only commits are template scaffolding (no `## Session:` entries yet), skip C. Don't surprise users with removal suggestions on session 1.
 
-**Candidate pool for Pass C**: every entry in `LOKO_REPORT` whose `status` is NOT `missing` (missing entries are a different problem — kick-off already warns about those).
+Exclude missing and pinned paths from all removal checks, including completed plans. A trailing `<!-- pin -->` protects every bullet for that path until the owner removes the marker.
 
 **Pre-check — self-tagged temp docs (runs before scoring, on every LOKO entry):**
 
@@ -344,7 +350,7 @@ If any marker matches, flag the doc as **self-tagged temp**. For self-tagged tem
 Load per-bullet history from the helper:
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --loko-history
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-history
 ```
 
 Each row is tab-separated: `<path>\t<presence>\t<mentioned>\t<commits_since_add>` with `presence ∈ {new, recent, established}` and `mentioned ∈ {yes, no}`. The helper scans active-log `## Session:` bodies for the path or basename — archived sessions are not consulted, so the signal weakens with `archive.keep=1`. (Acceptable for the 80% case; revisit if it bites.)
@@ -357,7 +363,7 @@ For each LOKO entry where `presence=established` AND `mentioned=no`:
 
 Skip Pre-check 2 if any of:
 
-- Fewer than 2 total `## Session:` entries exist across the active log AND archive files (cold start; no signal yet). Count via `~/.claude/skills/koji/bin/koji-doc-status --count-sessions`. The active-log-only count would die under default `archive.keep=1` because rotation leaves at most 1 entry in the active log post-archive.
+- Fewer than 2 total `## Session:` entries exist across the active log AND archive files (cold start; no signal yet). Count via `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --count-sessions`. The active-log-only count would die under default `archive.keep=1` because rotation leaves at most 1 entry in the active log post-archive.
 - The helper returns no rows (LOKO empty or helper errored).
 - The doc was already flagged by the temp-doc pre-check above (no double-tagging).
 
@@ -366,7 +372,7 @@ Skip Pre-check 2 if any of:
 For each LOKO entry under the printed plans directory, query its current status by project-relative path.
 
 ```bash
-~/.claude/skills/koji/bin/koji-plans-research --get "<path>"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --get "<path>"
 ```
 
 Parse the tab-separated record (`<path>\t<kind>\t<status>\t<status_source>\t...`). If `<kind>` is `plan` AND `<status>` is `completed`, mark as **deterministic** removal. Label:
@@ -413,7 +419,7 @@ Merge Pass A + Pass B (adds) and Pass C (removes). If both lists are empty, skip
 **Normalize the merged additions.** Replace the example below with one proposed path per line. Keep each path's proposal reason. Compare the normalized paths with the printed `LOKO_REPORT`. Drop duplicate and already listed additions. Keep the original bullet text for any removals.
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --loko-normalize <<'LOKO_CANDIDATES'
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-normalize <<'LOKO_CANDIDATES'
 docs/example.md
 LOKO_CANDIDATES
 ```
@@ -421,7 +427,7 @@ LOKO_CANDIDATES
 **Filter the additions.** A doc that left `## Load on Kick-Off` within the last 3 wraps stays out until then.
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --loko-dropped 3
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-dropped 3
 ```
 
 Remove each listed path from the normalized additions and print `not re-added: <doc> — left Load on Kick-Off within the last 3 wraps` for it. Then continue with what is left.
@@ -446,10 +452,12 @@ Remove each listed path from the normalized additions and print `not re-added: <
 
 Omit the Add or Remove block if its list is empty.
 
-**Print the added bytes before editing the bullets.** Replace the example with the filtered additions, one project-relative path per line. Leave the input empty if the proposal only removes bullets. Show the per-file amounts and the total from the helper alongside the proposal.
+**Offer sections.** If only part of a document matters, use `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --sections "<path>"` to propose a specific `path.md#heading` with its size. Keep the heading in the preview and added bullet. Compare by file path for duplicates, pins and recent drops.
+
+**Print the added bytes before editing the bullets.** Use one filtered addition per line, none for removals. Show the per-file amounts and the total alongside the proposal.
 
 ```bash
-~/.claude/skills/koji/bin/koji-doc-status --loko-preview <<'LOKO_ADDITIONS'
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-preview <<'LOKO_ADDITIONS'
 docs/example.md
 LOKO_ADDITIONS
 ```
@@ -475,9 +483,10 @@ Skip either line if its bucket is empty. If nothing was applied and nothing is a
 **Adds**:
 1. Check if a `## Load on Kick-Off` H2 section exists above the first `## Session:` entry.
 2. If not, create it immediately above the first `## Session:` heading (or at EOF if no session entries).
-3. Append chosen docs as bullets in path-form:
+3. Append chosen docs as paths or section links:
    ```markdown
    - docs/<A>.md
+   - [Deployment](docs/<B>.md#deployment)
    ```
 
 **Removes**:
@@ -531,7 +540,7 @@ The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × 
 7. **Placeholder gate (v0.8.0).** An entry that still carries template placeholders is not finalized. After writing a new entry (or finalizing an `[in progress]` one), check **only the entry you just wrote** — never the whole log, or one leaked `[Description]` in an old entry would block every future wrap:
 
    ```bash
-   source ~/.claude/skills/koji/bin/koji-source koji-detect
+   source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
    SESSION_LOG="$DOCS_PATH/agent-session.md"
    TEMPLATE_USED="$DOCS_PATH/SESSION_TEMPLATE.md"
    [ -f "$TEMPLATE_USED" ] || TEMPLATE_USED="$KOJI_SKILLS/templates/$TEMPLATE/SESSION_TEMPLATE.md"
@@ -541,7 +550,7 @@ The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × 
    else
      ENTRY_TMP=$(mktemp)
      tail -n "+$LAST_START" "$SESSION_LOG" > "$ENTRY_TMP"
-     ~/.claude/skills/koji/bin/koji-session-placeholders "$TEMPLATE_USED" "$ENTRY_TMP" > "$ENTRY_TMP.left" 2> "$ENTRY_TMP.err"
+     "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-session-placeholders "$TEMPLATE_USED" "$ENTRY_TMP" > "$ENTRY_TMP.left" 2> "$ENTRY_TMP.err"
      GATE_RC=$?
      case "$GATE_RC" in
        0) echo "placeholders: none" ;;
@@ -562,7 +571,7 @@ The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × 
 Resolve the *effective* permission mode with the helper — not by reading the project files yourself. Since Claude Code 2.1.257, `permissions.defaultMode: bypassPermissions` (and `auto`) set in `.claude/settings.json` or `.claude/settings.local.json` **does not take effect**; only user settings (`~/.claude/settings.json`), managed settings, or the `--permission-mode` CLI flag can set it. The old two-file check inspected exactly the files that can no longer set bypass and ignored the ones that can — and older `/koji-init` wrote the now-inert key into the local file, so a stale mirror is common.
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-permission-mode
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-permission-mode
 echo "Effective mode: $EFFECTIVE_MODE (source: $MODE_SOURCE) | bypass: $EFFECTIVE_BYPASS | Claude Code: $CLAUDE_VERSION"
 if [ -n "$INERT_LOCAL_MODE" ]; then echo "note: .claude/settings.local.json sets defaultMode=$INERT_LOCAL_MODE — inert since Claude Code 2.1.257 (/kick-off offers cleanup)"; fi
 if [ -n "$INERT_PROJECT_MODE" ]; then echo "note: .claude/settings.json sets defaultMode=$INERT_PROJECT_MODE — inert since Claude Code 2.1.257 (/kick-off offers cleanup)"; fi
@@ -586,7 +595,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    - Build/run commands: `npm run`, `npm install`, `npx`, `cargo`, `go build`, `go test`, `python`, `pytest`, `make`
    - File ops: `mkdir`, `chmod`, `ls`, `cat`, `wc`
    - Tool permissions: `Read`, `Edit`, `Write`, `Glob`, `Grep`
-   - koji scripts: `source ~/.claude/skills/koji/bin/koji-source <script>`, one exact rule per script — e.g. `Bash(source ~/.claude/skills/koji/bin/koji-source koji-detect)`. Never a `*` in the path: with a trailing `:*`, Claude Code reads it as literal text and the rule never matches.
+   - koji scripts: `source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source <script>`, one exact rule per script — e.g. `Bash(source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect)`. Never a `*` in the path: with a trailing `:*`, Claude Code reads it as literal text and the rule never matches.
 
    **Auto-skip** (never promote):
    - Absolute paths specific to this machine (e.g., `/Users/alice/specific/file`)
@@ -617,23 +626,24 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 1. Run `git status` and `git diff --stat` to capture **all** changes (session work, wrap doc updates, and permission changes).
 
-   Then list the memory notes of this session. This block runs in its own shell, so it reads the marker itself:
+   Suggest related tests for changed files and list the session’s memory notes. Suggestions never start a test. This block runs in its own shell, so it reads the marker itself:
 
    ```bash
-   source ~/.claude/skills/koji/bin/koji-source koji-detect
+   source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
    START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
-   NOTES=$(~/.claude/skills/koji/bin/koji-memory changed "$START" 2>/dev/null || true)
-   if ~/.claude/skills/koji/bin/koji-memory adopted; then
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks suggest "$START" 2>/dev/null || :
+   NOTES=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory changed "$START" 2>/dev/null || true)
+   if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory adopted; then
      HERE=""; [ "$MAIN_ROOT" = "$PROJECT_ROOT" ] || HERE=" here"
      [ -z "$NOTES" ] || { echo "Memory notes this session (committed with the docs$HERE):"; printf '%s\n' "$NOTES"; }
      if [ "$MAIN_ROOT" != "$PROJECT_ROOT" ]; then
-       MAIN_NOTES=$(cd "$MAIN_ROOT" && ~/.claude/skills/koji/bin/koji-memory changed 2>/dev/null || true)
+       MAIN_NOTES=$(cd "$MAIN_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory changed 2>/dev/null || true)
        [ -z "$MAIN_NOTES" ] || { echo "Memory notes saved in the main checkout (a /wrap there commits them):"; printf '%s\n' "$MAIN_NOTES"; }
      fi
    elif [ -n "$NOTES" ]; then
      echo "Memory notes this session (not adopted: /wrap leaves them out of the commit):"; printf '%s\n' "$NOTES"
    fi
-   [ -z "$NOTES" ] || ~/.claude/skills/koji/bin/koji-memory check 2>/dev/null || true
+   [ -z "$NOTES" ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory check 2>/dev/null || true
    ```
 
    Show the problems `check` prints, in the summary. They do not block the commit.
@@ -641,7 +651,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 3. **Amend eligibility** — compute once, before choosing a strategy:
 
    ```bash
-   source ~/.claude/skills/koji/bin/koji-source koji-amendable
+   source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-amendable
    echo "Amendable: $AMENDABLE ($REASON) | HEAD: \"$HEAD_SUBJECT\" ($((HEAD_AGE_SECONDS / 60)) min ago)"
    ```
 
@@ -674,13 +684,13 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If the block prints `Commit gate: none`, skip to the strategy. It runs the gate against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree):
 
    ```bash
-   source ~/.claude/skills/koji/bin/koji-source koji-detect
+   source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
    case "${WRAP_COMMIT_GATE:-auto}" in   # empty must mean auto, never "no gate"
      none) GATE="" ;;
      auto) if [ -f "$PROJECT_ROOT/package.json" ] && grep -q '"lint:check"' "$PROJECT_ROOT/package.json"; then GATE="npm run lint:check"; else GATE=""; fi ;;
      *)    GATE="$WRAP_COMMIT_GATE" ;;
    esac
-   echo "Commit gate: ${GATE:-none}"
+   if [ -n "$GATE" ]; then echo "Commit gate: configured"; else echo "Commit gate: none"; fi
    if [ -n "$GATE" ]; then
    GATE_LOG=$(mktemp)
    TREE_BEFORE=$(git -C "$PROJECT_ROOT" diff --binary | cksum)
@@ -688,8 +698,10 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    # the gate is never uncapped and nothing it spawns outlives it.
    GATE_TIMEOUT="${WRAP_COMMIT_GATE_TIMEOUT:-300}"
    case "$GATE_TIMEOUT" in ''|*[!0-9]*|0) GATE_TIMEOUT=300 ;; esac
-   (cd "$PROJECT_ROOT" && ~/.claude/skills/koji/bin/koji-timeout "$GATE_TIMEOUT" bash -c "$GATE") > "$GATE_LOG" 2>&1
+   CHECK_START=$(cd "$PROJECT_ROOT" && KOJI_CHECK="$GATE" "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks begin 2>/dev/null) || CHECK_START=""
+   (cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-timeout "$GATE_TIMEOUT" bash -c "$GATE") > "$GATE_LOG" 2>&1
    GATE_EXIT=$?
+   [ -z "$CHECK_START" ] || (cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks finish wrap "$CHECK_START" "$GATE_EXIT") || :
    # 124 and 125 are the supervisor's, not the gate's. Folding them into "the
    # gate failed" would cost the user their wrap and name the wrong cause: 124
    # is the deadline, 125 means the supervisor could not start at all.
@@ -727,6 +739,10 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    - `GATE_EXIT=124` → **failed (deadline)**. The block above already printed the reason; do **not** repeat the generic line. Show the gate log the block printed and abort exactly as the failed case below does.
    - Any other non-zero exit → **failed**. Show the gate log the block printed, then **abort**: `Commit gate failed (exit $GATE_EXIT) — nothing committed; changes remain staged.` Skip to sub-step 7 (its leftover cleanup still runs) and **skip sub-step 8** — nothing was committed, so the session-start sentinel and per-session state stay in place for the wrap that eventually lands the commit. Autonomy never means committing a red tree.
 
+   Include the tree ID, elapsed time and any repeat in the summary. Never skip a repeated check. Leave hooks alone during wrap.
+
+   Optional pre-push integration for the hook owner: wrap an existing command with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks pre-push 'npm run lint:check'`. Replace the example with the exact gate command. It runs under Bash and returns the command’s exit code. Only the same directory, command and index tree qualify as a repeat. Unstaged or untracked changes disable comparison.
+
    In the **Split** strategy the gate runs once, before the first commit — a check-only gate reads the whole tree, so per-commit runs add nothing.
 
 5. **Commit rule.** No approval wait: apply the strategy (sub-step 6), print the message you used, commit. A failed gate still aborts (sub-step 4). **If `git commit` (or the amend) itself exits non-zero** — a hook, signing, or identity failure; Bash here is not `errexit`, so check `$?` — print its output, say `Commit failed (exit N) — nothing committed; changes remain staged.`, and treat it exactly like a failed gate: sub-step 7 reports it (and still cleans up leftovers), sub-step 8 is skipped.
@@ -734,7 +750,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    **Memory guard.** Right before **every** `git commit` or amend (Together, each Split commit, a docs-only commit, an amend), run:
 
    ```bash
-   ~/.claude/skills/koji/bin/koji-memory guard-staged; GUARD=$?
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory guard-staged; GUARD=$?
    [ "$GUARD" = 0 ] || echo "Memory guard failed (exit $GUARD) — nothing committed; changes remain staged."
    [ "$GUARD" = 0 ] && [ -z "$(git diff --cached --name-only)" ] && echo "Nothing left staged after the memory guard — commit skipped."
    true
@@ -785,14 +801,15 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 7. **After committing**, run `git status`. If the worktree is clean, move on. If there are unexpected leftover changes, **report them to the user** but do NOT create additional commits. Let the user decide in the next step or manually. If the gate aborted the commit, say so here again in one line. Then clean up this session's leftovers, whether or not the commit landed (koji-scratch finds the checkout itself):
    ```bash
-   ~/.claude/skills/koji/bin/koji-scratch clean   # registered temp builds, finished runs: show its line when it removed or kept anything
-   ~/.claude/skills/koji/bin/koji-run-keep prune || true   # list-only (no prompts): show completed+merged kept runs ready to retire
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch clean --keep-watch   # show removed, kept or unregistered paths and link the decision record
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-keep prune || true   # list-only (no prompts): show completed+merged kept runs ready to retire
    ```
 
 8. **Delete the session-start sentinel and per-session state** so the next `/kick-off` creates a fresh boundary — **only when this wrap's commit landed** (or there was nothing to commit). If the gate aborted, the memory guard failed or the commit command itself failed (sub-steps 4–5), skip this step entirely: the marker and per-session state stay for the wrap that eventually lands it (sub-step 7's leftover cleanup already ran).
    ```bash
-   source ~/.claude/skills/koji/bin/koji-source koji-detect || exit $?   # nothing below may run on empty paths
-   ~/.claude/skills/koji/bin/koji-memory seen 2>/dev/null || true
+   source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect || exit $?   # nothing below may run on empty paths
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory seen 2>/dev/null || true
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch watch --clear || true
    rm "$SESSION_DIR/start" "$SESSION_DIR/start-session" 2>/dev/null || :
    # a borrowed marker (a linked worktree reading the main checkout's) goes only when this session wrote it
    if [ "$SESSION_START_FROM" = main ] && [ "$SESSION_START_OWNED" = 1 ]; then rm "$MAIN_SESSION_DIR/start" "$MAIN_SESSION_DIR/start-session" 2>/dev/null || :; fi

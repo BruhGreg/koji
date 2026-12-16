@@ -13,15 +13,16 @@ s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index(sys.argv[2])
 for _ in range(int(sys.argv[3])):
     j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j); i = k + 4
-b = s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = b.replace('VERDICT_JSON="<Output JSON path captured from /duet-review\'s Step 6 summary>"', 'VERDICT_JSON="$TEST_VERDICT"')
 open(sys.argv[4], "w").write(b + "\n")
 PY
 }
 _repo() {   # a project with one commit; START is its sha
   P="$TMP/proj"; rm -rf "$P" "$TMP/run"; mkdir -p "$P" "$TMP/run"
-  ( cd "$P" && git init -q && printf 'line one\n' > a.txt && git add . \
-    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm start )
+  # Step 2d also creates a dangling commit with git commit-tree.
+  ( cd "$P" && git init -q && git config user.name t && git config user.email t@example.invalid \
+    && printf 'line one\n' > a.txt && git add . && git -c commit.gpgsign=false commit -qm start )
   START=$(git -C "$P" rev-parse HEAD)
   printf 'codex|high|high|inherit\n' > "$TMP/run/duet-setup"
   printf '1\n' > "$TMP/run/retries"
@@ -723,6 +724,36 @@ test_a_codex_lead_substitutes_its_own_family_once() {
   assert_eq "['codex'] ['outside']" "$(_v "'%s %s' % (v['reviewers'], v['unavailable'])")"
 }
 
+test_consult_replay_checks_external_files_on_the_same_attempt() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "$D2" 4 "$TMP/consult.sh"
+  local r="$TMP/run" external="$(cd "$TMP" && pwd -P)/external" leg reply
+  leg="$r/gate-g1-attempt-0-consult-agy"
+  mkdir -p "$TMP/consult-fake/home"
+  cp "$KOJI/tests/fixtures/fake-agy" "$TMP/consult-fake/agy"
+  chmod +x "$TMP/consult-fake/agy"
+  local -a call=("$TMP/consult.sh" attempt=0 FAM=agy CONSULT_PROMPT="Reconsider this fix."
+    "PATH=$TMP/consult-fake:$(_clean_sys_path)" "HOME=$TMP/consult-fake/home"
+    "FAKE_AGY_DIR=$TMP/consult-fake" FAKE_AGY_MODE=success)
+  printf '%s\n' "$external" > "$r/gate-g1-extra-paths"
+  echo original > "$external"
+  (cd "$P" && "$KOJI/bin/koji-extra-paths" start "$r/gate-g1") || { _fail baseline; return; }
+  echo first > "$external"; _run "$TMP/2c.sh"; assert_exit 0 "$RC"
+  reply='[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":"ok"}]'
+  _run "${call[@]}" "FAKE_AGY_REPLY=$reply"
+  assert_file_contains WITHDRAW "$leg.raw"
+  [ -s "$leg.provider.dispatch.json" ] || { _fail journal; return; }
+  rm "$leg.exit"
+  reply='[{"fingerprint":"a.txt:1:bug","verdict":"RECONFIRM","guidance":"still wrong"}]'
+  _run "${call[@]}" "FAKE_AGY_REPLY=$reply"
+  assert_file_contains WITHDRAW "$leg.raw" "unchanged inputs replay the completed consult"
+  echo second > "$external"; _run "$TMP/2c.sh"; assert_exit 0 "$RC"
+  _run "${call[@]}" "FAKE_AGY_REPLY=$reply"
+  assert_file_contains RECONFIRM "$leg.raw" "a changed external file requires a new consult"
+  assert_eq 2 "$(grep -c call "$TMP/consult-fake/stream.calls")"
+  echo third > "$external"; _run "${call[@]}" "FAKE_AGY_REPLY=$reply"
+  assert_exit 79 "$RC" "do not consult on a stale snapshot"
+}
+
 test_the_consult_never_names_the_lead_as_an_outside_voice() {
   local L=CODEX_THREAD_ID=t1
   _repo; _fk; _cut "$D2" 3 "$TMP/ask.sh"; _cut "$D2" 4 "$TMP/consult.sh"
@@ -899,7 +930,7 @@ _step1() {   # _step1 <plan front matter lines…> — Step 1's block, run as an
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 1 — Identify checkpoints"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
-b = s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = b.replace("<resolved-path>", "plan.md").replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto")
 b = b.replace("<final-review depth words: +claude, none, or empty>", "")
 b = b.replace('"$KOJI"/bin/koji-config set duet_setup "$TUPLE"', ':')
@@ -949,7 +980,7 @@ test_step_4_keeps_the_run_records_and_names_the_path() {
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 4 — Plan reconciliation"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
-b = s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = b.replace("<plan file name without .md>", "my-plan").replace("<Output JSON path, or leave this argument out>", "$TEST_VERDICT")
 open(sys.argv[2], "w").write(b + "\n")
 PY
@@ -964,4 +995,175 @@ PY
   assert_exit 0 "$RC" "a non-koji project: the block never fails"
   assert_file_contains "Kept run records: none" "$TMP/out"
   [ ! -e "$TMP/run/kept-dir" ] && _ok || _fail "no kept-dir"
+}
+
+test_external_text_moves_with_a_fix_and_cannot_change_before_pass() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "$D2" 1 "$TMP/2d.sh"
+  local r="$TMP/run" file="$(cd "$TMP" && pwd -P)/outside text"
+  printf '%s\n' "$file" > "$r/gate-g1-extra-paths"
+  printf 'before\n' > "$file"
+  ( cd "$P" && "$KOJI/bin/koji-extra-paths" start "$r/gate-g1" ) || { _fail 'missing external baseline'; return; }
+  printf 'first\n' > "$file"
+  _run "$TMP/2c.sh" "GATE_CHECK_CMD=true private-label" "GATE_REVIEW_COMMAND=smoke-test"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "smoke-test" "$r/prompt-g1-attempt-0.txt"
+  assert_file_not_contains "private-label" "$r/prompt-g1-attempt-0.txt"
+  assert_file_contains "+first" "$r/prompt-g1-attempt-0.txt"
+  printf '[%s]' "$(_f high 1 bug)" > "$r/findings-g1-attempt-0.json"
+  _run "$TMP/2d.sh"
+  assert_file_contains "attempting fix" "$TMP/out"
+  printf 'fixed\n' > "$file"
+  _run "$TMP/2c.sh" GATE_CHECK_CMD=true
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "-first" "$r/diff-g1-attempt-1.patch"
+  assert_file_not_contains "-before" "$r/diff-g1-attempt-1.patch"
+  assert_file_contains "+fixed" "$r/diff-g1-attempt-1.patch"
+  printf '[]\n' > "$r/findings-g1-attempt-1.json"
+  printf 'concurrent\n' > "$file"
+  _run "$TMP/2d.sh"
+  assert_file_contains "extra files changed" "$TMP/out"
+  assert_file_not_contains "PASS (" "$TMP/out"
+  [ ! -e "$r/gate-g1-snapshot.txt" ] && _ok || _fail 'advanced despite a changed file'
+}
+
+test_granted_consult_retry_uses_the_normal_fix_handoff() {
+  _repo; _cut "$D2" 1 "$TMP/2d.sh"; _cut "$D2" 2 "$TMP/after.sh"
+  local r="$TMP/run" g="$TMP/run/gate-g1-attempt-0"
+  touch "$r/gate-g1.blocking"
+  echo codex > "$g-backend.txt"
+  echo '{"example":"old text"}' > "$g.extra"
+  _after g1
+  assert_file_contains 'grant once, then rerun the 2d decision' "$TMP/out"
+  "$KL" grant "$r" gate-g1 >/dev/null
+  _run "$TMP/2d.sh"
+  assert_file_contains 'attempting fix' "$TMP/out"
+  assert_eq "$(cat "$g.extra")" "$(cat "$r/gate-g1-attempt-1.extra-base")" 'same reviewed external base'
+  assert_file_contains 'still wrong' "$r/gate-g1-attempt-1.prior.json"
+}
+
+test_replacement_final_verdict_restarts_the_fix_round() {
+  _final_fixture
+  local r="$TMP/run"
+  _run "$TMP/3c-1.sh"
+  _reviewed 1
+  echo '[]' > "$r/findings-final-fixes-1-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  "$KL" next "$r" final >/dev/null
+  _run "$TMP/3c-1.sh"
+  assert_eq 2 "$("$KL" get "$r" final round)" "same review retains progress"
+  mkdir -p "$r/next-review"
+  "$KOJI/bin/koji-py" -c 'import json,sys; print(json.dumps(dict(json.load(open(sys.argv[1])), verdict_version="v3")))' "$r/verdict.json" > "$r/next-review/verdict.json"
+  "$KOJI/bin/koji-run-record" final-scope "$r" "$r/next-review/verdict.json"
+  assert_eq 2 "$("$KL" get "$r" final round)" "same verdict in new temporary directory retains progress"
+  mkdir -p "$r/verdict-history"
+  echo 'before consult' > "$r/verdict-history/findings-final-fixes-1-attempt-0.pre-consult.json"
+  echo 'ordinary' > "$r/gate-final-fixes-123456-extra-paths"
+  echo 'PASS OLD' > "$r/final-result"
+  printf '{"verdict":"REJECT","high_consensus":[{"severity":"high","file":"new","line":5,"category":"bug","description":"new blocker"}]}\n' > "$r/verdict.json"
+  _run "$TMP/3c-1.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq 1 "$("$KL" get "$r" final round)" "replacement review begins at 1"
+  assert_file_contains "new blocker" "$r/gate-final-fixes-1-attempt-0.prior.json"
+  [ ! -e "$r/findings-final-fixes-1-attempt-0.json" ] && [ ! -e "$r/final-result" ] && _ok || _fail "reused old verdict"
+  find "$r/verdict-history" -name final-result -exec cat {} \; > "$TMP/history"
+  assert_file_contains 'PASS OLD' "$TMP/history" 'preserve earlier outcomes'
+  assert_file_contains ordinary "$r/gate-final-fixes-123456-extra-paths"
+  local saved
+  saved=$(find "$r/verdict-history" -name final-scope.json | head -1)
+  assert_file_contains h1 "$saved" 'retain original HIGHs even if the child is gone'
+  assert_file_contains 'before consult' "$(dirname "$saved")/verdict-history/findings-final-fixes-1-attempt-0.pre-consult.json"
+}
+
+test_manual_receipt_follows_the_freeze_and_rejects_concurrent_changes() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"
+  local r="$TMP/run" file="$(cd "$TMP" && pwd -P)/manual file"
+  echo "$file" > "$r/gate-g1-extra-paths"
+  echo before > "$file"
+  (cd "$P" && "$KOJI/bin/koji-extra-paths" start "$r/gate-g1")
+  echo reviewed > "$file"
+  _run "$TMP/2c.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains 'Never credit results from before the freeze' "$SKILL"
+  echo concurrent > "$file"
+  (cd "$P" && "$KOJI/bin/koji-run-record" receipt "$r" g1 --attempt 0 \
+    --tree "$r/gate-g1-attempt-0.tree" --cmd manual --exit 0) 2>/dev/null
+  assert_exit 1 $? "a manual check cannot go on a different snapshot"
+  [ ! -e "$r/gate-g1-receipts.json" ] && _ok || _fail 'recorded a stale check'
+}
+
+test_consults_retain_decisions_before_slots_are_cleared() {
+  _repo; _cut "$D2" 2 "$TMP/after.sh"
+  local g="$TMP/run/gate-final-fixes-1-attempt-0"
+  echo '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":"first opinion"}]' > "$g-consult-claude.json"
+  _after final-fixes-1
+  rm "$g-consult-claude.json"
+  echo 'TIMEOUT' > "$g-consult-agy.failed"
+  _after final-fixes-1
+  cat "$TMP/run/verdict-history/"*.json > "$TMP/history"
+  assert_file_contains 'first opinion' "$TMP/history"
+  assert_file_contains 'TIMEOUT' "$TMP/history"
+}
+
+test_restarting_final_review_rejects_a_delayed_external_verdict() {
+  _repo
+  _cut '### Step 3b — Final' 1 "$TMP/refreeze.sh"
+  _cut '### Step 3b-gate' 1 "$TMP/accept.sh"
+  _cut "If a final fix changes a selected external file" 1 "$TMP/recheck.sh"
+  local r="$TMP/run" review="$TMP/delayed" first="$TMP/A" last="$TMP/B" block file
+  mkdir "$review"
+  echo 'Git edit' >> "$P/a.txt"
+  printf '%s\n' "$first" "$last" > "$r/gate-g1-extra-paths"
+  (cd "$P" && "$KOJI/bin/koji-extra-paths" start "$r/gate-g1")
+  echo first > "$first"; echo last > "$last"
+  _run "$TMP/refreeze.sh" START_SHA="$START" NO_FINAL_REVIEW=
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  cp "$r/external.final" "$review/external.final"
+  cp "$r/final-diff.patch" "$review/diff.patch"
+  echo '{"cross_review_required":true,"cross_review_done":true,"exit_code":0}' > "$review/verdict.json"
+  _run "$TMP/accept.sh" TEST_VERDICT="$review/verdict.json" NO_FINAL_REVIEW=
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  # Reverting A leaves B as a suffix of the old patch. Reverting B leaves
+  # an empty external patch. Neither is the input the old verdict reviewed.
+  for file in "$first" "$last"; do
+    rm "$file"
+    _run "$TMP/refreeze.sh" START_SHA="$START" NO_FINAL_REVIEW=
+    assert_exit 0 "$RC" "$(cat "$TMP/out")"
+    for block in accept recheck; do
+      _run "$TMP/$block.sh" TEST_VERDICT="$review/verdict.json" NO_FINAL_REVIEW=
+      assert_exit 1 "$RC" "$block rejected outdated review after reverting $file"
+      assert_file_contains 'BLOCKED' "$TMP/out"
+    done
+  done
+  cp "$r/external.final" "$review/external.final"
+  cp "$r/final-diff.patch" "$review/diff.patch"
+  _run "$TMP/accept.sh" TEST_VERDICT="$review/verdict.json" NO_FINAL_REVIEW=
+  assert_exit 0 "$RC" "current review with no net external changes"
+  rm "$r/external.final"
+  _run "$TMP/recheck.sh" TEST_VERDICT="$review/verdict.json" NO_FINAL_REVIEW=
+  assert_exit 1 "$RC" "losing the parent snapshot cannot skip the final check"
+}
+
+test_blocked_final_review_names_and_holds_its_private_run() {
+  _final_fixture
+  _cut "If a final fix changes a selected external file" 1 "$TMP/verify-final.sh"
+  echo '{}' > "$TMP/run/external.final"
+  echo '["gate-g1"]' > "$TMP/run/external-gates.json"
+  _run "$TMP/verify-final.sh"
+  assert_exit 1 "$RC" "incomplete external review"
+  assert_file_contains 'BLOCKED' "$TMP/run/final-result"
+  assert_file_contains "$TMP/run" "$TMP/out" 'show the recovery path'
+  [ -f "$TMP/run/keep" ] && _ok || _fail 'missing recovery marker'
+  echo "owner choice" > "$TMP/run/keep"
+  _run "$TMP/verify-final.sh"
+  assert_file_contains 'owner choice' "$TMP/run/keep"
+}
+
+test_gate_names_are_safe_for_positional_arguments() {
+  _repo
+  local name id
+  sed -n '/^   gate_id=/,/^   # Record authoring family/{ /^   # Record authoring family/d; p; }' "$SKILL" > "$TMP/gate-id"
+  for name in '[API]' '資料庫' 'final fixes'; do
+    id=$(gate_name="$name"; source "$TMP/gate-id"; printf '%s' "$gate_id")
+    case "$id" in ''|-*|final-fixes-*) _fail "reserved or unsafe id $id" ;; *) _ok ;; esac
+  done
 }

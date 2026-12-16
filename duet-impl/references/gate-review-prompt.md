@@ -26,7 +26,8 @@ Check:
 - **Docstrings and comments describe the code, not its history.** New or changed docstrings and comments must read to open-source product standard: what the thing does, what it needs, what it returns, any constraint a caller must know; usage examples are fine where the language's docstring convention supports them. Flag any that carry dates, version numbers, plan or gate names, reviewer references, "per X", "see plan Y", or a decision's rationale. A "why" that explains a non-obvious constraint in the code itself ("must run before X because Y holds the lock") is about the code and is fine. Surface as `style`, severity `medium`.
 
 Rules:
-- One finding per discrete issue; do not bundle.
+- Test the reverse order of operations, combined states, and an interruption between an external effect and its state update.
+- Report one issue per finding. For HIGH, give a concrete trigger, affected platform and reachable caller. Mark any unknown explicitly.
 - Skip speculation ("this MIGHT break if…") unless you can name the trigger.
 - Skip anything in the KNOWN ISSUES block below, unless the diff makes it worse.
 
@@ -43,7 +44,9 @@ Schema per entry (matches duet-review/references/reviewer-prompt.md):
   "file": "<relative-path>",
   "line": <integer>,
   "description": "<what is wrong, 1-3 sentences>",
-  "trigger": "<the input or call path that makes it happen on a real run>",
+  "trigger": "<input, condition or minimal reproducer>",
+  "platform": "<affected OS, runtime or target>",
+  "caller": "<reachable entry point and path to the changed code>",
   "likelihood": "expected" | "plausible" | "rare",
   "suggested_fix": {
     "type": "mechanical" | "complex",

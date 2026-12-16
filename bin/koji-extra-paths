@@ -1,0 +1,328 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""Freeze owner-selected text files outside the checkout for one gate.
+
+koji-extra-paths start <gate-prefix>           before the first edit
+koji-extra-paths diff <gate-prefix> <attempt>  append stdout to the Git patch
+koji-extra-paths same <gate-prefix> <attempt>  verify before PASS
+koji-extra-paths carry <run-dir> <prior-run|--prior-run-git-only>  restore skipped gates
+koji-extra-paths check <snapshot>              verify an embedded checkpoint
+koji-extra-paths final <run-dir>               freeze all gates for final review
+koji-extra-paths verify <run-dir> <review-patch>  require exact coverage
+The prefix is <run-dir>/gate-<id>. Snapshots stay in the private run directory.
+"""
+import contextlib
+import difflib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+
+def stop(message):
+    sys.exit("koji-extra-paths: " + str(message))
+
+
+def seen_alias(spellings, path, meta):
+    # Case folding alone loses files on case-sensitive volumes. Even the
+    # same inode can have distinct hard links named Config and config.
+    parent = path.parent.stat()
+    key = (str(path).casefold(), parent.st_dev, parent.st_ino, meta.st_dev, meta.st_ino)
+    if key not in spellings:
+        spellings[key] = path
+        return
+    first = spellings[key]
+    if meta.st_nlink == 1 or first.name == path.name:
+        return str(first)
+    folded = path.name.casefold()
+    if sum(name.casefold() == folded for name in os.listdir(path.parent)) == 1:
+        return str(first)
+
+
+def prior_spellings(run, gates, paths):
+    # Check only previous selections with a matching spelling. Their current
+    # contents do not belong to this gate's baseline or its size limit.
+    wanted = {os.path.abspath(p).casefold() for p in paths if p}
+    manifests = {p.name[:-len("-extra-paths")]: p for p in run.glob("gate-*-extra-paths")}
+    spellings = {}
+    for gate in gates:
+        manifest = manifests[gate]
+        if manifest.is_symlink():
+            stop("manifest must not be a symlink")
+        for raw in manifest.read_text(encoding="utf-8").splitlines():
+            if not raw or os.path.abspath(raw).casefold() not in wanted:
+                continue
+            path = Path(os.path.abspath(raw))
+            try:
+                meta = path.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(meta.st_mode):
+                seen_alias(spellings, path, meta)
+    return spellings
+
+
+def snapshot(paths, *, merge_aliases=False, prior=None):
+    root = os.path.realpath(os.getcwd())
+    result = {}
+    spellings = {} if prior is None else prior
+    aliases = {}
+    remaining = 2 * 1024 * 1024
+    for raw in paths:
+        if not raw:
+            continue
+        path = Path(raw)
+        if not path.is_absolute() or any(ord(c) < 32 for c in raw):
+            stop("expected an absolute path on its own line")
+        resolved = os.path.realpath(raw)
+        if os.path.normcase(resolved) != os.path.normcase(os.path.abspath(raw)):
+            stop("use the physical path, without links: " + raw)
+        # Preserve the selected spelling when reopening a file. Windows
+        # realpath can recase a drive, and NTFS supports case-sensitive folders.
+        selected = os.path.abspath(raw)
+        # realpath preserves case on macOS even on a case-insensitive volume.
+        # Compare directory identity, including above a not-yet-created file.
+        for parent in Path(resolved).parents:
+            try:
+                if parent.samefile(root):
+                    stop("use the Git diff for checkout files: " + raw)
+            except FileNotFoundError:
+                continue
+        if any(p.lower() == ".git" for p in path.parts) or path.is_symlink():
+            stop("refusing a link or Git metadata: " + raw)
+        if selected in result:
+            continue
+        try:
+            meta = path.lstat()
+        except FileNotFoundError:
+            result[selected] = None
+            continue
+        if not stat.S_ISREG(meta.st_mode):
+            stop("expected a regular file: " + raw)
+        fd = os.open(raw, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if not os.path.samestat(meta, os.fstat(fd)):
+                stop("file changed while opening: " + raw)
+            if merge_aliases or prior is not None:
+                first = seen_alias(spellings, Path(selected), meta)
+                if first and first != selected:
+                    if merge_aliases:
+                        continue
+                    aliases[selected] = first
+            data = fh.read(remaining + 1)
+        remaining -= len(data)
+        if remaining < 0 or b"\0" in data:
+            stop("extra files must be UTF-8 text totaling at most 2 MiB")
+        result[selected] = data.decode("utf-8")
+    # Only .extra-start carries alias evidence. Its other keys must be
+    # absolute paths, so the metadata cannot collide with a selected file.
+    if aliases:
+        result["aliases"] = aliases
+    return result
+
+
+def store(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(fh.name, path)
+
+
+def patch(old, new):
+    for name in sorted(new):
+        a, b = old[name], new[name]
+        if a == b:
+            continue
+        print("diff --extra " + name)
+        if a is None or b is None:
+            print("new file" if a is None else "deleted file")
+        # Prompt readers and Windows text pipes can normalize CRLF to LF.
+        # Make carriage returns visible, including in line-ending-only edits.
+        if "\r" in (a or "") or "\r" in (b or ""):
+            print(r"Escaped text: \r denotes a carriage return and \\ a literal backslash.")
+            a, b = ((s or "").replace("\\", "\\\\").replace("\r", "\\r") for s in (a, b))
+        for line in difflib.unified_diff((a or "").splitlines(True), (b or "").splitlines(True),
+                                         "/dev/null" if a is None else name, "/dev/null" if b is None else name):
+            sys.stdout.write(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+
+
+def baselines(run):
+    # A deferred gate cannot rely on Git for these files. Keep the first
+    # baseline for each path even when a later gate edits that path again.
+    index = run / "external-gates.json"
+    manifests = {f.name[:-len("-extra-paths")] for f in run.glob("gate-*-extra-paths")}
+    bases = {f.name[:-len(".extra-start")] for f in run.glob("gate-*.extra-start")}
+    if not (manifests or bases or index.exists() or (run / "external.patch").exists()
+            or (run / "external.final").exists()):
+        return
+    gates = json.loads(index.read_text(encoding="utf-8"))
+    if not isinstance(gates, list) or not gates or set(gates) != manifests or manifests != bases:
+        stop("incomplete external gate records")
+    by_gate = {}
+    earlier = set()
+    for gate in gates:
+        manifest = run / (gate + "-extra-paths")
+        initial = run / (gate + ".extra-start")
+        if manifest.is_symlink() or initial.is_symlink():
+            stop("manifest and baseline must not be symlinks")
+        paths = manifest.read_text(encoding="utf-8").splitlines()
+        old = json.loads(initial.read_text(encoding="utf-8"))
+        if not isinstance(old, dict):
+            stop("invalid external baseline")
+        aliases = old.pop("aliases", {})
+        if set(old) != {os.path.abspath(p) for p in paths if p}:
+            stop("external file list changed")
+        if not isinstance(aliases, dict) or not aliases.keys() <= old.keys():
+            stop("invalid external aliases")
+        for name in old:
+            if name in aliases:
+                first = aliases[name]
+                if first not in earlier or first == name or first.casefold() != name.casefold():
+                    stop("invalid external alias")
+            earlier.add(name)
+        by_gate[gate] = old, aliases
+    return by_gate
+
+
+def carry(run, source):
+    if source == "--prior-run-git-only":
+        return
+    if not source:
+        stop("provide the earlier run or confirm that all prior work, including this gate, was Git-only")
+    prior = Path(source)
+    records = [json.loads((d / "run-record.json").read_text(encoding="utf-8")) for d in (prior, run)]
+    if (prior.samefile(run) or any(rec.get("skill") != "duet-impl" or
+            not os.path.samefile(rec["worktree"], os.getcwd()) for rec in records)
+            or any(records[0][key] != records[1][key] for key in ("plan", "walk", "base_sha"))):
+        stop("different checkout, plan, walk or base")
+    gates = baselines(prior)
+    if not gates:
+        stop("missing prior external baselines")
+    # A restarted blocking gate must see the original edits even if the
+    # owner skipped the final review. Preserve both gate IDs and ordering.
+    for before, _ in gates.values():
+        snapshot(before)
+    if (run / "external-gates.json").exists():
+        stop("carry external files before the first gate")
+    for gate, (before, aliases) in gates.items():
+        store(run / (gate + ".extra-start"), dict(before, aliases=aliases) if aliases else before)
+        with (run / (gate + "-extra-paths")).open("x", encoding="utf-8") as manifest:
+            manifest.writelines(p + "\n" for p in before)
+    store(run / "external-gates.json", list(gates))
+
+
+def final_scope(run, review=None):
+    gates = baselines(run)
+    embedded = review.with_name("external.final") if review is not None else None
+    if gates is None:
+        if embedded is not None and os.path.lexists(embedded):
+            stop("unexpected external snapshot in final review")
+        return
+    before = {}
+    aliases = {}
+    for old, verified in gates.values():
+        aliases.update(verified)
+        for path, data in old.items():
+            before.setdefault(path, data)
+    # In gate order, charge each verified alias once and keep its first baseline.
+    now = snapshot(before, merge_aliases=True)
+    # Once deleted, a file can no longer prove two names are aliases.
+    # Use the evidence from gate start only when both names are gone.
+    missing = {name for name, data in now.items() if data is None}
+    for name, first in aliases.items():
+        if name in missing and first in missing:
+            del now[name]
+    frozen = run / "external.final"
+    diff = run / "external.patch"
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        patch(before, now)
+    expected = out.getvalue().encode("utf-8")
+    if review is None:
+        store(frozen, now)
+        with tempfile.NamedTemporaryFile(dir=run, delete=False) as tmp:
+            tmp.write(expected)
+        os.replace(tmp.name, diff)
+    else:
+        if any(p.is_symlink() or not p.is_file() for p in (frozen, diff, embedded, review)):
+            stop("missing or linked final review snapshot or patch")
+        captured = frozen.read_bytes()
+        if now != json.loads(captured) or expected != diff.read_bytes():
+            stop("external files changed during the final review")
+        # Re-entering Step 3b replaces the parent snapshot. A delayed verdict
+        # must still describe that exact scope, even when no edits remain.
+        if embedded.read_bytes() != captured:
+            stop("final review used a different external snapshot")
+        with review.open("rb") as fh:
+            # The Git patch comes first. Compare from the first external
+            # header so an older, larger patch cannot match by suffix.
+            header = next((line for line in fh if line.startswith(b"diff --extra ")), b"")
+            if header + fh.read(len(expected) + 1) != expected:
+                stop("final review did not include the exact external patch")
+
+
+def main():
+    if len(sys.argv) < 3:
+        stop(__doc__)
+    op, prefix = sys.argv[1:3]
+    if op == "carry" and len(sys.argv) == 4:
+        return carry(Path(prefix), sys.argv[3])
+    if op == "check" and len(sys.argv) == 3:
+        expected = json.loads(Path(prefix).read_text(encoding="utf-8"))
+        if not isinstance(expected, dict) or snapshot(expected) != expected:
+            stop("external files changed since review")
+        return
+    if op == "final" and len(sys.argv) == 3:
+        return final_scope(Path(prefix))
+    if op == "verify" and len(sys.argv) == 4:
+        return final_scope(Path(prefix), Path(sys.argv[3]))
+    manifest = Path(prefix + "-extra-paths")
+    initial = Path(prefix + ".extra-start")
+    if op == "start" and len(sys.argv) == 3:
+        attempt = None
+    elif op in ("diff", "same") and len(sys.argv) == 4 and sys.argv[3].isdigit():
+        attempt = Path(prefix + "-attempt-" + sys.argv[3])
+    else:
+        stop(__doc__)
+    if manifest.is_symlink():
+        stop("manifest must not be a symlink")
+    if not manifest.exists() and not initial.exists() and not (attempt and Path(str(attempt) + ".extra").exists()):
+        return
+    paths = manifest.read_text(encoding="utf-8").splitlines()
+    if op == "start":
+        index = initial.parent / "external-gates.json"
+        gates = json.loads(index.read_text(encoding="utf-8")) if index.exists() else []
+        if not initial.exists():
+            prior = prior_spellings(initial.parent, gates, paths)
+            store(initial, snapshot(paths, prior=prior))
+        if Path(prefix).name not in gates:
+            store(index, gates + [Path(prefix).name])
+    base = initial
+    if attempt:
+        current = Path(str(attempt) + ".extra")
+        if op == "same":
+            base = current
+        elif Path(str(attempt) + ".base").exists():
+            base = Path(str(attempt) + ".extra-base")
+    previous = json.loads(base.read_text(encoding="utf-8"))
+    if base == initial:
+        previous.pop("aliases", None)
+    if set(previous) != {os.path.abspath(p) for p in paths if p}:
+        stop("the extra file list changed after the baseline")
+    if op == "start":
+        return
+    now = snapshot(paths)
+    if op == "same":
+        if now != previous:
+            stop("an extra file changed during review")
+        return
+    store(current, now)
+    patch(previous, now)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        stop(error)

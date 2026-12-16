@@ -23,8 +23,9 @@ EOF
   printf '#!/bin/sh\necho Darwin\n' > "$TMP/darwin/uname"; printf '#!/bin/sh\necho Linux\n' > "$TMP/linux/uname"
   chmod +x "$TMP/fail/systemd-inhibit" "$TMP/darwin/uname" "$TMP/linux/uname"
 }
-_ka() {   # LINUX=1 _ka … runs the Linux branch; DENIED=1 refuses its inhibitor
+_ka() {   # LINUX=1 or WINDOWS=1 selects the platform; DENIED=1 refuses a hold
   local os=darwin; [ -n "${LINUX:-}" ] && os=linux
+  [ -n "${WINDOWS:-}" ] && os=windows
   env PATH="$TMP/$os:${DENIED:+$TMP/fail:}$TMP/fake:${ONLYPATH:-$PATH}" KOJI_KEEPAWAKE_BACKSTOP="${BACKSTOP:-30}" \
     KOJI_KEEPAWAKE_POLL=0.1 "$KA" "$@"
 }
@@ -115,6 +116,67 @@ test_linux_holds_with_systemd_inhibit() {
   _alive "$P"; assert_exit 0 $? "the hold runs"
   LINUX=1 _ka stop "$TMP/a/keepawake" >/dev/null
   _gone "$P"; assert_exit 0 $? "the hold ends"
+}
+
+_setup_windows() {
+  _setup
+  mkdir -p "$TMP/windows"
+  printf '#!/bin/sh\necho MINGW64_NT-10.0\n' > "$TMP/windows/uname"
+  cat > "$TMP/windows/cygpath" <<'EOF'
+#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = -aw ] || exit 1
+printf '%s\n' "$2"
+EOF
+  export KA_PYTHON="$(command -v python3)" KA_LOG="$TMP/windows/requests"
+  : > "$KA_LOG"
+  # Run the real Python wait loop with just the kernel32 API replaced.
+  cat > "$TMP/windows/python3" <<'EOF'
+#!/bin/sh
+if [ "$1" = --version ]; then exec "$KA_PYTHON" "$@"; fi
+{
+cat <<'PY'
+import ctypes, os, types
+def request(flags):
+    with open(os.environ["KA_LOG"], "a") as f:
+        print(hex(flags), file=f)
+    return int(not os.environ.get("DENIED"))
+ctypes.windll = types.SimpleNamespace(kernel32=types.SimpleNamespace(SetThreadExecutionState=request))
+PY
+cat
+} | "$KA_PYTHON" "$@"
+EOF
+  chmod +x "$TMP/windows/uname" "$TMP/windows/cygpath" "$TMP/windows/python3"
+}
+
+test_windows_holds_only_the_system_and_releases_it() {
+  _setup_windows
+  local rec="$TMP/a/run's file & [1]" pid
+  pid=$(_pid "$(WINDOWS=1 _ka start "$rec")")
+  _alive "$pid"; assert_exit 0 $? "Windows worker is running"
+  assert_eq "0x80000001" "$(cat "$KA_LOG")" "continuous system request without the display"
+  printf '%s\r\n' "$pid" > "$rec"
+  _ka status "$rec" >/dev/null; assert_exit 0 $? "status reads a CRLF pid"
+  _ka stop "$rec" >/dev/null
+  _gone "$pid"; assert_exit 0 $? "the worker ends"
+  assert_eq "$(printf '0x80000001\n0x80000000')" "$(cat "$KA_LOG")" "request cleared on the holding thread"
+}
+
+test_windows_reports_a_denied_request() {
+  _setup_windows
+  local rc=0 out
+  out=$(WINDOWS=1 DENIED=1 _ka start "$TMP/a/keepawake" 2>&1) || rc=$?
+  assert_exit 1 "$rc" "a Python process alone is not a successful power request"
+  assert_contains "not held" "$out"
+  assert_eq "" "$(ls -A "$TMP/a")" "no stale record or startup marker"
+}
+
+test_windows_clears_a_hold_at_the_backstop() {
+  _setup_windows
+  local pid
+  pid=$(_pid "$(WINDOWS=1 BACKSTOP=2 _ka start "$TMP/a/keepawake")")
+  _gone "$pid"; assert_exit 0 $? "the backstop ends an unattended hold"
+  assert_eq "0x80000000" "$(tail -n 1 "$KA_LOG")" "cleared on timeout"
+  _ka status "$TMP/a/keepawake" >/dev/null; assert_exit 1 $? "expired hold is inactive"
 }
 
 test_a_refused_inhibitor_is_reported() {

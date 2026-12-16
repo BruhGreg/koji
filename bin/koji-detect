@@ -9,8 +9,20 @@
 set -euo pipefail
 
 KOJI_DIR="${KOJI_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/koji}"
-KOJI_SKILLS="$HOME/.claude/skills/koji"
-case "$0" in */bin/koji-detect) _kd_own="$(cd "${0%/bin/koji-detect}" 2>/dev/null && pwd)" && [ -x "$_kd_own/bin/koji-config" ] && KOJI_SKILLS="$_kd_own" ;; esac
+# An explicit installation is shared by skill blocks in fresh shells.
+# Otherwise prefer the invoked checkout, including a symlink into it.
+if [ -n "${KOJI_SKILLS:-}" ]; then
+  case "$KOJI_SKILLS" in
+    /*|[A-Za-z]:/*) [ -x "$KOJI_SKILLS/bin/koji-config" ] ;;
+    *) false ;;
+  esac || { echo "koji-detect: KOJI_SKILLS must be an absolute koji install path" >&2; exit 2; }
+else
+  KOJI_SKILLS="$HOME/.claude/skills/koji"
+  case "$0" in
+    */*) _kd_own="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" &&
+         [ -x "$_kd_own/bin/koji-config" ] && KOJI_SKILLS="$_kd_own" ;;
+  esac
+fi
 
 # --- Detect project root ---
 if PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
@@ -206,7 +218,7 @@ SESSION_DIR="$KOJI_STATE_DIR/sessions/$(basename "$PROJECT_ROOT")-$_SESSION_HASH
 # The main checkout (koji-main-root; itself when this is the main checkout, or
 # when git is not available). A linked worktree has its own SESSION_DIR, but a
 # session that started in the main checkout wrote its marker there.
-case "$0" in */*) _KD_BIN="${0%/*}" ;; *) _KD_BIN="$KOJI_SKILLS/bin" ;; esac
+_KD_BIN="$KOJI_SKILLS/bin"
 MAIN_ROOT="$("$_KD_BIN/koji-main-root" 2>/dev/null || true)"
 [ -n "$MAIN_ROOT" ] || MAIN_ROOT="$PROJECT_ROOT"
 MAIN_SESSION_DIR="$KOJI_STATE_DIR/sessions/$(basename "$MAIN_ROOT")-$(_session_hash "$MAIN_ROOT")"

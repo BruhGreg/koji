@@ -16,7 +16,7 @@
 set -euo pipefail
 
 if [ -z "${DOCS_PATH:-}" ]; then
-  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="$HOME/.claude/skills/koji/bin/koji-detect"; eval "$("$_kd")"
+  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-detect"; eval "$("$_kd")"
 fi
 
 TARGET="$DOCS_PATH/CODEBASE_CONVENTIONS.md"

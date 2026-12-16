@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Prepare the lead's arbiter call or run the chosen outside CLI in /duet-impl Step 3c.
+#   koji-arbiter <run_dir> <round> <project_root>
+# The gate setup owns this choice. A separate final-review setup ends at 3b.
+# Only a validated outside reply lands in the ruling file. Exit 75 means no
+# ruling. Exit 78 or 79 stops the run like any other refused or invalid call.
+set -uo pipefail
+if [ "$#" != 3 ] || [ ! -d "$3" ]; then
+  echo "usage: koji-arbiter <run_dir> <round> <project_root>" >&2; exit 79
+fi
+BIN=$(cd "$(dirname "$0")" && pwd) || exit 79
+RUN="$1"; N="$2"; SETUP="$RUN/duet-setup"; X="$RUN/arbiter-$N"
+T=$(head -n1 "$SETUP") || exit 79
+PICK=$("$BIN/koji-duet-setup" resolve "$T" arbiter) || exit 79
+read -r CLI EFFORT MODEL TIMEOUT <<< "$PICK"
+PROMPT=$("$BIN/koji-arbiter-prompt" "$RUN" "$N") || exit 79
+# A failed retry must never leave the previous array for the owner block.
+if [ -e "$X.json" ]; then mv "$X.json" "$X.previous.json" || exit 79; fi
+if [ "$CLI" = lead ]; then
+  printf 'lead %s %s %s\n' "$EFFORT" "$MODEL" "$PROMPT"
+  exit 0
+fi
+for attempt in 1 2; do
+  "$BIN/koji-outside-exec" "$TIMEOUT" "$EFFORT" "$3" "$X.provider" --expect arbiter --only "$CLI" --setup "$SETUP" \
+    < "$PROMPT" > "$X.raw" 2> "$X.err"
+  rc=$?
+  cat "$X.provider" >&2
+  case "$rc" in
+    78|79) cat "$X.err" >&2; exit "$rc" ;;
+    0) if [ "$("$BIN/koji-duet-backend" provider "$X.provider")" = "$CLI" ] && "$BIN/koji-duet-findings-check" --arbiter "$X.raw"; then
+         mv "$X.raw" "$X.json" || exit 79
+         printf 'rulings %s %s\n' "$CLI" "$X.json"
+         exit 0
+       fi ;;
+    *) break ;;
+  esac
+done
+echo "koji-arbiter: no ruling from $CLI (see $X.provider and $X.err)" >&2
+exit 75

@@ -12,7 +12,7 @@ _cut() {   # _cut <heading> <out>: the first bash block under that heading
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index(sys.argv[2]); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
-open(sys.argv[3], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[3], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _run() {   # _run <script> → OUT (stdout+stderr), RC; RUN_DIR is $R
@@ -121,7 +121,7 @@ _step1_head() {   # the start of Step 1's block, up to the duet setup: the run d
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 1 — Setup"); j = s.index("```bash\n", i) + 8; k = s.index("# Duet setup (see", j)
-open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _head_snaps() {

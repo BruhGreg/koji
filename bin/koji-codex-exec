@@ -38,9 +38,10 @@
 # matching koji-timeout's own 125 so it classifies as ERROR and degrades rather
 # than hard-stopping the run).
 #
-# No `-c model=` on purpose: the model resolves from codex's own config, so a
-# new GPT model needs no koji change and no user is broken by lacking a pin.
-# `--json` reports no model, so the record names none (a reroute is noted).
+# Codex selects its own model unless the owner chose one in duet setup.
+# An explicit --model records a request. Reroutes are noted.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
 set -uo pipefail
 
 # Builtins only (no dirname): a host with a broken PATH must still reach the
@@ -63,6 +64,14 @@ koji_family_guard koji-codex-exec gpt || exit $?   # codex serves OpenAI models
 [ "$#" -eq 3 ] || { echo "usage: koji-codex-exec <timeout_secs> <effort> <project_root>" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"
 koji_check_dispatch_args koji-codex-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" || exit $?
+MODEL_ARGS=()
+if [ -n "${KOJI_CODEX_MODEL:-}" ]; then
+  case "$KOJI_CODEX_MODEL" in *[!a-zA-Z0-9._-]*) echo "koji-codex-exec: invalid model id — no call made" >&2; exit 79 ;; esac
+  [ "$("$KOJI_BIN/koji-lead" family-of "$KOJI_CODEX_MODEL")" = gpt ] \
+    || { echo "koji-codex-exec: expected a GPT model — no call made" >&2; exit 79; }
+  MODEL_ARGS=(--model "$KOJI_CODEX_MODEL")
+  printf 'koji-used: %s %s\n' "$EFFORT" "$KOJI_CODEX_MODEL" >&2
+fi
 
 note() { printf 'koji-note: %s\n' "$*" >&2; }
 
@@ -166,7 +175,7 @@ _codex_call() {
   : > "$LAST" 2>/dev/null || true
   "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$t" \
     codex exec - --json -o "$LAST" \
-      -C "$PROJECT_ROOT" -s read-only \
+      -C "$PROJECT_ROOT" -s read-only ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
       -c "model_reasoning_effort=\"$EFFORT\"" \
     < "$PROMPT_BUF" > "$EVENTS" 2> "$RAWERR"
   RC=$?
@@ -264,3 +273,4 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
 print(next(iter(ids)) if len(ids) == 1 else "")' "$EVENTS" 2>/dev/null)"
 fi
 exit "$RC"
+}

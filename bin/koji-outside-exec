@@ -4,7 +4,7 @@
 # each provider's adapter until one gives a usable reply, and records who
 # answered.
 #
-#   koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect <kind> [--leg <leg> | --only <provider>] [--replay]
+#   koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect <kind> [--leg <leg> | --only <provider>] [--setup <file> [--angle single|1-5]] [--replay]
 #                                          # prompt on stdin, reply on stdout
 #   koji-outside-exec --order              # the effective order, space-separated
 #   koji-outside-exec --available          # installed providers in order; exit 1 if none
@@ -15,6 +15,7 @@
 #   findings  koji-codex-classify --json-out + koji-duet-findings-check
 #   cross     … + koji-duet-findings-check --cross
 #   consult   … + koji-duet-findings-check --consult
+#   arbiter   … + koji-duet-findings-check --arbiter (requires a pinned CLI and setup)
 #   verdict   koji-codex-classify --prose (a VERDICT line on a clean exit)
 #   prose     a non-blank reply on a clean exit (default)
 # --only pins one provider. The /duet-impl consult uses it: only the provider
@@ -23,6 +24,8 @@
 # the order with the breaker below; `agy` / `codex` / `claude` pin that provider exactly
 # as --only does — in the pair, a breaker skip would drop a whole family. The
 # flag always takes a value: zsh passes `${X:+--only "$X"}` as ONE argument.
+# --setup resolves the model, effort and timeout from one frozen tuple for
+# each candidate in order. Without it the positional arguments apply as before.
 #
 # The record (<record>, e.g. "$RUN_DIR/outside.provider") is always written:
 #   line 1   <agy|codex|claude|none> <effort|-> — <attempt summary> [(<model>)]
@@ -73,6 +76,8 @@
 #        retry handles it, not a quota back-off.
 # Moving to the next provider is NOT a substitution: the record shows it, and
 # it never counts toward a call site's QUOTA_MAX_WAITS.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
 set -uo pipefail
 
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
@@ -95,13 +100,21 @@ koji_harness_guard koji-outside-exec || exit $?
 
 REPLAY=0
 if [ "${1:-}" = "--replay" ]; then REPLAY=1; shift; fi
-USAGE="usage: koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect findings|cross|consult|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude] [--replay]"
+USAGE="usage: koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect findings|cross|consult|arbiter|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude] [--setup <file> [--angle single|1-5]] [--replay]"
 [ "$#" -ge 4 ] || { echo "$USAGE" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"; RECORD="$4"; shift 4
 EXPECT=""; ONLY=""; LEG=""; HAS_ONLY=0; HAS_LEG=0
+SETUP=""; ANGLE=single
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --replay) REPLAY=1; shift ;;
+    --setup)
+      [ -f "${2:-}" ] && [ -r "$2" ] || { echo "koji-outside-exec: cannot read --setup" >&2; exit 79; }
+      SETUP=$("$KOJI_BIN/koji-duet-setup" validate "$(head -n1 "$2")") || exit 79
+      shift 2 ;;
+    --angle)
+      case "${2:-}" in single|[1-5]) ANGLE="$2" ;; *) echo "$USAGE" >&2; exit 79 ;; esac
+      shift 2 ;;
     --expect|--only|--leg)
       [ "$#" -ge 2 ] || { echo "koji-outside-exec: $1 needs a value" >&2; exit 79; }
       case "$1" in --expect) EXPECT="$2" ;; --only) ONLY="$2"; HAS_ONLY=1 ;; --leg) LEG="$2"; HAS_LEG=1 ;; esac
@@ -112,7 +125,7 @@ done
 # Required, like the record: a call site that drops it would silently get the
 # weakest check, and a reply in the wrong shape would never reach the next provider.
 [ -n "$EXPECT" ] || { echo "koji-outside-exec: --expect <findings|cross|consult|verdict|prose> is required — the dispatch block must name its output contract" >&2; exit 79; }
-case "$EXPECT" in findings|cross|consult|verdict|prose) ;; *) echo "koji-outside-exec: --expect must be findings|cross|consult|verdict|prose, got '$EXPECT'" >&2; exit 79 ;; esac
+case "$EXPECT" in findings|cross|consult|arbiter|verdict|prose) ;; *) echo "$USAGE" >&2; exit 79 ;; esac
 case "$ONLY" in ''|agy|codex|claude) ;; *) echo "koji-outside-exec: --only must be agy, codex or claude, got '$ONLY'" >&2; exit 79 ;; esac
 if [ "$HAS_LEG" = 1 ]; then
   [ "$HAS_ONLY" = 0 ] || { echo "koji-outside-exec: give --leg or --only, not both" >&2; exit 79; }
@@ -122,6 +135,13 @@ if [ "$HAS_LEG" = 1 ]; then
     *) echo "koji-outside-exec: --leg must be outside, agy, codex or claude, got '$LEG'" >&2; exit 79 ;;
   esac
 fi
+if [ "$ANGLE" != single ] && { [ -z "$SETUP" ] || [ -z "$ONLY" ] || [ "$EXPECT" != findings ]; }; then
+  echo "koji-outside-exec: --angle requires a pinned findings call with --setup" >&2; exit 79
+fi
+if [ "$EXPECT" = arbiter ]; then
+  [ -n "$SETUP" ] && [ -n "$ONLY" ] && PICK=$("$KOJI_BIN/koji-duet-setup" resolve "$SETUP" arbiter) && [ "${PICK%% *}" = "$ONLY" ] \
+    || { echo "koji-outside-exec: pin the arbiter named in --setup" >&2; exit 79; }
+fi
 # A dropped record argument shifts --expect into its place; refuse it by shape.
 case "$RECORD" in
   ''|-*) echo "koji-outside-exec: the record path is missing — the dispatch block must pass \"\$X.provider\" as the 4th argument" >&2; exit 79 ;;
@@ -130,10 +150,57 @@ case "$RECORD" in */*) RECORD_DIR="${RECORD%/*}" ;; *) RECORD_DIR=. ;; esac
 [ -d "$RECORD_DIR" ] || { echo "koji-outside-exec: the record's directory '$RECORD_DIR' does not exist — the dispatch block did not restore \$RUN_DIR" >&2; exit 79; }
 export KOJI_EXCLUDE_DIR="$RECORD_DIR"
 koji_check_dispatch_args koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" || exit $?
+BASE_EFFORT="$EFFORT"
+
+_candidate() {
+  local settings role="$1" provider
+  [ -n "$SETUP" ] || return 0
+  [ "$EXPECT" != arbiter ] || role=arbiter
+  settings=$("$KOJI_BIN/koji-duet-setup" resolve "$SETUP" "$role" "$ANGLE") || return 79
+  read -r provider EFFORT MODEL TIMEOUT <<< "$settings"
+  [ "$provider" = "$1" ] && [ -n "$TIMEOUT" ] || return 79
+  if [ "$MODEL" != inherit ]; then
+    case "$provider" in
+      agy) export KOJI_AGY_MODEL="$MODEL" ;;
+      claude) export KOJI_CLAUDE_MODEL="$MODEL" ;;
+      codex) export KOJI_CODEX_MODEL="$MODEL" ;;
+    esac
+  fi
+}
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/koji-outside.XXXXXX") || { echo "koji-outside-exec: cannot create a work dir in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
-LOCK_OWNED=0; REC_LOCK=""
-trap 'rm -rf "$WORK"; [ "$LOCK_OWNED" = 1 ] && [ -n "$REC_LOCK" ] && rmdir "$REC_LOCK" 2>/dev/null || true' EXIT
+LOCK_OWNED=0; REC_LOCK=""; ACTIVE=""; LOCK_OWNER=""
+_release_record_lock() {
+  [ "$LOCK_OWNED" = 1 ] || return 0
+  rmdir "$LOCK_OWNER" 2>/dev/null && rmdir "$REC_LOCK" 2>/dev/null || :
+  LOCK_OWNED=0
+}
+
+_reap_dead_dispatch() {
+  # A contender may reclaim only a named local owner that no longer exists.
+  # Unknown, foreign and legacy locks still time out without touching the record.
+  local marker pid why
+  [ -d "$REC_LOCK" ] && [ ! -L "$REC_LOCK" ] || return 1
+  for marker in "$REC_LOCK/$LOCK_HOST."*; do
+    [ -d "$marker" ] || continue
+    pid="${marker##*.}"
+    case "$pid" in ''|0*|*[!0-9]*) continue ;; esac
+    [ "$marker" = "$REC_LOCK/$LOCK_HOST.$pid" ] || continue
+    why=$(LC_ALL=C kill -0 "$pid" 2>&1) && continue
+    case "$why" in *"No such process"*)
+      # Only the contender that removed the dead owner's directory may
+      # remove the parent. Never recursively delete a new owner's marker.
+      rmdir "$marker" 2>/dev/null && rmdir "$REC_LOCK" 2>/dev/null && return 0 ;;
+    esac
+  done
+  return 1
+}
+_dispatch_cleanup() {
+  rm -rf "$WORK"
+  [ -z "$ACTIVE" ] || rmdir "$ACTIVE" 2>/dev/null || :
+  _release_record_lock
+}
+trap _dispatch_cleanup EXIT
 koji_buffer_prompt koji-outside-exec "$WORK/prompt" || exit $?
 JOURNAL="$RECORD.dispatch.json"
 
@@ -170,6 +237,7 @@ _usable() {   # _usable <attempt-dir> — the reply meets --expect
         findings) "$KOJI_BIN/koji-duet-findings-check" "$d/array" ;;
         cross)    "$KOJI_BIN/koji-duet-findings-check" --cross "$d/array" ;;
         consult)  "$KOJI_BIN/koji-duet-findings-check" --consult "$d/array" ;;
+        arbiter)  "$KOJI_BIN/koji-duet-findings-check" --arbiter "$d/array" ;;
       esac >/dev/null 2>&1 ;;
   esac
 }
@@ -212,7 +280,7 @@ if os.path.isfile(tsv):
         used_parts = used.split(None, 1) if used else []
         flagged_eff = used_parts[0] if used_parts else req_eff
         model_tok = used_parts[1] if len(used_parts) > 1 else None
-        flagged_model = model_tok if prov == "agy" else None
+        flagged_model = model_tok if prov in ("agy", "codex") else None
         observed_model = model_tok if prov == "claude" else None
         attempts.append({
             "attempt": int(att) if att.isdigit() else att,
@@ -231,7 +299,7 @@ with open(tmp, "w", encoding="utf-8") as f:
     json.dump({"schema_version": 1, "requested_effort": req, "attempts": attempts}, f, indent=2)
     f.write("\n")
 os.replace(tmp, dest)
-' "$WORK/meta.tsv" "$RECORD.meta.json" "$EFFORT" 2>/dev/null || true
+' "$WORK/meta.tsv" "$RECORD.meta.json" "$BASE_EFFORT" 2>/dev/null || true
 }
 _record() {   # _record <line-1> — line 1 plus every note
   { printf '%s\n' "$1"; cat "$WORK/notes"; } > "$RECORD" 2>/dev/null || true
@@ -404,8 +472,12 @@ payload = {
     "base_order": [x for x in base_order.split() if x],
     "tree_fp": tree_fp,
 }
+if sys.argv[9]:
+    payload.update(setup=sys.argv[9], angle=sys.argv[10])
+if any(sys.argv[11:]):
+    payload["model_overrides"] = sys.argv[11:]
 print(hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest())
-' "$WORK/prompt" "$EFFORT" "$EXPECT" "$EFFECTIVE_PIN" "$LEAD_FAM" "$EXCL_LIST" "$BASE_ORDER" "$PRE_TREE_FP" 2>/dev/null) || REQUEST_DIGEST=""
+' "$WORK/prompt" "$EFFORT" "$EXPECT" "$EFFECTIVE_PIN" "$LEAD_FAM" "$EXCL_LIST" "$BASE_ORDER" "$PRE_TREE_FP" "$SETUP" "$ANGLE" "${KOJI_AGY_MODEL:-}" "${KOJI_CLAUDE_MODEL:-}" "${KOJI_CODEX_MODEL:-}" 2>/dev/null) || REQUEST_DIGEST=""
 
 # --- replay path (verified BEFORE touching $RECORD; zero provider CLI calls) ----
 if [ "$REPLAY" = 1 ]; then
@@ -517,6 +589,7 @@ with open(os.path.join(work, "replay.meta"), "w", encoding="utf-8", newline="\n"
       continue
     fi
     N="$f2"; p="$f3"; MOVED="$f4"; OUTF="$f5"; ERRF="$f6"; EXITF="$f7"; CHG_B64="$f8"
+    _candidate "$p" || exit 79
     d="$WORK/$p"; mkdir -p "$d"
     cp "$OUTF" "$d/out" 2>/dev/null || { echo "koji-outside-exec: --replay: cannot read $OUTF" >&2; exit 80; }
     cp "$ERRF" "$d/err.all" 2>/dev/null || { echo "koji-outside-exec: --replay: cannot read $ERRF" >&2; exit 80; }
@@ -549,6 +622,27 @@ with open(os.path.join(work, "replay.meta"), "w", encoding="utf-8", newline="\n"
     SUMMARY="${SUMMARY:+$SUMMARY; }$p: $(cat "$d/reason")"
   done < "$WORK/replay.events"
 else
+  # Hold the lock until the attempt number is reserved. On timeout the
+  # current owner's record, journal and event streams must stay intact.
+  REC_LOCK="$RECORD.lock"
+  LOCK_HOST=$(uname -n) || exit 125
+  LOCK_OWNER="$REC_LOCK/$LOCK_HOST.$$"
+  LOCK_OWNED=0
+  _i=0
+  while [ "$_i" -lt 50 ]; do
+    if mkdir "$REC_LOCK" 2>/dev/null; then
+      if mkdir "$LOCK_OWNER" 2>/dev/null; then LOCK_OWNED=1; break; fi
+      rmdir "$REC_LOCK" 2>/dev/null || :
+      break
+    fi
+    _reap_dead_dispatch && continue
+    sleep 0.1 2>/dev/null || sleep 1
+    _i=$((_i + 1))
+  done
+  if [ "$LOCK_OWNED" != 1 ]; then
+    echo "koji-outside-exec: cannot lock $RECORD — no call made" >&2
+    exit 125
+  fi
   # A dispatch that dies after this point still leaves a record that says `none`.
   printf 'none - — dispatch did not finish\n' > "$RECORD" 2>/dev/null \
     || { echo "koji-outside-exec: cannot write the record '$RECORD' — no call made" >&2; exit 125; }
@@ -599,18 +693,6 @@ else
     done
     CANDIDATES="$KEEP"
   fi
-  # Every dispatch keeps its attempts under its own number: a malformed-reply or
-  # quota retry reuses the record path, and must not overwrite the reply that
-  # explains why it was retried. Brief per-record lock serializes N allocation + journal init
-  # so concurrent dispatches sharing $RECORD never collide on N or overwrite each other's journal.
-  REC_LOCK="$RECORD.lock"
-  LOCK_OWNED=0
-  _i=0
-  while [ "$_i" -lt 50 ]; do
-    if mkdir "$REC_LOCK" 2>/dev/null; then LOCK_OWNED=1; break; fi
-    sleep 0.1 2>/dev/null || sleep 1
-    _i=$((_i + 1))
-  done
   N=1
   if [ -f "$JOURNAL" ]; then
     PREV_N=$("$KOJI_BIN/koji-py" -c 'import json,sys
@@ -622,12 +704,25 @@ except Exception:
     case "$PREV_N" in ''|*[!0-9]*) PREV_N=0 ;; esac
     [ "$PREV_N" -ge 1 ] && N=$((PREV_N + 1))
   fi
-  while [ -e "$RECORD.$N.agy.err" ] || [ -e "$RECORD.$N.codex.err" ] || [ -e "$RECORD.$N.claude.err" ] \
-     || [ -e "$RECORD.$N.agy.exit" ] || [ -e "$RECORD.$N.codex.exit" ] || [ -e "$RECORD.$N.claude.exit" ]; do N=$((N+1)); done
+  # A journal write can fail before the adapter opens its output files.
+  # Reserve the number anyway. Any fragment of a prior attempt counts.
+  while :; do
+    occupied=0
+    for f in "$RECORD.$N."*; do
+      if [ -e "$f" ] || [ -L "$f" ]; then occupied=1; break; fi
+    done
+    [ "$occupied" = 1 ] || break
+    N=$((N+1))
+  done
+  mkdir "$RECORD.$N.active" 2>/dev/null || {
+    echo "koji-outside-exec: cannot reserve attempt $N for $RECORD — no call made" >&2
+    exit 125
+  }
+  ACTIVE="$RECORD.$N.active"
   DISPATCH_ID="$$-$(date +%s)-$N"
   JOURNAL_DURABLE=1
   _journal_init || JOURNAL_DURABLE=0
-  if [ "$LOCK_OWNED" = 1 ]; then rmdir "$REC_LOCK" 2>/dev/null || true; LOCK_OWNED=0; fi
+  _release_record_lock
   SUMMARY=""; TRIED=""; LAST=""; ANSWER=""; ANSWER_USED=""
   for p in $CANDIDATES; do
     if ! command -v "$p" >/dev/null 2>&1; then
@@ -645,7 +740,12 @@ except Exception:
     EVF="$RECORD.$N.$p.events"; [ "$OUTF" = "$d/out" ] && EVF=""
     FP_BEFORE=""; if [ "$TREE_CHECK" = 1 ]; then if [ -z "$TRIED" ] && [ -n "$PRE_TREE_FP" ]; then FP_BEFORE="$PRE_TREE_FP"; else FP_BEFORE=$(_fp); fi; fi
     [ "$TREE_CHECK" = 1 ] && _mf "$d/manifest.before"
-    KOJI_ROLE=outside KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
+    _candidate "$p" || exit 79
+    # Only unnumbered, setup-derived calls use the automatic deadline.
+    # A direct caller or an angle may deliberately set the same 900s value.
+    AUTO_DEADLINE=0
+    if [ "$p" = agy ] && [ -n "$SETUP" ] && [ "$ANGLE" = single ]; then AUTO_DEADLINE=1; fi
+    KOJI_AGY_AUTO_DEADLINE="$AUTO_DEADLINE" KOJI_ROLE=outside KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
     rc=$?
     MOVED=0; [ "$TREE_CHECK" = 1 ] && [ "$FP_BEFORE" != "$(_fp)" ] && MOVED=1
     printf '%s\n' "$rc" > "$d/exit"
@@ -752,3 +852,4 @@ if [ "$EXPECT" = prose ]; then
 fi
 _journal_finish "" 0
 exit 0
+}

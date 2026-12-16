@@ -16,7 +16,7 @@ anchor = text.index(sys.argv[2])
 start = text.rindex("```bash\n", 0, anchor) + len("```bash\n")
 end = text.index("\n```", anchor)
 with open(sys.argv[3], "w", encoding="utf-8") as script:
-    script.write(text[start:end].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+    script.write(text[start:end].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 
@@ -83,6 +83,40 @@ test_active_plan_records_and_evidence_are_visible() {
     _require_line $'docs/plans/ignored.md\t-\tno\tno' "$out"
     if diff -r "$TMP/original" "$repo/docs"; then _ok; else _fail "$shell changed the source files"; fi
   done
+}
+
+test_active_plan_branch_and_base_warnings_do_not_change_the_checkout() {
+  local repo="$TMP/bases" kickoff="$TMP/check-bases.sh" shell out sha tip
+  mkdir -p "$repo/docs/plans" "$repo/docs/research" "$repo/subdir"
+  _git -C "$repo" init -q -b main &&
+    _git -C "$repo" commit --allow-empty -qm baseline &&
+    sha=$(_git -C "$repo" rev-parse HEAD) &&
+    _git -C "$repo" checkout -q -b feature &&
+    _git -C "$repo" commit --allow-empty -qm feature &&
+    _git -C "$repo" checkout -q main &&
+    _git -C "$repo" commit --allow-empty -qm change &&
+    tip=$(_git -C "$repo" rev-parse HEAD) || { _fail 'repo setup'; return; }
+  printf -- '---\r\nbranch: "main"\r\nbase: %s\r\n---\r\n' "$sha" > "$repo/docs/plans/ok.md"
+  printf -- '---\nbranch: gone\nbase-sha: removed\n---\n' > "$repo/docs/plans/old plan.md"
+  printf -- '---\nbranch: feature\nbase: feature\n---\n' > "$repo/docs/plans/side.md"
+  printf -- '---\nbranch: skip\nstatus: completed\n---\n' > "$repo/docs/plans/done.md"
+  printf -- '---\nbranch: skip\n---\n' > "$repo/docs/research/idea.md"
+  printf -- '---\nbase: --help\n---\n' > "$repo/docs/plans/bad.md"
+  _cut kick-off 'for filter in active-plan' "$kickoff" || { _fail 'extract kickoff'; return; }
+  for shell in "${SHELLS[@]}"; do
+    out=$(cd "$repo/subdir" && "$shell" "$kickoff") || { _fail "kickoff in $shell"; continue; }
+    assert_contains 'old plan.md names missing local branch gone' "$out"
+    assert_contains 'old plan.md names unresolved base removed' "$out"
+    assert_contains 'side.md expects branch feature (checkout: main)' "$out"
+    assert_contains 'side.md base feature is not in the visible history' "$out"
+    assert_contains 'bad.md names unresolved base --help' "$out"
+    assert_eq 5 "$(printf '%s\n' "$out" | grep -c '^Plan warning: ')" 'no extra warnings'
+    assert_eq main "$(_git -C "$repo" branch --show-current)"
+    assert_eq "$tip" "$(_git -C "$repo" rev-parse HEAD)"
+  done
+  _git -C "$repo" checkout -q --detach "$tip"
+  out=$(cd "$repo" && "$KOJI/bin/koji-plans-research" --check-bases)
+  assert_contains 'ok.md expects branch main (checkout: detached HEAD)' "$out"
 }
 
 test_wrap_active_plans_without_a_session_marker() {

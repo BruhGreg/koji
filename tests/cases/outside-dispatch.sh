@@ -940,6 +940,74 @@ _runleg() {   # _runleg <expect> <leg-args...> -- [VAR=value ...]  →  RC, $TMP
     < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
 }
 
+test_setup_resolves_every_candidate_and_replay() {
+  _setup agy codex
+  local s="$TMP/run/duet-setup" record="$TMP/run/x.provider"
+  echo 'codex|high|max|opus|one|none|agy=gemini-4-carbon:high,codex=gpt-5.5:max' > "$s"
+  _runleg findings --setup "$s" --leg outside -- FAKE_AGY_MODE=quota
+  assert_exit 0 "$RC" "$(cat "$TMP/run/x.err")"
+  assert_file_contains '--model gemini-4-carbon' "$TMP/rec/stream.argv"
+  assert_file_contains '--effort high' "$TMP/rec/stream.argv"
+  assert_file_contains '--model gpt-5.5' "$TMP/rec/codex.argv"
+  assert_file_contains 'model_reasoning_effort="max"' "$TMP/rec/codex.argv"
+  assert_contains 'codex max — answered after agy:' "$(_line1)"
+  local chk
+  chk=$(python3 -c 'import json,sys
+a, c = json.load(open(sys.argv[1]))["attempts"]
+assert a["requested_effort"] == "high" and a["flagged_model"] == "gemini-4-carbon"
+assert c["requested_effort"] == c["flagged_effort"] == "max"
+assert c["flagged_model"] == "gpt-5.5" and c["observed_model"] is None
+print("ok")' "$record.meta.json")
+  assert_eq ok "$chk"
+  cp "$record.meta.json" "$TMP/meta-before"
+  _runleg findings --setup "$s" --leg outside --replay
+  assert_exit 0 "$RC" "$(cat "$TMP/run/x.err")"
+  assert_eq "$(cat "$TMP/meta-before")" "$(cat "$record.meta.json")" "replay keeps the per-attempt efforts"
+  echo 'codex|high|max|opus|one|none|agy=gemini-4-neon:high,codex=gpt-5.5:max' > "$s"
+  _runleg findings --setup "$s" --leg outside --replay
+  assert_exit 81 "$RC" "a changed model is a different request"
+}
+
+test_angle_settings_stay_on_the_selected_call() {
+  _setup agy codex claude
+  local s="$TMP/run/duet-setup"
+  echo 'codex|high|max|opus|both|agy:xhigh+codex:high+claude-cli:high|agy=gemini-4-neon:high,agy.2=max:1200,claude=sonnet:xhigh,claude.1=max:1120' > "$s"
+  _runleg findings --setup "$s" --leg agy --angle 2 -- FAKE_AGY_EFFORTS=high,xhigh,max
+  assert_exit 0 "$RC" "$(cat "$TMP/run/x.err")"
+  assert_file_contains '--effort max' "$TMP/rec/stream.argv"
+  _runleg findings --setup "$s" --leg agy --angle 1 --replay
+  assert_exit 81 "$RC" "replay may not substitute another angle"
+  _runleg findings --setup "$s" --leg agy --angle 1
+  assert_file_contains '--effort xhigh' "$TMP/rec/stream.argv"
+  _runleg cross --setup "$s" --leg agy
+  assert_file_contains '--effort high' "$TMP/rec/stream.argv"
+  _runleg findings --setup "$s" --leg claude --angle 1 -- CODEX_THREAD_ID=t
+  assert_exit 0 "$RC" "$(cat "$TMP/run/x.err")"
+  assert_file_contains '--effort max' "$TMP/rec/argv.txt"
+  assert_file_contains '--model sonnet' "$TMP/rec/argv.txt"
+  _runleg findings --setup "$s" --leg codex --angle 1
+  assert_file_not_contains '--model ' "$TMP/rec/codex.argv" "an unpinned Codex keeps its own model"
+}
+
+test_no_call_on_invalid_or_missing_settings() {
+  _setup agy codex
+  local s="$TMP/run/duet-setup"
+  _runleg findings --setup "$s" --leg agy
+  assert_exit 79 "$RC" "missing setup"
+  echo 'both|max|high|inherit|both|agy|agy=claude-opus-5:high' > "$s"
+  _runleg findings --setup "$s" --leg agy
+  assert_exit 79 "$RC" "invalid model"
+  echo 'both|max|high|inherit|both|agy|arbiter=agy' > "$s"
+  _runleg arbiter --setup "$s" --only codex
+  assert_exit 79 "$RC" "arbiter cannot switch"
+  _runleg arbiter --setup "$s" --only agy -- KOJI_LEAD_FAMILY=gemini
+  assert_exit 78 "$RC" "arbiter cannot be an outside call to the lead's CLI"
+  echo gemini > "$TMP/run/exclude-families"
+  _runleg arbiter --setup "$s" --only agy
+  assert_exit 78 "$RC" "arbiter cannot be an excluded family"
+  [ ! -f "$TMP/rec/codex.argv" ] && [ ! -f "$TMP/rec/stream.argv" ] && _ok || _fail "an invalid call ran"
+}
+
 test_leg_outside_walks_the_order_with_the_breaker() {
   _setup agy codex
   : > "$TMP/run/.outside-timeout-agy"
@@ -1190,4 +1258,78 @@ json.dump(d, open(p, "w"))
     < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
   assert_exit 124 "$RC" "breaker skips all providers"
   assert_eq "0" "$("$KOJI/bin/koji-py" -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["attempts"]))' "$TMP/run/x.provider.meta.json")" "meta.json cleared to empty attempts on zero-attempt dispatch"
+}
+
+test_record_lock_timeout_leaves_other_call_intact() {
+  _setup codex
+  local rec="$TMP/run/x.provider"
+  mkdir "$rec.lock"
+  echo previous > "$rec"
+  # The prompt reader uses sleep too. Let the real lock deadline expire.
+  _run findings
+  assert_exit 125 "$RC" 'no number allocation without the lock'
+  assert_eq previous "$(_line1)" 'another call owns the record'
+  [ -d "$rec.lock" ] && [ ! -e "$TMP/rec/codex.argv" ] && _ok || _fail 'touched owner lock or called provider'
+}
+
+test_dispatch_without_journal_preserves_all_prior_streams() {
+  _setup codex
+  local rec="$TMP/run/x.provider"
+  mkdir "$rec.dispatch.json"    # prevent a journal write
+  echo first > "$rec.1.codex.events"
+  echo second > "$rec.2.agy.try1.stderr"
+  mkdir "$rec.3.active"         # live dispatch before its first adapter opens any file
+  _run findings
+  assert_exit 0 "$RC"
+  assert_eq first "$(cat "$rec.1.codex.events")" 'retained an orphan events file'
+  assert_eq second "$(cat "$rec.2.agy.try1.stderr")"
+  assert_file_contains 'thread.started' "$rec.4.codex.events"
+  [ ! -e "$rec.4.active" ] && _ok || _fail 'completed dispatch kept its reservation'
+  _run findings
+  assert_exit 0 "$RC"
+  assert_file_contains 'thread.started' "$rec.5.codex.events"
+}
+
+test_inflight_review_finishes_with_the_script_it_started() {
+  _setup codex
+  local copy="$TMP/active/bin" pid rc=0 i=0
+  mkdir -p "$copy"; cp "$KOJI/bin/"koji-* "$copy/"
+  cat > "$copy/koji-codex-exec" <<'ADAPTER'
+#!/usr/bin/env bash
+: > "$FAKE_CODEX_DIR/ready"
+for i in {1..200}; do
+  if [ -f "$FAKE_CODEX_DIR/go" ]; then printf '[]\n'; exit 0; fi
+  sleep 0.05
+done
+exit 1
+ADAPTER
+  env PATH="$PATH_FAKE" "$copy/koji-outside-exec" 30 high "$TMP/repo" "$TMP/run/x.provider" --expect findings \
+    < "$TMP/prompt" > "$TMP/reply" 2> "$TMP/errors" &
+  pid=$!
+  while [ ! -e "$TMP/rec/ready" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+  [ -e "$TMP/rec/ready" ] && _ok || _fail 'adapter did not start'
+  # Overwrite the same inode while Bash is waiting, including beyond any read-ahead.
+  awk 'BEGIN {for(i=0; i<16000; i++) print "exit 63"}' > "$copy/koji-outside-exec"
+  : > "$TMP/rec/go"
+  wait "$pid" || rc=$?
+  assert_exit 0 "$rc" "$(cat "$TMP/errors")"
+  assert_eq '[]' "$(tr -d '[:space:]' < "$TMP/reply")"
+  assert_contains 'codex high' "$(_line1)" 'finished the started dispatch'
+}
+
+test_record_lock_recovery_requires_a_dead_local_owner() {
+  _setup codex
+  local rec="$TMP/run/x.provider" host
+  host=$(uname -n)
+  mkdir -p "$rec.lock/$host.$$"
+  _run findings
+  assert_exit 125 "$RC" 'local owner is alive'
+  mv "$rec.lock/$host.$$" "$rec.lock/remote.2147483647"
+  _run findings
+  assert_exit 125 "$RC" 'owner on a different machine'
+  mv "$rec.lock/remote.2147483647" "$rec.lock/$host.2147483647"
+  mkdir "$rec.1.active"
+  _run findings
+  assert_exit 0 "$RC" 'resume after a killed dispatcher'
+  [ -f "$rec.2.codex.events" ] && [ ! -e "$rec.lock" ] && _ok || _fail 'resume did not reserve a fresh attempt'
 }

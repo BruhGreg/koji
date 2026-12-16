@@ -7,7 +7,7 @@ _cut() {   # the count block (the one that reads promise-audit.ran) → $TMP/cou
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index('if [ -f "$RUN_DIR/promise-audit.ran" ]'); j = s.rindex("```bash\n", 0, i) + len("```bash\n"); k = s.index("\n```", i)
-open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _count() {   # _count <audit json or "-" for none> <ran: 1|0> → OUT
@@ -59,7 +59,7 @@ s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index(sys.argv[2])
 for _ in range(int(sys.argv[3])):
     j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j); i = k + 4
-open(sys.argv[4], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[4], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _e() { env KOJI="$KOJI" KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/t" "$@"; }
@@ -73,7 +73,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index('RUN_DIR=$(mktemp -d "${T%/}/duet-impl-XXXXXX")'); i = s.rindex("\n", 0, i) + 1
 j = s.index("\n", s.index("koji-scratch snap", i)) + 1
-open(sys.argv[2], "w").write(s[i:j].replace("~/.claude/skills/koji/", '"$KOJI"/') + 'echo "$RUN_DIR"\n')
+open(sys.argv[2], "w").write(s[i:j].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + 'echo "$RUN_DIR"\n')
 PY
   mkdir -p "$TMP/t"; rm -rf "$TMP/t"/duet-impl-*
   local out; out=$(_e "$1" "$TMP/setup.sh" 2>&1); local R; R=$(ls -d "$TMP/t"/duet-impl-* | head -n1)
@@ -81,6 +81,16 @@ PY
   assert_contains "koji-scratch: your own files go in" "$out" "$1: snap's line is shown"
 }
 test_step_1_snaps_the_run_dir() { _each_sh _setup_snaps; }
+
+test_run_setup_stops_when_temporary_parent_disappears() {
+  local skill
+  for skill in duet-impl duet-plan duet-review plan-triangulate-review triangulate; do
+    sed -n '/RUN_DIR=$(mktemp -d /,/koji-scratch snap /p' "$KOJI/$skill/SKILL.md" > "$TMP/allocate"
+    echo 'exit 0' >> "$TMP/allocate"
+    TMPDIR="$TMP/no-such-folder" KOJI_SKILLS="$TMP/unused" bash "$TMP/allocate" 2>/dev/null
+    assert_exit 1 $? "$skill stops before writing into an absent run directory"
+  done
+}
 
 test_build_folders_are_marked_not_added() {
   local s; s=$(cat "$KOJI/duet-impl/SKILL.md")

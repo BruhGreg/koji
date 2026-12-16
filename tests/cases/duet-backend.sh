@@ -258,6 +258,15 @@ test_legs_with_lost_setup_are_exit_3() {
 # _fan <tuple> <family> — what `fanout` prints
 _fan() { printf '%s\n' "$1" > "$TMP/duet-setup"; "$BE" fanout "$TMP/duet-setup" "$2" 2>/dev/null; }
 
+test_cli_fanout_is_separate_from_the_lead() {
+  local t='both|max|xhigh|inherit|both|agy+claude-cli:high|agy=gemini-4-neon:xhigh'
+  assert_eq xhigh "$(_fan "$t" agy)" "bare entry uses this CLI's setting"
+  assert_eq single "$(_fan "$t" claude)" "Claude Code lead has no fan-out"
+  assert_eq high "$(CODEX_THREAD_ID=x _fan "$t" claude)" "a Codex lead can fan out the Claude CLI"
+  assert_eq single "$(CODEX_THREAD_ID=x _fan "$t" codex)" "claude-cli does not change the lead's shape"
+  assert_eq single "$(CODEX_THREAD_ID=x _fan "${t/|both|/|one|}" claude)" "no outside fan-out for a single voice"
+}
+
 test_fanout_auto_is_the_old_rule() {
   assert_eq max     "$(_fan 'codex|max|max|opus|one|auto' claude)"     "claude at max fans out at max"
   assert_eq session "$(_fan 'codex|max|inherit|opus|one|auto' claude)" "inherit: the session rule decides"

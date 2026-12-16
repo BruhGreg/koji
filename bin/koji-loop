@@ -135,7 +135,7 @@ if [ "$CMD" = notes ]; then
   case "$3" in ''|*[!0-9]*) die "round must be a number: $3" ;; esac
   [ -f "$4" ] || die "no body file: $4"
   kpy - "$RUN" "$3" "$4" "$LEAD_CLI" "$LEAD_NAME" <<'PY' || die "cannot add the open notes to $4"
-import re, sys
+import datetime, os, re, sys
 run, rnd, body, lead_cli, lead_name = sys.argv[1:6]
 VERDICT = r'^[\s*_>#`-]*VERDICT[\s*_`]*:'
 voices = [('reviewer', f'{run}/round-{rnd}-critique.md'),
@@ -169,7 +169,12 @@ for name, path in voices:
     quotes.append('\n### Open critique: %s\n\n%s\n' % (name, quote))
 if notes:
     with open(body, 'a', encoding='utf-8') as f:
-        f.write('\n## Open notes\n\n' + '\n'.join(notes) + '\n' + ''.join(quotes))
+        f.write('\n## Open notes\n\n')
+        if any(os.path.isfile(os.path.join(run, marker)) for marker in ('unattended', 'no-consensus')):
+            f.write('### Erratum — %s (round %s)\n\n' % (datetime.date.today(), rnd))
+            f.write('These points remain unresolved. Before the affected step, record a decision '
+                    'for each point (FIX-IN-PLAN, WALK-NOTE or REJECT) and cite the evidence.\n\n')
+        f.write('\n'.join(notes) + '\n' + ''.join(quotes))
 PY
   exit 0
 fi

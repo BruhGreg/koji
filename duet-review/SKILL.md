@@ -25,21 +25,21 @@ Adversarial code review by **model families**, each a separate reviewer. **You**
 ## Preamble
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check --notice
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check --notice
 # Outside-voice preflight: refuses to run when THIS session itself runs inside
 # another agent's harness (codex, or an agy agent — an outside voice cannot be
 # the same model), prints the provider order, and warns on a known-bad codex CLI.
 # Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
 # Every strategy runs it, `claude` included: inside another harness, a "fresh
 # Claude" reviewer is that harness's model too.
-~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-preflight || exit $?
 echo "=== koji duet-review ==="
 echo "Project: $PROJECT_NAME"
 echo "Session: $SESSION_DIR"
 ```
 
-**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 ## Arguments
 
@@ -51,20 +51,29 @@ echo "Session: $SESSION_DIR"
 - **Verdict only, no auto-apply** → `NO_AUTO_APPLY`. By default consensus mechanical fixes prompt the 4-choice apply menu. If the user wants the report without any apply prompt ("no auto-apply", "just the verdict", "report only, don't touch my files", "don't apply anything"), set `NO_AUTO_APPLY=1` — the apply step is skipped and the verdict is emitted as-is. (A required cross-review still runs first; see Step 5.)
 - **Known issues** → `$RUN_DIR/known-issues.md`. By default there is none. If the user or the plan names issues as already known and accepted, write the file with the Write tool right after Step 1's block, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). If the invocation phrase carries `known issues: <path>` — `/duet-impl`'s embedded final review — set `KNOWN_ISSUES_FROM` to that path instead: Step 1 copies the file verbatim, and no new list is written.
 - **Project rules** → `$RUN_DIR/rules.md`. Step 1 builds it, with no input from you. If the phrase carries `rules: <path>` (the embedded final review), set `RULES_FROM` to that path: Step 1 copies the file verbatim.
+- **External patch** → When the parent supplies `external patch: <path>`, set `EXTERNAL_PATCH_FROM` to the exact path. Only the embedded final working-tree review accepts a frozen patch from its parent.
 - **Excluded authoring families** → `$RUN_DIR/exclude-families`. If the phrase carries `exclude families: <path>` (an embedded review of a cross-lead run), set `EXCLUDE_FAMILIES_FROM` to that path: Step 1 copies it into `$RUN_DIR/exclude-families` before resolving legs.
 
-**Duet setup** → `TUPLE` (`STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT`). Who reviews, at what effort, on which Claude model, with one outside voice or both, and who fans out is decided at the start of this run — never from `.koji.yaml`. Full contract: [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: (1) if the invocation phrase carries `duet setup: <tuple>` — `/duet-impl`'s embedded final review — validate it and use it verbatim: no overlay, no prompt, no save (`EMBEDDED=1`); (2) otherwise baseline (last pick, else defaults) → phrase overlay ("outside at max", "claude reviewer on sonnet", "both outside voices" → `VOICES=both`, "quick review" → high (its `none` fan-out is this run only, below), a fan-out phrase below; a phrase that names one provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so) → if the phrase did not fix the reviewers, ask: *reuse* the last setup, or the dialog. This skill's dialog asks **Reviewer B: outside voice (the outside_order walk) / both outside voices (your pair — only when both are on PATH) / your own family (same-model, quota escape hatch)** — an outside answer sets `VOICES` and keeps a saved `both` / `claude-then-codex` strategy as-is, your own family sets `claude` — then effort for both families and the reviewer model. Under `claude` the second family is `$LEAD_CLI-b`, a **fresh-context reviewer of your own family** (never a fork) on the same prompt: two contexts of one model agreeing is two readings by one model family, so the disagreement signal is weaker and exact-fingerprint agreement inflates the auto-apply bucket; Step 6 says so.
+**Duet setup** → `TUPLE` (`STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT[|OVERRIDES]`). Resolve provider models, efforts and angle deadlines at run start. Full contract: [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: (1) if the invocation phrase carries `duet setup: <tuple>` — `/duet-impl`'s embedded final review — validate it and use it verbatim: no overlay, no prompt, no save (`EMBEDDED=1`); (2) otherwise baseline (last pick, else defaults) → phrase overlay ("outside at max", "claude reviewer on sonnet", "both outside voices" → `VOICES=both`, "quick review" → high (its `none` fan-out is this run only, below), a fan-out phrase below; a phrase that names one provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so) → if the phrase did not fix the reviewers, ask: *reuse* the last setup, or the dialog. This skill's dialog asks **Reviewer B: outside voice (the outside_order walk) / both outside voices (your pair — only when both are on PATH) / your own family (same-model, quota escape hatch)** — an outside answer sets `VOICES` and keeps a saved `both` / `claude-then-codex` strategy as-is, your own family sets `claude` — then effort, model and the two-voice fan-out question in the shared dialog. Under `claude` the second family is `$LEAD_CLI-b`, a **fresh-context reviewer of your own family** (never a fork) on the same prompt: two contexts of one model agreeing is two readings by one model family, so the disagreement signal is weaker and exact-fingerprint agreement inflates the auto-apply bucket; Step 6 says so.
 
-**Fan-out** → `FANOUT`. A family that fans out runs five angle reviewers (one lens each, `references/claude-angles.md`) instead of one pass — about 5× that family's cost. `koji-duet-backend fanout` decides it per family in Step 2. `auto`, the default, keeps the old rule: the lead (the saved `claude` entry is its family) fans out at effort `max`, or under `inherit` when this session runs at `/effort max`. An outside family fans out only with both outside voices, at the effort its entry names. A phrase that names families sets it in the Step 1 overlay, so the setup saves it: "fan out claude and agy, agy at high" → `claude+agy:high`. Depth words are this run only (`RUN_FANOUT` in Step 1): "full review" / "fan out" / "all angles" / "deep review" → `+claude` (adds Claude, keeps the saved entries); "quick review" / "lighter pass" / "save tokens" → `none` (the single pass is the lightest tier). "Default fan-out" saves `auto` again. An embedded review takes `FANOUT` from its tuple.
+**Fan-out** → `FANOUT`. A family that fans out runs five angle reviewers (one lens each, `references/claude-angles.md`) instead of one pass — about 5× that family's cost. `koji-duet-backend fanout` decides it per family in Step 2. `auto`, the default, keeps the old rule: the lead (the saved `claude` entry is its family) fans out at effort `max`, or under `inherit` when this session runs at `/effort max`. An outside family fans out only with both outside voices, with the effort and deadline resolved for each angle. Use `claude-cli` for an outside Claude voice. A phrase that names families sets it in the Step 1 overlay, so the setup saves it: "fan out claude and agy, agy at high" → `claude+agy:high`. Depth words are this run only (`RUN_FANOUT` in Step 1): "full review" / "fan out" / "all angles" / "deep review" → `+claude` (adds Claude, keeps the saved entries); "quick review" / "lighter pass" / "save tokens" → `none` (the single pass is the lightest tier). "Default fan-out" saves `auto` again. An embedded review takes `FANOUT` from its tuple.
 
 ---
+
+**Interrupted review or status request.** In the original worktree, use the saved `RUN_DIR`. Run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record progress "$RUN_DIR"`. Report recorded checks, next action, observed process, quota wake target, elapsed time and recent activity separately. A target does not prove a timer is running. An unobserved job may still be running in the harness.
+
+To continue, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record resume "$RUN_DIR"` **before Step 1**. On success, use the saved plan and diff. Restore `BASE` from the run record and `HEAD_SHA` from the verified worktree. Keep validated calls. For pending calls check the harness, collect completed jobs through 2d, and launch only confirmed missing jobs from the same plan. For a pending retry, return to the dispatch block once the original job has stopped. A missing exit with a journal uses that same block to replay the call before spending another request. Preserve retries and quota waits. If a timer was lost, wait the remaining interval and retry only the quota calls. Run the normal 2d or 4c barrier before synthesis. A saved verdict still requires its next step, including cross-review when required. Check for prior edits before Step 5. Never automatically repeat an apply action.
+
+On a blocked resume preserve the evidence. Resolve any live jobs and use a fresh review if the same inputs or results cannot be verified. Never infer a clean result from missing files.
 
 ## Step 1 — Scope the diff
 
 Parse arguments. Auto-detect base if not supplied. Generate a diff to a tempfile:
 
 ```bash
-T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-XXXXXX")
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-XXXXXX") || exit 1
+# Register before creating any files in a temporary folder that may be inside a build.
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1
 DIFF_FILE="$RUN_DIR/diff.patch"
 
 # Intent-set vars (see "Intent, not flags" in Arguments). Initialized here so
@@ -76,6 +85,7 @@ SINCE="${SINCE:-}"                   # floor ref for WORKTREE mode (default HEAD
 NO_AUTO_APPLY="${NO_AUTO_APPLY:-}"   # "1" → skip the apply prompt, emit verdict only (Step 5)
 KNOWN_ISSUES_FROM="${KNOWN_ISSUES_FROM:-}"   # "known issues: <path>" from /duet-impl → copied below
 RULES_FROM="${RULES_FROM:-}"                 # "rules: <path>" from /duet-impl → copied below
+EXTERNAL_PATCH_FROM="${EXTERNAL_PATCH_FROM:-}"
 EXCLUDE_FAMILIES_FROM="${EXCLUDE_FAMILIES_FROM:-}"   # "exclude families: <path>" from /duet-impl → copied below
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"      # outside-voice quota back-off interval (s), default 15 min
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off retries (~5h)
@@ -84,10 +94,10 @@ QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off
 # defaults; substitute it here. Validate, save as the last pick (not when
 # embedded — the parent saved it), record for the run: every later block
 # re-reads $RUN_DIR/duet-setup.
-KDS=~/.claude/skills/koji/bin/koji-duet-setup
+KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
 EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl with its tuple
-[ "$EMBEDDED" = "1" ] || ~/.claude/skills/koji/bin/koji-config set duet_setup "$TUPLE"
+[ "$EMBEDDED" = "1" ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"
 RUN_FANOUT="<depth words: +claude, none, or empty>"   # this run only, never saved (Arguments: Fan-out)
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
@@ -111,6 +121,8 @@ if [ "$WORKTREE" != "1" ] && [ -z "$BASE" ] && [ "$STAGED" != "1" ]; then
   [ -z "$BASE" ] && BASE="main"
 fi
 
+# Verify that the diff, the call plan and any resumed review refer to the same checkout.
+REVIEW_STATE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint --state) || exit 1
 if [ "$WORKTREE" = "1" ]; then
   # Uncommitted working-tree review (used by /duet-impl, whose work is never
   # committed). SINCE floors the diff — default HEAD; /duet-impl passes its
@@ -130,17 +142,26 @@ if [ "$WORKTREE" = "1" ]; then
     # verdict is forced to REJECT. A failed capture stops the review before any
     # reviewer starts: its verdict could only be REJECT.
     : > "$RUN_DIR/embedded"
-    if REVIEW_TREE=$(~/.claude/skills/koji/bin/koji-tree-snapshot capture "$RUN_DIR/review.tree"); then
-      ~/.claude/skills/koji/bin/koji-review-diff "$SINCE" "$REVIEW_TREE" > "$DIFF_FILE" \
+    if REVIEW_TREE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot capture "$RUN_DIR/review.tree"); then
+      "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-diff "$SINCE" "$REVIEW_TREE" > "$DIFF_FILE" \
         || { echo "ERROR: cannot diff $SINCE against the frozen tree (git's reason is above)"; exit 1; }
     else
       echo "ERROR: cannot bind this embedded review to a tree object (git's reason is above) — stopping before any reviewer starts. Fix it and re-run."
       exit 1
     fi
+    if [ -n "$EXTERNAL_PATCH_FROM" ]; then
+      PARENT_DIR=$(dirname "$EXTERNAL_PATCH_FROM")
+      [ -f "$EXTERNAL_PATCH_FROM" ] && [ ! -L "$EXTERNAL_PATCH_FROM" ] &&
+        [ -f "$PARENT_DIR/external.final" ] && [ ! -L "$PARENT_DIR/external.final" ] &&
+        cp "$PARENT_DIR/external.final" "$RUN_DIR/external.final" &&
+        cat < "$EXTERNAL_PATCH_FROM" >> "$DIFF_FILE" &&
+        "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths verify "$PARENT_DIR" "$DIFF_FILE" &&
+        cmp -s "$RUN_DIR/external.final" "$PARENT_DIR/external.final" || { echo "Cannot include the external patch" >&2; exit 1; }
+    fi
     echo "Scope: working tree since $SINCE (HEAD $HEAD_SHA), bound to tree ${REVIEW_TREE:-<none>}"
   else
     # koji-review-diff: git diff without the memory notes; git's error surfaces.
-    ~/.claude/skills/koji/bin/koji-review-diff "$SINCE" > "$DIFF_FILE" \
+    "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-diff "$SINCE" > "$DIFF_FILE" \
       || { echo "ERROR: cannot diff the working tree since $SINCE (git's reason is above)"; exit 1; }
     echo "Scope: working tree since $SINCE (HEAD $HEAD_SHA)"
     # Untracked files are NOT in `git diff` until staged — warn so an unstaged
@@ -150,7 +171,7 @@ if [ "$WORKTREE" = "1" ]; then
     fi
   fi
 elif [ "$STAGED" = "1" ]; then
-  ~/.claude/skills/koji/bin/koji-review-diff --cached > "$DIFF_FILE" \
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-diff --cached > "$DIFF_FILE" \
     || { echo "ERROR: cannot diff the staged changes (git's reason is above)"; exit 1; }
   echo "Scope: staged diff"
 else
@@ -158,7 +179,7 @@ else
   # No 2>/dev/null and an explicit check: a bad or missing base (e.g. the literal
   # `main` fallback on a repo whose trunk is named differently) would otherwise
   # produce an empty diff that reads as "nothing to review" — a silent pass.
-  ~/.claude/skills/koji/bin/koji-review-diff "$BASE...HEAD" > "$DIFF_FILE" || { echo "ERROR: cannot diff $BASE...HEAD — name the base ('review against <ref>')"; exit 1; }
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-diff "$BASE...HEAD" > "$DIFF_FILE" || { echo "ERROR: cannot diff $BASE...HEAD — name the base ('review against <ref>')"; exit 1; }
   echo "Scope: $BASE..HEAD ($HEAD_SHA)"
 fi
 
@@ -170,24 +191,24 @@ else
   if [ "$WORKTREE" = "1" ]; then RULES_REV="$SINCE"
   elif [ "$STAGED" = "1" ]; then RULES_REV=HEAD
   else RULES_REV=$(git merge-base "$BASE" HEAD 2>/dev/null) || RULES_REV="$BASE"; fi
-  ~/.claude/skills/koji/bin/koji-memory rules "$RULES_REV" > "$RUN_DIR/rules.md" 2>/dev/null || : > "$RUN_DIR/rules.md"
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory rules "$RULES_REV" > "$RUN_DIR/rules.md" 2>/dev/null || : > "$RUN_DIR/rules.md"
 fi
 
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-evidence "$RUN_DIR" > "$RUN_DIR/review.evidence" || exit 1
 DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
 SETUP_SOURCE="${SETUP_SOURCE:-saved}"
 [ "$EMBEDDED" = "1" ] && SETUP_SOURCE="embedded"
 RECORD_BASE="${BASE:-HEAD}"
 [ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
-~/.claude/skills/koji/bin/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" || true
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --review-state "$REVIEW_STATE" || exit 1
 echo "Diff: $DIFF_LINES lines → $DIFF_FILE"
 
 if [ "$DIFF_LINES" = "0" ]; then
   echo "No diff to review. Exiting."
-  rm -r "$RUN_DIR" 2>/dev/null || :   # nothing in it but the empty diff
+  : > "$RUN_DIR/koji-done"
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch finish "$RUN_DIR" || true
   exit 0
 fi
-# A standalone review marks it done in Step 6; the session's /wrap (or /duet-impl's Step 6) removes it.
-~/.claude/skills/koji/bin/koji-scratch snap "$RUN_DIR" || true   # prints one line: show it to the lead
 ```
 
 If `DIFF_LINES > 5000` and `EMBEDDED` is not `1` (a /duet-impl run never stops mid-way), confirm with the user via `AskUserQuestion` before proceeding: every family reads the whole diff, and a family that fans out reads it five times.
@@ -204,32 +225,46 @@ Every reviewer runs as a **background task**. After launching them all, tell the
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 SESSION_MAX="<1 when this session runs at /effort max, else 0>"
 TUPLE=$(head -n1 "$RUN_DIR/duet-setup")
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
-LEAD_NAME=$(~/.claude/skills/koji/bin/koji-lead name)
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+LEAD_NAME=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead name)
 # The run's families and calls, decided once: every later block reads these files.
 # review-legs' stderr says why a pair fell back to one voice: never hide it.
-{ echo "$LEAD_CLI"; ~/.claude/skills/koji/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup"; } > "$RUN_DIR/legs" || exit 1
+{ echo "$LEAD_CLI"; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup"; } > "$RUN_DIR/legs" || exit 1
 : > "$RUN_DIR/calls"; : > "$RUN_DIR/shapes"
 while IFS= read -r LEG; do
-  SHAPE=$(~/.claude/skills/koji/bin/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1
+  SHAPE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1
   case "$SHAPE:$SESSION_MAX" in session:1) SHAPE=inherit ;; session:*) SHAPE=single ;; esac
   case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") F=3 ;; *) F=2 ;; esac   # the tuple field with a single pass's effort
   if [ "$SHAPE" = single ]; then
-    EFF=$(~/.claude/skills/koji/bin/koji-duet-setup field "$TUPLE" "$F"); KIND="one pass"; echo "$LEG single" >> "$RUN_DIR/calls"
+    EFF=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$TUPLE" "$F"); KIND="one pass"; echo "$LEG single" >> "$RUN_DIR/calls"
   else
     EFF="$SHAPE"; KIND="5 angles"; for N in 1 2 3 4 5; do echo "$LEG $N" >> "$RUN_DIR/calls"; done
   fi
   # A Claude Code lead runs its legs as Agent calls; any other lead runs them as CLI calls (effort).
   case "$LEG:$EFF:$LEAD_NAME" in "$LEAD_CLI":inherit:Claude|"$LEAD_CLI-b":inherit:Claude) EFF="agent general-purpose" ;; "$LEAD_CLI":*:Claude|"$LEAD_CLI-b":*:Claude) EFF="agent koji-reviewer-$EFF" ;; *) EFF="effort $EFF" ;; esac
+  case "$LEG" in
+    "$LEAD_CLI"|"$LEAD_CLI-b") ;;
+    outside) EFF="default $EFF (see setup for provider overrides)" ;;
+    *)
+      EFF=""
+      while IFS=' ' read -r FAMILY N; do
+        [ "$FAMILY" = "$LEG" ] || continue
+        PICK=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup resolve "$TUPLE" "$LEG" "$N") || exit 1
+        read -r FAMILY E MODEL LIMIT <<< "$PICK"
+        EFF="${EFF:+$EFF, }$N $E/${LIMIT}s"
+      done < "$RUN_DIR/calls"
+      EFF="$MODEL, $EFF" ;;
+  esac
   echo "$LEG: $KIND, $EFF" | tee -a "$RUN_DIR/shapes"
 done < "$RUN_DIR/legs"
-echo "Lead model: $(~/.claude/skills/koji/bin/koji-duet-setup field "$TUPLE" 4) (inherit: omit the Agent model param)"
+echo "Lead model: $("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$TUPLE" 4) (inherit: omit the Agent model param)"
 # The lead's reviewers hold Edit/Write and have no sandbox: fingerprint the tree first.
-~/.claude/skills/koji/bin/koji-tree-fingerprint > "$RUN_DIR/calls.fp"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint > "$RUN_DIR/calls.fp"
 # Each lead call's prompt file (an outside call builds its own in 2a).
 while IFS=' ' read -r LEG N; do
-  case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ~/.claude/skills/koji/bin/koji-angle-prompt "$RUN_DIR" "$LEG" "$N" || exit 1 ;; esac
+  case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-angle-prompt "$RUN_DIR" "$LEG" "$N" || exit 1 ;; esac
 done < "$RUN_DIR/calls"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record checkpoint "$RUN_DIR" calls || exit 1
 ```
 
 Then launch **every line of `$RUN_DIR/calls`** — each outside line as a 2a block, each lead line as a 2b call — before 2c and before you return control. If you return early, the rest never start.
@@ -243,19 +278,36 @@ Run this block once per outside line of `$RUN_DIR/calls` (every leg but `$LEAD_C
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 LEG="<outside | agy | codex | claude>"; N="<single | 1-5>"   # one line of $RUN_DIR/calls
 X="$RUN_DIR/$LEG"; [ "$N" = single ] || X="$RUN_DIR/$LEG-angle-$N"
-rm "$X.failed" "$X.exit" 2>/dev/null || :   # a re-run starts clean
-# Effort from the run's setup file (fresh shell): field 2 for one pass, the fan-out effort for an angle.
-if [ "$N" = single ]; then EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || exit 1
-else EFFORT=$(~/.claude/skills/koji/bin/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1; fi
+REPLAY=0
+[ -e "$X.exit" ] || [ ! -f "$X.provider.dispatch.json" ] || REPLAY=1
+# Clear this call's old outcome first. Other retries in the same wait keep their markers.
+W=$(cat "$RUN_DIR/calls.waits" 2>/dev/null || echo 0)
+for OLD in "$X.failed" "$X.exit" "$X.wake.$W"; do
+  [ ! -e "$OLD" ] || rm "$OLD" || exit 1
+done
+# Base effort for this call. --setup resolves each CLI separately, even on fallback.
+if [ "$N" = single ]; then EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || exit 1
+else EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1; fi
 case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not re-defaulted: an unexported TIMEOUT does not cross a shell boundary
 # The prompt, built once and kept for a re-run: the reviewer prompt, the angle's
 # lens, known issues, the diff inline (koji-angle-prompt). It exits 1 on a missing
 # part or a blank diff: a review of nothing is never dispatched.
-[ -s "$X.prompt" ] || ~/.claude/skills/koji/bin/koji-angle-prompt "$RUN_DIR" "$LEG" "$N" > /dev/null \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$X.exit" 79 "the review prompt could not be built (the reason is above) — not dispatching a review of nothing"
-~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect findings --leg "$LEG" \
-  < "$X.prompt" > "$X.raw" 2> "$X.err"
-CE=$?; echo "$CE" > "$X.exit"
+[ -s "$X.prompt" ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-angle-prompt "$RUN_DIR" "$LEG" "$N" > /dev/null \
+  || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$X.exit" 79 "the review prompt could not be built (the reason is above) — not dispatching a review of nothing"
+INPUT="$X.prompt"
+if [ -e "$X.retried" ]; then
+  INPUT="$X.retry.prompt"
+  [ -s "$INPUT" ] || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$X.exit" 79 "missing retry prompt"
+fi
+DISPATCH=("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect findings --leg "$LEG" --setup "$RUN_DIR/duet-setup" --angle "$N")
+CE=80
+if [ "$REPLAY" = 1 ]; then
+  "${DISPATCH[@]}" --replay < "$INPUT" > "$X.raw" 2> "$X.err"; CE=$?
+fi
+if [ "$CE" = 80 ] || [ "$CE" = 81 ]; then
+  "${DISPATCH[@]}" < "$INPUT" > "$X.raw" 2> "$X.err"; CE=$?
+fi
+echo "$CE" > "$X.exit.tmp" && mv "$X.exit.tmp" "$X.exit" || exit 1
 # Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
 # missing coverage, and do not substitute a reviewer of your own family. An `if` block, not
 # `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
@@ -304,56 +356,65 @@ esac
 sed 's/^/outside voice: /' "$X.provider" 2>/dev/null || echo "outside voice: (no record)"
 # tmp → check → rename: the classifier writes [] on EMPTY, and a parseable but
 # malformed array must never sit in a slot.
-STATE=$(~/.claude/skills/koji/bin/koji-codex-classify "$X.raw" "$X.err" "$X.exit" --json-out "$X.json.tmp")
+STATE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-codex-classify "$X.raw" "$X.err" "$X.exit" --json-out "$X.json.tmp")
 case "$STATE" in
-  OK) if ~/.claude/skills/koji/bin/koji-duet-findings-check ${CROSS:+--cross} "$X.json.tmp"; then mv "$X.json.tmp" "$X.json"; else STATE=MALFORMED; fi ;;
+  OK) if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-findings-check ${CROSS:+--cross} "$X.json.tmp"; then mv "$X.json.tmp" "$X.json"; else STATE=MALFORMED; fi ;;
   EMPTY) STATE=MALFORMED ;;   # exit 0 but no array: not a review
 esac
 rm "$X.json.tmp" 2>/dev/null || :
 if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then   # one retry per call, with a reminder
-  : > "$X.retried"; STATE=RETRY
-  printf '\n%s\n' "Your last response was not a JSON array of the requested shape — output ONLY the array, [] if none." >> "$X.prompt"
+  # Keep the checkpointed prompt immutable. Rename the old exit into
+  # the retry marker so recovery cannot collect that same answer twice.
+  { cat "$X.prompt" && printf '\n%s\n' "Your last response was not a JSON array of the requested shape — output ONLY the array, [] if none."; } > "$X.retry.prompt" || exit 1
+  mv "$X.exit" "$X.retried" || exit 1
+  STATE=RETRY
 fi
-case "$STATE" in OK|RETRY) ;; *) echo "$STATE" > "$X.failed" ;; esac
+case "$STATE" in OK) RESULT="$X.json" ;; RETRY) RESULT="" ;; *) echo "$STATE" > "$X.failed"; RESULT="$X.failed" ;; esac
+[ -z "$RESULT" ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: result not checkpointed" >&2
 echo "$LEG $N: $STATE"
 ```
 
-`RETRY` → re-run that call's dispatch block (2a, or 4b for a cross leg) in the background: its prompt now ends with the format reminder. Any other state but `OK` fails the call — **an outside-voice quota is not zero findings** (agy's, codex's or claude's), and neither is an empty reply, a timeout or exit 127 (no outside voice installed): a failed call is never `[]`.
+`RETRY` → re-run that call's dispatch block (2a, or 4b for a cross leg) in the background: it reads the format reminder from the separate retry prompt. Any other state but `OK` fails the call — **an outside-voice quota is not zero findings** (agy's, codex's or claude's), and neither is an empty reply, a timeout or exit 127 (no outside voice installed): a failed call is never `[]`.
 
-**A lead call** — on its Agent notification (or the `koji-lead-exec` job's exit): extract the JSON array from the result, Write it to `$X.json.tmp`, run `~/.claude/skills/koji/bin/koji-duet-findings-check "$X.json.tmp"` (with `--cross` for a cross leg), and `mv` it to `$X.json` only when it passes. Never run `koji-codex-classify` on Claude output: its quota scan would read a review of rate-limiting code as `QUOTA`. No array, or a failed check: the first time, `touch "$X.retried"` and re-dispatch the same call with *"Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none."* added to its prompt; the second time, write `MALFORMED` to `$X.failed`. A lead call that never notifies, for an unreasonably long time while every other call is in: write `NO REPLY` to `$X.failed` and go on. Do not hang the review.
+**A lead call** — on its Agent notification (or the `koji-lead-exec` job's exit): extract the JSON array from the result, Write it to `$X.json.tmp`, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-findings-check "$X.json.tmp"` (with `--cross` for a cross leg), and `mv` it to `$X.json` only when it passes. Never run `koji-codex-classify` on Claude output: its quota scan would read a review of rate-limiting code as `QUOTA`. No array, or a failed check: the first time, `touch "$X.retried"` and re-dispatch the same call with *"Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none."* added to its prompt; the second time, write `MALFORMED` to `$X.failed`. A lead call that never notifies, for an unreasonably long time while every other call is in: write `NO REPLY` to `$X.failed` and go on. Do not hang the review. Record each validated lead reply with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record collected "$RUN_DIR" "$X.json"`. For a terminal failure use `"$X.failed"` instead.
 
 **Then check the step**, after every collection:
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 CALLS="${CALLS:-$RUN_DIR/calls}"   # Step 4c: CALLS="$RUN_DIR/cross-calls" first
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
-PENDING=0; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
+PENDING=0; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
 while IFS=' ' read -r LEG N; do
   case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross" ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
+  if [ -f "$X.wake.$WAITS" ]; then echo "WAIT: quota retry pending for $LEG/$N — check the saved wake and dispatch list"; exit 0; fi
   if [ -f "$X.json" ]; then
     ANSWERED="$ANSWERED $LEG/$N"; case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) OUT_OK=1 ;; esac
   elif [ -f "$X.failed" ]; then
     echo "failed: $LEG $N — $(cat "$X.failed")"
-    case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) grep -qx QUOTA "$X.failed" && { REDO="$REDO $LEG/$N"; QUOTA=1; } ;; esac   # only a quota is worth a wait
+    case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) grep -qx QUOTA "$X.failed" && { REDO="$REDO $LEG/$N"; RETRIES+=("$X"); QUOTA=1; } ;; esac   # only a quota is worth a wait
   else PENDING=$((PENDING+1)); fi
 done < "$CALLS"
 if [ "$PENDING" -gt 0 ]; then echo "WAIT: $PENDING call(s) still out"; exit 0; fi
 # The lead's reviewers hold Edit/Write: compare with the fingerprint taken before dispatch.
-[ "$(~/.claude/skills/koji/bin/koji-tree-fingerprint)" = "$(cat "$CALLS.fp" 2>/dev/null)" ] \
+[ "$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint)" = "$(cat "$CALLS.fp" 2>/dev/null)" ] \
   || echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
 # Quota: one back-off for the whole step, never one per call. The first pass waits only when no
 # outside call answered; a cross step waits on any quota (each cross leg checks its own targets).
-read -r BACKOFF MAX < "$RUN_DIR/quota"; WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
+read -r BACKOFF MAX < "$RUN_DIR/quota"
 case "$CALLS" in *cross-calls) OUT_OK=0 ;; esac
 if [ "$OUT_OK" = 0 ] && [ "$QUOTA" = 1 ] && [ "$WAITS" -lt "$MAX" ]; then
-  echo "$((WAITS+1))" > "$CALLS.waits"
+  # Publish the new wait number only after every promised retry has a marker.
+  NOW=$(date +%s) || exit 1
+  for X in "${RETRIES[@]}"; do echo "$NOW $BACKOFF" > "$X.wake.$((WAITS+1))" || exit 1; done
+  echo "$((WAITS+1))" > "$CALLS.waits.$$.tmp" && mv "$CALLS.waits.$$.tmp" "$CALLS.waits" || exit 1
   echo "BACKOFF $((WAITS+1))/$MAX: an outside call hit its quota and no other answer covers it — sleep ${BACKOFF}s once, then re-run:$REDO"
 elif [ -z "$ANSWERED" ]; then echo "NONE: no call answered"
 else echo "DONE:$ANSWERED"; fi
 ```
 
-- **`WAIT`** → return control; the next notification re-invokes you.
+- **`WAIT`** → return control for active calls. If quota retries are pending after an interruption, use `resume` to check the wake time and launch only the listed missing calls. Keep the same wait count.
 - **`BACKOFF`** → tell the user *"outside voice quota/rate-limit — backing off <s>s, retry <k>/<max>"*, run a background `sleep <QUOTA_BACKOFF>` (`run_in_background: true`) and return control. When it notifies, re-run the dispatch block of every call the line listed, all at once: each reads the same prompt, and a one-voice call walks the whole order again.
 - **`NONE`** → no family answered: print `ERROR: no reviewer completed — no verdict` and stop (`exit 1`) before Step 3. A failed call never becomes `[]`, so nothing can synthesize into a PASS.
 - **`DONE`** → Step 2e when you fanned out, then Step 3. A family with no validated call goes to the synthesizer as unavailable, and Step 6 names it.
@@ -369,7 +430,7 @@ else echo "DONE:$ANSWERED"; fi
 
 Skip this step when the lead ran one pass (`$LEAD_CLI.json` came from 2d) or no lead angle validated (the lead family is then unavailable).
 
-Otherwise **you (the main agent) consolidate the validated `$RUN_DIR/$LEAD_CLI-angle-<N>.json` files into one `$RUN_DIR/$LEAD_CLI.json`** — yourself, NOT via a subagent: it is judgment work, and you hold the diff and the task intent. Follow `references/claude-synthesis.md`: pool, semantically dedup, treat cross-angle disagreement as signal, verify each survivor against the diff, assign final severity + `suggested_fix`. **The lead's angles only, never another family's slot**: an outside family's angles merge mechanically in the synthesizer, by exact fingerprint. Write the array to `$RUN_DIR/$LEAD_CLI.json.tmp` via the Write tool (`[]` if nothing survives), check and move it in ONE command (a fresh shell has no `$LEAD_CLI`; re-substitute `RUN_DIR`): `LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1; ~/.claude/skills/koji/bin/koji-duet-findings-check "$RUN_DIR/$LEAD_CLI.json.tmp" && mv "$RUN_DIR/$LEAD_CLI.json.tmp" "$RUN_DIR/$LEAD_CLI.json"` — the `mv` runs only when the check passes. A failed check is **your own output** — fix the JSON (every entry needs severity, file, integer line, category, description) and re-write it; never substitute `[]` for findings you actually have.
+Otherwise **you (the main agent) consolidate the validated `$RUN_DIR/$LEAD_CLI-angle-<N>.json` files into one `$RUN_DIR/$LEAD_CLI.json`** — yourself, NOT via a subagent: it is judgment work, and you hold the diff and the task intent. Follow `references/claude-synthesis.md`: pool, semantically dedup, treat cross-angle disagreement as signal, verify each survivor against the diff, assign final severity + `suggested_fix`. **The lead's angles only, never another family's slot**: an outside family's angles merge mechanically in the synthesizer, by exact fingerprint. Write the array to `$RUN_DIR/$LEAD_CLI.json.tmp` via the Write tool (`[]` if nothing survives), check and move it in ONE command (a fresh shell has no `$LEAD_CLI`; re-substitute `RUN_DIR`): `LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-findings-check "$RUN_DIR/$LEAD_CLI.json.tmp" && mv "$RUN_DIR/$LEAD_CLI.json.tmp" "$RUN_DIR/$LEAD_CLI.json"` — the `mv` runs only when the check passes. A failed check is **your own output** — fix the JSON (every entry needs severity, file, integer line, category, description) and re-write it; never substitute `[]` for findings you actually have.
 
 > **Fan-out priming trap.** You just hand-consolidated your angles in 2e — that was the **last** manual-judgment step in this run. 2e produces `$LEAD_CLI.json`; it does **not** decide what to fix. Do not let "I already did the synthesis myself" bleed into hand-triaging the verdict — the Step 2d STOP guard applies here unchanged. Run **Step 3** (`koji-duet-synthesize`) next; it, not you, computes consensus and arms the cross-review.
 
@@ -381,16 +442,26 @@ Otherwise **you (the main agent) consolidate the validated `$RUN_DIR/$LEAD_CLI-a
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
+# A recovered run may reach this block during the last quota retry batch.
+if [ -s "$RUN_DIR/calls.waits" ]; then
+  W=$(cat "$RUN_DIR/calls.waits") || exit 1
+  while IFS=' ' read -r LEG N; do
+    X="$RUN_DIR/$LEG"; [ "$N" = single ] || X="$RUN_DIR/$LEG-angle-$N"
+    if [ -f "$X.wake.$W" ] || { [ ! -f "$X.json" ] && [ ! -f "$X.failed" ]; }; then
+      echo "WAIT: $LEG/$N is pending — return to 2d"; exit 0
+    fi
+  done < "$RUN_DIR/calls" || exit 1
+fi
 # One --slot per validated file: a family's <leg>.json (one pass, or the lead's 2e
 # consolidation), else each of its validated <leg>-angle-N.json (merged by exact
 # fingerprint). The one-voice `outside` slot is named after the provider that
 # answered it. A family with no file is --unavailable. 4c reuses these slots.
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 ARGS=()
 while IFS= read -r LEG; do
   N0=${#ARGS[@]}
   if [ -f "$RUN_DIR/$LEG.json" ]; then
-    FAM="$LEG"; [ "$LEG" = outside ] && FAM=$(~/.claude/skills/koji/bin/koji-duet-backend provider "$RUN_DIR/outside.provider")
+    FAM="$LEG"; [ "$LEG" = outside ] && FAM=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend provider "$RUN_DIR/outside.provider")
     ARGS+=(--slot "$FAM=$RUN_DIR/$LEG.json")
   else
     for N in 1 2 3 4 5; do
@@ -404,15 +475,15 @@ done < "$RUN_DIR/legs"
 printf '%s\n' "${ARGS[@]}" > "$RUN_DIR/slots"
 # Embedded final review only: is this still the tree Step 1 bound it to? A moved
 # tree latches snapshot.stale. STALE stays UNQUOTED below: empty adds no argument.
-STALE=$(~/.claude/skills/koji/bin/koji-tree-snapshot stale "$RUN_DIR")
+STALE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot stale "$RUN_DIR")
 SYNTH_RC=0
-~/.claude/skills/koji/bin/koji-duet-synthesize "${ARGS[@]}" --targets "$RUN_DIR/" \
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-synthesize "${ARGS[@]}" --targets "$RUN_DIR/" \
   --base "$BASE" --head "$HEAD_SHA" ${STALE:+--snapshot-stale} \
   --out "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts
 [ "$SYNTH_RC" -lt 64 ] || { echo "ERROR: no verdict — koji-duet-synthesize exit $SYNTH_RC (its reason is above). Stop; never triage by hand."; exit 1; }
-~/.claude/skills/koji/bin/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage prelim >/dev/null || true
-VERDICT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
-CROSS_REQUIRED=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(str(json.load(open(sys.argv[1]))['cross_review_required']).lower())" "$RUN_DIR/verdict.json")
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage prelim >/dev/null || true
+VERDICT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
+CROSS_REQUIRED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "import json, sys; print(str(json.load(open(sys.argv[1]))['cross_review_required']).lower())" "$RUN_DIR/verdict.json")
 echo "First-pass verdict: $VERDICT  (cross_review_required=$CROSS_REQUIRED)"
 ```
 
@@ -436,8 +507,8 @@ Step 3's `--targets` wrote `$RUN_DIR/<family>-cross-targets.json`: the findings 
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 [ -s "$RUN_DIR/diff.patch" ] || { echo "ERROR: $RUN_DIR/diff.patch is missing or empty — not building a cross-review of nothing"; exit 1; }
 TUPLE=$(head -n1 "$RUN_DIR/duet-setup")
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
-AGENT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$TUPLE" 3) || exit 1
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+AGENT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$TUPLE" 3) || exit 1
 case "$AGENT" in inherit) AGENT=general-purpose ;; *) AGENT="koji-reviewer-$AGENT" ;; esac
 [ -e "$RUN_DIR/claude-effort-fallback" ] && AGENT=general-purpose
 KNOWN=""; [ -s "$RUN_DIR/known-issues.md" ] && KNOWN="$(cat "$RUN_DIR/known-issues.md")
@@ -446,15 +517,20 @@ KNOWN=""; [ -s "$RUN_DIR/known-issues.md" ] && KNOWN="$(cat "$RUN_DIR/known-issu
 RULES=""; [ -s "$RUN_DIR/rules.md" ] && RULES="$(cat "$RUN_DIR/rules.md")
 
 "
+if [ -s "$RUN_DIR/review.evidence" ]; then
+  RULES="${RULES}$(cat "$RUN_DIR/review.evidence")
+
+"
+fi
 : > "$RUN_DIR/cross-calls.tmp"   # renamed once every prompt is written: 4c never sees half a list
 for F in claude claude-b agy agy-b codex codex-b; do   # one target file per family (the synthesizer's ring)
   T="$RUN_DIR/$F-cross-targets.json"
-  CNT=$(~/.claude/skills/koji/bin/koji-py -c 'import json,os,sys; p=sys.argv[1]; print(len(json.load(open(p))) if os.path.exists(p) else 0)' "$T") || exit 1
+  CNT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c 'import json,os,sys; p=sys.argv[1]; print(len(json.load(open(p))) if os.path.exists(p) else 0)' "$T") || exit 1
   [ "$CNT" = 0 ] && continue
   echo "$F cross" >> "$RUN_DIR/cross-calls.tmp"
   # A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): they get the diff inline.
-  case "$F:$(~/.claude/skills/koji/bin/koji-lead name)" in
-    "$LEAD_CLI":Claude|"$LEAD_CLI-b":Claude) echo "$F checks $CNT finding(s): agent $AGENT, model $(~/.claude/skills/koji/bin/koji-duet-setup field "$TUPLE" 4)"
+  case "$F:$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead name)" in
+    "$LEAD_CLI":Claude|"$LEAD_CLI-b":Claude) echo "$F checks $CNT finding(s): agent $AGENT, model $("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$TUPLE" 4)"
              DIFF="DIFF FILE PATH: $RUN_DIR/diff.patch
 Read the whole diff from that path with the Read tool, in parts if it is long." ;;
     *)       echo "$F checks $CNT finding(s)"
@@ -480,7 +556,8 @@ Output STRICT JSON only — an array of {\"fingerprint\": \"...\", \"verdict\": 
 done
 mv "$RUN_DIR/cross-calls.tmp" "$RUN_DIR/cross-calls" || exit 1
 # The lead's checkers hold Edit/Write too: fingerprint the tree (4c compares).
-~/.claude/skills/koji/bin/koji-tree-fingerprint > "$RUN_DIR/cross-calls.fp"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint > "$RUN_DIR/cross-calls.fp"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record checkpoint "$RUN_DIR" cross-calls || echo "WARNING: no verified cross-review checkpoint" >&2
 ```
 
 ### 4b. Dispatch every cross leg (background)
@@ -491,16 +568,33 @@ mv "$RUN_DIR/cross-calls.tmp" "$RUN_DIR/cross-calls" || exit 1
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 F="<agy | codex | claude>"; X="$RUN_DIR/$F.cross"   # the checker family, from $RUN_DIR/cross-calls
-rm "$X.failed" "$X.exit" 2>/dev/null || :   # a re-run starts clean
-[ -s "$X.prompt" ] || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$X.exit" 79 "cross-review prompt missing (run 4a) — not dispatching a cross-review of nothing"
+REPLAY=0
+[ -e "$X.exit" ] || [ ! -f "$X.provider.dispatch.json" ] || REPLAY=1
+# Clear this call's old outcome first. Other retries in the same wait keep their markers.
+W=$(cat "$RUN_DIR/cross-calls.waits" 2>/dev/null || echo 0)
+for OLD in "$X.failed" "$X.exit" "$X.wake.$W"; do
+  [ ! -e "$OLD" ] || rm "$OLD" || exit 1
+done
+[ -s "$X.prompt" ] || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$X.exit" 79 "cross-review prompt missing (run 4a) — not dispatching a cross-review of nothing"
 # Pinned to F under both outside voices. One voice walks the order again, so a
 # failed provider falls to the next at once; 4c names whoever answered.
 LEG=outside; grep -qx "$F" "$RUN_DIR/legs" && LEG="$F"
-EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || exit 1
+EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || exit 1
 case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not re-defaulted
-~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect cross --leg "$LEG" \
-  < "$X.prompt" > "$X.raw" 2> "$X.err"
-CE=$?; echo "$CE" > "$X.exit"
+INPUT="$X.prompt"
+if [ -e "$X.retried" ]; then
+  INPUT="$X.retry.prompt"
+  [ -s "$INPUT" ] || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$X.exit" 79 "missing retry prompt"
+fi
+DISPATCH=("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect cross --leg "$LEG" --setup "$RUN_DIR/duet-setup")
+CE=80
+if [ "$REPLAY" = 1 ]; then
+  "${DISPATCH[@]}" --replay < "$INPUT" > "$X.raw" 2> "$X.err"; CE=$?
+fi
+if [ "$CE" = 80 ] || [ "$CE" = 81 ]; then
+  "${DISPATCH[@]}" < "$INPUT" > "$X.raw" 2> "$X.err"; CE=$?
+fi
+echo "$CE" > "$X.exit.tmp" && mv "$X.exit.tmp" "$X.exit" || exit 1
 # An `if`, not `[ ... ] && ...`: as the block's last command the && form returns
 # 1 on a SUCCESSFUL cross-review and 0 on a refusal — exactly backwards.
 if [ "$CE" = "78" ]; then
@@ -519,10 +613,11 @@ Collect each cross leg as in 2d — an outside one with the 2d block and `N=cros
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 [ -s "$RUN_DIR/cross-calls" ] || { echo "ERROR: no cross-calls list — run 4a first"; exit 1; }
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1
 read -r _ MAX < "$RUN_DIR/quota"; W=$(cat "$RUN_DIR/cross-calls.waits" 2>/dev/null || echo 0)
 while IFS=' ' read -r F N; do   # every cross leg is in: a validated reply, or a failure no back-off will retry
   X="$RUN_DIR/$F.cross"
+  if [ -f "$X.wake.$W" ]; then echo "WAIT: quota retry pending for $F/cross — check the saved wake and dispatch list"; exit 0; fi
   if [ -f "$X.json" ]; then :
   elif [ -f "$X.failed" ] && { ! grep -qx QUOTA "$X.failed" || [ "$W" -ge "$MAX" ]; }; then :
   else echo "WAIT: the $F cross leg is not done — run 2d's step check with CALLS=\"\$RUN_DIR/cross-calls\""; exit 0; fi
@@ -533,17 +628,17 @@ while IFS= read -r A; do ARGS+=("$A"); done < "$RUN_DIR/slots"   # Step 3's slot
 # voice may walk to the next provider for targets another was to check. A failed leg adds nothing (4d).
 while IFS=' ' read -r F N; do
   [ -f "$RUN_DIR/$F.cross.json" ] || continue
-  BY="$F"; case "$F" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) BY=$(~/.claude/skills/koji/bin/koji-duet-backend provider "$RUN_DIR/$F.cross.provider") ;; esac
+  BY="$F"; case "$F" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) BY=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend provider "$RUN_DIR/$F.cross.provider") ;; esac
   ARGS+=(--cross "$BY=$RUN_DIR/$F.cross.json")
 done < "$RUN_DIR/cross-calls"
-STALE=$(~/.claude/skills/koji/bin/koji-tree-snapshot stale "$RUN_DIR")   # same latch as Step 3
+STALE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot stale "$RUN_DIR")   # same latch as Step 3
 SYNTH_RC=0
-~/.claude/skills/koji/bin/koji-duet-synthesize "${ARGS[@]}" --cross-review-done \
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-synthesize "${ARGS[@]}" --cross-review-done \
   --base "$BASE" --head "$HEAD_SHA" ${STALE:+--snapshot-stale} \
   --out "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts
 [ "$SYNTH_RC" -lt 64 ] || { echo "ERROR: no verdict — koji-duet-synthesize exit $SYNTH_RC (its reason is above). Stop; never triage by hand."; exit 1; }
-~/.claude/skills/koji/bin/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage final >/dev/null || true
-FINAL_VERDICT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage final >/dev/null || true
+FINAL_VERDICT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
 echo "Post-cross-review verdict: $FINAL_VERDICT"
 ```
 
@@ -560,7 +655,7 @@ A cross leg that failed — timeout, malformed twice, quota after the back-offs 
 **Gate:** Step 5 refuses to run if `cross_review_required == true && cross_review_done == false`. Check before proceeding:
 
 ```bash
-GATE=$(~/.claude/skills/koji/bin/koji-py -c "
+GATE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "
 import json, sys
 v = json.load(open(sys.argv[1]))
 if v['cross_review_required'] and not v['cross_review_done']:
@@ -612,7 +707,7 @@ mkdir -p "$(dirname "$REPO_RULES")" "$SESSION_DIR"
 # category/file and mis-gating auto-apply of code edits (safety-sensitive).
 ```
 
-If `~/.claude/skills/koji/bin/koji-duet-rule-match check "$category" "$REPO_RULES" "$SESSION_RULES"` exits 0 (the category is whitelisted at either scope) → auto-apply silently (use Edit tool with `suggested_fix.details`). Record it in `$RUN_DIR/applied.json` under `auto_applied` (leaving `$RUN_DIR/verdict.json` immutable).
+If `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-rule-match check "$category" "$REPO_RULES" "$SESSION_RULES"` exits 0 (the category is whitelisted at either scope) → auto-apply silently (use Edit tool with `suggested_fix.details`). Record it in `$RUN_DIR/applied.json` under `auto_applied` (leaving `$RUN_DIR/verdict.json` immutable).
 
 ### 5b. Otherwise, prompt with 4 choices
 
@@ -628,8 +723,8 @@ Use `AskUserQuestion`:
 
 ### 5c. Persist rule choice if user picked 3 or 4
 
-- Choice 3 → `~/.claude/skills/koji/bin/koji-duet-rule-match add "$category" "$REPO_RULES"`
-- Choice 4 → `~/.claude/skills/koji/bin/koji-duet-rule-match add "$category" "$SESSION_RULES"`
+- Choice 3 → `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-rule-match add "$category" "$REPO_RULES"`
+- Choice 4 → `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-rule-match add "$category" "$SESSION_RULES"`
 
 ### 5d. Apply
 
@@ -657,7 +752,7 @@ cat "$RUN_DIR/calls" "$RUN_DIR/cross-calls" 2>/dev/null | while IFS=' ' read -r 
   echo "$LEG $N: $S$R"
   if [ -f "$X.provider" ]; then grep -F '⚠' "$X.provider" || :; fi
 done
-~/.claude/skills/koji/bin/koji-py - "$RUN_DIR/verdict.json" <<'PY'
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$RUN_DIR/verdict.json" <<'PY'
 import json, sys
 v = json.load(open(sys.argv[1]))
 print("Families: " + ", ".join(v.get("reviewers", [])) + " | unavailable: " + (", ".join(v.get("unavailable", [])) or "none"))
@@ -705,7 +800,7 @@ Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
 
 | Symptom | Likely cause | Mitigation |
 |---|---|---|
-| An outside call hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline (900 s at `high`, 1800 s at `xhigh`/`max`); a one-voice call then tries the next provider. `$X.provider` (`outside.provider`, `agy-angle-3.provider`, `codex.cross.provider`, …) says who was tried and why each failed; each attempt's reply and stderr are in `$X.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them; codex's running transcript is in `….<n>.codex.events` and its raw stderr in `….<n>.codex.stderr`. Later one-voice calls skip a provider that timed out; a pinned call still runs it. |
+| An outside call hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline (angle override, else 900 s at `high` and 1800 s at `xhigh`/`max`); a one-voice call then tries the next provider. `$X.provider` (`outside.provider`, `agy-angle-3.provider`, `codex.cross.provider`, …) says who was tried and why each failed; each attempt's reply and stderr are in `$X.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them; codex's running transcript is in `….<n>.codex.events` and its raw stderr in `….<n>.codex.stderr`. Later one-voice calls skip a provider that timed out; a pinned call still runs it. |
 | `agy reads this N KB prompt from a file` in the provider record | The prompt is over agy's ~190 KB inline limit (koji's cap: `KOJI_AGY_MAX_PROMPT`, 160000 bytes) | Expected: agy reads the whole prompt from a file in the repository's `.git` directory, removed afterwards. |
 | `codex reads this N-character prompt from a file` in the provider record | The prompt is over the 1,048,576 characters codex accepts inline (koji's cap: `KOJI_CODEX_MAX_PROMPT`) | Expected: codex reads the whole prompt from a file in the repository's `.git` directory, removed afterwards. In a linked worktree or submodule (a `.git` file) there is no handover: `codex skipped`, exit 75. |
 | `agy skipped — … no .git directory to hand it over in` | A big prompt in a linked worktree or submodule, where `.git` is a file | One voice: codex answers. Both outside voices: that agy call fails. Run the review from the main checkout to bring agy back. |

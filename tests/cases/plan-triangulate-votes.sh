@@ -14,8 +14,8 @@ s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index(sys.argv[2]); j = s.rindex("```bash\n", 0, i) + len("```bash\n"); k = s.index("\n```", i)
 b = s[j:k]
 if sys.argv[4]:
-    b = b.replace("~/.claude/skills/koji/bin/koji-outside-exec", '"' + sys.argv[4] + '"/koji-outside-exec')
-open(sys.argv[3], "w").write(b.replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+    b = b.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-outside-exec", '"' + sys.argv[4] + '"/koji-outside-exec')
+open(sys.argv[3], "w").write(b.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 
@@ -159,7 +159,7 @@ _preamble_declares() {
   python3 -I - "$SKILL" "$TMP/pre.sh" <<'PY'
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index("# Hard dependencies, probed FIRST"); k = s.index("source ~/.claude/skills/koji/bin/koji-source", i)
+i = s.index("# Hard dependencies, probed FIRST"); k = s.index("source \"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-source", i)
 open(sys.argv[2], "w").write(s[i:k])
 PY
   local out; out=$(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u KOJI_LEAD_FAMILY ANTIGRAVITY_CONVERSATION_ID=a1 HOME="$H" KOJI_STATE_DIR="$TMP/nostate" PATH="/usr/bin:/bin" "$1" "$TMP/pre.sh" 2>&1)

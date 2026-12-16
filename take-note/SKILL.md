@@ -19,8 +19,8 @@ allowed-tools:
 Run the preamble to detect project configuration:
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check --notice
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check --notice
 echo "=== koji take-note ==="
 echo "Project: $PROJECT_NAME"
 echo "Session log: $DOCS_PATH/agent-session.md"

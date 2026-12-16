@@ -12,7 +12,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 3 — Save the plan"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
 # The block calls the installed path; point it at the checkout under test.
-open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _case() {   # _case — a fresh repo with a committed saved plan, and a run dir after round 1

@@ -271,6 +271,17 @@ done
 # carries over: every exit below (a skip too) leaves none unless this copy is whole.
 rm -f "$RUN/kept-dir"
 
+# A blocked external run needs its original private files for FROM_GATE.
+# Keep them outside the checkout, even if this is not a Koji project.
+RECOVER=0
+if [ -f "$RUN/external-gates.json" ] && grep -q '^BLOCKED' "$RUN/final-result" 2>/dev/null; then
+  RECOVER=1
+  if [ ! -e "$RUN/keep" ] && [ ! -L "$RUN/keep" ]; then
+    (set -C; printf '%s\n' 'Blocked external review. Keep until recovery is verified.' > "$RUN/keep")
+  fi
+  echo "koji-run-keep: blocked external review. Resume from $RUN and retain it until recovery is verified." >&2
+fi
+
 eval "$("$BIN/koji-detect")"
 [ -n "${PROJECT_ROOT:-}" ] || exit 0
 if [ ! -f "$PROJECT_ROOT/.koji.yaml" ] && [ "${HAS_SESSION_LOG:-false}" != "true" ]; then
@@ -314,6 +325,17 @@ keep_into() {   # keep_into <src-file> <dest-dir>: regular non-symlink file copi
   if cp "$src" "$dst/$(basename "$src")"; then COUNT=$((COUNT + 1)); else FAILED=$((FAILED + 1)); echo "koji-run-keep: could not copy $src" >&2; fi
 }
 keep() { keep_into "$1" "$DEST"; }
+keep_consults() {
+  local file
+  for file in "$1"/gate-*-attempt-*-consult-*.json "$1"/gate-*-attempt-*-consult-*.failed; do
+    case "$file" in
+      *-consult-ask-*) continue ;;
+    esac
+    [[ "$file" =~ -consult-(claude|codex|agy)(-b)?\.(json|failed)$ ]] || continue
+    keep_into "$file" "$2"
+  done
+}
+keep_consults "$RUN" "$DEST"
 
 for f in deferred-findings.md final-fixes.md final-result promise-audit.json promise-audit.orig.json \
          arbiter-note.md known-issues.md rules.md duet-setup duet-setup.final exclude-families \
@@ -329,6 +351,26 @@ done
 if [ -d "$RUN/verdict-history" ] && [ ! -L "$RUN/verdict-history" ]; then
   for g in "$RUN"/verdict-history/*; do
     [ -e "$g" ] || continue
+    if [ -d "$g" ] && [ ! -L "$g" ] && [[ "$(basename "$g")" = replaced-* ]]; then
+      # Keep the same small decision records as for the current round.
+      # Never copy archived prompts, reviewer streams or external snapshots.
+      target="$DEST/verdict-history/$(basename "$g")"
+      keep_consults "$g" "$target"
+      for file in "$g"/final-result "$g"/final-scope.json "$g"/final-fixes.md \
+                  "$g"/final-open-*.json "$g"/arbiter-*.json "$g"/final-lows-*.txt \
+                  "$g"/gate-*-verdict.json "$g"/gate-*-backend.txt "$g"/gate-*-receipts.json \
+                  "$g"/gate-final-fixes-*-attempt-*.prior.json; do
+        keep_into "$file" "$target"
+      done
+      if [ ! -L "$g/verdict-history" ]; then
+        for file in "$g"/verdict-history/final-open-*.pre-arbiter.json \
+                    "$g"/verdict-history/findings-final-fixes-*-attempt-*.pre-consult.json \
+                    "$g"/verdict-history/findings-final-fixes-*-attempt-*.consult-*.json; do
+          keep_into "$file" "$target/verdict-history"
+        done
+      fi
+      continue
+    fi
     keep_into "$g" "$DEST/verdict-history"
   done
 fi
@@ -377,5 +419,5 @@ if [ "$FAILED" -gt 0 ]; then
 fi
 printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DEST/.koji-keep-complete" \
   || { echo "koji-run-keep: could not write completion marker — the run dir stays" >&2; printf '%s\n' "$REL"; exit 0; }
-printf '%s\n' "$REL" > "$RUN/kept-dir"
+if [ "$RECOVER" = 0 ]; then printf '%s\n' "$REL" > "$RUN/kept-dir"; fi
 printf '%s\n' "$REL"

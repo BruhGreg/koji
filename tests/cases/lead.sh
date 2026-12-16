@@ -143,7 +143,7 @@ test_backend_legs_and_fanout_follow_the_lead() {
   printf 'both|xhigh|high|opus|both|codex:high+agy:high\n' > "$TMP/s1"
   printf 'both|xhigh|max|opus|both|codex+agy\n' > "$TMP/s2"
   printf 'both|xhigh|inherit|opus|one|auto\n' > "$TMP/s3"
-  assert_eq "claude agy codex" "$(_lead -- "$B" gate-legs "$TMP/s1" 2>/dev/null | paste -sd' ' -)" "claude lead: both voices"
+  assert_eq "claude agy codex" "$(_lead PATH="$(_lead_bin agy codex claude)" -- "$B" gate-legs "$TMP/s1" 2>/dev/null | paste -sd' ' -)" "claude lead: both voices"
   assert_eq "codex agy claude" "$(_lead CODEX_THREAD_ID=t PATH="$(_lead_bin agy codex claude)" -- "$B" gate-legs "$TMP/s1" 2>/dev/null | paste -sd' ' -)" "codex lead: its leg, then agy + claude"
   assert_eq "single" "$(_lead -- "$B" fanout "$TMP/s1" claude)" "claude lead ignores a codex entry for claude"
   assert_eq "high" "$(_lead CODEX_THREAD_ID=t -- "$B" fanout "$TMP/s1" codex)" "codex entry → the codex lead's review"
@@ -172,11 +172,11 @@ _lead_bin() {   # a dir of fake CLIs on PATH: _lead_bin agy codex claude
 test_summary_names_the_lead() {
   local S="$KOJI/bin/koji-duet-setup"
   assert_eq "both families · outside xhigh (agy + codex) · claude high/opus · fan-out agy:high+codex:high" \
-    "$(_lead -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "claude: unchanged"
+    "$(_lead PATH="$(_lead_bin agy codex claude)" -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "claude: unchanged"
   assert_eq "both families · outside xhigh (agy + claude) · codex lead high · fan-out codex:high+agy:high" \
-    "$(_lead CODEX_THREAD_ID=t -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "codex lead: agy + claude"
+    "$(_lead CODEX_THREAD_ID=t PATH="$(_lead_bin agy codex claude)" -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "codex lead: agy + claude"
   assert_eq "Codex only · outside xhigh · codex lead inherit · fan-out auto" \
-    "$(_lead CODEX_THREAD_ID=t -- "$S" summary 'claude|xhigh|inherit|opus|one|auto')" "codex only"
+    "$(_lead CODEX_THREAD_ID=t PATH="$(_lead_bin agy codex claude)" -- "$S" summary 'claude|xhigh|inherit|opus|one|auto')" "codex only"
 }
 
 test_plan_pair_pairs_agy_and_claude_under_a_gpt_lead() {

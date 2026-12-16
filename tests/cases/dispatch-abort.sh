@@ -89,8 +89,8 @@ test_every_skill_call_site_uses_exec() {
   # check the shipped call sites directly rather than trusting review.
   local bad=0 f
   for f in "$KOJI"/*/SKILL.md; do
-    if grep -n 'koji-dispatch-abort' "$f" | grep -qv 'exec ~/.claude/skills/koji/bin/koji-dispatch-abort'; then
-      grep -n 'koji-dispatch-abort' "$f" | grep -v 'exec ~/.claude/skills/koji/bin/koji-dispatch-abort' | grep -qv '^\s*#' && bad=1
+    if grep -n 'koji-dispatch-abort' "$f" | grep -Fqv 'exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort'; then
+      grep -n 'koji-dispatch-abort' "$f" | grep -Fv 'exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort' | grep -qv '^\s*#' && bad=1
     fi
   done
   assert_eq "0" "$bad" "every call site invokes the helper with exec"

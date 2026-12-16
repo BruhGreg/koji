@@ -33,25 +33,25 @@ Don't auto-invoke on generic "let's decide" / "help me think this through" — t
 ## Preamble
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
 # It runs under NO_CODEX too: inside such a harness the lead's voice is that
 # agent's model, so even a lead-only run would be mislabeled.
 # Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
-~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-preflight || exit $?
 echo "=== koji triangulate ==="
 echo "Project: $PROJECT_NAME"
 ```
 
-**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 If no outside voice is installed (none of the outside CLIs your lead may use is on PATH, in the configured order), warn and continue in lead-only mode (degraded — true triangulation needs both AI voices):
 
 ```bash
-if ! ~/.claude/skills/koji/bin/koji-outside-exec --available >/dev/null 2>&1; then
+if ! "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec --available >/dev/null 2>&1; then
   echo "WARN: no outside voice on PATH (agy, codex or claude, never your own family). Running in lead-only mode (no triangulation)."
   NO_CODEX=1
 fi
@@ -89,9 +89,9 @@ Flags (all optional — most users never need any):
 
 ```bash
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # claude | codex | agy; the lead's files are round-N-$LEAD_CLI.md
-T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/triangulate-XXXXXX")
-~/.claude/skills/koji/bin/koji-scratch snap "$RUN_DIR" || true   # prints one line: show it to the lead
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # claude | codex | agy; the lead's files are round-N-$LEAD_CLI.md
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/triangulate-XXXXXX") || exit 1
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
 QUESTION="<question from invocation>"
 echo "$QUESTION" > "$RUN_DIR/question.txt"
 
@@ -119,7 +119,7 @@ printf '%s|%s\n' "$EFFORT" "$TIMEOUT" > "$RUN_DIR/codex-settings"
 if [ "${NO_CODEX:-0}" = "1" ]; then
   echo outside > "$RUN_DIR/legs"
 else
-  ~/.claude/skills/koji/bin/koji-duet-backend outside-legs --voices "${VOICES:-one}" > "$RUN_DIR/legs" || exit 1
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend outside-legs --voices "${VOICES:-one}" > "$RUN_DIR/legs" || exit 1
 fi
 if [ -n "${AGY_MODEL:-}" ]; then printf '%s\n' "$AGY_MODEL" > "$RUN_DIR/agy-model"; fi   # every agy call of the run (2b)
 if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # Step 6 reads it in its own shell
@@ -144,7 +144,7 @@ echo "Run dir: $RUN_DIR"
 echo "Round limit: $ROUND_LIMIT, effort: $EFFORT$([ -f "$RUN_DIR/unattended" ] && echo ", unattended")"
 echo "Voices: $LEAD_CLI $(paste -s -d ' ' - < "$RUN_DIR/legs")$([ -f "$RUN_DIR/agy-model" ] && echo " (agy on $(cat "$RUN_DIR/agy-model"))")"
 # A pinned agy has no next provider, and without bypass no web tools: say so now.
-if grep -qx agy "$RUN_DIR/legs" && [ "$(~/.claude/skills/koji/bin/koji-config get agy_bypass 2>/dev/null)" != yes ]; then
+if grep -qx agy "$RUN_DIR/legs" && [ "$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get agy_bypass 2>/dev/null)" != yes ]; then
   echo "⚠ agy cannot search the web this run (agy_bypass is off) — its leg may drop out; koji-config set agy_bypass yes enables it"
 fi
 
@@ -244,7 +244,7 @@ Otherwise dispatch normally:
 : "${LEG:?LEG unset — run this block once per line of $RUN_DIR/legs, with LEG set to it}"
 OUTSIDE_FILE="$RUN_DIR/round-${ROUND}-${LEG}.md"
 { IFS= read -r STANCE_OUTSIDE; IFS= read -r PROJECT_CONTEXT; } < "$RUN_DIR/outside-context" \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "cannot read the run's outside-context (Step 1) — stance and project context unresolved"
+  || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "cannot read the run's outside-context (Step 1) — stance and project context unresolved"
 
 # Build STANCE_LINE outside the prompt — inline `$(…echo "Don't hedge"…)`
 # substitution explodes on the apostrophe inside the double-quoted prompt.
@@ -254,14 +254,14 @@ else
   STANCE_LINE="Pick the angle from which your answer feels most clear — and commit to it. Do not try to cover every consideration; trust the other voices to bring the angles you skip. Bring your strongest reasoning from one viewpoint, not a balanced survey. Do not hedge."
 fi
 # The voices this prompt names: the lead (by its real name), and the other leg of a pair.
-N=1; OTHERS=$(~/.claude/skills/koji/bin/koji-lead name) || exit 1
+N=1; OTHERS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead name) || exit 1
 while IFS= read -r L; do N=$((N + 1)); [ "$L" = "$LEG" ] || OTHERS="$OTHERS and $L"; done < "$RUN_DIR/legs"
 # Round N > 1: every voice's last position, read here from the run dir. Never
 # paste a position into this block: a backtick or `$` in it would run.
 PREVIOUS=""
 if [ "$ROUND" -gt 1 ]; then
-  PREVIOUS=$(~/.claude/skills/koji/bin/koji-triangulate-persist positions "$RUN_DIR" "$((ROUND - 1))" '#') \
-    || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "a round-$((ROUND - 1)) position is missing — not dispatching round $ROUND without it"
+  PREVIOUS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist positions "$RUN_DIR" "$((ROUND - 1))" '#') \
+    || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "a round-$((ROUND - 1)) position is missing — not dispatching round $ROUND without it"
   PREVIOUS="
 This is round $ROUND. Every voice's round-$((ROUND - 1)) position follows. Defend or revise your position against them, and answer the question each one ends with.
 
@@ -295,7 +295,7 @@ Output structure (markdown):
 
 # Fresh shell: restore the pair Step 1 resolved, never re-default it here.
 IFS='|' read -r EFFORT TIMEOUT < "$RUN_DIR/codex-settings" \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "cannot read the run's outside-voice settings — effort/timeout unresolved"
+  || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$OUTSIDE_FILE.exit" 79 "cannot read the run's outside-voice settings — effort/timeout unresolved"
 
 # Prompt to a file, then the outside voice reads it from stdin. A prompt on argv
 # can exceed the argv ceiling (macOS ARG_MAX ~1MB shared with env); printf is a
@@ -308,7 +308,7 @@ printf '%s\n' "$OUTSIDE_PROMPT" > "$PROMPT_TXT"
 # on); agy, codex or claude pins that CLI. The run's Gemini model (Step 1; empty = agy's
 # own) reaches every agy call. The .provider record says who answered.
 AGY_MODEL=$(cat "$RUN_DIR/agy-model" 2>/dev/null || true)
-KOJI_AGY_MODEL="$AGY_MODEL" ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$OUTSIDE_FILE.provider" --expect prose --leg "$LEG" \
+KOJI_AGY_MODEL="$AGY_MODEL" "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$OUTSIDE_FILE.provider" --expect prose --leg "$LEG" \
   < "$PROMPT_TXT" > "$OUTSIDE_FILE.raw" 2> "$OUTSIDE_FILE.err"
 CE=$?; echo "$CE" > "$OUTSIDE_FILE.exit"
 # Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
@@ -466,7 +466,7 @@ else
   # and prose are left untouched. Every voice's position, under a heading that
   # names its provider (the helper fails before writing when one is missing);
   # Step 6 deletes $RUN_DIR, so the doc is where they survive.
-  POSITIONS=$(~/.claude/skills/koji/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '###') || exit 1
+  POSITIONS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '###') || exit 1
   {
     printf '\n\n---\n\n'
     printf '## Triangulated decision: %s — %s\n\n' "$TODAY" "$QUESTION"
@@ -520,7 +520,7 @@ On **"Save as new plan/research"**, set `SAVE_AS` and run the **Save-as-new writ
 if [ -z "${CONTENT_AREA_SLUG:-}" ]; then
   # Slug derivation (kebab-case, ≤60 chars, empty → "triangulated-decision")
   # lives in bin/ — see koji-triangulate-persist.
-  CONTENT_AREA_SLUG=$(~/.claude/skills/koji/bin/koji-triangulate-persist slug "$QUESTION")
+  CONTENT_AREA_SLUG=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist slug "$QUESTION")
 fi
 # Then set SAVE_AS for the chosen kind:
 #   "Save as new plan"     → SAVE_AS="plans/$CONTENT_AREA_SLUG.md"
@@ -572,7 +572,7 @@ esac
 
 SLUG="${REL_PATH#*/}"; SLUG="${SLUG%.md}"
 # Every voice's position, each under a heading that names its provider.
-POSITIONS=$(~/.claude/skills/koji/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '###') || exit 1
+POSITIONS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '###') || exit 1
 mkdir -p "$TARGET_DIR"
 
 # Auto-suffix on conflict.
@@ -589,7 +589,7 @@ done
   # printf lives in bin/. It maps $KIND → status/target defaults and accepts
   # $STATUS as the override; the append/--update paths below never emit
   # frontmatter, they preserve a file's existing block verbatim.
-  ~/.claude/skills/koji/bin/koji-triangulate-persist emit-frontmatter "$KIND" "$STATUS"
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist emit-frontmatter "$KIND" "$STATUS"
   printf '<!-- triangulated decision from /triangulate -->\n\n'
   printf '# %s\n\n' "$QUESTION"
   printf '## Synthesis\n\n%s\n\n' "$SYNTHESIS_PARAGRAPH"
@@ -617,7 +617,7 @@ TODAY=$(date +%Y-%m-%d)
 # agent-derived from $SYNTHESIS_PARAGRAPH). Falls back to $QUESTION if unset.
 ONE_LINE_SUMMARY="${ONE_LINE_SUMMARY:-$QUESTION}"
 # Every voice's position, each under a heading that names its provider.
-POSITIONS=$(~/.claude/skills/koji/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '####') || exit 1
+POSITIONS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '####') || exit 1
 
 # Build the new dated subsection.
 NEW_SECTION=$(cat <<EOF
@@ -649,7 +649,7 @@ printf '%s\n' "$NEW_SECTION" > "$NEW_SECTION_FILE"
 # "Research appended" anyway would falsely claim success. Only print success
 # when it succeeded; otherwise surface the failure (the helper already printed
 # the specifics to stderr). Render-safe: $? / || only, no awk field refs.
-if ~/.claude/skills/koji/bin/koji-triangulate-persist decisions-merge "$APPEND_TARGET" "$NEW_SECTION_FILE"; then
+if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist decisions-merge "$APPEND_TARGET" "$NEW_SECTION_FILE"; then
   rm "$NEW_SECTION_FILE" 2>/dev/null || :
   echo "Research appended: ${APPEND_TARGET#"$PROJECT_ROOT/"} (## Decisions)"
 else
@@ -701,7 +701,7 @@ fi
 
 TODAY=$(date +%Y-%m-%d)
 # Every voice's position, each under a heading that names its provider.
-POSITIONS=$(~/.claude/skills/koji/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '###') || exit 1
+POSITIONS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist positions "$RUN_DIR" "$ROUND" '###') || exit 1
 
 # Append a new H2 section at end of file (after a separator). Existing content
 # is untouched — frontmatter, headings, prose all preserved verbatim.
@@ -727,7 +727,7 @@ echo "Appended synthesis to: ${ABS#"$PROJECT_ROOT/"}"
 ```bash
 # Step 7's "Voices:" line names each outside voice: read every round's records
 # now, before $RUN_DIR is deleted. A failure here never skips the cleanup.
-~/.claude/skills/koji/bin/koji-triangulate-persist voices "$RUN_DIR" || true
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist voices "$RUN_DIR" || true
 # UNATTENDED from an earlier block does not reach this fresh shell: its marker is
 # a file. An unattended run keeps every position for the caller.
 if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/unattended" ]; then
@@ -735,7 +735,7 @@ if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/unattended" ]; then
   echo "Process artifacts kept at: $RUN_DIR"
 fi
 : > "$RUN_DIR/koji-done"
-~/.claude/skills/koji/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead
 ```
 
 ## Step 7 — Report

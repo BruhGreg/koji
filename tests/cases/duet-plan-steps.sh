@@ -121,7 +121,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 pos = s.index('koji-plan-draft "$RUN_DIR"')
 j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = s.index("\n```", pos)
-open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/bin/koji-plan-draft", '"$STUB"') + "\n")
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-plan-draft", '"$STUB"') + "\n")
 PY
   printf '#!/usr/bin/env bash\necho "args: $*"\n' > "$TMP/stub"; chmod +x "$TMP/stub"
   for sh in bash zsh; do
@@ -141,7 +141,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 pos = s.rindex('ROUND_BACKEND=$(cat "$RUN_DIR/round-${ROUND}-backend.txt"')
 j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = s.index("\n```", pos)
-open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
   _run_dir; "$KOJI/bin/koji-loop" start "$TMP/run" plan plan 3 >/dev/null
   printf 'Fine.\n\nVERDICT: AGREE\n' > "$TMP/run/round-1-critique.md"
@@ -158,7 +158,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 pos = s.index('outside-voice state: $CRITIQUE_STATE')
 j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = s.index("\n```", pos)
-open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
   _run_dir
   local C="$TMP/run/round-1-critique.md" how

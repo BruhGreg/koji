@@ -46,11 +46,11 @@ if [ ! -f "$HOME/.claude/skills/gstack/plan-eng-review/SKILL.md" ]; then
   echo "plan-triangulate-review needs gstack's /plan-eng-review (the review lens it hardens). Install gstack, then re-run."
   exit 0
 fi
-if ! ~/.claude/skills/koji/bin/koji-outside-exec --available >/dev/null 2>&1; then
-  LEAD_FAM=$(~/.claude/skills/koji/bin/koji-lead family 2>/dev/null) || LEAD_FAM=unknown
+if ! "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec --available >/dev/null 2>&1; then
+  LEAD_FAM=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead family 2>/dev/null) || LEAD_FAM=unknown
   if [ "$LEAD_FAM" = unknown ]; then   # an agy lead names no model until it declares one
     echo "plan-triangulate-review cannot tell which model leads this session, so it cannot pick an outside voice from a different family."
-    echo "Declare the lead's model once per conversation, then re-run: ~/.claude/skills/koji/bin/koji-lead set gemini|claude|gpt (or your model id)."
+    echo "Declare the lead's model once per conversation, then re-run: \"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-lead set gemini|claude|gpt (or your model id)."
     echo "No outside process started. Do not substitute a reviewer of your own family."
     exit 0
   fi
@@ -59,18 +59,18 @@ if ! ~/.claude/skills/koji/bin/koji-outside-exec --available >/dev/null 2>&1; th
   exit 0
 fi
 
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
 # Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
-~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-preflight || exit $?
 echo "=== koji plan-triangulate-review ==="
 echo "Project: $PROJECT_NAME"
 ```
 
-**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 ## Arguments / plan resolution
 
@@ -98,11 +98,11 @@ Before any model spend or keep-awake, show a one-time estimate and get one opt-i
 ## Step 2 — Start the review (keep-awake, run dir, then drive plan-eng-review inline)
 
 ```bash
-T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX")   # per-finding debate artifacts
-~/.claude/skills/koji/bin/koji-scratch snap "$RUN_DIR" || true   # prints one line: show it to the lead
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX") || exit 1   # per-finding debate artifacts
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
 if [ "${KEEP:-0}" = "1" ]; then : > "$RUN_DIR/keep"; fi   # finish honors it
 echo "Run dir: $RUN_DIR"   # every later block re-substitutes it
-~/.claude/skills/koji/bin/koji-keepawake start "$RUN_DIR/keepawake" || true   # once; torn down once in Step 8
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-keepawake start "$RUN_DIR/keepawake" || true   # once; torn down once in Step 8
 # Persist the RESOLVED codex settings; every dispatch runs in a fresh shell and
 # restores them from here. Agent sets EFFORT=high TIMEOUT=900 BEFORE this block
 # when the user picked "Lighter".
@@ -190,7 +190,7 @@ case "$FINDING_N" in ''|0|*[!0-9]*|0?*) echo "ERROR: $RUN_DIR/finding-n is missi
 # CWD and the collector finds nothing where it looks.
 CF="$RUN_DIR/finding-$FINDING_N-r$ROUND-outside.md"   # the outside slot, whichever CLI answers
 IFS='|' read -r EFFORT TIMEOUT < "$RUN_DIR/codex-settings" \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CF.exit" 79 "cannot read the run's codex settings — effort/timeout unresolved"
+  || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$CF.exit" 79 "cannot read the run's codex settings — effort/timeout unresolved"
 # $OUTSIDE_PROMPT = the finding + options + proposed resolution + lens + the
 # VERDICT-closing instruction above.
 # Prompt to a file, then the outside voice reads it from stdin — a prompt on argv
@@ -198,7 +198,7 @@ IFS='|' read -r EFFORT TIMEOUT < "$RUN_DIR/codex-settings" \
 printf '%s\n' "$OUTSIDE_PROMPT" > "$CF.prompt"
 
 # --expect verdict: a vote without a VERDICT line moves to the next provider.
-~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CF.provider" --expect verdict \
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CF.provider" --expect verdict \
   < "$CF.prompt" > "$CF.raw" 2> "$CF.err"
 CE=$?; echo "$CE" > "$CF.exit"
 # Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
@@ -233,11 +233,11 @@ When BOTH voice files exist, check consensus (the `VERDICT:` parse is render-uns
 FINDING_N=$(cat "$RUN_DIR/finding-n" 2>/dev/null) || { echo "ERROR: $RUN_DIR/finding-n is missing — no debate was started"; exit 1; }   # this debate's number: re-read, never increment
 case "$FINDING_N" in ''|0|*[!0-9]*|0?*) echo "ERROR: $RUN_DIR/finding-n is missing, empty or not a number (plain decimal, no leading zero) — no debate was started"; exit 1 ;; esac   # 010 is 8 in bash, 10 in zsh
 : "${ROUND:?ROUND unset — re-substitute it in this block}"
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1
 OUT="$RUN_DIR/finding-$FINDING_N-r$ROUND-outside.md"
 P=""; if [ -r "$OUT.provider" ]; then read -r P _ < "$OUT.provider"; fi   # who answered the outside slot
 echo "votes: $LEAD_CLI (lead) and ${P:-none} (outside)"
-~/.claude/skills/koji/bin/koji-triangulate-review-consensus --names "$LEAD_CLI" "${P:-outside}" \
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-review-consensus --names "$LEAD_CLI" "${P:-outside}" \
   "$RUN_DIR/finding-$FINDING_N-r$ROUND-$LEAD_CLI.md" "$OUT"
 # exit 0 → both AGREE on the proposed resolution → auto-lock it
 # exit 1 → split → another round (if ROUND < cap) or escalate (if at the cap)
@@ -317,21 +317,21 @@ This single call (one emission, with `via`) makes `/ship` show `CLEAR (PLAN via 
 **7c. Accumulate voice positions into the research topic-file.** `decisions-merge` requires its target to already exist, so **create the topic file first when it's new**, then merge:
 
 ```bash
-SLUG=$(~/.claude/skills/koji/bin/koji-triangulate-persist slug "<content-area>")
+SLUG=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist slug "<content-area>")
 TOPIC="$RESEARCH_DIR/$SLUG.md"
 if [ ! -f "$TOPIC" ]; then
   mkdir -p "$RESEARCH_DIR"
-  { ~/.claude/skills/koji/bin/koji-triangulate-persist emit-frontmatter research unvalidated
+  { "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist emit-frontmatter research unvalidated
     printf '\n# %s\n\n## Decisions\n' "<topic title>"; } > "$TOPIC"
 fi
 # build the dated section into $NEW_SECTION_FILE (a temp file), then:
-~/.claude/skills/koji/bin/koji-triangulate-persist decisions-merge "$TOPIC" "$NEW_SECTION_FILE"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist decisions-merge "$TOPIC" "$NEW_SECTION_FILE"
 ```
 
 ## Step 8 — Cleanup + report
 
 ```bash
-~/.claude/skills/koji/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # once, on EVERY exit path (ratify, discard, BLOCKED, escalation)
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # once, on EVERY exit path (ratify, discard, BLOCKED, escalation)
 # The report's "Outside:" line — who voted, from the vote records, read before
 # they are deleted (`read`, not awk — render-safe). find, not a glob: zsh aborts
 # the block on a glob with no match (a run that debated nothing), which would
@@ -343,7 +343,7 @@ while IFS= read -r rec; do
 done < <(find "$RUN_DIR" -name 'finding-*-outside.md.provider' 2>/dev/null)
 echo "outside voice(s) on record: ${OUTSIDE:-none — nothing was debated}"
 : > "$RUN_DIR/koji-done"
-~/.claude/skills/koji/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)
 ```
 
 ```

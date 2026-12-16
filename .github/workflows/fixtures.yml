@@ -1,0 +1,44 @@
+name: Fixtures
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install shell and file checks
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh lsof gawk
+      - name: Check skills and run fixtures
+        shell: bash
+        run: |
+          export HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1
+          export CODEX_HOME="$HOME/absent"
+          bin/koji-selfcheck
+          tests/run.sh
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Git Bash and Windows PowerShell
+        shell: bash
+        run: bash tests/windows-smoke.sh

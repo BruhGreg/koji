@@ -36,6 +36,8 @@
 #   level the model offers at or below the request, and says so in a note.
 #   A failed /effort lookup never fails the run.
 # - An empty reply is never a reply: SUCCESS with a blank response is 75.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
 set -uo pipefail
 
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
@@ -120,6 +122,10 @@ if [ "$PROMPT_BYTES" -gt "$MAX_PROMPT" ]; then
   # count such as 164290 must never look like an HTTP 429. Sizes go in notes.
   if TASK_DIR=$(koji_handover_dir agy "$PROJECT_ROOT" "$WORK/body"); then
     note "agy reads this $((PROMPT_BYTES / 1024)) KB prompt from a file — over the ~190 KB it accepts inline (koji's cap: KOJI_AGY_MAX_PROMPT)"
+    if [ "${KOJI_AGY_AUTO_DEADLINE:-0}" = 1 ] && [ "$EFFORT" = high ] && [ "$TIMEOUT" = 900 ]; then
+      TIMEOUT=1800
+      note "file handover extends the default deadline from 900s to 1800s"
+    fi
     koji_handover_pointer "$TASK_DIR/task.md" > "$WORK/pointer" \
       || { echo "koji-agy-exec: cannot compose the file-handover prompt — no call made" >&2; exit 125; }
     python3 -c 'import sys
@@ -676,3 +682,4 @@ except Exception:
     pass' >&2
 fi
 exit 75
+}

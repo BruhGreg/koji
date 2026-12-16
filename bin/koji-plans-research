@@ -9,7 +9,7 @@
 set -euo pipefail
 
 if [ -z "${PLANS_DIR:-}" ] || [ -z "${RESEARCH_DIR:-}" ]; then
-  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="$HOME/.claude/skills/koji/bin/koji-detect"; eval "$("$_kd")"
+  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-detect"; eval "$("$_kd")"
 fi
 
 # --- frontmatter primitives ---
@@ -743,6 +743,38 @@ cmd_count() {
   cmd_filter "$1" | wc -l | tr -d ' '
 }
 
+# Keep the normal seven-field records unchanged. Reading refs never fetches or
+# switches branches. A base must already be reachable, not necessarily HEAD.
+cmd_check_bases() {
+  local current rel rest file branch base commit
+  git -C "$PROJECT_ROOT" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  current=$(git -C "$PROJECT_ROOT" branch --show-current 2>/dev/null || true)
+  cmd_filter active-plan | while IFS=$'\t' read -r rel rest; do
+    file="$PROJECT_ROOT/$rel"
+    _has_fm "$file" || continue
+    branch=$(_fm_get "$file" branch)
+    branch="${branch#refs/heads/}"
+    if [ -n "$branch" ] && [ "$branch" != "$current" ]; then
+      if git -C "$PROJECT_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+        printf 'Plan warning: %s expects branch %s (checkout: %s).\n' "$rel" "$branch" "${current:-detached HEAD}"
+      else
+        printf 'Plan warning: %s names missing local branch %s.\n' "$rel" "$branch"
+      fi
+    fi
+    base=$(_fm_get "$file" base)
+    [ -n "$base" ] || base=$(_fm_get "$file" base-sha)
+    [ -n "$base" ] || base=$(_fm_get "$file" base-branch)
+    [ -n "$base" ] || continue
+    # Accept a plain branch, tag or object name, never revision expressions.
+    if [[ "$base" = -* ]] || ! git check-ref-format "refs/check/$base" >/dev/null 2>&1 ||
+       ! commit=$(git -C "$PROJECT_ROOT" rev-parse --verify -q "$base^{commit}" 2>/dev/null); then
+      printf 'Plan warning: %s names unresolved base %s.\n' "$rel" "$base"
+    elif ! git -C "$PROJECT_ROOT" merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
+      printf 'Plan warning: %s base %s is not in the visible history of HEAD.\n' "$rel" "$base"
+    fi
+  done
+}
+
 
 # --set-walk <plan> <id> <outcome>: record one walk's outcome as `walk-<id>:
 # "<outcome> <date>"`, then derive `status`: completed when the plan lists
@@ -1002,6 +1034,9 @@ case "${1:-}" in
     [ $# -ge 2 ] || { echo "ERROR: --check-complete requires a file path" >&2; exit 1; }
     cmd_check_complete "$2"
     ;;
+  --check-bases)
+    cmd_check_bases
+    ;;
   --filter)
     [ $# -ge 2 ] || { echo "ERROR: --filter requires a name (active-plan|active-research|active|invalid)" >&2; exit 1; }
     cmd_filter "$2"
@@ -1023,12 +1058,17 @@ Usage:
   koji-plans-research --set-walk <path> <walk-id> "<outcome>"
   koji-plans-research --filter <name>
   koji-plans-research --count <name>
+  koji-plans-research --check-bases
 
 Output (--list, --get, --filter) is tab-separated:
   <path>\t<kind>\t<status>\t<status_source>\t<origin>\t<target>\t<next_step>
 Tabs in YAML scalars appear as spaces in these records.
 
 --count prints a single integer (number of records matching the filter).
+
+--check-bases warns when an active plan's branch differs or is missing, or
+its base (also base-sha or base-branch) is not an ancestor of this checkout.
+Plans without those optional keys need no change.
 
 --set-next-step rewrites only the `next-step:` frontmatter line (inserted if
 absent). The text must be a single line; it is stored as a double-quoted YAML

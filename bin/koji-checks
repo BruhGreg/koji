@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# koji-checks suggest [session-start SHA]   suggest existing companion tests
+# koji-checks pre-push 'command'            time an existing check and return its exit code
+# /wrap calls begin and finish around its own supervisor. Reporting is optional.
+set -u
+if [ "${1:-}" = pre-push ] && [ "$#" = 2 ] && [ -n "$2" ]; then
+  stamp="$(KOJI_CHECK="$2" "$0" begin 2>/dev/null)" || stamp=""
+  bash -c "$2"
+  rc=$?
+  [ -z "$stamp" ] || "$0" finish pre-push "$stamp" "$rc" >&2 || :
+  exit "$rc"
+fi
+
+exec "$(dirname "$0")/koji-py" - "$@" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+command = os.environ.pop("KOJI_CHECK", "")
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+
+def names(*args):
+    return {os.fsdecode(p) for p in git(*args).split(b"\0") if p}
+
+
+def test_key(path):
+    stem = path.stem
+    base = re.sub(r"^(?:test|spec)[._-]|(?:[._-](?:test|spec)s?|Tests?|Specs?)$", "", stem)
+    if base != stem or any(part.lower() in ("test", "tests", "spec", "specs", "__tests__")
+                           for part in path.parts[:-1]):
+        return base.casefold()
+    return None
+
+
+def suggest(start):
+    try:
+        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", start) or not git("rev-parse", "--verify", start + "^{commit}"):
+            start = "HEAD"
+    except subprocess.CalledProcessError:
+        start = "HEAD"
+    tracked = names("ls-files", "-z", "--cached")
+    new = names("ls-files", "-z", "--others", "--exclude-standard")
+    try:
+        changed = names("diff", "--no-renames", "--name-only", "-z", start, "--") | new
+    except subprocess.CalledProcessError:
+        # The first commit has no HEAD.
+        git("symbolic-ref", "HEAD")
+        changed = tracked | new
+    keys = set()
+    for path in map(Path, changed):
+        if not test_key(path):
+            keys.add(path.stem.casefold())
+            if path.parent.name == "bin" and path.stem.startswith("koji-"):
+                keys.add(path.stem[5:].casefold())
+    if not keys:
+        return
+    hits = sorted(name for name in tracked | new if test_key(Path(name)) in keys and Path(name).is_file())
+    if hits:
+        more = f" (+{len(hits) - 10} more)" if len(hits) > 10 else ""
+        print("Suggested companion tests: " + ", ".join(json.dumps(h, ensure_ascii=False) for h in hits[:10]) + more)
+
+
+def tree():
+    # Only compare the index tree when it describes all non-ignored inputs.
+    oid = git("write-tree").decode().strip()
+    dirty = subprocess.call(["git", "diff", "--quiet", "--ignore-submodules=none", "--"],
+                            stderr=subprocess.DEVNULL) or git("ls-files", "--others", "--exclude-standard", "-z")
+    return oid + ("+" if dirty else "")
+
+
+def finish(phase, stamp, rc):
+    key, oid, start = stamp.split(":")
+    if not re.fullmatch("[a-f0-9]{64}", key) or not re.fullmatch("[a-f0-9]{40,64}[+]?", oid):
+        raise ValueError()
+    ms = max(0, int((time.time() - float(start)) * 1000))
+    message = f"{phase} check {key[:10]} · index tree {oid.rstrip('+')} · {ms} ms · exit {rc}"
+    if oid.endswith("+") or tree() != oid:
+        print(message + " · extra changes, comparison skipped")
+        return
+    config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    folder = Path(os.environ.get("KOJI_STATE_DIR") or Path(config) / "koji") / "checks"
+    path = folder / (key + ".json")
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if (isinstance(previous, dict) and previous.get("tree") == oid
+                and previous.get("phase") in ("wrap", "pre-push")
+                and all(isinstance(previous.get(k), int) for k in ("ms", "exit"))):
+            message += " · repeated %s (%d ms, exit %d)" % (previous["phase"], previous["ms"], previous["exit"])
+    except (OSError, ValueError):
+        pass
+    print(message)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as out:
+        json.dump({"phase": phase, "tree": oid, "ms": ms, "exit": rc}, out)
+    os.replace(out.name, path)
+
+
+args = sys.argv[1:]
+try:
+    cwd = os.getcwd()
+    os.chdir(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n")))
+    if args[:1] == ["suggest"] and len(args) <= 2:
+        suggest(args[1] if len(args) == 2 else "")
+    elif args == ["begin"] and command:
+        key = hashlib.sha256(os.fsencode(cwd) + b"\0" + os.fsencode(command)).hexdigest()
+        print(f"{key}:{tree()}:{time.time()}")
+    elif len(args) == 4 and args[0] == "finish" and args[1] in ("wrap", "pre-push"):
+        finish(args[1], args[2], int(args[3]))
+    else:
+        sys.exit("usage: koji-checks suggest [session-start SHA] | pre-push 'command'")
+except (OSError, ValueError, subprocess.CalledProcessError):
+    sys.exit("koji-checks: cannot report this check")
+PY

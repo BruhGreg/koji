@@ -11,7 +11,7 @@ set -euo pipefail
 
 # Source koji-detect if variables aren't already set (e.g., separate Bash invocations)
 if [ -z "${DOCS_DIR:-}" ] || [ -z "${PROJECT_ROOT:-}" ]; then
-  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="$HOME/.claude/skills/koji/bin/koji-detect"; eval "$("$_kd")"
+  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-detect"; eval "$("$_kd")"
 fi
 
 # Only check if target is .koji but files live in docs/

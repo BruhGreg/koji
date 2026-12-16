@@ -5,8 +5,9 @@
 <!-- Optional. Bullets here are auto-loaded by /kick-off into agent context.
      Use markdown links or plain paths. Example:
        - [<label>](docs/FOO.md)
-       - docs/BAR.md
+       - [Deploy](docs/BAR.md#deploy)
      /wrap will offer to add tagged docs whose covers paths were touched this session. -->
+<!-- To keep a bullet, append a comment containing the word "pin". -->
 
 ---
 

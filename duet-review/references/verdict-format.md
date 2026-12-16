@@ -28,6 +28,7 @@ where `$RUN_DIR` is the per-invocation temp dir (mktemp -d). The path is printed
     "low": <int>
   },
   "yield": { "<family>": { "raised": <int>, "agreed": <int> }, ... },
+  "possible_duplicates": [ [ <fingerprint>, <fingerprint>, ... ], ... ],
   "high_consensus":  [ <finding>, ... ],
   "high_contested":  [ <finding>, ... ],
   "medium":          [ <finding>, ... ],
@@ -44,6 +45,8 @@ Each `<finding>` carries the reviewer-prompt.md schema plus synthesizer-added fi
 - `agreed_by` — `raised_by`, plus the checker when its cross-review verdict was an AGREE
 - `severities` — each family's own rating, e.g. `{"claude": "high", "agy": "medium"}` (a checker's AGREE label sets its entry)
 - `cross_review` (only when a checker's verdict applied) — `{"by": "<family>", "verdict": "AGREE-HIGH"|"AGREE-MEDIUM"|"AGREE-LOW"|"DISAGREE"|"NEEDS-MORE-CONTEXT"}`
+
+The `possible_duplicates` groups share a file and line. Check whether one fix covers them. Keep each vote and cross-review independent. For HIGH, show `trigger`, `platform` and `caller`. Older replies can lack these fields. The verdict lists any omissions in `missing_evidence`.
 
 ## Families
 

@@ -16,7 +16,7 @@ _step1_pair() {   # _step1_pair <tuple> <installed CLIs…> → RC, $TMP/out; th
   # The pair line, then the line that makes the run's tuple say one voice when it is off.
   { grep -F 'koji-plan-pair setup "$RUN_DIR"' "$SKILL" | head -n1
     grep -F '[ -f "$RUN_DIR/outside-pair" ] || { TUPLE=' "$SKILL" | head -n1
-  } | sed 's|~/.claude/skills/koji/|"$KOJI"/|g' > "$TMP/pair.sh"
+  } | sed 's|"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/|"$KOJI"/|g' > "$TMP/pair.sh"
   RC=0
   ( export KOJI RUN_DIR="$TMP/s" KDS="$KOJI/bin/koji-duet-setup" TUPLE="$(cat "$TMP/s/duet-setup")" \
       KOJI_STATE_DIR="$TMP/state" PATH="$TMP/fake:$(_clean_sys_path)"
@@ -76,7 +76,7 @@ _block() {   # 2c's bash block → $TMP/2c.sh, its helpers pointed at this check
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("#### 2c. Check consensus"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
-open(sys.argv[2], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _round() {   # _round <strategy> <backend record> — round 1 drafted (AGREE), pair mode on with codex
@@ -169,7 +169,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("2. **The second block**"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n   ```", j)
 block = "\n".join(l[3:] if l.startswith("   ") else l for l in s[j:k].split("\n"))
-open(sys.argv[2], "w").write(block.replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[2], "w").write(block.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
   rm -rf "$TMP/r"; mkdir -p "$TMP/r/outside2"; printf 'codex\n' > "$TMP/r/outside-pair"
   local rc=0

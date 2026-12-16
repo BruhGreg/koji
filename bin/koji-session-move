@@ -1,0 +1,137 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""koji-session-move PROJECT_ROOT SESSION_DIR — remember a checkout at kick-off.
+
+Only the main checkout of a same-volume rename qualifies. Never use a remote,
+branch, history match or a file in the repo as proof of identity. Skip moves
+if either directory's birth time is unavailable.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+# Native Windows Python cannot execute an extensionless Bash helper.
+CONFIG = ["bash", Path(__file__).with_name("koji-config").as_posix()]
+
+
+def preference_keys(session):
+    suffix = session.name.rsplit("-", 1)[1]
+    return (prefix + suffix for prefix in ("claude_md_migration_declined_",
+                                          "claude_md_research_capture_declined_",
+                                          "codebase_conventions_declined_"))
+
+
+def preference(key):
+    return subprocess.check_output(CONFIG + ["get", key]).strip()
+
+
+def identity(folder):
+    info = folder.stat()
+    born = getattr(info, "st_birthtime", None)
+    if not born:
+        stamp = subprocess.run(["stat", "-c", "%W", str(folder)], capture_output=True)
+        if stamp.returncode or not stamp.stdout.strip().isdigit():
+            return None
+        born = int(stamp.stdout)
+    if info.st_ino and born > 0:
+        return info.st_dev, info.st_ino, born
+
+
+def carry(old, new):
+    # Never copy permissions, bypass choices, session ownership, reviewer rules
+    # or scratch paths. Keep any existing destination setting, even "false".
+    for before, after in zip(preference_keys(old), preference_keys(new)):
+        if preference(before) == b"true" and not preference(after):
+            subprocess.check_call(CONFIG + ["set", after, "true"])
+    seen = old / "memory-seen"
+    if seen.is_file() and not seen.is_symlink() and seen.stat().st_size <= 66:
+        rev = seen.read_text().strip()
+        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", rev):
+            try:
+                with (new / "memory-seen").open("x") as f:
+                    f.write(rev + "\n")
+            except FileExistsError:
+                pass
+
+
+def remember(root, session):
+    gitdir = root / ".git"
+    if (not gitdir.is_dir() or gitdir.is_symlink() or session.is_symlink() or
+            not re.fullmatch(r".+-[a-f0-9]+", session.name)):
+        return
+    pair = identity(root), identity(gitdir)
+    if not all(pair):
+        return
+    key = hashlib.sha256(repr(pair).encode()).hexdigest()
+    locations = session.parent / "locations"
+    if locations.is_symlink():
+        return
+    locations.mkdir(mode=0o700, exist_ok=True)
+    record = locations / key
+    owner = session / "checkout-id"
+    if owner.is_symlink():
+        return
+    current = owner.read_text() if owner.is_file() else None
+    # Once two checkouts have used a path, either may have changed its settings.
+    # Keep them in place, but never import or export this session again.
+    shared = session / "checkout-shared"
+    if not os.path.lexists(shared) and current is not None and current != key:
+        shared.touch(exist_ok=False)
+    reason = ""
+    if os.path.lexists(shared):
+        reason = "another checkout used this path"
+    elif current is None and (os.path.lexists(session / "memory-seen") or
+                              any(preference(k) == b"true" for k in preference_keys(session))):
+        # A pre-upgrade session has no proof of ownership. Explicit false
+        # settings cannot be exported and still prevent importing a decline.
+        reason = "existing settings have no recorded checkout"
+    if reason:
+        print("koji: %s. Automatic migration is off here. "
+              "Existing settings still apply. Review keys ending in _%s in %s and check %s. "
+              "Use a fresh checkout path for independent settings." %
+              (reason, session.name.rsplit("-", 1)[1], session.parent.parent / "config.yaml", session / "memory-seen"),
+              file=sys.stderr)
+        return
+    # Reserve the destination before any copy. Leave the previous location
+    # intact until carry succeeds, so the same checkout can resume.
+    if current is None:
+        with owner.open("x") as f:
+            f.write(key)
+    if record.is_file() and not record.is_symlink():
+        data = json.loads(record.read_text())
+        if isinstance(data, list) and len(data) == 2 and all(isinstance(x, str) for x in data):
+            previous, label = data
+            if previous == str(root) and label == session.name:
+                return
+            old = session.parent / label
+            if (previous != str(root) and os.path.isabs(previous) and not os.path.lexists(previous)
+                    and old.parent == session.parent and re.fullmatch(r".+-[a-f0-9]+", label)
+                    and not old.is_symlink() and not os.path.lexists(old / "checkout-shared")
+                    and not (old / "checkout-id").is_symlink()
+                    and (old / "checkout-id").is_file()
+                    and (old / "checkout-id").read_text() == key):
+                carry(old, session)
+                print("Moved checkout. Restored available documentation preferences and memory history.")
+    with tempfile.NamedTemporaryFile("w", dir=locations, delete=False) as tmp:
+        try:
+            json.dump([str(root), session.name], tmp)
+            tmp.close()
+            os.replace(tmp.name, record)
+        finally:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: koji-session-move PROJECT_ROOT SESSION_DIR")
+    try:
+        remember(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print("koji: skipped checkout move detection (%s)" % error, file=sys.stderr)

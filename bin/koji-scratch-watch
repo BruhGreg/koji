@@ -1,0 +1,207 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""Report-only discovery. Only revoking a previous scan may run outside the lock."""
+
+import hashlib
+import itertools
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT, REG, SESSION, CHECKOUT, ACTION = sys.argv[1:6]
+STATE = os.path.dirname(REG)
+KEY = hashlib.sha256(os.fsencode(ROOT + "\0" + SESSION)).hexdigest()[:24]
+BASE = os.path.join(STATE, "watch-" + KEY + ".json")
+PENDING = BASE + ".pending"
+SCANNED = BASE + ".scanned"
+LIMIT = 1024
+
+
+def safe(name):
+    return not any(c in name for c in "\r\n\t")
+
+
+def native(paths):
+    # Git Bash converts argv but not paths embedded in files or Python code.
+    if os.name != "nt" or not paths:
+        return paths
+    result = subprocess.run(["cygpath", "-aw", "-C", "UTF8", "-f", "-"],
+                            input=os.fsencode("\n".join(paths) + "\n"),
+                            stdout=subprocess.PIPE, timeout=5)
+    if result.returncode:
+        raise ValueError("cannot convert Git Bash paths")
+    return result.stdout.decode("utf-8").splitlines()
+
+
+def temp_roots():
+    paths = ["/tmp"] if os.name == "nt" else ["/tmp", "/private/tmp"]
+    if os.environ.get("TMPDIR"):
+        paths.append(os.environ["TMPDIR"])
+    return {os.path.realpath(path) for path in native(paths)}
+
+
+def names(root):
+    # Never walk a build tree or infer that a changed directory belongs to us.
+    with os.scandir(root) as entries:
+        items = list(itertools.islice(entries, LIMIT + 1))
+    if len(items) > LIMIT:
+        raise ValueError("over %d entries in %s" % (LIMIT, root))
+    return {e.name for e in items if safe(e.name) and not e.is_symlink() and e.name != ".git"}
+
+
+def identity(root):
+    s = os.lstat(root)
+    if not stat.S_ISDIR(s.st_mode) or os.path.realpath(root) != root:
+        raise ValueError("output directory changed: %s" % root)
+    return [s.st_dev, s.st_ino]
+
+
+def start(watched):
+    root = os.path.realpath(sys.argv[6])
+    shared = temp_roots() | {os.path.realpath(os.path.expanduser("~"))}
+    if not safe(root) or os.path.dirname(root) == root or os.path.normcase(root) in map(os.path.normcase, shared):
+        raise ValueError("choose a private output directory")
+    if root in watched:
+        return
+    if len(watched) >= 8:
+        raise ValueError("already watching 8 folders")
+    watched[root] = [identity(root), sorted(names(root))]
+    save(watched)
+
+
+def save(watched, target=BASE):
+    if not watched:
+        try:
+            os.unlink(target)
+        except FileNotFoundError:
+            pass
+        return
+    fd, path = tempfile.mkstemp(dir=STATE, prefix=".watch-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(watched, f)
+        os.replace(path, target)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+def changes(root, checkout, original, before):
+    # A missing or replaced folder invalidates the original baseline.
+    try:
+        if identity(root) != original:
+            return ()
+    except (FileNotFoundError, ValueError):
+        return ()
+    new = names(root).difference(before)
+    if checkout and new:
+        data = b"".join(os.fsencode(n) + b"\0" for n in new)
+        result = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=root, input=data,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+        if result.returncode not in (0, 1):
+            raise ValueError("git check-ignore failed in %s" % root)
+        new = {os.fsdecode(n) for n in result.stdout.split(b"\0") if n}
+    return sorted(new)
+
+
+def outputs(watched, retry):
+    # Native Windows Python receives C:/... from Git Bash, but realpath
+    # uses backslashes and can also change the drive letter's case.
+    project = os.path.normcase(os.path.realpath(ROOT))
+    for root, baseline in watched.items():
+        checkout = os.path.normcase(root) == project
+        try:
+            new = changes(root, checkout, *baseline[:2])
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            print("koji-scratch: cannot check outputs: %s" % exc, file=sys.stderr)
+            retry.add(root)
+            continue
+        for name in new:
+            yield "new ignored output" if checkout else "new watched output", os.path.join(root, name)
+
+
+def registered():
+    paths = []
+    with open(REG, errors="surrogateescape") as f:
+        for line in f:
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) >= 4:
+                paths.append(fields[3])
+    if os.name == "nt":
+        paths = [os.path.realpath(path) for path in native(paths)]
+    return {os.path.normcase(path) for path in paths}
+
+
+def missed_runs():
+    # Only read a small marker left by this checkout when snap could not
+    # register. No match by directory name alone, no registration or deletion.
+    for t in temp_roots():
+        if not os.path.isdir(t):
+            continue
+        with os.scandir(t) as entries:
+            for e in itertools.islice(entries, 4096):
+                if not e.name.startswith(("duet-", "triangulate-", "ptr-")) or not safe(e.name):
+                    continue
+                try:
+                    marker = os.path.join(e.path, ".koji-unregistered")
+                    if not e.is_dir(follow_symlinks=False) or not stat.S_ISREG(os.lstat(marker).st_mode):
+                        continue
+                    # DirEntry.stat returns zero for device and inode on Windows.
+                    s = os.lstat(e.path)
+                    expected = "%s:%s:%s\n" % (CHECKOUT, s.st_dev, s.st_ino)
+                    with open(marker, "rb") as f:
+                        if f.read(128) == expected.encode("ascii"):
+                            status = "finished" if os.path.isfile(os.path.join(e.path, "koji-done")) else "unfinished"
+                            yield status + " unregistered run", e.path
+                except OSError:
+                    continue
+
+
+def main():
+    if ACTION == "reset":
+        save({}, SCANNED)
+        return
+    if ACTION == "confirm":
+        # Bash has now logged every decision. Only now may wrap retire
+        # the scanned roots in a separate command after committing.
+        if os.path.isfile(PENDING):
+            os.replace(PENDING, SCANNED)
+        return
+    watched = {}
+    if os.path.isfile(BASE):
+        with open(BASE) as f:
+            watched = json.load(f)
+    if ACTION == "clear":
+        # Clear only roots checked by this wrap. A skipped scan, dry run or
+        # interruption before reporting gives no permission to retire them.
+        receipt = PENDING if sys.argv[6:] == ["pending"] else SCANNED
+        if os.path.isfile(receipt):
+            with open(receipt) as f:
+                scanned = json.load(f)
+            save({}, receipt)
+            save({root: data for root, data in watched.items() if scanned.get(root) != data[0]})
+    elif ACTION == "start":
+        start(watched)
+    elif ACTION == "scan":
+        retry = set()
+        results = {path: why for why, path in itertools.chain(outputs(watched, retry), missed_runs())}
+        claimed = registered() if results and os.path.isfile(REG) else set()
+        for path, why in results.items():
+            if os.path.normcase(path) not in claimed:
+                print(why + "\t" + path)
+        if sys.argv[6:] == ["remember"]:
+            sys.stdout.flush()
+            save({root: data[0] for root, data in watched.items() if root not in retry}, PENDING)
+        if retry:
+            sys.exit(3)  # partial report, including missed runs
+    else:
+        raise ValueError("use koji-scratch watch or clean")
+
+
+try:
+    main()
+except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
+    sys.exit("koji-scratch: cannot check outputs: %s" % exc)

@@ -14,7 +14,7 @@ if [ -z "${PROJECT_ROOT:-}" ] || [ -z "${DOCS_PATH:-}" ] \
   # Without PLANS_DIR/RESEARCH_DIR, the case patterns at compute_status:182
   # and the --scan-tagged loop below collapse to `/*`, which would match
   # every absolute path and silently misclassify every doc as `working-doc`.
-  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="$HOME/.claude/skills/koji/bin/koji-detect"; eval "$("$_kd")"
+  _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-detect"; eval "$("$_kd")"
 fi
 
 KOJI_YAML="$PROJECT_ROOT/.koji.yaml"
@@ -255,7 +255,12 @@ normalize_loko_paths() {
   awk -v mode="${1:-files}" '
     /^[[:alpha:]][[:alnum:]+.-]*:\/\// || /^mailto:/ || /^\/\// { next }
     {
-      if (mode == "files") sub(/\.md[?#].*$/, ".md")
+      fragment = ""
+      if (mode == "targets" && match($0, /\.md(\?[^#]*)?#[^[:space:]]+/)) {
+        fragment = substr($0, RSTART, RLENGTH)
+        sub(/^[^#]+/, "", fragment)
+      }
+      if (mode != "directory") sub(/\.md[?#].*$/, ".md")
       n = split($0, parts, "/")
       depth = 0
       for (i = 1; i <= n; i++) {
@@ -269,7 +274,7 @@ normalize_loko_paths() {
       path = ""
       for (i = 1; i <= depth; i++) path = path (i == 1 ? "" : "/") stack[i]
       if (mode == "directory") print path
-      else if (path ~ /\.md$/ && !seen[path]++) print path
+      else if (path ~ /\.md$/ && !seen[path fragment]++) print path fragment
     }
   '
 }
@@ -293,27 +298,67 @@ extract_loko_paths() {
     [ -n "$bullet" ] || continue
     local path=""
     if printf '%s' "$bullet" | grep -qE '\]\([^)]*\.md'; then
-      # Capture path up to `.md`; outer `[^)]*` consumes any #anchor / ?query / "title".
-      path=$(printf '%s' "$bullet" | sed -nE 's/.*\(([^)#?]*\.md)[^)]*\).*/\1/p' | awk 'NR==1{print;exit}')
+      path=$(printf '%s' "$bullet" | sed -nE 's/.*\(([^)#?]*\.md)(\?[^)# ]*)?(#[^)" ]*)?[^)]*\).*/\1\3/p' | awk 'NR==1{print;exit}')
     else
       path=$(printf '%s' "$bullet" | awk '{print $1}')
       case "$path" in
         *.md|*.md\#*|*.md\?*) ;;
-        *) path=$(printf '%s' "$bullet" | sed -nE 's/^([^#?]*\.md)([?#].*|[[:space:]].*|$)$/\1/p') ;;
+        *) path=$(printf '%s' "$bullet" | sed -nE 's/^([^#?]*\.md)([?#][^[:space:]]*)?([[:space:]].*|$)$/\1\2/p') ;;
       esac
     fi
     printf '%s\n' "$path"
-  done | normalize_loko_paths
+  done | normalize_loko_paths "${1:-files}"
+}
+
+# The drift and history reports keep one row per file. Only the read ranges
+# and byte estimates need the anchors. Without Python, load the whole file.
+section_ranges() {
+  local targets bin
+  targets=$(cat)
+  case "$targets" in *'.md#'*) ;; *) [ "${1:-}" = --list ] || return 0 ;; esac
+  bin=$(dirname "$0")
+  "$bin/koji-py" --version >/dev/null 2>&1 || return 0
+  "$bin/koji-doc-sections" "$PROJECT_ROOT" "$@" <<< "$targets"
+}
+
+section_bytes() {
+  local rel="$1" ranges="$2" abs target first last size bytes=
+  case "$rel" in /*) abs=$rel ;; *) abs="$PROJECT_ROOT/$rel" ;; esac
+  # The shell may name the same project through a symlink (e.g. /var and
+  # /private/var). Compare files for absolute arguments outside Git's spelling.
+  if [[ "$rel" = /* ]]; then
+    while IFS=$'\t' read -r target first last size; do
+      if [ -n "$target" ] && [ "$abs" -ef "$PROJECT_ROOT/$target" ]; then rel="$target"; break; fi
+    done <<< "$ranges"
+  fi
+  while IFS=$'\t' read -r target first last size; do
+    case "$size" in ''|*[!0-9]*) continue ;; esac
+    [ "$rel" != "$target" ] || bytes=$((bytes + size))
+  done <<< "$ranges"
+  if [ -n "$bytes" ]; then printf '%s\n' "$bytes"
+  else wc -c 2>/dev/null < "$abs" | tr -d '[:space:]'; fi
+}
+
+loko_bytes() {
+  local ranges path bytes total=0
+  ranges=$(list_loko_bullets | extract_loko_paths targets | section_ranges)
+  for path in "$@"; do
+    bytes=$(section_bytes "${path#"$PROJECT_ROOT/"}" "$ranges")
+    total=$((total + bytes))
+  done
+  echo "$total"
 }
 
 # Read candidate paths on stdin. Use the plan filter behind kick-off's auto-load
 # and the same document status report used for its later LOKO pass.
 loko_preview() {
-  local candidates listed active plans helper stale_action
-  candidates=$(normalize_loko_paths)
+  local candidates listed active plans helper stale_action targets ranges
+  targets=$(normalize_loko_paths targets)
+  candidates=$(normalize_loko_paths <<< "$targets")
+  ranges=$(section_ranges <<< "$targets")
   listed=$(list_loko_bullets | extract_loko_paths)
   helper="$(dirname "$0")/koji-plans-research"
-  [ -x "$helper" ] || helper="$HOME/.claude/skills/koji/bin/koji-plans-research"
+  [ -x "$helper" ] || helper="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-plans-research"
   active=$("$helper" --filter active-plan | cut -f1 | normalize_loko_paths)
   plans=$(printf '%s\n' "$active" | grep -c . || true)
   if [ "$plans" -gt 2 ]; then active=; fi
@@ -345,7 +390,7 @@ loko_preview() {
       reason=auto-loaded
     elif [ "$status" = stale ] && [ "$stale_action" = skip ]; then
       reason=stale-skipped
-    elif ! bytes=$(wc -c 2>/dev/null < "$abs" | tr -d '[:space:]'); then
+    elif ! bytes=$(section_bytes "$rel" "$ranges"); then
       bytes=-
       reason=unreadable
       incomplete=true
@@ -364,6 +409,70 @@ loko_preview() {
     printf 'Total added bytes %s (warning budget %s, working docs %s).\n' \
       "$((budget + working))" "$budget" "$working"
   fi
+}
+
+# Session evidence for suggestions only. Keep the full TOUCHED list for
+# removing docs, checking drift and summarizing the session.
+covers_changes() {
+  local base=HEAD
+  cd "$PROJECT_ROOT"
+  if [[ "${1:-}" =~ ^[0-9a-fA-F]{7,64}$ ]] && git rev-parse --verify -q "$1^{commit}" >/dev/null; then
+    base=$1
+  elif ! git rev-parse --verify -q HEAD >/dev/null; then
+    base=--cached
+  fi
+  # -I skips a hunk only if *every* changed line matches. Keep directives
+  # (#if, #!, etc.), inline edits and unfamiliar syntax as possible code.
+  # Git 2.39 can answer --name-only without reading hunks. Request the
+  # stats to enforce -I and disable rename compression so each path is literal.
+  git -c core.quotepath=false diff --no-ext-diff --no-textconv --numstat --no-renames --ignore-blank-lines \
+    -I '^[[:space:]]*//' -I '^[[:space:]]*#([[:space:]]|$)' \
+    -I '^[[:space:]]*/\*[^*]*\*/[[:space:]]*$' "$base" -- |
+    cut -f3- |
+    awk -F/ '{
+      for (i=1; i<NF; i++) {
+        if (tolower($i) ~ /^(__tests__|tests?|specs?)$/ || $i ~ /Tests$/) next
+      }
+      name = tolower($NF)
+      if (name ~ /^test_/ || name ~ /[._-](test|spec)\.[^.]+$/) next
+      if ($NF ~ /Tests?\.(swift|kt|java|cs|m|mm)$/) next
+      print
+    }'
+}
+
+# Show candidate sources. Only the lead knows whether they contradict a new
+# decision. Blame dates identify the source line, not the date of a decision.
+decision_sources() {
+  local file n line blame stamp count=0 private path bin magic=exclude
+  [ -n "${1:-}" ] || { echo "koji-doc-status: --decision-sources requires a phrase" >&2; return 2; }
+  # Filtering the output would still read the notes. Skip the search entirely
+  # if local settings are unreadable or the exclusions cannot be established.
+  bin=$(cd "$(dirname "$0")" && pwd)
+  cd "$PROJECT_ROOT"
+  private=$("$bin/koji-memory" private-paths) || return 1
+  # Match aliases on this disk without hiding distinct product folders.
+  unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+  if [ .git -ef .GIT ]; then magic="$magic,icase"; fi
+  local excludes=(":($magic,glob)**/memory/**" ":($magic,glob)**/.claude/**")
+  while IFS= read -r path; do
+    [ -z "$path" ] || excludes+=(":($magic,literal)$path")
+  done <<< "$private"
+  { git grep --untracked --no-color -nIzFi -e "$1" -- '*.md' "${excludes[@]}" ||
+      [ "$?" = 1 ]; } |
+    while IFS= read -r -d '' file && IFS= read -r -d '' n && IFS= read -r line; do
+      count=$((count + 1))
+      if [ "$count" -gt 20 ]; then
+        if [ "$count" = 21 ]; then printf 'More matches. Narrow the phrase.\n'; fi
+        continue
+      fi
+      blame=$(git blame --date=short -L "$n,$n" -- "$file" 2>/dev/null || true)
+      stamp=undated
+      if [[ "$blame" =~ ^0000000 ]]; then stamp=uncommitted
+      elif [[ "$blame" =~ ([0-9]{4}-[0-9]{2}-[0-9]{2})[[:space:]]+[0-9]+\) ]]; then
+        stamp="line dated ${BASH_REMATCH[1]}"
+      fi
+      printf '%s:%s (%s) %s\n' "$file" "$n" "$stamp" "${line:0:240}"
+    done
 }
 
 # --- commit listing helpers ---
@@ -939,6 +1048,12 @@ case "$DOCS_PATH/ $PLANS_DIR/ $RESEARCH_DIR/" in
 esac
 
 case "${1:-}" in
+  --covers-changes)
+    covers_changes "${2:-}"
+    ;;
+  --decision-sources)
+    decision_sources "${2:-}"
+    ;;
   --scan-tagged)
     cd "$PROJECT_ROOT"
     DOCS=$(git grep -l -E '^[[:space:]]*covers[[:space:]]*:' -- '*.md' 2>/dev/null | sort -u || true)
@@ -967,6 +1082,19 @@ case "${1:-}" in
     ;;
   --loko-history)
     loko_history
+    ;;
+  --loko-pins)
+    list_loko_bullets | awk 'tolower($0) ~ /<!--[[:space:]]*pin(ned)?[[:space:]]*-->/ {print}' | extract_loko_paths
+    ;;
+  --sections)
+    normalize_loko_paths <<< "${2:?--sections requires a path}" | section_ranges --list
+    ;;
+  --loko-ranges)
+    list_loko_bullets | extract_loko_paths targets | section_ranges
+    ;;
+  --loko-bytes)
+    shift
+    loko_bytes "$@"
     ;;
   --loko-dropped)
     loko_dropped "${2:-3}"
@@ -1047,7 +1175,13 @@ koji-doc-status — drift status for docs tagged with YAML `covers:` frontmatter
 
 Usage:
   koji-doc-status --scan-tagged          # all repo docs with a `covers:` key
+  koji-doc-status --covers-changes [sha] # session diff excluding tests and comment-only hunks
+  koji-doc-status --decision-sources <phrase>   # up to 20 Markdown references with line dates
   koji-doc-status --load-on-kickoff      # bullets from ## Load on Kick-Off
+  koji-doc-status --loko-pins            # paths marked <!-- pin --> or <!-- pinned -->
+  koji-doc-status --sections <path>      # path#heading, first line, last line and bytes
+  koji-doc-status --loko-ranges          # paths loaded in part and their line ranges
+  koji-doc-status --loko-bytes [paths…]  # total selected bytes for the paths read
   koji-doc-status --loko-history         # presence + session-mention age per
                                          # bullet (used by /wrap Pass C)
   koji-doc-status --loko-dropped [N]     # paths in Load on Kick-Off in the last

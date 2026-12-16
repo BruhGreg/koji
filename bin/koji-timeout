@@ -15,6 +15,8 @@
 # treats that the same way, as "no usable reply".) stdin/stdout/stderr pass
 # through untouched. Nothing survives the deadline: the whole process group is
 # swept, not just the direct child.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
 set -u
 
 _usage() { echo "usage: koji-timeout <seconds> <command> [args...]" >&2; exit 2; }
@@ -163,3 +165,4 @@ _sig "$CMD" KILL
 
 [ "$FIRED" = 1 ] && RC=124
 exit "$RC"
+}

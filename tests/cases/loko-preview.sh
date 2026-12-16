@@ -29,7 +29,7 @@ _preview_block() {
       block = 0
     }
     block { body = body $0 "\n"; if (index($0, anchor)) found = 1 }
-  ' "$KOJI/wrap/SKILL.md" | sed 's|~/.claude/skills/koji/|"$KOJI"/|g' > "$2"
+  ' "$KOJI/wrap/SKILL.md" | sed 's|"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/|"$KOJI"/|g' > "$2"
   [ -s "$2" ]
 }
 
@@ -38,6 +38,169 @@ _run_preview_block() (
   unset PROJECT_ROOT DOCS_PATH PLANS_DIR RESEARCH_DIR
   "$@"
 )
+
+test_startup_sections_and_pins_keep_file_level_status_and_count_selected_bytes() {
+  _preview_repo sections || { _fail 'repo setup'; return; }
+  local source="$PREVIEW_REPO/notes/Manual Guide.md" log="$PREVIEW_REPO/notes/agent-session.md"
+  local out bytes full selected
+  cat > "$source" <<'EOF'
+# Guide
+## Deploy here!
+Call the helper.
+### Nested
+Keep this.
+```sh
+## Not a section
+```
+## Other
+Skip it.
+## Other
+Read this too.
+EOF
+  bytes=$(sed -n '2,8p' "$source" | wc -c | tr -d ' ')
+  full=$(wc -c < "$source" | tr -d ' ')
+  selected=$(sed -n '2,8p;11,12p' "$source" | wc -c | tr -d ' ')
+  out=$(_doc_status --sections 'notes/Manual Guide.md')
+  assert_contains "$(printf 'notes/Manual Guide.md#deploy-here\t2\t8\t%s' "$bytes")" "$out" "anchor and range"
+  assert_contains $'#other-1\t11\t12\t' "$out"
+  assert_not_contains 'not-a-section' "$out"
+  out=$(printf '%s\n' 'notes/Manual Guide.md#deploy-here' 'notes/Manual Guide.md#nested' | _doc_status --loko-preview)
+  assert_contains "Total added bytes $bytes " "$out" 'overlapping sections counted once'
+  cat > "$log" <<'EOF'
+## Load on Kick-Off
+- [Deploy](/./notes/Manual Guide.md#deploy-here) <!-- pin -->
+- [Inside](notes/Manual Guide.md#nested)
+- notes/Manual Guide.md#other-1
+- notes/test.md <!-- PINNED -->
+- notes/no.md <!-- not pinned -->
+<!-- - notes/hidden.md -->
+## Session: later
+- notes/ignored.md <!-- pin -->
+EOF
+  assert_eq $'notes/Manual Guide.md\nnotes/test.md' "$(_doc_status --loko-pins)"
+  out=$(_doc_status --loko-ranges)
+  assert_contains "$(printf 'notes/Manual Guide.md\t2\t8\t%s' "$bytes")" "$out" 'nested ranges combined'
+  assert_contains $'notes/Manual Guide.md\t11\t12\t' "$out" 'plain path with spaces'
+  assert_eq 2 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+  assert_eq 1 "$(_doc_status --load-on-kickoff | grep -c '^notes/Manual Guide.md')" 'one status per document'
+  assert_eq "$selected" "$(_doc_status --loko-bytes "$source")" 'absolute'
+  assert_eq "$selected" "$(_doc_status --loko-bytes 'notes/Manual Guide.md')" 'relative'
+  assert_eq 0 "$(_doc_status --loko-bytes)"
+  printf '## Load on Kick-Off\n- [Old](notes/Manual Guide.md#missing)\n' > "$log"
+  assert_contains $'\tfull\tmissing heading\t' "$(_doc_status --loko-ranges)"
+  assert_eq "$full" "$(_doc_status --loko-bytes "$source")"
+  printf -- '- notes/Manual Guide.md\n' >> "$log"
+  assert_eq '' "$(_doc_status --loko-ranges)" "whole file wins"
+}
+
+test_covers_suggestions_filter_tests_and_comment_only_edits() {
+  _preview_repo scope || { _fail 'repo setup'; return; }
+  local src="$PREVIEW_REPO/src" f start changes
+  mkdir -p "$src/AppTests" "$src/__tests__" "$src/tests" "$src/latest"
+  for f in 'a file.js' a.py header.h directives.c mixed.swift AppTests/Run.swift __tests__/index.js \
+      tests/run.sh parser.test.ts test_foo.py file_test.go ParserTests.swift latest/foo.c; do
+    printf 'code\n' > "$src/$f"
+  done
+  _preview_commit baseline || { _fail 'commit'; return; }
+  start=$(git -C "$PREVIEW_REPO" rev-parse HEAD)
+  printf '  // a comment\n' >> "$src/a file.js"
+  printf '# explanation\n' >> "$src/a.py"
+  printf '/* private */\n' >> "$src/header.h"
+  printf '#if IOS\n' >> "$src/directives.c"
+  for f in AppTests/Run.swift __tests__/index.js tests/run.sh parser.test.ts test_foo.py file_test.go ParserTests.swift; do
+    echo 'run()' >> "$src/$f"
+  done
+  _preview_commit 'changes' || { _fail 'commit'; return; }
+  printf '\n// note\ncheck()\n' >> "$src/mixed.swift"
+  printf 'read();\n' >> "$src/latest/foo.c"
+  git -C "$PREVIEW_REPO" add src/latest/foo.c
+  changes=$(_doc_status --covers-changes "$start") || { _fail 'covers-changes'; return; }
+  assert_eq $'src/directives.c\nsrc/latest/foo.c\nsrc/mixed.swift' "$changes" 'committed and uncommitted'
+  assert_eq $'src/latest/foo.c\nsrc/mixed.swift' "$(_doc_status --covers-changes stale)" 'fallback to HEAD'
+}
+
+test_decision_sources_report_line_dates_without_rewriting_docs() {
+  _preview_repo decisions || { _fail 'repo setup'; return; }
+  mkdir -p "$PREVIEW_REPO/notes/memory"
+  printf '## Earlier\nKeep ALL archives\n' > "$PREVIEW_REPO/notes/old note.md"
+  printf 'Keep all archives in memory\n' > "$PREVIEW_REPO/notes/memory/hidden.md"
+  _preview_commit decision || { _fail 'first commit failed'; return; }
+  local stamp out
+  stamp=$(git -C "$PREVIEW_REPO" log -1 --format=%as)
+  printf 'Never keep all archives\n' >> "$PREVIEW_REPO/notes/old note.md"
+  printf 'keep all archives\n' > "$PREVIEW_REPO/notes/new.md"
+  cp -R "$PREVIEW_REPO/notes" "$TMP/before"
+  out=$(_doc_status --decision-sources "keep all archives") || { _fail 'search'; return; }
+  assert_contains "notes/old note.md:2 (line dated $stamp) Keep ALL archives" "$out"
+  assert_contains 'notes/old note.md:3 (uncommitted)' "$out"
+  assert_contains 'notes/new.md:1 (undated)' "$out"
+  assert_not_contains 'hidden.md' "$out"
+  assert_eq '' "$(_doc_status --decision-sources 'no such phrase')"
+  if diff -r "$TMP/before" "$PREVIEW_REPO/notes"; then _ok; else _fail 'changed a document'; fi
+}
+
+test_decision_sources_exclude_custom_memory_before_search() {
+  _preview_repo private || { _fail 'repo setup'; return; }
+  local root="$PREVIEW_REPO" out settings="$PREVIEW_REPO/.claude/settings.local.json"
+  mkdir -p "$root/.claude" "$root/.private [1]/nested" "$root/memory"
+  printf 'Review terms in root memory notes\n' > "$root/memory/notes.md"
+  printf 'Review terms in root Claude notes\n' > "$root/.claude/local.md"
+  printf 'Review terms in the public manual\n' > "$root/notes/visible.md"
+  printf 'Review terms in tracked notes\n' > "$root/.private [1]/tracked.md"
+  _preview_commit private || { _fail 'first commit failed'; return; }
+  printf 'Review terms in local notes\n' > "$root/.private [1]/nested/local.md"
+  ln -s '.private [1]' "$root/alias"
+  printf '{"autoMemoryDirectory":"./alias"}\n' > "$settings"
+  out=$(_doc_status --decision-sources 'review terms') || { _fail 'private search'; return; }
+  assert_contains 'visible.md' "$out"
+  assert_not_contains 'root memory notes' "$out" 'root memory folder'
+  assert_not_contains 'root Claude notes' "$out" 'root .claude folder'
+  assert_not_contains 'tracked.md' "$out" 'resolved path with literal brackets'
+  assert_not_contains 'local.md' "$out" 'untracked nested notes'
+  printf '{"autoMemoryDirectory":"%s/.private [1]"}\n' "$root" > "$settings"
+  git -C "$root" worktree add -q -b linked "$TMP/worktree" || { _fail 'worktree'; return; }
+  mkdir -p "$TMP/worktree/.claude" "$TMP/worktree/private"
+  printf '{"autoMemoryDirectory":"private"}\n' > "$TMP/worktree/.claude/settings.local.json"
+  printf 'Review terms in worktree notes\n' > "$TMP/worktree/private/linked.md"
+  out=$(cd "$TMP/worktree" && "$KOJI/bin/koji-doc-status" --decision-sources 'review terms')
+  assert_contains 'visible.md' "$out"
+  assert_not_contains 'root memory notes' "$out" 'root memory folder'
+  assert_not_contains 'root Claude notes' "$out" 'root .claude folder'
+  assert_not_contains 'tracked.md' "$out" 'honor the main checkout setting from a worktree'
+  assert_not_contains 'linked.md' "$out" 'also honor the current worktree setting'
+  printf '{"autoMemoryDirectory":"."}\n' > "$settings"
+  out=$(_doc_status --decision-sources 'review terms' 2>/dev/null)
+  assert_exit 1 $? 'the whole checkout is private'
+  assert_eq '' "$out"
+  printf '{malformed\n' > "$settings"
+  out=$(_doc_status --decision-sources 'review terms' 2>/dev/null)
+  assert_exit 1 $? 'unreadable setting'
+  assert_eq '' "$out"
+}
+
+test_decision_sources_follow_checkout_case_sensitivity() {
+  # Create the uppercase spelling first so a folding disk keeps that spelling.
+  mkdir -p "$TMP/decision-case/Notes" "$TMP/decision-case/Memory" "$TMP/decision-case/.Claude"
+  _preview_repo decision-case || { _fail 'repo setup'; return; }
+  local root="$PREVIEW_REPO" folder out
+  mkdir -p "$root/.claude"
+  printf '{"autoMemoryDirectory":"notes"}\n' > "$root/.claude/settings.local.json"
+  echo 'Decision on shipping' > "$root/notes/private.md"
+  echo 'Decision on shipping' > "$root/visible.md"
+  for folder in Notes Memory .Claude; do
+    echo 'Decision on shipping' > "$root/$folder/product.md"
+  done
+  out=$(_doc_status --decision-sources 'decision on shipping') || { _fail 'case search'; return; }
+  assert_contains 'visible.md' "$out"
+  assert_not_contains 'private.md' "$out"
+  if [ "$root/notes" -ef "$root/Notes" ]; then
+    assert_not_contains 'product.md' "$out" 'aliases of private folders'
+  else
+    for folder in Notes Memory .Claude; do
+      assert_contains "$folder/product.md" "$out" 'distinct product folder'
+    done
+  fi
+}
 
 test_loko_preview_gate_and_evidence_in_fresh_shells() {
   _preview_repo gate || { _fail 'repo setup failed'; return; }

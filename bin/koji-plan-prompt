@@ -221,13 +221,21 @@ def main():
                 pair_rec_0 = pair_rec[0].strip() if pair_rec else ""
                 if pair_rec_0.startswith("counted"):
                     prior = read_file(os.path.join(run_dir, "outside2", "round-%d.md" % prev)).strip()
-            elif args.mode == "lead":
-                prior = _lead_prior()
-            elif args.mode == "main":
-                if cur_be in ("claude", "codex-quota-substituted", "codex-error-substituted"):
-                    prior = _lead_prior()
-                else:
-                    prior = _outside_prior()
+            else:
+                # Keep the previous reviewer’s identity even if the order, quota
+                # fallback or lead changes who receives this prompt.
+                want_lead = args.mode == "lead" or cur_be in (
+                    "claude", "codex-quota-substituted", "codex-error-substituted")
+                for is_lead in (want_lead, not want_lead):
+                    text = _lead_prior() if is_lead else _outside_prior()
+                    if not text:
+                        continue
+                    author = lead_name
+                    if not is_lead:
+                        provider = read_file(os.path.join(run_dir, "round-%d-critique.md.provider" % prev)).split()
+                        author = provider[0] if provider and provider[0] in ("claude", "codex", "agy") else "outside reviewer"
+                    prior = "Round %d (%s)\n%s" % (prev, author, text)
+                    break
 
         body = extract_fenced_block(tpl_md, r"^## REVIEWER\b", "## REVIEWER")
         rendered = render_template(body, {

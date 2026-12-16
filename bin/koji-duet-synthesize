@@ -77,7 +77,7 @@ CROSS_AGREE_SEV = {
 # --- the family form --------------------------------------------------------------
 RING = ("claude", "claude-b", "agy", "agy-b", "codex", "codex-b")   # the order families check each other in
 SYNTH_KEYS = ("raised_by", "agreed_by", "severities", "cross_review",
-              "claude_severity", "codex_severity")
+              "claude_severity", "codex_severity", "missing_evidence")
 EX_FAILED = 64   # never 0-2: those are verdicts
 
 
@@ -106,17 +106,18 @@ def _nonempty(v) -> bool:
 
 def _merge_same_fp(group: list) -> dict:
     """One finding from several with the same fingerprint: the highest severity
-    keeps its own fields (the first on a tie), plus a non-empty trigger from the
+    keeps its own fields (the first on a tie), plus evidence from the
     others and the more likely likelihood (unrated counts as plausible)."""
     best = 0
     for i, e in enumerate(group):
         if SEV_RANK.get(e.get("severity"), 0) > SEV_RANK.get(group[best].get("severity"), 0):
             best = i
     merged = {k: v for k, v in group[best].items() if k not in SYNTH_KEYS}
-    if not _nonempty(merged.get("trigger")):
-        t = next((e["trigger"] for e in group if _nonempty(e.get("trigger"))), None)
-        if t is not None:
-            merged["trigger"] = t
+    for key in ("trigger", "platform", "caller"):
+        if not _nonempty(merged.get(key)):
+            value = next((e[key] for e in group if _nonempty(e.get(key))), None)
+            if value is not None:
+                merged[key] = value
     lk = [v if isinstance(v, str) else None for v in (e.get("likelihood") for e in group)]   # a list is unrated, never a crash
     if any(v in LIKELY_RANK for v in lk):
         merged["likelihood"] = max((v if v in LIKELY_RANK else "plausible" for v in lk), key=LIKELY_RANK.get)
@@ -300,7 +301,16 @@ def main_new(argv: list) -> int:
         cross_review_required, cross_review_done = False, True
 
     every = high_consensus + high_contested + medium + low
+    # A shared location suggests a common fix, never another vote.
+    locations = {}
+    for f in every:
+        locations.setdefault((f["file"], f["line"]), []).append(f["fingerprint"])
+        if f["severity"] == "high":
+            missing = [k for k in ("trigger", "platform", "caller") if not _nonempty(f.get(k))]
+            if missing:
+                f["missing_evidence"] = missing
     out = {
+        "possible_duplicates": [fps for fps in locations.values() if len(fps) > 1],
         "verdict": verdict,
         "base": o["base"],
         "head": o["head"],

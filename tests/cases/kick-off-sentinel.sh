@@ -12,7 +12,8 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("### 0e. Record session start"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
 # the block sources koji-detect for SESSION_DIR; the test sets SESSION_DIR itself
-open(sys.argv[2], "w").write(s[j:k].replace("source ~/.claude/skills/koji/bin/koji-source koji-detect\n", ":\n", 1) + "\n")
+block = s[j:k].replace("source \"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-source koji-detect\n", ":\n", 1)
+open(sys.argv[2], "w").write(block.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _g() { git -C "$TMP/r" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }

@@ -4,7 +4,8 @@
 
 <!-- Optional. Bullets here are auto-loaded by /kick-off.
      - docs/FOO.md
-     - [<label>](docs/BAR.md) -->
+     - [Deploy](docs/BAR.md#deploy)
+     To keep a bullet, append a comment containing the word "pin". -->
 
 ---
 

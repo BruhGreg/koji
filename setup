@@ -4,7 +4,13 @@ set -euo pipefail
 
 KOJI_DIR="$(cd "$(dirname "$0")" && pwd)"
 # The checkout may live elsewhere. Only install beside the Claude skills link.
-if [ "$KOJI_DIR" -ef "$HOME/.claude/skills/koji" ]; then
+if [ -n "${KOJI_SKILLS:-}" ]; then
+  case "$KOJI_SKILLS" in
+    /*|[A-Za-z]:/*) [ "$KOJI_DIR" -ef "$KOJI_SKILLS" ] ;;
+    *) false ;;
+  esac || { echo "koji: KOJI_SKILLS must name this checkout by absolute path." >&2; exit 1; }
+  KOJI_DIR="${KOJI_SKILLS%/}"
+elif [ "$KOJI_DIR" -ef "$HOME/.claude/skills/koji" ]; then
   KOJI_DIR="$HOME/.claude/skills/koji"
 fi
 SKILLS_DIR="$(dirname "$KOJI_DIR")"

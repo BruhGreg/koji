@@ -1,0 +1,73 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""Resolve normalized Markdown targets from koji-doc-status into inclusive line ranges."""
+from pathlib import Path
+import re
+import sys
+from urllib.parse import unquote
+
+
+def sections(lines):
+    """ATX headings outside code fences. A subsection belongs to its parent."""
+    result = {}
+    stack = []
+    fence = ""
+    for i, raw in enumerate(lines):
+        text = raw.decode("utf-8", "replace").rstrip()
+        if fence:
+            if text.lstrip().startswith(fence) and not text.lstrip().strip(fence[0]):
+                fence = ""
+            continue
+        opening = re.match(r"^ {0,3}(`{3,}|~{3,})", text)
+        if opening:
+            fence = opening[1]
+            continue
+        h = re.match(r"^ {0,3}(#{1,6})\s+(.+)", text)
+        if not h:
+            continue
+        level = len(h[1])
+        while stack and stack[-1][0] >= level:
+            result[stack.pop()[1]][1] = i
+        title = re.sub(r"\s+#+$", "", h[2]).strip().lower()
+        stem = re.sub(r"[^\w -]", "", title).replace(" ", "-")
+        slug = stem
+        n = 0
+        while slug in result:
+            n += 1
+            slug = "%s-%d" % (stem, n)
+        result[slug] = [i, len(lines)]
+        stack.append((level, slug))
+    return result
+
+
+def main(root, listing):
+    targets = {}
+    for raw in sys.stdin:
+        path, _, slug = raw.rstrip("\r\n").partition("#")
+        targets.setdefault(path, set()).add(unquote(slug).lower())
+    for path, anchors in targets.items():
+        # A whole-file entry wins over a section of the same document.
+        if not listing and "" in anchors:
+            continue
+        doc = root / path
+        try:
+            if not doc.is_file():
+                continue
+            lines = doc.read_bytes().splitlines(keepends=True)
+        except OSError:
+            continue
+        headings = sections(lines)
+        if not listing and not anchors.issubset(headings):
+            print(path, "full", "missing heading", sum(map(len, lines)), sep="\t")
+            continue
+        end = 0
+        for slug, (first, last) in headings.items():
+            if not listing and (slug not in anchors or first < end):
+                continue
+            target = path + "#" + slug if listing else path
+            print(target, first + 1, last, sum(map(len, lines[first:last])), sep="\t")
+            end = last
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), "--list" in sys.argv[2:])

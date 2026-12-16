@@ -45,7 +45,6 @@ _has_birth() {   # does this filesystem give birth times?
   case "$b" in ''|0|-*) return 1 ;; esac; return 0
 }
 _gone() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
-_under_tmp() { case "$(cd "$TMP" && pwd -P)/" in /tmp/*|/private/tmp/*) return 0 ;; esac; return 1; }
 
 test_snap_writes_the_snapshot_started_work_and_the_index() {
   _proj; echo x > "$P/loose.txt"; mkdir "$TMP/tmp/before"
@@ -133,7 +132,6 @@ test_each_refusal_keeps_the_path_and_says_why() {
 }
 
 test_an_outside_path_is_kept_with_its_size() {
-  _under_tmp && { echo "  (skip: the case folder is under /tmp)"; return; }
   _proj
   local R out; R=$(_run); _sc snap "$R" >/dev/null
   mkdir -p "$TMP/elsewhere/thing"; echo x > "$TMP/elsewhere/thing/f"
@@ -460,7 +458,6 @@ test_a_protected_ancestor_keeps_a_new_file_inside() {
 }
 
 test_a_tracked_file_in_derived_data_stays() {
-  _under_tmp && { echo "  (skip: the case folder is under /tmp)"; return; }
   _proj
   local R out; R=$(_run); _sc snap "$R" >/dev/null
   mkdir -p "$TMP/other/DerivedData"; git -C "$TMP/other" init -q
@@ -565,7 +562,6 @@ test_names_with_other_spellings_of_protected_parts_stay() {
 }
 
 test_a_tracked_file_in_derived_data_stays_in_another_spelling() {
-  _under_tmp && { echo "  (skip: the case folder is under /tmp)"; return; }
   _proj
   local R out; R=$(_run); _sc snap "$R" >/dev/null
   mkdir -p "$TMP/other/DerivedData"; git -C "$TMP/other" init -q
@@ -587,7 +583,6 @@ test_an_open_file_is_matched_in_any_spelling() {
 }
 
 test_a_tracked_file_with_a_corrupt_git_index_stays() {
-  _under_tmp && { echo "  (skip: the case folder is under /tmp)"; return; }
   _proj
   local R out; R=$(_run); _sc snap "$R" >/dev/null
   mkdir -p "$TMP/other/DerivedData"; git -C "$TMP/other" init -q

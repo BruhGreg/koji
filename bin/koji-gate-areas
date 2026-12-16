@@ -1,0 +1,59 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""Print a local planning inventory of one frozen gate patch. No review is run."""
+
+import hashlib
+import json
+import sys
+
+
+def area(header):
+    if header.startswith("diff --extra ") and header[len("diff --extra "):]:
+        return "(external)"
+    if not header.startswith("diff --git "):
+        raise ValueError("expected a gate patch from koji-review-diff or koji-extra-paths")
+    # Keep the complete header. Spaces in a filename can look like the
+    # delimiter, and Git may C-quote either path independently.
+    paths = header[len("diff --git "):]
+    if paths.startswith('"a/') or ' "b/' in paths or paths.count(" b/") > 1:
+        return "(quoted or ambiguous)"
+    old, sep, new = paths.partition(" b/")
+    if not old.startswith("a/") or not old[2:] or not sep or not new:
+        raise ValueError("invalid Git patch header")
+
+    def folder(name):
+        return name.partition("/")[0] + "/" if "/" in name else "(top level)"
+
+    before, after = folder(old[2:]), folder(new)
+    return before if before == after else "(cross-area)"
+
+
+def inventory(patch):
+    digest = hashlib.sha256()
+    groups = {}
+    section = None
+    total = count = 0
+    for line in patch:
+        if line.startswith(b"diff "):
+            header = line.rstrip(b"\r\n").decode("utf-8", "surrogateescape")
+            group = groups.setdefault(area(header), {"bytes": 0, "files": []})
+            section = {"header": header, "bytes": 0}
+            group["files"].append(section)
+            count += 1
+        if section is None:
+            raise ValueError("unrecognized patch prefix")
+        digest.update(line)
+        total += len(line)
+        group["bytes"] += len(line)
+        section["bytes"] += len(line)
+    return {"sha256": digest.hexdigest(), "bytes": total, "sections": count, "areas": groups}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: koji-gate-areas <gate.patch>")
+    try:
+        with open(sys.argv[1], "rb") as patch:
+            print(json.dumps(inventory(patch), indent=2))
+    except (OSError, ValueError) as error:
+        sys.exit("koji-gate-areas: %s" % error)

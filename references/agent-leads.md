@@ -4,7 +4,7 @@ koji's skills are written for Claude Code. Under Codex or agy they run the same 
 
 ## Who leads
 
-`~/.claude/skills/koji/bin/koji-lead` decides: Codex is GPT; Claude Code is Claude; agy can serve Gemini, Claude or GPT, so **an agy lead declares its model once per conversation**: `koji-lead set <your model id>` (or `gemini` / `claude` / `gpt`). Until then every outside dispatch stops with exit 78. A shell driven over ssh, with no harness marker, takes `KOJI_LEAD_FAMILY=<family>`.
+`"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead` decides: Codex is GPT; Claude Code is Claude; agy can serve Gemini, Claude or GPT, so **an agy lead declares its model once per conversation**: `koji-lead set <your model id>` (or `gemini` / `claude` / `gpt`). Until then every outside dispatch stops with exit 78. A shell driven over ssh, with no harness marker, takes `KOJI_LEAD_FAMILY=<family>`.
 
 Who can be your outside voice:
 
@@ -24,7 +24,7 @@ Each CLI serves one family as an outside voice (agy = Gemini, codex = GPT, claud
   ```bash
   for PROMPT_FILE in "$RUN_DIR"/*.prompt; do
     OUT="${PROMPT_FILE%.prompt}.out"
-    ( ~/.claude/skills/koji/bin/koji-lead-exec 1800 <effort> "$PROJECT_ROOT" < "$PROMPT_FILE" > "$OUT" 2> "$OUT.err"; echo $? > "$OUT.exit" ) &
+    ( "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 <effort> "$PROJECT_ROOT" < "$PROMPT_FILE" > "$OUT" 2> "$OUT.err"; echo $? > "$OUT.exit" ) &
   done
   wait
   ```

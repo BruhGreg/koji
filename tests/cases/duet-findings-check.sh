@@ -110,3 +110,12 @@ test_arbiter_schema() {
   assert_eq 1 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"fix","reason":"one line"}]')" "a fix ruling carries its change"
   assert_eq 0 "$(_fc --arbiter '[{"fingerprint":"a:1:bug","ruling":"fix","reason":"one line","fix":"guard it"}]')"
 }
+
+test_high_evidence_fields_when_supplied() {
+  local base='{"file":"a.py","line":3,"category":"bug","description":"d","severity":"high"'
+  assert_eq 0 "$(_fc "[$base,"'"trigger":"erase","caller":"main","platform":"Linux"}]')"
+  local field
+  for field in caller platform trigger; do
+    assert_eq 1 "$(_fc "[$base,\"$field\":[]}]")" "malformed $field"
+  done
+}

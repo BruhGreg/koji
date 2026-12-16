@@ -11,13 +11,20 @@ Subcommands:
   start <run_dir> --skill <name> [--plan <rel>] [--walk <id>] [--base <sha>]
         [--branch <name>] [--setup <file>] [--final-setup <file>]
         [--setup-source <src>] [--final-source <src>] [--worktree <path>]
-        [--resume-from <path>] [--exclude <family>...] [--freeze <path>...]
+        [--review-state <fingerprint>] [--resume-from <path>] [--exclude <family>...] [--freeze <path>...]
   finish <run_dir> [--result <text>] [--tree <tree_file>] [--base <sha>] [--root <repo>]
   summary <run_dir>
+  checkpoint <run_dir> merged|consult-ready|consult|calls|cross-calls [--gate <id> --attempt <n> --name <name>]
+  collected <run_dir> <validated_result>
+  final-scope <run_dir> <verdict_json>  bind Step 3c rounds to one embedded review
+  consult <run_dir> <gate_id> <attempt>  retain decisions and prepare remaining findings
+  consult-scope <run_dir> <gate_id> <attempt>  verify and print the external snapshot digest
+  progress <run_dir>     observed checks, next action and liveness evidence
+  resume <run_dir>       same, but exit 1 without a verified handoff
   receipt <run_dir> <gate_id> --attempt <n> --tree <tree_file> --cmd <cmd> --exit <rc>
         [--check <name>] [--expected-tests] [--tests <n>] [--skips <n>]
         [--required-skip <name>...] [--target <t>] [--selector <s>]
-        [--tool-ver <v>] [--bundle <path>]
+        [--tool-ver <v>] [--bundle <path>] [--review-command <sanitized>] [--fix-id <id> --finding <fingerprint> ...]
   gate-check <run_dir> <gate_id> --attempt <n> --tree <tree_file> [--require <name>...]
   verdict <run_dir> <verdict_json> [--diff <patch>] [--tree <tree_file>]
         [--gate <id>] [--attempt <n>] [--stage <prelim|final|confirm>]
@@ -36,6 +43,8 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
+from pathlib import Path
 
 KOJI_BIN = os.path.dirname(os.path.abspath(__file__))
 KOJI_ROOT = os.path.dirname(KOJI_BIN)
@@ -61,16 +70,26 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def helper_argv(args):
+    # Native Python uses CreateProcess. Git Bash understands forward slashes
+    # and runs both shell helpers and koji-py's extensionless shell wrappers.
+    if os.name == "nt" and os.path.dirname(args[0]) == KOJI_BIN:
+        return ["bash"] + [a.replace("\\", "/") if os.path.isabs(a) else a for a in args]
+    return args
+
+
 def run_cmd(args, cwd=None, env=None, timeout=30):
     try:
         r = subprocess.run(
-            args,
+            helper_argv(args),
             cwd=cwd,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         return r.returncode, r.stdout.strip(), r.stderr.strip()
@@ -324,6 +343,21 @@ def cmd_start(args):
         rc, out, _ = run_cmd(["git", "-C", worktree, "rev-parse", "HEAD"])
         base_sha = out if rc == 0 and out else None
 
+    # Step 1 fingerprints before preparing the patch. Bind it here, before
+    # any time spent waiting for approval or planning the reviewer calls.
+    review_scope = None
+    patch = Path(run_dir) / "diff.patch"
+    if args.skill == "duet-review" and (patch.is_file() or args.review_state is not None):
+        rc, state, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-fingerprint"), "--state"], cwd=worktree)
+        if rc or not state or state == "nogit" or not patch.is_file():
+            die("cannot verify review scope", 1)
+        if args.review_state is not None and args.review_state != state:
+            die("tree or HEAD changed while preparing the diff. Restart Step 1", 1)
+        review_scope = {"state": state, "diff": sha256_file(patch)}
+        external = patch.with_name("external.final")
+        if external.exists():
+            review_scope["external"] = sha256_file(external)
+
     lead = read_lead_info()
 
     # Collect prior authoring families (excluding live lead in display list, including all in file).
@@ -362,7 +396,7 @@ def cmd_start(args):
         final_summary = None
 
         env = dict(os.environ)
-        env["KOJI_EXCLUDE_DIR"] = run_dir
+        env["KOJI_EXCLUDE_DIR"] = Path(run_dir).as_posix()
 
         if args.setup and os.path.isfile(args.setup):
             setup_tuple = open(args.setup, encoding="utf-8").readline().strip()
@@ -385,6 +419,7 @@ def cmd_start(args):
                 frozen.append({"path": fp, "sha256": sha256_file(abs_fp)})
 
         rec = load_record(run_dir)
+        rec.pop("checkpoint", None)
         rec.update({
             "schema_version": 1,
             "run_id": os.path.basename(run_dir),
@@ -393,6 +428,7 @@ def cmd_start(args):
             "plan": args.plan,
             "walk": args.walk,
             "base_sha": base_sha,
+            "review_scope": review_scope,
             "branch": branch,
             "worktree": worktree,
             "lead": lead,
@@ -491,18 +527,57 @@ def cmd_finish(args):
         save_record(run_dir, rec)
 
 
+def gate_external_sha256(run, gate, attempt):
+    """Bind the check to the frozen external files, including their names."""
+    prefix = run / ("gate-" + gate)
+    manifest = run / (prefix.name + "-extra-paths")
+    snapshot = run / ("%s-attempt-%s.extra" % (prefix.name, attempt))
+    if not any(os.path.lexists(p) for p in (manifest, snapshot, run / (prefix.name + ".extra-start"))):
+        # Losing all three sidecars must not revive a Git-only receipt.
+        index = run / "external-gates.json"
+        if index.is_file():
+            gates = json.loads(index.read_text(encoding="utf-8"))
+            require(isinstance(gates, list) and prefix.name not in gates, "missing external snapshot")
+        return None  # Git-only gates, including receipts from before external support.
+    require(manifest.is_file() and not manifest.is_symlink() and
+            snapshot.is_file() and not snapshot.is_symlink(), "missing or invalid external snapshot")
+    digest = sha256_file(snapshot)
+    rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-extra-paths"), "same", str(prefix), str(attempt)],
+                       cwd=load_record(run).get("worktree") or None)
+    require(rc == 0 and digest == sha256_file(snapshot), "external files changed or could not be verified")
+    return digest
+
+
+def receipt_scope(args):
+    tree, head = read_tree_file(args.tree)
+    if not tree:
+        die("%s: unreadable or missing tree file: %s" % (args.subcmd, args.tree))
+    try:
+        return tree, head, gate_external_sha256(Path(args.run_dir).absolute(), args.gate_id, args.attempt)
+    except (OSError, ValueError) as error:
+        die("%s: %s" % (args.subcmd, error), 1)
+
+
 def cmd_receipt(args):
     run_dir = os.path.abspath(args.run_dir)
     if not os.path.isdir(run_dir):
         die("run dir does not exist: %s" % run_dir)
-    tree_sha, head_sha = read_tree_file(args.tree)
-    if not tree_sha:
-        die("receipt: unreadable or missing tree file: %s" % args.tree)
+    tree_sha, head_sha, external = receipt_scope(args)
 
     if args.tests is not None and args.tests < 0:
         die("receipt: --tests must be >= 0, got %d" % args.tests)
     if args.skips is not None and args.skips < 0:
         die("receipt: --skips must be >= 0, got %d" % args.skips)
+
+    if args.fix_id is not None and not args.fix_id.strip():
+        die("receipt: --fix-id cannot be blank")
+    if bool(args.finding) != bool(args.fix_id):
+        die("receipt: supply --fix-id with one or more --finding values")
+    links = {}
+    if args.fix_id:
+        if any(not re.fullmatch(r".+:-?[0-9]+:[^:\s]+", fp) for fp in args.finding):
+            die("receipt: expected --finding file:line:category")
+        links = {"fix_id": args.fix_id, "findings": list(dict.fromkeys(args.finding))}
 
     req_skips = [s for s in (args.required_skip or []) if s]
     if args.exit != 0:
@@ -521,6 +596,7 @@ def cmd_receipt(args):
         "attempt": args.attempt,
         "tree_sha": tree_sha,
         "head_sha": head_sha,
+        "external_sha256": external,
         "check": args.check or args.cmd,
         "cmd": args.cmd,
         "exit": args.exit,
@@ -537,6 +613,9 @@ def cmd_receipt(args):
         "recorded_at": now_utc(),
     }
 
+    if args.review_command:
+        entry["review_command"] = args.review_command
+    entry.update(links)
     receipts_path = os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)
     with locked_dir(run_dir):
         items = []
@@ -555,9 +634,11 @@ def cmd_receipt(args):
             "gate_id": args.gate_id,
             "attempt": args.attempt,
             "tree_sha": tree_sha,
+            "external_sha256": external,
             "check": entry["check"],
             "status": status,
             "file": os.path.basename(receipts_path),
+            **links,
         })
         save_record(run_dir, rec)
 
@@ -568,9 +649,7 @@ def cmd_receipt(args):
 
 def cmd_gate_check(args):
     run_dir = os.path.abspath(args.run_dir)
-    tree_sha, _ = read_tree_file(args.tree)
-    if not tree_sha:
-        die("gate-check: unreadable or missing tree file: %s" % args.tree)
+    tree_sha, _, external = receipt_scope(args)
 
     receipts_path = os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)
     items = []
@@ -582,7 +661,8 @@ def cmd_gate_check(args):
         except (OSError, ValueError):
             items = []
 
-    matching = [x for x in items if x.get("attempt") == args.attempt and x.get("tree_sha") == tree_sha]
+    matching = [x for x in items if x.get("attempt") == args.attempt and x.get("tree_sha") == tree_sha
+                and x.get("external_sha256") == external]
     latest_by_check = {}
     for x in matching:
         latest_by_check[x.get("check") or x.get("cmd")] = x
@@ -666,8 +746,23 @@ def cmd_verdict(args):
         if args.stage:
             v_obj["stage"] = args.stage
 
+        # The gate merge checkpoint predates this metadata-only rewrite. Move
+        # its digest forward only when the exact file we pinned was read.
+        cp = rec.get("checkpoint", {})
+        pinned = cp.get("evidence", {}).get("files", {})
+        merged = (cp.get("phase") == "merged" and args.gate == cp["gate"]
+                  and args.attempt == cp["attempt"] and v_path == os.path.join(run_dir, base_name)
+                  and pinned.get(base_name) == sha256_file(v_path))
         atomic_write_json(hist_path, v_obj)
         atomic_write_json(v_path, v_obj)
+
+        if merged:
+            pinned[base_name] = sha256_file(hist_path)
+        if (v_path == os.path.join(run_dir, "verdict.json") and
+                (cp.get("phase"), args.stage) in (("calls", "prelim"), ("cross-calls", "final"))):
+            cp["verdict"] = sha256_file(hist_path)
+            if args.stage == "prelim":
+                cp["first_pass"] = first_pass_files(Path(run_dir))
 
         rec.setdefault("verdicts", []).append({
             "file": base_name,
@@ -702,6 +797,124 @@ def _validate_audit_file(path):
     return len(a), sum(1 for p in a if p["evidence"] == "GAP")
 
 
+def cmd_consult(args):
+    """Save each consultation before confirmation can reuse its slots."""
+    d = Path(args.run_dir)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.gate_id) or args.attempt < 0:
+        die("invalid gate or attempt")
+    suffix = "%s-attempt-%s" % (args.gate_id, args.attempt)
+    source = d / ("findings-" + suffix + ".json")
+    history = d / "verdict-history"
+    with locked_dir(d):
+        if history.is_symlink():
+            die("cannot archive consultations in a linked directory")
+        history.mkdir(exist_ok=True)
+        findings = json.loads(read(source))
+        answers, failures, said = {}, {}, {}
+        for family in ("claude", "claude-b", "agy", "agy-b", "codex", "codex-b"):
+            slot = "gate-%s-consult-%s" % (suffix, family)
+            reply, failed = d / (slot + ".json"), d / (slot + ".failed")
+            if failed.is_file():
+                failures[family] = read(failed)
+            elif reply.is_file():
+                rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-findings-check"), "--consult", str(reply)])
+                if rc:
+                    failures[family] = "MALFORMED"
+                    continue
+                answers[family] = json.loads(read(reply))
+                said[family] = {r["fingerprint"]: r["verdict"] for r in answers[family]}
+        remaining = []
+        for finding in findings:
+            fp = "%s:%s:%s" % tuple(finding.get(k) for k in ("file", "line", "category"))
+            owners = finding.get("agreed_by") or []
+            if finding.get("severity") == "high" and owners and all(
+                    said.get(o, {}).get(fp) == "WITHDRAW" for o in owners):
+                print("withdrawn by %s: %s" % ("+".join(owners), fp))
+            else:
+                remaining.append(finding)
+        n = 1
+        while (history / ("%s.consult-%d.json" % (source.stem, n))).exists():
+            n += 1
+        atomic_write_json(history / ("%s.consult-%d.json" % (source.stem, n)), {
+            "before": findings, "answers": answers, "failed": failures, "remaining": remaining})
+        atomic_write_json(str(source) + ".tmp", remaining)
+
+
+def cmd_final_scope(args):
+    """Resume this verdict, or retain the previous verdict's fixes as history."""
+    d = Path(args.run_dir)
+    verdict = Path(args.verdict_json).resolve(strict=True)
+    pin = d / "final-scope.json"
+    history = d / "verdict-history"
+    with locked_dir(d):
+        # A fresh embedded review has a new temp path and version counter.
+        # Keep all substantive verdict fields, including findings and stage.
+        result = json.loads(verdict.read_text(encoding="utf-8"))
+        if not isinstance(result, dict):
+            die("invalid embedded verdict")
+        original = result.copy()
+        result.pop("verdict_version", None)
+        scope = {"sha256": hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()}
+        for name in ("final.tree", "external.final"):
+            if (d / name).is_file():
+                scope[name] = sha256_file(d / name)
+        previous = json.loads(pin.read_text(encoding="utf-8")) if pin.is_file() else {}
+        if previous.get("scope") == scope and "rotating_through" not in previous:
+            return
+        if pin.exists() or (d / "loop/final").exists():
+            # Keep the original pin until every old slot is out of the way.
+            # If interrupted, re-entry moves only the remaining files.
+            if history.is_symlink() or (d / "loop").is_symlink():
+                die("cannot rotate linked final-review state")
+            # Plan gate IDs also end with numbers (their checksums). Rotate
+            # only rounds reached by this final loop, even after interruption.
+            counter = d / "loop/final/round"
+            if "rotating_through" not in previous:
+                previous["rotating_through"] = int(read(counter)) if counter.is_file() else 0
+                atomic_write_json(pin, previous)
+
+            def belongs(name):
+                match = re.search(r"(?:^|-)final-fixes-(\d+)(?:[.-]|$)", name)
+                return match and 1 <= int(match.group(1)) <= previous["rotating_through"]
+
+            history.mkdir(exist_ok=True)
+            archive = Path(tempfile.mkdtemp(dir=history, prefix="replaced-"))
+            patterns = [
+                (d, r"(?:final-result|final-fixes\.md|(?:final-open|final-lows|arbiter)-\d+\..*|"
+                    r"(?:(?:diff|findings|gate|prompt|codex)-)?final-fixes-\d+(?:[.-].*)?)"),
+                (d / "loop", r"(?:final|gate-final-fixes-\d+)"),
+                (history, r"final-open-\d+\.pre-arbiter\.json|"
+                          r"findings-final-fixes-\d+-attempt-\d+\.(?:pre-consult|consult-\d+)\.json"),
+            ]
+            for folder, pattern in patterns:
+                if not folder.is_dir():
+                    continue
+                for old in folder.iterdir():
+                    if re.fullmatch(pattern, old.name):
+                        if "final-fixes-" in old.name and not belongs(old.name):
+                            continue
+                        dest = archive / old.relative_to(d)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(old, dest)
+            if pin.is_file():
+                shutil.copyfile(pin, archive / pin.name)
+            # The replacement reuses the same round names. Its progress and
+            # checkpoints must not require records that just moved to history.
+            rec = load_record(d)
+            def replaced(gate):
+                return re.fullmatch(r"final-fixes-\d+", gate) and belongs(gate)
+            old_checks = [row for row in rec.get("receipts", []) if replaced(row["gate_id"])]
+            if old_checks:
+                rec.setdefault("replaced_receipts", []).extend(old_checks)
+                rec["receipts"] = [row for row in rec["receipts"] if not replaced(row["gate_id"])]
+            if replaced(rec.get("checkpoint", {}).get("gate", "")):
+                del rec["checkpoint"]
+            if rec:
+                save_record(d, rec)
+            print("Replaced final review. Previous rounds saved in %s" % archive)
+        atomic_write_json(pin, {"scope": scope, "verdict": str(verdict), "original": original})
+
+
 def cmd_audit(args):
     run_dir = os.path.abspath(args.run_dir)
     if not os.path.isdir(run_dir):
@@ -724,6 +937,8 @@ def cmd_audit(args):
             "gaps": res[1] if res is not None else None,
             "orig_total": orig_res[0] if orig_res is not None else None,
             "orig_gaps": orig_res[1] if orig_res is not None else None,
+            "external_sha256": (sha256_file(Path(run_dir) / "external.final")
+                                if (Path(run_dir) / "external.final").is_file() else None),
             "tree_sha": tree_sha,
             "diff_sha256": diff_sha,
             "recorded_at": now_utc(),
@@ -751,6 +966,15 @@ def cmd_audit_stale(args):
     recorded_tree = latest.get("tree_sha")
     recorded_diff = latest.get("diff_sha256")
 
+    # Step 3b refreshes external.final. That must not refresh the Step 3a audit.
+    external = Path(run_dir) / "external.final"
+    if latest.get("external_sha256") or external.exists():
+        rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-extra-paths"), "verify",
+                            run_dir, os.path.join(run_dir, "final-diff.patch")], cwd=worktree)
+        if rc or not external.is_file() or sha256_file(external) != latest.get("external_sha256"):
+            print("stale")
+            sys.exit(1)
+
     if recorded_tree:
         tmp_tree = os.path.join(run_dir, ".audit-stale-tree.%d" % os.getpid())
         rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-snapshot"), "capture", tmp_tree], cwd=worktree)
@@ -772,7 +996,7 @@ def cmd_audit_stale(args):
     if recorded_diff and base_sha:
         try:
             r = subprocess.run(
-                [os.path.join(KOJI_BIN, "koji-review-diff"), base_sha],
+                helper_argv([os.path.join(KOJI_BIN, "koji-review-diff"), base_sha]),
                 cwd=worktree,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -861,6 +1085,370 @@ def cmd_audit_prompt(args):
         sys.stdout.write(rendered)
 
 
+# Checkpoints are navigation only. No command here advances the loop, calls a
+# reviewer, accepts a verdict, or treats a missing result as an empty array.
+FAMILY = r"(?:claude|agy|codex)(?:-b)?"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read(path):
+    return path.read_text(encoding="utf-8").strip()
+
+
+def check_run(d, rec):
+    require(rec.get("started_at") and rec.get("run_id") == d.name, "missing run identity")
+    require(not rec.get("finished_at") and not any((d / n).exists() for n in
+            ("koji-done", "final-result", "snapshot.stale")), "run closed or snapshot stale")
+    require(os.path.realpath(rec["worktree"]) == os.path.realpath(os.getcwd()),
+            "return to the original worktree")
+    lead = read_lead_info()
+    require(lead["cli"] and lead["family"] != "unknown" and
+            all(lead[k] == rec["lead"][k] for k in ("cli", "family")), "different or unknown lead")
+    rc, branch, _ = run_cmd(["git", "symbolic-ref", "-q", "--short", "HEAD"])
+    require(rc in (0, 1) and (branch or "DETACHED") == rec["branch"], "branch changed")
+    require(read(d / "duet-setup") == rec["setup"]["tuple"], "setup changed")
+
+
+def gate_inputs(d, cp):
+    gate, attempt = cp["gate"], cp["attempt"]
+    require(re.fullmatch(r"[A-Za-z0-9._-]+", gate) and type(attempt) is int and attempt >= 0,
+            "bad gate or attempt")
+    loop = d / "loop" / ("gate-" + gate)
+    require(read(loop / "kind") == "gate" and read(loop / "round") == str(attempt)
+            and not (d / ("gate-%s-snapshot.txt" % gate)).exists(), "gate advanced")
+    suffix = "%s-attempt-%d" % (gate, attempt)
+    g = "gate-" + suffix
+    v = json.loads(read(d / (g + "-verdict.json")))
+    findings = "findings-" + suffix + ".json"
+    highs = json.loads(read(d / findings))
+    require(v["snapshot_stale"] is False and (v["cross_review_required"] is False or
+            v["cross_review_done"] is True) and v["reviewers"] and isinstance(highs, list)
+            and highs == v["high_consensus"] + v["high_contested"]
+            and all(f["severity"] == "high" for f in highs), "incomplete gate merge")
+    files = [g + ".tree", g + "-backend.txt", g + "-verdict.json", findings,
+             "diff-" + suffix + ".patch", "loop/gate-%s/limit" % gate]
+    require(read(d / (g + "-backend.txt")) and v["base"], "missing gate scope")
+    calls = []
+    if cp["phase"] != "merged":
+        require(highs and attempt == int(read(loop / "limit")), "consult before retry cap")
+    if cp["phase"] == "consult":
+        asks = {}
+        for f in highs:
+            for fam in f["agreed_by"]:
+                require(re.fullmatch(FAMILY, fam), "unknown family")
+                asks.setdefault(fam, []).append(f)
+        for fam, asked in sorted(asks.items()):
+            name = g + "-consult-ask-" + fam + ".json"
+            require(json.loads(read(d / name)) == asked, "consult asks changed")
+            files.append(name)
+            calls.append(g + "-consult-" + fam)
+    return files, calls, v["base"]
+
+
+def review_calls(d, phase):
+    calls = []
+    for line in read(d / phase).splitlines():
+        leg, n = line.split()
+        require(re.fullmatch(FAMILY + "|outside", leg) and
+                (n == "cross" if phase == "cross-calls" else n in ("single", "1", "2", "3", "4", "5")),
+                "bad call plan")
+        calls.append(leg + (".cross" if n == "cross" else "" if n == "single" else "-angle-" + n))
+    require(calls and len(calls) == len(set(calls)), "empty or duplicate calls")
+    return calls
+
+
+def first_pass_files(d):
+    # The synthesizer writes the targets, and Step 4c reuses the first-pass
+    # slots. Neither can be rebuilt from a changed file after interruption.
+    return {p.name: sha256_file(p) for p in d.iterdir() if p.name == "slots" or
+            re.fullmatch(r"(?:" + FAMILY + r"|outside)(?:-angle-[1-5])?(?:\.(?:json|exit|provider|failed)|-cross-targets\.json)", p.name)}
+
+
+def evidence(d, rec, cp):
+    check_run(d, rec)
+    phase = cp["phase"]
+    if phase in ("merged", "consult-ready", "consult"):
+        require(rec["skill"] == "duet-impl", "wrong skill")
+        files, calls, base = gate_inputs(d, cp)
+        gate = "gate-" + cp["gate"]
+        if any(x.get("gate_id") == cp["gate"] for x in rec.get("receipts", [])):
+            require((d / (gate + "-receipts.json")).is_file(), "missing gate receipts")
+        optional = [gate + ".blocking", gate + "-receipts.json", "unattended",
+                    gate + "-extra-paths", "gate-%s-attempt-%d.extra" % (cp["gate"], cp["attempt"])]
+    else:
+        require(rec["skill"] == "duet-review" and phase in ("calls", "cross-calls"), "wrong phase")
+        calls = review_calls(d, phase)
+        files = ["diff.patch", "legs", "calls", "calls.fp", "quota"]
+        optional = ["embedded", "no-auto-apply", "external.final"]
+        if (d / "embedded").exists():
+            files.append("review.tree")
+        if phase == "cross-calls":
+            files += ["cross-calls", "cross-calls.fp", "slots"]
+            files += [n + ".prompt" for n in calls]
+        if "first_pass" in cp:
+            require(cp["first_pass"] == first_pass_files(d), "first-pass inputs changed")
+        rc, base, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-fingerprint"), "--state"])
+        require(rc == 0 and base and base != "nogit", "cannot verify review tree")
+    optional += ["known-issues.md", "rules.md", "exclude-families"]
+    files += ["duet-setup"] + [n for n in optional if (d / n).exists()]
+    digests = {n: sha256_file(d / n) for n in files}
+    if rec["skill"] == "duet-review":
+        expected = {"state": base, "diff": digests["diff.patch"]}
+        if "external.final" in digests:
+            expected["external"] = digests["external.final"]
+        require(rec.get("review_scope") == expected,
+                "checkpoint inputs changed since diff capture. Restart Step 1")
+        if "external" in expected:
+            rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-extra-paths"), "check", str(d / "external.final")])
+            require(rc == 0, "external files changed since diff capture. Restart the parent final review")
+    return {"scope": base, "calls": calls, "files": digests}
+
+
+def verify(d, rec):
+    cp = rec.get("checkpoint")
+    require(cp, "no verified checkpoint")
+    ev = evidence(d, rec, cp)
+    require(cp["evidence"] == ev, "checkpoint inputs changed")
+    if rec["skill"] == "duet-impl":
+        snapshot = "gate-%s-attempt-%d.extra" % (cp["gate"], cp["attempt"])
+        require(gate_external_sha256(d, cp["gate"], cp["attempt"]) == ev["files"].get(snapshot),
+                "external snapshot changed")
+    for name in ev["files"]:
+        if name.endswith(".tree"):
+            rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-snapshot"), "same", str(d / name)])
+            require(rc == 0, "reviewed tree or HEAD changed")
+    return cp
+
+
+def result_pin(d, name, ext):
+    # A changed provider changes the family that gets credit for a review.
+    return [ext, sha256_file(d / (name + ext))] + [
+        sha256_file(d / (name + suffix)) if (d / (name + suffix)).is_file() else None
+        for suffix in (".exit", ".provider")]
+
+
+def collected_result(d, rec, cp, stem, ext):
+    result = d / (stem + ext)
+    require(not result.is_symlink(), "linked result")
+    pin = result_pin(d, stem, ext)
+    leg = stem.rsplit("-consult-", 1)[-1].split("-angle-")[0].split(".")[0]
+    lead = rec["lead"]["cli"]
+    if leg not in (lead, lead + "-b"):
+        rc = read(d / (stem + ".exit"))
+        require(rc.isdecimal() and rc not in ("78", "79"), "fatal dispatch: " + stem)
+        if ext == ".json":
+            provider = read(d / (stem + ".provider")).split()[0]
+            require(rc == "0" and provider in ("agy", "codex", "claude") and provider != lead
+                    and (leg == "outside" or cp["phase"] == "cross-calls" or provider == leg),
+                    "unverified provider: " + stem)
+    if ext == ".json":
+        # The validator can apply a severity cap. Check an isolated copy so
+        # recording a result never mutates a slot or trusts unchecked JSON.
+        with tempfile.TemporaryDirectory(prefix="koji-verify-") as tmp:
+            copy = Path(tmp) / "reply.json"
+            shutil.copyfile(result, copy)
+            flag = {"calls": [], "cross-calls": ["--cross"], "consult": ["--consult"]}[cp["phase"]]
+            rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-findings-check")] + flag + [str(copy)])
+            require(rc == 0 and sha256_file(copy) == pin[1], "invalid reply: " + stem)
+    else:
+        require(read(result) in ("TIMEOUT", "QUOTA", "MALFORMED", "ERROR", "EMPTY", "NO REPLY"),
+                "invalid failure marker")
+    return pin
+
+
+def cmd_checkpoint(args):
+    d = Path(args.run_dir).absolute()
+    require(d.is_dir(), "missing run directory")
+    with locked_dir(d):
+        rec = load_record(d)
+        if args.subcmd == "collected":
+            check_run(d, rec)
+            cp = rec["checkpoint"]
+            name = Path(args.result).name
+            stem, ext = os.path.splitext(name)
+            require(stem in cp["evidence"]["calls"] and ext in (".json", ".failed")
+                    and os.path.samefile(args.result, d / name), "unexpected result")
+            previous = cp["results"].get(stem)
+            result = collected_result(d, rec, cp, stem, ext)
+            require(not previous or previous == result or previous[0] == ".failed", "result changed")
+            cp["results"][stem] = result
+        else:
+            cp = {"phase": args.phase, "gate": args.gate, "name": args.name, "attempt": args.attempt,
+                  "saved_at": now_utc(), "results": {}}
+            if args.phase in ("cross-calls", "consult-ready", "consult"):
+                prior = verify(d, rec)
+                if args.phase != "cross-calls":
+                    require(prior["phase"] in ("merged", "consult-ready") and prior["gate"] == args.gate
+                            and prior["attempt"] == args.attempt, "wrong merge")
+                    cp["name"] = prior["name"]
+                else:
+                    require(prior["phase"] == "calls" and review_next(d, prior) == CROSS_HANDOFF,
+                            "no pending cross-review")
+                    _, pending, quota = call_status(d, prior)
+                    require(not pending and not quota, "first pass still pending")
+                    cp["prelim"] = prior["verdict"]
+                    cp["first_pass"] = prior["first_pass"]
+            cp["evidence"] = evidence(d, rec, cp)
+            for name in cp["evidence"]["calls"]:
+                require(not any((d / (name + ext)).exists() for ext in (".json", ".failed", ".exit")),
+                        "prior call artifacts: " + name)
+            rec["checkpoint"] = cp
+        save_record(d, rec)
+
+
+CROSS_HANDOFF = "Step 4a: prepare required cross-review"
+
+
+def review_next(d, cp):
+    v = d / "verdict.json"
+    if "verdict" not in cp:
+        require(not v.exists() if cp["phase"] == "calls" else sha256_file(v) == cp["prelim"],
+                "unverified verdict")
+        return ""
+    require(sha256_file(v) == cp["verdict"], "verdict changed")
+    obj = json.loads(read(v))
+    require(obj["snapshot_stale"] is False and obj["diff_sha256"] == cp["evidence"]["files"]["diff.patch"],
+            "stale verdict")
+    require(isinstance(obj["cross_review_required"], bool) and isinstance(obj["cross_review_done"], bool)
+            and (cp["phase"] != "cross-calls" or obj["cross_review_done"]), "incomplete cross-review")
+    if obj["cross_review_required"] and not obj["cross_review_done"]:
+        require(cp["phase"] == "calls", "cross-review incomplete")
+        return CROSS_HANDOFF
+    return "Step 5: check the verdict and prior actions before any edits"
+
+
+def call_status(d, cp):
+    done, pending, quota = [], [], {}
+    counter = d / (cp["phase"] + ".waits")
+    wait = read(counter) if counter.is_file() else "0"
+    require(wait.isdecimal(), "invalid quota wait count")
+    for name in cp["evidence"]["calls"]:
+        files = [ext for ext in (".json", ".failed") if (d / (name + ext)).exists()]
+        status = d / (name + ".exit")
+        if status.exists():
+            rc = read(status)
+            require(rc.isdecimal() and rc not in ("78", "79"), "check fatal dispatch: " + name)
+        pin = cp["results"].get(name)
+        if files:
+            require(len(files) == 1 and pin == result_pin(d, name, files[0]), "unverified result: " + name)
+        marker = d / (name + ".wake." + wait)
+        if marker.is_file():
+            # The old .failed and .exit are removed before the wake marker.
+            # A crash between those removals still leaves a promised retry.
+            require(pin and pin[0] == ".failed" and (not files or read(d / (name + ".failed")) == "QUOTA"),
+                    "unverified quota retry: " + name)
+            epoch, seconds = read(marker).split()
+            quota[name] = int(epoch) + int(seconds)
+            done.append(name + " failed (quota retry pending)")
+            continue
+        if not files:
+            require(not pin or pin[0] == ".failed", "missing result: " + name)
+            if not status.exists() and (d / (name + ".retried")).exists():
+                pending.append(name + " (retry pending: check job before redispatch)")
+            else:
+                pending.append(name + (" (collect)" if status.exists() else " (check job)"))
+            continue
+        done.append(name + (" failed" if files[0] == ".failed" else " validated"))
+    return done, pending, quota
+
+
+def next_check(d, rec):
+    cp = verify(d, rec)
+    phase = cp["phase"]
+    gate = ""
+    if phase in ("merged", "consult-ready", "consult"):
+        gate = "gate %s (%s), attempt %d, segment base %s: " % (
+            cp["name"], cp["gate"], cp["attempt"], cp["evidence"]["scope"])
+        if phase != "consult":
+            prefix = "gate-%s-attempt-%s-consult-" % (cp["gate"], cp["attempt"])
+            # A restarted attempt keeps provider journals for replay. Only
+            # actual asks or family replies indicate an unfinished handoff.
+            slot = re.compile(re.escape(prefix) + r"(?:ask-)?" + FAMILY + r"\.json")
+            require(not any(slot.fullmatch(path.name) for path in d.iterdir()),
+                    "consult handoff not verified")
+            if phase == "consult-ready":
+                return gate + "Consult round: prepare the asks", ["gate findings merged", "retry cap reached"], None
+            return gate + "Step 2d: run the full decision block", ["gate findings merged"], None
+    done, pending, quota = call_status(d, cp)
+    step = "Step 2d" if phase == "calls" else "Step 4c" if phase == "cross-calls" else "Consult round"
+    wake = None
+    if phase != "consult":
+        handoff = review_next(d, cp)
+        if handoff:
+            require(not pending and not quota, "verdict with pending calls")
+            require(phase != "calls" or not (d / "cross-calls").exists(), "unverified cross-review")
+            return handoff, done + ["verdict recorded"], None
+    if pending or quota:
+        actions = ["reconcile " + ", ".join(pending)] if pending else []
+        if quota:
+            wake = min(quota.values())
+            actions.append("check quota timer before retrying " + ", ".join(quota))
+        step += ": " + ". Then ".join(actions)
+    elif phase == "consult":
+        step = "After the consult: apply the withdrawal rule"
+    else:
+        step += ": run the step check"
+    return gate + step, done, wake
+
+
+def activity(d):
+    active, recent = [], []
+    for p in d.iterdir():
+        # Rotation may replace a journal between listing it and reading it.
+        try:
+            if p.name.endswith((".events", ".exit", ".stderr", ".provider", ".dispatch.json", "-receipts.json")):
+                recent.append((p.stat().st_mtime, p.name))
+            if not p.name.endswith(".provider.dispatch.json"):
+                continue
+            doc = json.loads(read(p))
+            pid, _, n = doc["dispatch_id"].split("-")
+            if doc["walk_done"] is not False or not pid.isdecimal() or not n.isdecimal():
+                continue
+            record = str(p)[:-len(".dispatch.json")]
+            if not os.path.isdir(record + "." + n + ".active"):
+                continue
+            rc, cmd, _ = run_cmd(["ps", "-ww", "-p", pid, "-o", "command="], timeout=2)
+            if rc == 0 and "koji-outside-exec " in cmd and record + " " in cmd + " ":
+                active.append("pid %s (%s)" % (pid, os.path.basename(record)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return active, sorted(recent, reverse=True)[:3]
+
+
+def utc(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cmd_progress(args):
+    d = Path(args.run_dir).absolute()
+    rec = load_record(d)
+    require(rec.get("started_at"), "no run start recorded")
+    active, recent = activity(d)
+    try:
+        step, done, wake = next_check(d, rec)
+    except (ValueError, OSError, TypeError, KeyError, AttributeError) as e:
+        if args.subcmd == "resume":
+            die("resume blocked: %s" % e, 1)
+        step, done, wake = "unverified (%s)" % e, [], None
+    start = datetime.datetime.fromisoformat(rec["started_at"].replace("Z", "+00:00")).timestamp()
+    stop = rec.get("finished_at")
+    elapsed = (datetime.datetime.fromisoformat(stop.replace("Z", "+00:00")).timestamp()
+               if stop else (d / "koji-done").stat().st_mtime if (d / "koji-done").exists() else time.time()) - start
+    print("Elapsed: %ds" % max(0, elapsed))
+    checks = ["%s/%d %s %s" % (x["gate_id"], x["attempt"], x["check"], x["status"])
+              for x in rec.get("receipts", [])]
+    checks += ["audit %s %s" % (x["phase"], x["status"]) for x in rec.get("audits", [])]
+    print("Completed checks (recorded): " + (", ".join(checks + done) or "none recorded"))
+    print("Next check: " + step)
+    print("Active process: " + (", ".join(active) or "none verified"))
+    print("Scheduled wake: " + (utc(wake) + (" (due)" if wake <= time.time() else " (target)") if wake else "none recorded"))
+    print("Recent tool activity: " + (", ".join("%s %s" % (utc(t), n) for t, n in recent) or "none recorded"))
+
+
 def main():
     p = argparse.ArgumentParser(prog="koji-run-record")
     sub = p.add_subparsers(dest="subcmd")
@@ -878,6 +1466,7 @@ def main():
     ps.add_argument("--final-source")
     ps.add_argument("--worktree")
     ps.add_argument("--resume-from")
+    ps.add_argument("--review-state")
     ps.add_argument("--exclude", action="append")
     ps.add_argument("--freeze", action="append")
 
@@ -890,6 +1479,18 @@ def main():
 
     psum = sub.add_parser("summary")
     psum.add_argument("run_dir")
+
+    pc = sub.add_parser("checkpoint")
+    pc.add_argument("run_dir")
+    pc.add_argument("phase", choices=("merged", "consult-ready", "consult", "calls", "cross-calls"))
+    pc.add_argument("--gate")
+    pc.add_argument("--attempt", type=int)
+    pc.add_argument("--name")
+    pc = sub.add_parser("collected")
+    pc.add_argument("run_dir")
+    pc.add_argument("result")
+    for name in ("resume", "progress"):
+        sub.add_parser(name).add_argument("run_dir")
 
     pr = sub.add_parser("receipt")
     pr.add_argument("run_dir")
@@ -907,6 +1508,9 @@ def main():
     pr.add_argument("--selector")
     pr.add_argument("--tool-ver")
     pr.add_argument("--bundle")
+    pr.add_argument("--review-command", help="command safe to share with reviewers")
+    pr.add_argument("--fix-id")
+    pr.add_argument("--finding", action="append")
 
     pgc = sub.add_parser("gate-check")
     pgc.add_argument("run_dir")
@@ -923,6 +1527,16 @@ def main():
     pv.add_argument("--gate")
     pv.add_argument("--attempt", type=int)
     pv.add_argument("--stage")
+
+    for name in ("consult", "consult-scope"):
+        pc = sub.add_parser(name)
+        pc.add_argument("run_dir")
+        pc.add_argument("gate_id")
+        pc.add_argument("attempt", type=int)
+
+    pfv = sub.add_parser("final-scope")
+    pfv.add_argument("run_dir")
+    pfv.add_argument("verdict_json")
 
     pa = sub.add_parser("audit")
     pa.add_argument("run_dir")
@@ -942,8 +1556,23 @@ def main():
     pap.add_argument("--out")
 
     args = p.parse_args()
+    if args.subcmd in ("progress", "resume", "checkpoint", "collected", "consult-scope"):
+        try:
+            if args.subcmd == "consult-scope":
+                digest = gate_external_sha256(Path(args.run_dir).absolute(), args.gate_id, args.attempt)
+                if digest:
+                    print("External snapshot SHA-256: " + digest)
+            elif args.subcmd in ("progress", "resume"):
+                cmd_progress(args)
+            else:
+                cmd_checkpoint(args)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError) as e:
+            die("cannot verify run: %s" % e, 1)
+        return
     handlers = {
         "start": cmd_start,
+        "consult": cmd_consult,
+        "final-scope": cmd_final_scope,
         "finish": cmd_finish,
         "summary": cmd_summary,
         "receipt": cmd_receipt,

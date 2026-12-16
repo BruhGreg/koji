@@ -15,7 +15,7 @@ s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index(sys.argv[2])
 for _ in range(int(sys.argv[3])):
     j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j); i = k + 4
-open(sys.argv[4], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[4], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _run() {   # _run <script> — the block's inputs, as an agent re-substitutes them
@@ -152,7 +152,7 @@ _step1() {   # _step1 [VAR=value ...] — a repo with two commits on main plus a
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 1 — Scope the diff"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
-b = s[j:k].replace("~/.claude/skills/koji/bin/koji-memory", sys.argv[3]).replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-memory", sys.argv[3]).replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = b.replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto").replace("<depth words: +claude, none, or empty>", "")
 b = b.replace('"$KOJI"/bin/koji-config set duet_setup "$TUPLE"', ':')
 open(sys.argv[2], "w").write(b + "\n")
@@ -167,6 +167,27 @@ test_step_1_snaps_the_run_dir() {
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   [ -s "$RUN_DIR/snapshot" ] && [ -d "$RUN_DIR/work" ]; assert_exit 0 $? "a snapshot and work/"
   assert_file_contains "koji-scratch: your own files go in" "$TMP/out" "snap's line is shown"
+  awk '/koji-scratch: your own files go in/{ready=1} /^Scope:/{exit !ready}' "$TMP/out"
+  assert_exit 0 $? "protect the run before building its patch"
+}
+
+test_step_1_empty_review_releases_its_new_registration() {
+  _step1 BASE=HEAD
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains 'No diff to review' "$TMP/out"
+  assert_file_contains 'koji-scratch: your own files go in' "$TMP/out"
+  [ -n "$RUN_DIR" ] && [ ! -e "$RUN_DIR" ] && _ok || _fail "empty review folder left behind"
+}
+
+test_step_2_refuses_a_head_change_after_step_1() {
+  _step1 STAGED=1
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  _cut "**First, plan the calls.**" 1 "$TMP/stale.sh"
+  git -C "$TMP/proj" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm moved
+  RC=0
+  ( export KOJI RUN_DIR KOJI_STATE_DIR="$TMP/state"; cd "$TMP/proj" && bash "$TMP/stale.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 1 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains 'checkpoint inputs changed since diff capture' "$TMP/out"
 }
 
 # A standalone review writes koji-done and nothing else about cleanup; /wrap's clean removes it later.
@@ -221,9 +242,41 @@ _runl() {   # _runl <shell> <script> [VAR=value ...] — as _run, in that shell,
 }
 _proj() { rm -rf "$TMP/proj"; mkdir -p "$TMP/proj"; ( cd "$TMP/proj" && git init -q && printf 'a\n' > a.txt ); }
 
+_cut_plan() {
+  _cut "**First, plan the calls.**" 1 "$TMP/plan-body.sh"
+  # These fixtures supply a patch by hand. Bind it in the same checkout
+  # and with the same lead that runs the call-planning block.
+  cat > "$TMP/plan.sh" <<'SH'
+"$KOJI/bin/koji-run-record" start "$RUN_DIR" --skill duet-review --setup "$RUN_DIR/duet-setup" >/dev/null || exit 1
+SH
+  cat "$TMP/plan-body.sh" >> "$TMP/plan.sh"
+}
+
+test_pair_plan_lists_per_angle_settings_and_a_single_lead() {
+  local sh
+  _proj; _cut_plan
+  mkdir -p "$TMP/voices"
+  for sh in agy claude codex; do
+    printf '#!/bin/sh\nexit 1\n' > "$TMP/voices/$sh"; chmod +x "$TMP/voices/$sh"
+  done
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _setup
+    printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
+    echo 'codex|xhigh|max|opus|both|agy:xhigh+codex:xhigh|agy=gemini-4-neon:xhigh,agy.2=high:800' > "$TMP/run/duet-setup"
+    RC=0
+    ( export KOJI RUN_DIR="$TMP/run" PATH="$TMP/voices:$PATH"; cd "$TMP/proj" && "$sh" "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
+    assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
+    assert_eq 11 "$(wc -l < "$TMP/run/calls" | tr -d ' ')" "$sh: two sets of five and one lead"
+    assert_file_contains "claude: one pass, agent koji-reviewer-max" "$TMP/run/shapes"
+    assert_file_contains "agy: 5 angles, gemini-4-neon, 1 xhigh/1800s, 2 high/800s" "$TMP/run/shapes"
+    assert_file_contains "codex: 5 angles, inherit, 1 xhigh/1800s" "$TMP/run/shapes"
+  done
+}
+
 test_the_plan_block_names_the_leads_legs() {
   local sh
-  _proj; _cut "**First, plan the calls.**" 1 "$TMP/plan.sh"
+  _proj; _cut_plan
   sed -i.bak 's/^SESSION_MAX=.*/SESSION_MAX=0/' "$TMP/plan.sh"
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
@@ -292,5 +345,27 @@ test_the_step_check_and_the_cross_legs_follow_the_lead() {
 
 test_2e_command_sets_the_lead_cli_before_the_check_and_the_mv() {
   local line; line=$(grep -n 'consolidate the validated' "$SKILL" | head -n1)
-  assert_contains 'LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1; ~/.claude/skills/koji/bin/koji-duet-findings-check "$RUN_DIR/$LEAD_CLI.json.tmp" && mv' "$line" "2e sets LEAD_CLI first, in the same command"
+  assert_contains 'LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-findings-check "$RUN_DIR/$LEAD_CLI.json.tmp" && mv' "$line" "2e sets LEAD_CLI first, in the same command"
+}
+
+test_step_1_embedded_review_includes_parent_external_patch() {
+  local parent="$TMP/parent" patch="$TMP/parent/external.patch" ep="$KOJI/bin/koji-extra-paths"
+  local file="$(cd "$TMP" && pwd -P)/selected changes"
+  mkdir -p "$parent" "$TMP/proj"
+  echo "$file" > "$parent/gate-g1-extra-paths"
+  (cd "$TMP/proj" && "$ep" start "$parent/gate-g1")
+  echo 'covered outside Git' > "$file"
+  (cd "$TMP/proj" && "$ep" final "$parent")
+  _step1 WORKTREE=1 EMBEDDED=1 SINCE=main EXTERNAL_PATCH_FROM="$patch"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains '+covered outside Git' "$RUN_DIR/diff.patch"
+  assert_file_contains "diff --extra $file" "$RUN_DIR/review.evidence"
+  cmp -s "$RUN_DIR/external.final" "$parent/external.final"
+  assert_exit 0 $? 'embedded review pins its own copy'
+  echo 'changed before dispatch' > "$file"
+  _step1 WORKTREE=1 EMBEDDED=1 SINCE=main EXTERNAL_PATCH_FROM="$patch"
+  assert_exit 1 "$RC" "changed after parent freeze"
+  rm "$patch"
+  _step1 WORKTREE=1 EMBEDDED=1 SINCE=main EXTERNAL_PATCH_FROM="$patch"
+  assert_exit 1 "$RC" "missing parent patch"
 }

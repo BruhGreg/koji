@@ -89,8 +89,8 @@ Your task: find what's missing, wrong, or over-engineered. Specifically check:
 Be precise: cite section names or numbered items. Suggest concrete
 improvements where you can. Don't restate what's already in the plan.
 
-If you previously critiqued an earlier draft, note whether the drafter
-addressed your points:
+Check how the draft answers the prior critique, even if another reviewer wrote it.
+Give your own verdict.
 
 {prior_critique_or_empty}
 

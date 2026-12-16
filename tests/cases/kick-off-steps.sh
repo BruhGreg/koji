@@ -12,7 +12,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 pos = s.index(sys.argv[2])
 j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = s.index("\n```", pos)
-open(sys.argv[3], "w").write(s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/') + "\n")
+open(sys.argv[3], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
 }
 _repo() {
@@ -46,6 +46,28 @@ test_blocks_that_use_detected_variables_source_koji_detect_first() {
       "source ~/"*koji-source*koji-detect*|'source "$KOJI"/bin/koji-source koji-detect') _ok ;;
       *) _fail "block holding [$a] does not start with the koji-detect source: $(sed -n 1p "$TMP/blk.sh")" ;;
     esac
+  done
+}
+
+test_2c_counts_sections_and_previously_loaded_plans_in_fresh_shells() {
+  local shell block="$TMP/sizes.sh" out
+  _repo; _cut 'TOTAL_CHARS=$(' "$TMP/load.sh"
+  mkdir -p "$TMP/r/docs/research"
+  printf '## Load on Kick-Off\n- [Topic](docs/long doc.md#topic)\n' > "$TMP/r/docs/agent-session.md"
+  printf '# Intro\n## Topic\n123456\n## More\nignore\n' > "$TMP/r/docs/long doc.md"
+  printf '12345678' > "$TMP/r/docs/research/note.md"
+  sed -e 's|^loaded_paths=()|loaded_paths=("docs/long doc.md")|' \
+      -e 's|^working_doc_paths=()|working_doc_paths=("docs/research/note.md")|' "$TMP/load.sh" > "$block"
+  for shell in bash zsh; do
+    command -v "$shell" >/dev/null 2>&1 || continue
+    printf 'plan:docs/plans/auto.md 12\n' > "$SZ"
+    out=$(cd "$TMP/r" && "$shell" "$block" 2>&1)
+    assert_contains 'Counted: ~4 tokens | working docs: ~5 tokens' "$out" "$shell totals"
+    assert_file_contains 'load-on-kick-off 16' "$SZ" "$shell section bytes"
+    assert_file_contains 'plan:docs/research/note.md 8' "$SZ" "$shell working bytes"
+    : > "$SZ"
+    out=$(cd "$TMP/r" && "$shell" "$TMP/load.sh" 2>&1)
+    assert_contains 'Counted: ~0 tokens | working docs: ~0 tokens' "$out" "$shell empty"
   done
 }
 

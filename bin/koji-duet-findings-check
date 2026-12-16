@@ -75,6 +75,9 @@ def check_finding(path: str, i: int, entry: dict) -> None:
     line = entry.get("line")
     if isinstance(line, bool) or not isinstance(line, int):
         fail(f"{path}[{i}]: line must be an integer, got {line!r}")
+    for key in ("trigger", "platform", "caller"):
+        if key in entry and not nonempty_str(entry[key]):
+            fail(f"{path}[{i}]: {key} must be a non-empty string when supplied")
     if "suggested_fix" in entry and not isinstance(entry["suggested_fix"], dict):
         fail(f"{path}[{i}]: suggested_fix must be an object")
 

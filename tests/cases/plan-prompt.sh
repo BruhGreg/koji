@@ -41,15 +41,19 @@ test_main_mode_round1_is_cold_and_round2_follows_backend_matrix() {
   assert_file_contains "Outside critique r1." "$TMP/out" "same outside family prior"
   assert_file_not_contains "Lead critique r1." "$TMP/out"
 
-  # round 2 outside main after round 1 pure claude or substituted -> cold (different family wrote slot)
+  # A replacement gets the actual prior slot with its author, never a stale archive.
   local prev
-  for prev in claude codex-quota-substituted codex-error-substituted both:codex-unavailable both:unavailable; do
+  for prev in claude codex-quota-substituted codex-error-substituted both:codex-unavailable; do
     printf '%s\n' "$prev" > "$R/round-1-backend.txt"
     _pp main "$R" 2 --project-root "$TMP/proj"
     assert_exit 0 "$RC" "prev=$prev"
-    assert_file_contains "(no prior critique)" "$TMP/out" "outside main must not inherit lead critique from prev=$prev"
-    assert_file_not_contains "Outside critique r1." "$TMP/out" "prev=$prev"
+    assert_file_contains "Round 1 (Claude)" "$TMP/out" "substitute identified"
+    assert_file_contains "Outside critique r1." "$TMP/out" "prior slot survives provider change"
+    assert_file_not_contains "Lead critique r1." "$TMP/out" "ignore stale archive"
   done
+  printf 'both:unavailable\n' > "$R/round-1-backend.txt"
+  _pp main "$R" 2 --project-root "$TMP/proj"
+  assert_file_contains "(no prior critique)" "$TMP/out" "no reviewer answered"
 
   # round 2 outside main after both / both:claude-unavailable / claude+lock-gate -> reads slot
   for prev in both both:claude-unavailable claude+lock-gate; do
@@ -74,7 +78,11 @@ test_main_mode_round1_is_cold_and_round2_follows_backend_matrix() {
   printf 'codex\n' > "$R/round-1-backend.txt"
   _pp main "$R" 2 --project-root "$TMP/proj"
   assert_exit 0 "$RC"
-  assert_file_contains "(no prior critique)" "$TMP/out" "lead main after codex has no lead prior"
+  assert_file_contains "Outside critique r1." "$TMP/out" "outside critique survives lead substitution"
+  printf 'agy high — ok\n' > "$R/round-1-critique.md.provider"
+  printf 'codex\n' > "$R/round-2-backend.txt"
+  _pp main "$R" 2 --project-root "$TMP/proj"
+  assert_file_contains "Round 1 (agy)" "$TMP/out" "outside provider named when a different CLI may reply"
 }
 
 test_second_mode_honors_counted_pair_barrier_and_cold_lock_gate() {

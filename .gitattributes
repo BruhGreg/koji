@@ -1,0 +1,5 @@
+# Git Bash needs LF in executable scripts even with core.autocrlf=true.
+/bin/* text eol=lf
+/setup text eol=lf
+*.sh text eol=lf
+/VERSION text eol=lf

@@ -199,6 +199,66 @@ test_adopt_found_state_keeps_the_repo_index() {
   n=$(grep -c "^## From Claude's machine-local index" "$idx"); assert_eq 1 "$n" "the heading is added once"
 }
 
+test_external_link_with_same_filename_never_hides_a_local_note() {
+  _adopted
+  local idx="$P/docs/memory/MEMORY.md" out
+  mkdir -p "$P/docs/manual"
+  printf 'manual\n' > "$P/docs/manual/policy.md"
+  _note "$CF/policy.md" policy feedback "policy note"
+  printf -- '- Read [the manual](../manual/policy.md) before changing policy.\n' > "$CF/MEMORY.md"
+  out=$(_km adopt) || { _fail 'adopt'; return; }
+  assert_file_contains '(../manual/policy.md)' "$idx"
+  assert_file_contains '[policy](policy.md)' "$idx"
+  assert_not_contains 'policy.md: not listed' "$out"
+  printf -- '- [local](./extra.md#details)\n' >> "$idx"
+  _note "$CF/extra.md" extra feedback "other note"
+  _km adopt >/dev/null
+  assert_eq 1 "$(grep -c 'extra.md' "$idx")" "a local link with an anchor already lists the note"
+  assert_eq 1 "$(grep -c '(policy.md)' "$idx")" "repeat adoption is idempotent"
+}
+
+test_adoption_recognizes_real_notes_after_an_example() {
+  _adopted
+  local idx="$P/docs/memory/MEMORY.md" out
+  _note "$CF/phase-NN.md" special project "real note with NN in name"
+  _note "$CF/policy.md" local-policy project "policy"
+  printf '**Why:** Example [missing](../example.md)\n' > "$CF/MEMORY.md"
+  _km adopt >/dev/null || { _fail 'adopt'; return; }
+  out=$(_km adopt)
+  assert_eq 1 "$(grep -c '(phase-NN.md)' "$idx")"
+  assert_eq 1 "$(grep -c '(policy.md)' "$idx")"
+  assert_not_contains 'not listed' "$out"
+  assert_not_contains 'path not found' "$out"
+}
+
+test_adoption_keeps_fenced_examples_and_indexes_new_notes_once() {
+  _adopted
+  local idx="$P/docs/memory/MEMORY.md" sample out
+  _note "$CF/new.md" new project "new note"
+  cat > "$CF/MEMORY.md" <<'EOF'
+```
+# Example
+- [sample](missing.md)
+Keep the chart.
+
+Keep the chart.
+```
+Keep the chart.
+~~~text
+Keep the chart.
+~~~
+EOF
+  sample=$(cat "$CF/MEMORY.md")
+  out=$(_km kickoff --adopt 2>&1) || { _fail 'adopt'; return; }
+  assert_contains "$sample" "$(cat "$idx")" 'keep both blocks and the rule outside'
+  assert_not_contains 'not listed' "$out"
+  cp "$idx" "$TMP/first-index"
+  _km kickoff --adopt >/dev/null 2>&1 || { _fail 'adopt again'; return; }
+  cmp -s "$idx" "$TMP/first-index" && _ok || _fail 'repeated adoption changed the index'
+  assert_eq 1 "$(grep -c '(new.md)' "$idx")" 'one visible note link'
+  assert_eq '' "$(_km check)" 'ignore example links and recognize the real link'
+}
+
 test_adopt_key_is_written_last() {
   _proj
   _note "$CF/c.md" c-note feedback "c"; printf '# idx\n- [c-note](c.md) — c\n' > "$CF/MEMORY.md"
@@ -247,7 +307,7 @@ test_symlinked_note_is_not_a_note() {
 test_check_each_class() {
   _adopted
   d="$P/docs/memory"
-  printf -- '---\nname: Bad Name\n---\nsee [[nowhere]] and `/Users/nobody-here/x/y`\n' > "$d/bad.md"
+  printf -- '---\nname: Bad Name\n---\nsee [[nowhere]] and [missing](/Users/nobody-here/x/y)\n' > "$d/bad.md"
   printf -- '---\nname: ok-name\ndescription: d\ntype: user\n---\nfine\n' > "$d/ok.md"
   printf '# Memory\n- [a-rule](a-rule.md) — x\n- [gone](gone.md) — y\n- [bad](bad.md) — z\n- [b](b-fact.md) — w\n- [o](ok.md) — o\n' > "$d/MEMORY.md"
   out=$(_km check)
@@ -260,6 +320,27 @@ test_check_each_class() {
   assert_not_contains "ok.md:" "$out" "a top-level type is a type"
   printf '# Memory\n- [a-rule](a-rule.md) — x\n' > "$d/MEMORY.md"
   assert_contains "b-fact.md: not listed in MEMORY.md" "$(_km check)"
+}
+
+test_check_paths_only_in_concrete_links() {
+  _adopted
+  local d="$P/docs/memory" out
+  cat >> "$d/a-rule.md" <<'EOF'
+Plain /Users/nobody-here/prose and `/Users/nobody-here/code`.
+`[inline](/tmp/inline-example)` [website](https://example.com/elsewhere.md)
+[sample](~/plans/phase-NN.md) [sample](~/plans/…/example) [sample](~/.../example)
+[real](./b-fact.md#anchor) [here](#section) [[b-fact]]
+**Why:** Example [why](/tmp/why-sample) and [[why-example]]
+continued [another](/tmp/another-example)
+
+```md
+[example](/tmp/code-example)
+```
+[outside](~/missing%20document.md#details) [outside](~/missing%20document.md#details)
+EOF
+  printf -- '- [template](phase-NN.md)\n' >> "$d/MEMORY.md"
+  out=$(_km check)
+  assert_eq "a-rule.md: path not found: ~/missing document.md" "$out" "only the real missing file, once"
 }
 
 test_check_secrets_and_no_false_positive() {
@@ -402,7 +483,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("### 0j."); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
 import re
-b = s[j:k].replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = re.sub(r"(?m)^source <\((.*)\)$", r'eval "$(\1)"', b)   # macOS bash 3.2 cannot `source <(...)`; zsh, the real shell, can
 open(sys.argv[2], "w").write(b + "\n")
 PY
@@ -791,8 +872,57 @@ test_adopt_adds_nothing_for_a_hand_migrated_index_but_keeps_a_unique_rule() {
   n=$(grep -c '^# Memory' "$idx"); assert_eq 1 "$n" "the old heading is not copied"
 }
 
+test_handwritten_move_notice_is_skipped_only_for_a_complete_repo_index() {
+  _adopted
+  local idx="$P/docs/memory/MEMORY.md"
+  mkdir -p "$CF"
+  cp "$idx" "$TMP/original-index"
+  printf -- '- **MOVED** to docs/memory/\n* MOVED: see docs/memory/\n' > "$CF/MEMORY.md"
+  _km adopt >/dev/null || { _fail 'adopt'; return; }
+  cmp -s "$idx" "$TMP/original-index" && _ok || _fail "adopt added a migration notice"
+  printf -- '- Read [rules](a-rule.md) before release.\n' >> "$CF/MEMORY.md"
+  _km adopt >/dev/null
+  printf -- '- Preserve charts.\n' >> "$CF/MEMORY.md"
+  _km adopt >/dev/null
+  _km adopt >/dev/null
+  assert_file_not_contains "MOVED" "$idx"
+  assert_file_contains 'Read [rules](a-rule.md)' "$idx"
+  assert_eq 1 "$(grep -c 'Preserve charts' "$idx")" "also preserve later rules once"
+  _note "$CF/late.md" late project "late"
+  _km adopt >/dev/null
+  assert_file_contains "MOVED" "$idx" "the prior index lacked late.md"
+  assert_file_contains "(late.md)" "$idx"
+}
+
 # ---------------------------------------------------------------- a working autoMemoryDirectory
 _setting() { mkdir -p "$P/.claude"; printf '{"autoMemoryDirectory":"%s"}\n' "$1" > "$P/.claude/settings.local.json"; }
+
+test_configured_memory_is_read_only_on_request() {
+  _proj
+  local custom="$TMP/custom folder" out old
+  _note "$custom/x.md" x-note user 'not in git'
+  printf '# My notes\n' > "$custom/MEMORY.md"
+  _note "$CF/old.md" old project 'old'
+  _setting "$custom"
+  old=$(_tree "$P"; _tree "$CF"; _tree "$custom"; cat "$P/.claude/settings.local.json")
+  out=$(_km kickoff)
+  assert_eq configured "$(_val "$out" MEM_STATE)"
+  assert_eq 0 "$(_val "$out" MEM_READ)"
+  assert_not_contains 'move memory' "$out" 'no offer to import the stale default folder'
+  out=$(_km kickoff --read-configured) || { _fail 'configured read'; return; }
+  assert_eq 1 "$(_val "$out" MEM_READ)"
+  assert_eq "$(cd "$custom" && pwd -P)" "$(_val "$out" MEM_PATH)"
+  assert_eq 1 "$(_val "$out" MEM_NOTES)"
+  assert_eq '' "$(_val "$out" MEM_HOWTO)"
+  _km kickoff --adopt --read-configured >/dev/null 2>&1; assert_exit 1 $?
+  assert_eq "$old" "$(_tree "$P"; _tree "$CF"; _tree "$custom"; cat "$P/.claude/settings.local.json")" 'no writes'
+  mv "$custom/MEMORY.md" "$custom/index"
+  ln -s index "$custom/MEMORY.md"
+  _km kickoff --read-configured >/dev/null 2>&1; assert_exit 1 $? "symlinked index"
+  mv -f "$custom/index" "$custom/MEMORY.md"
+  git -C "$P" add -f .claude/settings.local.json
+  _km kickoff --read-configured >/dev/null 2>&1; assert_exit 1 $? "tracked settings"
+}
 
 test_a_working_setting_elsewhere_is_never_overwritten() {
   _adopted

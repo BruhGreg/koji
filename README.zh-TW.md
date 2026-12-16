@@ -15,6 +15,8 @@ cd ~/.claude/skills/koji && ./setup
 
 `/duet-*` 技能和記憶功能需要 Python 3；在 Windows 上，koji 也會找 `python` 或 `py -3`。每個技能每天檢查一次 koji 新版本，並詢問是否更新；通知會附上[版本說明](https://github.com/BruhGreg/koji/releases)的連結。
 
+若要安裝在其他位置，請在各主導代理的環境中設定 `KOJI_SKILLS`。請使用以 `/skills/koji` 結尾的絕對路徑，例如 `export KOJI_SKILLS="$HOME/Agent Tools/skills/koji"`。在該儲存庫執行 `"$KOJI_SKILLS/setup"`。Windows 需要 Git Bash 和原生 Python 3。從 PowerShell 5.1 透過 Bash 執行時，請[分別傳入各參數](tests/windows-smoke.sh)。
+
 ## 快速開始
 
 請在專案資料夾內啟動 Claude，讓它載入正確的專案記憶。如果上層資料夾尚未初始化，也不在 Git 儲存庫內，`/kick-off` 會列出直屬的子專案，然後停止，不會檢查更新或寫入工作階段資料。請選擇專案，在該資料夾內啟動 Claude。
@@ -104,6 +106,10 @@ wrap:
 
 ## 重要功能
 
+**審查與復原。** 在[審查選項](references/reviewer-backend.md#reviewer-options)中，分別設定各提供者的模型、推理強度與各角度的逾時秒數。可先規劃[檔案分組](duet-impl/references/gate-areas.md)，或讓獨立任務各用[一個工作樹](duet-impl/references/parallel-slices.md)。在原工作樹執行 `bin/koji-run-record progress "$RUN_DIR"` 可查看進度。`resume` 會顯示已驗證的下一步，若狀態過期則停止。
+
+**工作階段選項。** 用 `guide.md#setup` 載入指定章節，加上 `<!-- pin -->` 保留啟動項目。`/wrap` 會建議相關測試，並附上清理報告連結。可用 `bin/koji-checks pre-push '測試指令'` 比對推送前與 `/wrap` 的檢查。它會記錄耗時，保留原指令的結束狀態，不會安裝 Git 掛鉤。
+
 **依焦點篩選教訓。** `/kick-off` 先選最近三則教訓，再依你指定的焦點、上次的工作階段註記、未完成的 TODO 和進行中的計畫名稱加入相關項目。沒有焦點時，則選最近十則。代理會判斷哪些教訓適用。包括簡短標題和省略筆數在內，總量上限為 24,576 位元組。若篩選失敗，會顯示警告，並在同一上限內擷取檔案開頭。新增 `YYYY-MM-DD — [領域1,領域2] — …` 時，請放在前言之後、舊教訓之前。
 
 **Load on Kick-Off。** 在 `agent-session.md` 的 `## Load on Kick-Off` 區段列出要載入的文件。`/wrap` 會在修改清單前，顯示每份新增文件會多載入多少位元組。工作文件與計入警告門檻的文件分開計算，移除項目另列。進行中的計畫只有一或兩份時，系統會自動載入，加入清單會增加 0 位元組。達三份以上時，由清單決定啟動時載入哪些計畫。詳見 [kick-off](kick-off/SKILL.md)。
@@ -128,7 +134,7 @@ wrap:
 
 **計畫硬化(`/plan-triangulate-review`)。** 對「鎖定的」計畫做自主、精簡的跨模型硬化。內聯驅動 gstack 的 `/plan-eng-review`;對每項發現先分流——大多數只需讀原始碼就能反駁或記錄,只有真正有爭議的才進入論述(Claude↔外部聲音,達成共識即自動鎖定,硬性 3 輪上限)。最後以一份勘誤批准已鎖定的決定、跨模型讓步與仍有分歧的項目。需以 `triangulate-review` 意圖叫用(非單獨的 `/triangulate`);需要 gstack 與一個外部聲音(agy、codex 或 claude)。參考執行在 4 次模型呼叫內硬化了一份鎖定的 ADR——是分流迴圈,不是扇出。
 
-**離線(walk-away)工作階段。** `/duet-plan`、`/duet-impl` 與 `/plan-triangulate-review` 會在背景 AI 任務執行期間讓機器保持喚醒(`caffeinate` / `systemd-inhibit`),並在結束時釋放,讓你能啟動一段長時間執行後離開。(單獨的 `/triangulate` 是互動式的——它把每個決定交給你——因此跟 `/duet-review` 一樣略過喚醒。)僅這些流程採用(絕不包含一般的 `/kick-off`);每次執行各自持有喚醒程序,崩潰的執行不會縮短之後的執行,且具擁有權安全:絕不會關閉你自己啟動的喚醒程序。`/duet-impl` 天生就適合無人值守:預設情況下中間關卡絕不凍結。預設關卡在用盡重試後仍無法通過時,會被記錄成 `deferred-findings.md` 中的延後項目——待你回來時一次全部呈現——並繼續往下走,而不是卡在彈窗提示上。若計畫作者明確標記關鍵關卡為 `<!-- gate: NAME blocking -->`,未解決的 HIGH 會停止該關卡而非延後（有人值守時詢問一次——用 `koji-loop grant` 多給一次重試、覆寫延後、或記為 `BLOCKED` 停止;無人值守時寫入 `BLOCKED`、略過 Step 3,並經由 Step 4 與 Step 6 乾淨結束）。啟動 `/duet-impl` 或 `/duet-plan` 時說「unattended」,整個流程就不再提問:`/duet-impl` 結束時會套用仲裁者的修正裁決並列出慣例提案,`/duet-plan` 在回合用盡仍無共識時會鎖定最後一版計畫並附上未解決的評論,兩者都會在結果中註明。而外部聲音的配額回覆或啟動失敗也絕不會被誤讀為「零發現→通過」:最後一關之前的關卡會改用全新上下文的 Claude 審查者繼續往下走,只有最終的 `/duet-review` 關卡會退避（約 15 分鐘）並在該提供者的配額視窗內恢復——配額耗盡只會讓流程變慢,絕不會默默記下一次不實的通過審查。每次 `/duet-impl` 執行都會寫入結構化的 `run-record.json`（記錄主導者、功夫、設定來源、跨主導者續接時的既有作者家族排除、透過 `duet-setup.final` 分離關卡與最終審查設定、於 PASS 時驗證的關卡測試收據、綁定樹與 diff 雜湊的不可變 `verdict-history/` 快照，以及依後端調整的承諾稽核與過期檢查），並記錄已完成的外部聲音派送供零呼叫 `--replay` 復原；執行與內嵌審查紀錄及主導者筆記皆保留在 `.koji/runs/`（git 忽略），直到確認已合入預設分支——`/wrap` 會列出可退役的紀錄，由 `koji-run-keep prune --apply` 安全刪除。
+**離線(walk-away)工作階段。** `/duet-plan`、`/duet-impl` 與 `/plan-triangulate-review` 會在背景 AI 任務執行期間讓機器保持喚醒(`caffeinate` / `systemd-inhibit` / Windows `SetThreadExecutionState`),並在結束時釋放,讓你能啟動一段長時間執行後離開。(單獨的 `/triangulate` 是互動式的——它把每個決定交給你——因此跟 `/duet-review` 一樣略過喚醒。)僅這些流程採用(絕不包含一般的 `/kick-off`);每次執行各自持有喚醒程序,崩潰的執行不會縮短之後的執行,且具擁有權安全:絕不會關閉你自己啟動的喚醒程序。`/duet-impl` 天生就適合無人值守:預設情況下中間關卡絕不凍結。預設關卡在用盡重試後仍無法通過時,會被記錄成 `deferred-findings.md` 中的延後項目——待你回來時一次全部呈現——並繼續往下走,而不是卡在彈窗提示上。若計畫作者明確標記關鍵關卡為 `<!-- gate: NAME blocking -->`,未解決的 HIGH 會停止該關卡而非延後（有人值守時詢問一次——用 `koji-loop grant` 多給一次重試、覆寫延後、或記為 `BLOCKED` 停止;無人值守時寫入 `BLOCKED`、略過 Step 3,並經由 Step 4 與 Step 6 乾淨結束）。啟動 `/duet-impl` 或 `/duet-plan` 時說「unattended」,整個流程就不再提問:`/duet-impl` 結束時會套用仲裁者的修正裁決並列出慣例提案,`/duet-plan` 在回合用盡仍無共識時會鎖定最後一版計畫並附上未解決的評論,兩者都會在結果中註明。而外部聲音的配額回覆或啟動失敗也絕不會被誤讀為「零發現→通過」:最後一關之前的關卡會改用全新上下文的 Claude 審查者繼續往下走,只有最終的 `/duet-review` 關卡會退避（約 15 分鐘）並在該提供者的配額視窗內恢復——配額耗盡只會讓流程變慢,絕不會默默記下一次不實的通過審查。每次 `/duet-impl` 執行都會寫入結構化的 `run-record.json`（記錄主導者、功夫、設定來源、跨主導者續接時的既有作者家族排除、透過 `duet-setup.final` 分離關卡與最終審查設定、於 PASS 時驗證的關卡測試收據、綁定樹與 diff 雜湊的不可變 `verdict-history/` 快照，以及依後端調整的承諾稽核與過期檢查），並記錄已完成的外部聲音派送供零呼叫 `--replay` 復原；執行與內嵌審查紀錄及主導者筆記皆保留在 `.koji/runs/`（git 忽略），直到確認已合入預設分支——`/wrap` 會列出可退役的紀錄，由 `koji-run-keep prune --apply` 安全刪除。
 
 **任何主導者:Claude Code、Codex 或 agy。** 技能也能從 Codex 與 agy 執行(`setup` 會把技能連結到兩者都會讀的 `~/.agents/skills`)。執行檔案與紀錄會寫明誰做了什麼。唯一的規則不變:外部聲音一定是與主導者不同的模型家族。在 Codex 底下,外部聲音是 agy 與 claude;agy 主導時先說一次自己的模型(`koji-lead set gemini`)。工具對照:[references/agent-leads.md](references/agent-leads.md)。
 

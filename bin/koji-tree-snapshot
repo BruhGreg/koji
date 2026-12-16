@@ -19,6 +19,9 @@
 #                                         earlier — the latch is never cleared),
 #                                         nothing otherwise. Exit 0.
 #   Exit 2 on a usage error.
+#   For detached slices only, capture and same also accept --omit <paths>.
+#   One repo-relative path per line replaces the normal memory exclusions.
+#   Omitted files never enter the temporary tree, even when tracked in HEAD.
 #
 # Why a tree object: a review that reads the working tree reads a moving target.
 # `git write-tree` freezes exactly what was staged; the diff is built from that
@@ -43,6 +46,11 @@ MODE="${1:-}"; ARG="${2:-}"
 _usage() { echo "usage: koji-tree-snapshot capture|same <record> | stale <run-dir>" >&2; exit 2; }
 case "$MODE" in capture|same|stale) ;; *) _usage ;; esac
 [ -n "$ARG" ] || _usage
+OMIT=""
+if [ "${3:-}" = --omit ]; then
+  [ "$MODE" != stale ] && [ -n "${4:-}" ] || _usage
+  OMIT="$4"
+fi
 
 _git_err() {   # _git_err <tmp-dir> — git's own reason, so a failure is fixable
   sed -n '1,3s/^/koji-tree-snapshot: git: /p' "$1/git.err" >&2 2>/dev/null || true
@@ -58,11 +66,28 @@ _now() {   # "<tree> <head>" of the everything-staged state; 1 when git fails
   # no file — an empty file is an invalid index.
   real=$(git rev-parse --git-path index 2>"$d/git.err") || { _git_err "$d"; rm -rf "$d"; return 1; }
   if [ -f "$real" ]; then cp -p "$real" "$idx" 2>"$d/git.err" || { _git_err "$d"; rm -rf "$d"; return 1; }; fi
+  # Exclude private paths before add writes any blobs. Drop existing entries
+  # only from the temporary index so a detached checkout cannot restore them.
+  local add=(-A) drop=() path magic=top,literal
+  mem=""
+  if [ -n "$OMIT" ]; then
+    unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+    # A different spelling can name a distinct product folder on this disk.
+    top=$(git rev-parse --show-toplevel 2>"$d/git.err") || { _git_err "$d"; rm -rf "$d"; return 1; }
+    if [ "$top/.git" -ef "$top/.GIT" ]; then magic="$magic,icase"; fi
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      drop+=(":($magic)$path")
+      add+=(":($magic,exclude)$path")
+    done <<< "$OMIT"
+    [ "${#add[@]}" -gt 1 ] || { rm -rf "$d"; return 1; }
+    GIT_INDEX_FILE="$idx" git -c core.splitIndex=false rm -rqf --cached --ignore-unmatch -- "${drop[@]}" 2>"$d/git.err" || { _git_err "$d"; rm -rf "$d"; return 1; }
+  fi
   # Split index off: the temporary index must not write or prune .git/sharedindex.*.
-  GIT_INDEX_FILE="$idx" git -c core.splitIndex=false add -A >/dev/null 2>"$d/git.err" || { _git_err "$d"; rm -rf "$d"; return 1; }
+  GIT_INDEX_FILE="$idx" git -c core.splitIndex=false add "${add[@]}" >/dev/null 2>"$d/git.err" || { _git_err "$d"; rm -rf "$d"; return 1; }
   # Memory notes never move the tree: reset them to HEAD in the temporary index.
   # Literal pathspecs, so no pathspec magic applies. Run from the top level.
-  mem=$("$BIN/koji-memory-path" --all 2>/dev/null) || mem=""
+  [ -n "$OMIT" ] || mem=$("$BIN/koji-memory-path" --all 2>/dev/null) || mem=""
   if [ -n "$mem" ]; then
     top=$(git rev-parse --show-toplevel 2>"$d/git.err") || { _git_err "$d"; rm -rf "$d"; return 1; }
     hashead=0; git rev-parse --verify -q HEAD >/dev/null 2>&1 && hashead=1   # once, not per path

@@ -323,3 +323,15 @@ test_yield_measured_flag_distinguishes_single_vs_multi_family() {
   assert_eq "True" "$(_field "$TMP/v-pair.json" 'd["yield"]["claude"]["measured"]')" "multi-family measured=True"
   assert_eq "True" "$(_field "$TMP/v-pair.json" 'd["yield"]["codex"]["measured"]')" "multi-family measured=True"
 }
+
+test_shared_locations_suggest_a_fix_without_changing_votes() {
+  printf '[%s]\n' "$(_fd a.py 8 race high 'first' '"trigger":"concurrent writes", "caller":"close"')" > "$TMP/angle1"
+  printf '[%s]\n' "$(_fd a.py 8 race high 'second' '"platform":"Linux"')" > "$TMP/angle2"
+  printf '[%s,%s]\n' "$(_fd a.py 8 bug high 'other')" "$(_fd a.py 9 race low 'unrelated')" > "$TMP/other"
+  _nf "$TMP/v" --slot "agy=$TMP/angle1" --slot "agy=$TMP/angle2" --slot "codex=$TMP/other"
+  assert_exit 2 "$RC" 'two categories, no consensus'
+  assert_eq 'a.py:8:bug,a.py:8:race' "$(_field "$TMP/v" '",".join(sorted(d["possible_duplicates"][0]))')"
+  assert_eq '1' "$(_field "$TMP/v" 'len(d["possible_duplicates"])')"
+  assert_eq 'close Linux' "$(_field "$TMP/v" 'd["high_contested"][0]["caller"]+" "+d["high_contested"][0]["platform"]')"
+  assert_eq 'trigger,platform,caller' "$(_field "$TMP/v" '",".join(d["high_contested"][1]["missing_evidence"])')"
+}

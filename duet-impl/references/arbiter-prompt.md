@@ -1,6 +1,6 @@
 # Arbiter prompt (/duet-impl Step 3c)
 
-`bin/koji-arbiter-prompt` writes `$RUN_DIR/arbiter-<N>.prompt` from everything below the line, in one pass: `{open_findings}` from `final-open-<N>.json`, `{run_context}` from `arbiter-note.md` (the implementer's note), else `(none)`. Step 3c sends that file to one fresh-context agent of the lead's own family.
+`bin/koji-arbiter-prompt` writes `$RUN_DIR/arbiter-<N>.prompt` from everything below the line, in one pass: `{open_findings}` from `final-open-<N>.json`, `{run_context}` from `arbiter-note.md` (the implementer's note), else `(none)`. Step 3c uses a fresh lead reviewer by default. The owner can choose a pinned outside CLI instead.
 
 ---
 

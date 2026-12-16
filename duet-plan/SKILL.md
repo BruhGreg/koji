@@ -25,21 +25,21 @@ Multi-round planning dialogue between you (the lead) and an outside voice. Each 
 ## Preamble
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
+source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-update-check $([ "${UNATTENDED:-}" = 1 ] && echo --notice)   # unattended: a notice, never the update question
 # Outside-voice preflight: refuses to run when THIS session is itself inside
 # another agent's harness (codex or agy — an outside voice cannot be the same
 # model), prints the outside-voice order, and warns on a known-bad codex CLI.
 # It runs for every strategy, `claude` too: inside such a harness the "fresh
 # Claude" critic is that agent's model as well.
 # Exit 78 = dispatch refused. It must STOP THE RUN, not just this block.
-~/.claude/skills/koji/bin/koji-outside-preflight || exit $?
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-preflight || exit $?
 echo "=== koji duet-plan ==="
 echo "Project: $PROJECT_NAME"
 echo "Docs: $DOCS_PATH"
 ```
 
-**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `~/.claude/skills/koji/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
+**If the preamble exits 78 — dispatch refused.** Its message says why. If it asks for the lead's family (an agy lead), run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead set <your model id>` once, then run the preamble again. Otherwise this shell belongs to a review koji started: stop the run and report *"outside review unavailable: <the message>; no outside process started. Missing coverage."* **Never substitute a fresh-context reviewer of the lead's own family** — the quota-substitution rule does not apply here. A failed Bash block does not halt the agent; stopping is your job.
 
 ## Arguments / topic extraction
 
@@ -64,7 +64,7 @@ The topic is whatever the user provided. Examples of how to extract it:
 
 ## Duet setup
 
-Who critiques, at what effort, on which Claude model is decided **at the start of this run** — one question, remembered — never from `.koji.yaml`. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The four strategies here (`codex` in a token, record or slot name means the outside-voice role — agy first, codex second; the provider record says which CLI answered):
+Who critiques, at what effort, on which model is decided **at the start of this run** — one question, remembered — never from `.koji.yaml`. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The four strategies here (`codex` in a token, record or slot name means the outside-voice role — agy first, codex second; the provider record says which CLI answered):
 
 - **`codex`** (default) — the outside voice critiques every round; consensus = drafter `AGREE` + outside-voice `AGREE`.
 - **`claude`** — a **fresh-context reviewer of your own family** (never a fork) critiques every round; consensus = two contexts of your family agreeing, reported as `CONSENSUS REACHED at round N (claude-only)`. A quota escape hatch: same model family, weaker disagreement signal — the lock header records it.
@@ -80,15 +80,15 @@ Who critiques, at what effort, on which Claude model is decided **at the start o
 ## Step 1 — Setup
 
 ```bash
-T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-plan-XXXXXX")
-~/.claude/skills/koji/bin/koji-scratch snap "$RUN_DIR" || true   # prints one line: show it to the lead
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-plan-XXXXXX") || exit 1
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
 if [ "${KEEP:-0}" = "1" ]; then : > "$RUN_DIR/keep"; fi   # finish honors it
 SEED_PLAN="${SEED_PLAN:-}"           # "Start from a saved plan" (Arguments): the plan's path, else empty
 TOPIC="<topic from invocation>"      # seeded with no goal in the request: empty — the plan's heading fills it below
 if [ -n "$SEED_PLAN" ]; then
   # The saved plan becomes round 1's draft (2a is skipped) and Step 3 writes the
   # agreed plan back in place. Every later block checks $RUN_DIR/seed.path.
-  SEED_HINT=$(~/.claude/skills/koji/bin/koji-plan-seed init "$SEED_PLAN" "$RUN_DIR") || { rm -r "$RUN_DIR" 2>/dev/null || :; exit 1; }
+  SEED_HINT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-seed init "$SEED_PLAN" "$RUN_DIR") || { rm -r "$RUN_DIR" 2>/dev/null || :; exit 1; }
   [ -n "$TOPIC" ] || TOPIC="$SEED_HINT"
   echo "Seeded from: $(cat "$RUN_DIR/seed.path")"
   [ -f "$RUN_DIR/keep" ] && echo "The saved plan is not committed as it is — its original is kept in the run dir."
@@ -100,13 +100,13 @@ if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # koji-loop
 # block (phrase overlay → reuse prompt → dialog → defaults); substitute it here.
 # Validate, save as the last pick, record for the run: every later block
 # re-reads $RUN_DIR/duet-setup rather than trusting a variable to survive.
-KDS=~/.claude/skills/koji/bin/koji-duet-setup
+KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
-~/.claude/skills/koji/bin/koji-config set duet_setup "$TUPLE"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
 # Both outside voices (field 5 = both): the helper checks the CLIs and the
 # strategy, and writes outside-pair, the record every later block reads.
-if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then ~/.claude/skills/koji/bin/koji-plan-pair setup "$RUN_DIR" || true; fi
+if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair setup "$RUN_DIR" || true; fi
 # No outside-pair: the run's tuple says one voice, so the start line and the saved
 # header show this run, not the saved pick (which keeps its pair).
 [ -f "$RUN_DIR/outside-pair" ] || { TUPLE=$("$KDS" merge "$TUPLE" '||||one|') && printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"; } || exit 1
@@ -117,13 +117,13 @@ CLAUDE_MODEL=$("$KDS" field "$TUPLE" 4)    # Agent `model` param; inherit → om
 ROUND_LIMIT="${ROUNDS:-5}"
 # The round number lives on disk: every block reads it from koji-loop, which also
 # owns the bar (round 3), the step back (round 4), the checkpoint and the limit.
-~/.claude/skills/koji/bin/koji-loop start "$RUN_DIR" plan plan "$ROUND_LIMIT" || exit 1
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop start "$RUN_DIR" plan plan "$ROUND_LIMIT" || exit 1
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"      # outside-voice quota back-off at the LOCK GATE only (s), default 15 min
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on lock-gate back-offs (~5h)
 # Loop state — re-substituted by the agent each block (each Bash block is a fresh shell).
 LOCK_WAITS="${LOCK_WAITS:-0}"              # lock-gate quota back-offs used so far (the gate itself is read from round-N-backend.txt, not a variable)
 B_RETRIED="${B_RETRIED:-0}"                # lead-leg missing-VERDICT retry used this round (0/1)
-PROMPT_TEMPLATES=~/.claude/skills/koji/duet-plan/references/prompt-templates.md   # literal: $KOJI_SKILLS is an unexported koji-detect assignment
+PROMPT_TEMPLATES="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/duet-plan/references/prompt-templates.md
 [ -s "$PROMPT_TEMPLATES" ] || { echo "FATAL: prompt templates missing at $PROMPT_TEMPLATES" >&2; exit 1; }   # Step 1, before any .exit path exists
 PROJECT_CONTEXT="(repo: $(basename "$PROJECT_ROOT"); branch: $(git branch --show-current 2>/dev/null || echo unknown))"
 
@@ -134,7 +134,7 @@ echo "Round limit: $ROUND_LIMIT | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "
 # Keep the machine awake for this unattended run — the background dialogue can
 # span many minutes and rounds. Each run holds its own; never touches a
 # caffeinate the user started. Torn down in Step 5. No /wrap dependency.
-~/.claude/skills/koji/bin/koji-keepawake start "$RUN_DIR/keepawake" || true
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-keepawake start "$RUN_DIR/keepawake" || true
 ```
 
 ## Step 2 — Dialogue loop (both agents run in background)
@@ -145,7 +145,7 @@ Sequence within a round is fixed (the reviewer needs your draft to critique it),
 
 Implement as a counter starting at 1. Repeat until consensus or round limit.
 
-Below, "the Claude critic" and the Claude leg mean a fresh reviewer of your own CLI (under a Codex or agy lead, run with `koji-lead-exec`). Its file is `round-N-$LEAD_CLI-critique.md`. Set `LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1` in any block that names a lead file.
+Below, "the Claude critic" and the Claude leg mean a fresh reviewer of your own CLI (under a Codex or agy lead, run with `koji-lead-exec`). Its file is `round-N-$LEAD_CLI-critique.md`. Set `LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1` in any block that names a lead file.
 
 ### Round 1 (initial)
 
@@ -167,7 +167,7 @@ Tell the user: *"Round 1: the drafter is writing the plan in the background. You
 **The drafter writes the round file itself** and replies with its VERDICT line only — never copy a plan out of a notification when the file exists: the `<result>` block shows `<` as `&lt;`, and a copy loses every `<!-- gate: … -->` marker. When the notification arrives:
 
 1. Only if the file is missing or empty and the reply holds the plan (the drafter's write was refused): write it with the Write tool, restoring `&lt;` and `&gt;`, then `&amp;`.
-2. `~/.claude/skills/koji/bin/koji-duet-verdict "$RUN_DIR/round-1-${LEAD_CLI}.md"` — on `UNKNOWN` only (no file, or no VERDICT line): when the file holds the plan and the reply holds the VERDICT line, append that line to the file; else re-invoke the same Agent call once with a reminder.
+2. `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-verdict "$RUN_DIR/round-1-${LEAD_CLI}.md"` — on `UNKNOWN` only (no file, or no VERDICT line): when the file holds the plan and the reply holds the VERDICT line, append that line to the file; else re-invoke the same Agent call once with a reminder.
 3. Still `UNKNOWN`: go on, and never overwrite a non-empty file.
 
 #### 2b. Reviewer critiques (background)
@@ -175,11 +175,11 @@ Tell the user: *"Round 1: the drafter is writing the plan in the background. You
 Resolve and **record this round's backend before dispatch**. The file is the only durable record across Bash blocks (each block is a fresh shell), Step 3 builds the lock header from these files, and 2c reads it to decide whether a lock needs the codex gate:
 
 ```bash
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
-ROUND=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" plan round) || exit 1   # 2e reuses this block: the round is the run's
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+ROUND=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" plan round) || exit 1   # 2e reuses this block: the round is the run's
 # The drafter's `## Responses` go to ledger.md (the settled points every critic
 # reads), never into the plan a critic reviews or Step 3 saves.
-~/.claude/skills/koji/bin/koji-loop split "$RUN_DIR" "$ROUND" || exit 1
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop split "$RUN_DIR" "$ROUND" || exit 1
 LEAD_FILE="$RUN_DIR/round-${ROUND}-${LEAD_CLI}.md"
 CRITIQUE_FILE="$RUN_DIR/round-${ROUND}-critique.md"   # the critique SLOT — both backends write here; koji-duet-verdict reads it
 # Every leg stops here: the codex legs re-check in their own shells, the Claude
@@ -196,14 +196,14 @@ case "$(cat "$RUN_DIR/round-${ROUND}-backend.txt" 2>/dev/null)" in
     ROUND_BACKEND=codex; LOCK_GATE=1 ;;   # the lock gate is always the outside voice; do NOT rewrite the record
   *)
     # The run's setup file is authoritative; a missing file is lost run state (exit 3), never "codex".
-    ROUND_BACKEND=$(~/.claude/skills/koji/bin/koji-duet-backend plan-round "$RUN_DIR/duet-setup") || exit 1   # codex | claude | both
+    ROUND_BACKEND=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend plan-round "$RUN_DIR/duet-setup") || exit 1   # codex | claude | both
     printf '%s\n' "$ROUND_BACKEND" > "$RUN_DIR/round-${ROUND}-backend.txt"
     LOCK_GATE=0 ;;
 esac
 echo "Round $ROUND reviewer: $ROUND_BACKEND (lock gate: $LOCK_GATE)"
 ```
 
-Then **run the leg(s) matching `ROUND_BACKEND`**. Every leg builds its prompt deterministically through `bin/koji-plan-prompt` from `$PROMPT_TEMPLATES` (`main`, `second`, `lead`, or `gate` at the lock gate) — preserving the exact same-family prior critique rules, cold lock-gate priors, ledger settled points, and read-only clause without hand-assembly. The backend never changes the reviewer template. `codex` and `claude` write the critique to `$CRITIQUE_FILE` — the slot. **`both` runs the two legs in parallel** on the same draft: the codex leg writes the slot, the Claude leg writes `$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md` — two families never share a file (the slot rule). Dispatch both before returning control; collect each on its own notification. **A leg that is merely pending is not unavailable**: after the first notification, if the other leg has no terminal result yet (codex: no `.exit` file classified; Claude: no result), confirm what arrived and return control — the next notification re-invokes you. Degrade only on a terminal failure (codex non-`OK` state; Claude missing VERDICT twice). 2c runs once both families have a terminal result.
+Then **run the leg(s) matching `ROUND_BACKEND`**. Every leg builds its prompt deterministically through `bin/koji-plan-prompt` from `$PROMPT_TEMPLATES` (`main`, `second`, `lead`, or `gate` at the lock gate) — preserving the prior critique, cold lock gate, settled points and read-only clause without hand-assembly. The backend never changes the reviewer template. `codex` and `claude` write the critique to `$CRITIQUE_FILE` — the slot. **`both` runs the two legs in parallel** on the same draft: the codex leg writes the slot, the Claude leg writes `$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md` — two families never share a file (the slot rule). Dispatch both before returning control; collect each on its own notification. **A leg that is merely pending is not unavailable**: after the first notification, if the other leg has no terminal result yet (codex: no `.exit` file classified; Claude: no result), confirm what arrived and return control — the next notification re-invokes you. Degrade only on a terminal failure (codex non-`OK` state; Claude missing VERDICT twice). 2c runs once both families have a terminal result.
 
 ##### 2b — pair mode: the second outside critic (when `$RUN_DIR/outside-pair` exists)
 
@@ -213,7 +213,7 @@ Every dispatch of the codex leg below — an ordinary round, a `both` round, the
 
    ```bash
    : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
-   PAIR_RC=0; ~/.claude/skills/koji/bin/koji-plan-pair begin "$RUN_DIR" "$ROUND" || PAIR_RC=$?
+   PAIR_RC=0; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair begin "$RUN_DIR" "$ROUND" || PAIR_RC=$?
    echo "pair begin: $PAIR_RC"   # 0 launch both · 1 launch the main slot only · 2 wait
    ```
 
@@ -224,31 +224,31 @@ Every dispatch of the codex leg below — an ordinary round, a `both` round, the
    : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
    : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
    : "${ROUND:?ROUND unset — re-substitute it in this block}"
-   LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$RUN_DIR/outside2/round-${ROUND}.md.exit" 79 "the lead is unknown"
+   LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$RUN_DIR/outside2/round-${ROUND}.md.exit" 79 "the lead is unknown"
    S2="$RUN_DIR/outside2/round-${ROUND}.md"
    # The draft, derived here — a fresh shell has no LEAD_FILE, and a prompt
    # built around an empty `cat` would ask the critic to review nothing.
    LEAD_FILE="$RUN_DIR/round-${ROUND}-${LEAD_CLI}.md"
-   [ -s "$LEAD_FILE" ] || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "plan draft missing or empty — not dispatching a critique of nothing"
+   [ -s "$LEAD_FILE" ] || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$S2.exit" 79 "plan draft missing or empty — not dispatching a critique of nothing"
    # The provider comes from the run dir, never a variable: --only "" would walk the whole order.
-   P2=$(~/.claude/skills/koji/bin/koji-plan-pair pin "$RUN_DIR") \
-     || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "no pinned provider for the second outside critic"
+   P2=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair pin "$RUN_DIR") \
+     || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$S2.exit" 79 "no pinned provider for the second outside critic"
    # Build the filled "## REVIEWER — every round" prompt deterministically (cold at the lock gate).
    PROMPT_MODE=second
    case "$(cat "$RUN_DIR/round-${ROUND}-backend.txt" 2>/dev/null)" in *+lock-gate) PROMPT_MODE=gate ;; esac
-   ~/.claude/skills/koji/bin/koji-plan-prompt "$PROMPT_MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$S2.prompt" >/dev/null \
-     || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "failed to build the second outside critic prompt"
-   EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
-     || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "cannot read the run's duet setup — effort unresolved"
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-prompt "$PROMPT_MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$S2.prompt" >/dev/null \
+     || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$S2.exit" 79 "failed to build the second outside critic prompt"
+   EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
+     || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$S2.exit" 79 "cannot read the run's duet setup — effort unresolved"
    case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac
    # The record lives in outside2/, so this dispatch's timeout-breaker marks never touch the main walk's.
-   ~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$S2.provider" --expect verdict --only "$P2" \
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$S2.provider" --expect verdict --only "$P2" --setup "$RUN_DIR/duet-setup" \
      < "$S2.prompt" > "$S2.raw" 2> "$S2.err"
    CE=$?; echo "$CE" > "$S2.exit"
    ```
 
-3. **On its notification:** `~/.claude/skills/koji/bin/koji-plan-pair collect "$RUN_DIR" "$ROUND"`. Exit 78 or 79 stops the run, exactly as the main slot's do; anything else is recorded (`ok`, or `skipped — …`). **Never substitute** for the second slot: a skipped second critic is not an error.
-4. **The pair barrier.** Before 2c, before a lock-gate retry, before advancing the round (including after a main-slot `ERROR`/`TIMEOUT` at the gate), before the deadlock prompt, and before Step 3, run `~/.claude/skills/koji/bin/koji-plan-pair verdict "$RUN_DIR" "$ROUND"`. `PENDING` (exit 2) → return control and wait for the second slot's notification. `MISSING` (exit 3: the main slot ran this round, the second never did) → `koji-plan-pair begin "$RUN_DIR" "$ROUND" --second-only`: exit 0 → launch the second block; exit 1 → launch nothing, and run `verdict` again. Only then go on.
+3. **On its notification:** `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair collect "$RUN_DIR" "$ROUND"`. Exit 78 or 79 stops the run, exactly as the main slot's do; anything else is recorded (`ok`, or `skipped — …`). **Never substitute** for the second slot: a skipped second critic is not an error.
+4. **The pair barrier.** Before 2c, before a lock-gate retry, before advancing the round (including after a main-slot `ERROR`/`TIMEOUT` at the gate), before the deadlock prompt, and before Step 3, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair verdict "$RUN_DIR" "$ROUND"`. `PENDING` (exit 2) → return control and wait for the second slot's notification. `MISSING` (exit 3: the main slot ran this round, the second never did) → `koji-plan-pair begin "$RUN_DIR" "$ROUND" --second-only`: exit 0 → launch the second block; exit 1 → launch nothing, and run `verdict` again. Only then go on.
 
 ##### 2b — codex leg: the outside voice (`ROUND_BACKEND=codex`)
 
@@ -260,25 +260,25 @@ Every dispatch of the codex leg below — an ordinary round, a `both` round, the
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 : "${ROUND:?ROUND unset — re-substitute it in this block}"
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$RUN_DIR/round-${ROUND}-critique.md.exit" 79 "the lead is unknown"
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$RUN_DIR/round-${ROUND}-critique.md.exit" 79 "the lead is unknown"
 LEAD_FILE="$RUN_DIR/round-${ROUND}-${LEAD_CLI}.md"
 CRITIQUE_FILE="$RUN_DIR/round-${ROUND}-critique.md"
-[ -s "$LEAD_FILE" ] || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "plan draft missing or empty — not dispatching a critique of nothing"
+[ -s "$LEAD_FILE" ] || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "plan draft missing or empty — not dispatching a critique of nothing"
 # Prompt goes to a file via koji-plan-prompt and the outside voice reads it from
 # stdin: avoids ARG_MAX / E2BIG and hand-assembled template drift (cold at lock gate).
 PROMPT_TXT="$CRITIQUE_FILE.prompt"
 PROMPT_MODE=main
 case "$(cat "$RUN_DIR/round-${ROUND}-backend.txt" 2>/dev/null)" in *+lock-gate) PROMPT_MODE=gate ;; esac
-~/.claude/skills/koji/bin/koji-plan-prompt "$PROMPT_MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$PROMPT_TXT" >/dev/null \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "failed to build the reviewer prompt"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-prompt "$PROMPT_MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$PROMPT_TXT" >/dev/null \
+  || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "failed to build the reviewer prompt"
 # Fresh shell: the effort comes from the run's setup file, not a Step 1 variable.
-EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
-  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "cannot read the run's duet setup — effort unresolved"
+EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
+  || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "cannot read the run's duet setup — effort unresolved"
 case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not re-defaulted: an unexported TIMEOUT=900 does not cross a shell boundary
 
 # The wrapper walks the outside-voice order (outside_order) and writes who
 # answered to the .provider record; collection prints it, Step 3 saves it.
-~/.claude/skills/koji/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CRITIQUE_FILE.provider" --expect verdict \
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CRITIQUE_FILE.provider" --expect verdict --setup "$RUN_DIR/duet-setup" \
   < "$PROMPT_TXT" > "$CRITIQUE_FILE.raw" 2> "$CRITIQUE_FILE.err"
 CE=$?; echo "$CE" > "$CRITIQUE_FILE.exit"
 # Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
@@ -309,7 +309,7 @@ case "$(cat "$CRITIQUE_FILE.exit" 2>/dev/null)" in
   79) echo "FATAL: the dispatch block was malformed (bad timeout/effort/root/record/prompt) — no call was made. Fix the block; do not substitute." >&2; exit 79 ;;
 esac
 sed 's/^/outside voice: /' "$CRITIQUE_FILE.provider" 2>/dev/null || echo "outside voice: (no record)"
-CRITIQUE_STATE=$(~/.claude/skills/koji/bin/koji-codex-classify \
+CRITIQUE_STATE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-codex-classify \
   "$CRITIQUE_FILE.raw" "$CRITIQUE_FILE.err" "$CRITIQUE_FILE.exit" --prose)
 ROUND_BACKEND=$(cat "$RUN_DIR/round-${ROUND}-backend.txt" 2>/dev/null)
 [ -n "$ROUND_BACKEND" ] || { echo "ERROR: $RUN_DIR/round-${ROUND}-backend.txt is missing or empty — run state lost; a missing record never counts as an ordinary round"; exit 1; }
@@ -346,8 +346,8 @@ Record the tree state first — the Claude backend has no `-s read-only` sandbox
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 : "${ROUND:?ROUND unset — re-substitute it in this block}"
 : "${CRITIQUE_FILE:?CRITIQUE_FILE unset — re-substitute it in this block}"   # an empty prefix would write ".fp" into the repo root
-~/.claude/skills/koji/bin/koji-tree-fingerprint > "$CRITIQUE_FILE.fp"   # compared on collection
-~/.claude/skills/koji/bin/koji-plan-prompt lead "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$RUN_DIR/round-${ROUND}-lead.prompt" >/dev/null || exit 1
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint > "$CRITIQUE_FILE.fp"   # compared on collection
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-prompt lead "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$RUN_DIR/round-${ROUND}-lead.prompt" >/dev/null || exit 1
 ```
 
 **Call the `Agent` tool** — a literal tool call; do not narrate "spawning a reviewer" and write the critique yourself. The reviewer runs in a **fresh Agent context, never a fork** — a fork inherits the drafter's reasoning, which is exactly the blind spot an adversarial round exists to expose.
@@ -361,7 +361,7 @@ Record the tree state first — the Claude backend has no `-s read-only` sandbox
 Tell the user: *"Round $ROUND: $LEAD_CLI reviewer critiquing in the background."* Then return control. When the notification arrives, Write the `<result>` text (restoring `&lt;` and `&gt;`, then `&amp;`) via the Write tool to **`$CRITIQUE_FILE` — the slot** — or, on a `both` round, to **`$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md`** (the slot is the outside voice's). Confirm the last line is a `VERDICT:` marker. If it is missing and `B_RETRIED=0`, set `B_RETRIED=1` and re-invoke the same Agent call once with *"Your last response was missing the VERDICT line — re-output the same critique with the marker appended."*; a second miss → the DISAGREE terminal above — except on a `both` round, where the Claude critic alone is unavailable: record `both:claude-unavailable` (the slot holds codex's critique and the round proceeds on it; with codex *also* unavailable, `both:unavailable` + the DISAGREE terminal). **Do not run `koji-codex-classify` on it.** Then compare the tree fingerprint:
 
 ```bash
-FP_NOW=$(~/.claude/skills/koji/bin/koji-tree-fingerprint)
+FP_NOW=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint)
 [ "$FP_NOW" = "$(cat "$CRITIQUE_FILE.fp" 2>/dev/null)" ] \
   || echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
 ```
@@ -371,9 +371,9 @@ FP_NOW=$(~/.claude/skills/koji/bin/koji-tree-fingerprint)
 ```bash
 # Verdict parsing lives in a helper: an inline awk `$1` field ref would be
 # silently stripped by the skill renderer, so consensus would never be detected.
-KOJI_VERDICT=~/.claude/skills/koji/bin/koji-duet-verdict
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
-ROUND=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" plan round) || exit 1
+KOJI_VERDICT="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-verdict
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+ROUND=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" plan round) || exit 1
 LEAD_FILE="$RUN_DIR/round-${ROUND}-${LEAD_CLI}.md"
 CRITIQUE_FILE="$RUN_DIR/round-${ROUND}-critique.md"
 LEAD_V=$("$KOJI_VERDICT" "$LEAD_FILE")
@@ -386,14 +386,14 @@ CRITIC2_V=AGREE
 case "$ROUND_BACKEND" in both) CRITIC2_V=$("$KOJI_VERDICT" "$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md") ;; esac
 # Pair mode: the second outside critic must agree too when it counted. AGREE when
 # pair mode is off, nothing was launched this round, or it was skipped.
-CRITIC3_V=$(~/.claude/skills/koji/bin/koji-plan-pair verdict "$RUN_DIR" "$ROUND"); PAIR_V_RC=$?
+CRITIC3_V=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair verdict "$RUN_DIR" "$ROUND"); PAIR_V_RC=$?
 if [ "$PAIR_V_RC" = 2 ] || [ "$PAIR_V_RC" = 3 ]; then
   echo "2c not ready: the second outside critic is $CRITIC3_V — run the pair barrier (2b) first"; exit 2
 fi
 echo "Round $ROUND verdicts: drafter=$LEAD_V reviewer=$CRITIQUE_V second-critic=$CRITIC2_V outside-2=$CRITIC3_V (backend: $ROUND_BACKEND)"
 # Ask the helper against the run's setup file, not a Step 1 variable: this block
 # is a fresh shell. A lost file is exit 3 — stop, never default into the codex gate.
-REVIEW_B=$(~/.claude/skills/koji/bin/koji-duet-backend review-b "$RUN_DIR/duet-setup") || exit 1
+REVIEW_B=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-b "$RUN_DIR/duet-setup") || exit 1
 
 CONSENSUS=0
 LOCK_GATE=0
@@ -402,7 +402,7 @@ LOCK_GATE=0
 # A loop, not a function: the renderer strips positional refs from this block.
 LOCKABLE=1
 for v in "$CRITIQUE_V" "$CRITIC2_V" "$CRITIC3_V"; do
-  ~/.claude/skills/koji/bin/koji-loop lockable "$RUN_DIR" plan "$v" || LOCKABLE=0
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop lockable "$RUN_DIR" plan "$v" || LOCKABLE=0
 done
 if [ "$LEAD_V" = "AGREE" ] && [ "$LOCKABLE" = 1 ]; then
   case "$ROUND_BACKEND" in
@@ -437,20 +437,20 @@ fi
 #### 2d-0. Advance the round
 
 ```bash
-NEXT_RC=0; ROUND=$(~/.claude/skills/koji/bin/koji-loop next "$RUN_DIR" plan) || NEXT_RC=$?
-MODE=$(~/.claude/skills/koji/bin/koji-loop get "$RUN_DIR" plan mode) || exit 1
+NEXT_RC=0; ROUND=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop next "$RUN_DIR" plan) || NEXT_RC=$?
+MODE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" plan mode) || exit 1
 case "$NEXT_RC" in
   0) echo "Round $ROUND ($MODE)$([ "$MODE" = step-back ] && echo ' — STEP BACK first (2d-1), then the drafter (2d)')" ;;
   2) echo "CHECKPOINT: round $((ROUND-1)) ended without a lock — ask the owner (Checkpoint)" ;;
   1) echo "LIMIT: round $((ROUND-1)) was the last — go to Deadlock at round limit" ;;
   *) exit 1 ;;
 esac
-[ "$NEXT_RC" = 1 ] || ~/.claude/skills/koji/bin/koji-loop sizes "$RUN_DIR"   # each round's draft size: a signal, not a rule (Deadlock prints it at the limit)
+[ "$NEXT_RC" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop sizes "$RUN_DIR"   # each round's draft size: a signal, not a rule (Deadlock prints it at the limit)
 ```
 
 #### 2d-1. Step back (only when 2d-0 printed STEP BACK)
 
-Three rounds of patching drew new findings each time, so round 4 opens with a fresh reader instead of another patch. First build its prompt deterministically with `~/.claude/skills/koji/bin/koji-plan-prompt stepback "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$RUN_DIR/round-${ROUND}-stepback.prompt"` (it fills "## STEP BACK" from `$PROMPT_TEMPLATES` with `round-$((ROUND-1))-${LEAD_CLI}.md`, `$RUN_DIR/ledger.md`, every open critique of round `$((ROUND-1))`, and appends the read-only clause). Then **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — as 2b's Claude critic is dispatched (same agent type, the setup's model) using `$RUN_DIR/round-${ROUND}-stepback.prompt` (or stdin to `koji-lead-exec` under a Codex/agy lead). Write its reply to `$RUN_DIR/round-$ROUND-stepback.md`. An empty or failed reply is logged as `⚠ step back unavailable` and the round goes on without it.
+Three rounds of patching drew new findings each time, so round 4 opens with a fresh reader instead of another patch. First build its prompt deterministically with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-prompt stepback "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$RUN_DIR/round-${ROUND}-stepback.prompt"` (it fills "## STEP BACK" from `$PROMPT_TEMPLATES` with `round-$((ROUND-1))-${LEAD_CLI}.md`, `$RUN_DIR/ledger.md`, every open critique of round `$((ROUND-1))`, and appends the read-only clause). Then **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — as 2b's Claude critic is dispatched (same agent type, the setup's model) using `$RUN_DIR/round-${ROUND}-stepback.prompt` (or stdin to `koji-lead-exec` under a Codex/agy lead). Write its reply to `$RUN_DIR/round-$ROUND-stepback.md`. An empty or failed reply is logged as `⚠ step back unavailable` and the round goes on without it.
 
 #### 2d. Drafter responds (background)
 
@@ -469,7 +469,7 @@ Tell the user: *"Round $ROUND: the drafter is responding to the reviewer's criti
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 : "${ROUND:?ROUND unset — re-substitute it in this block}"
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-~/.claude/skills/koji/bin/koji-plan-draft "$RUN_DIR" "$ROUND" "$PROJECT_ROOT"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-draft "$RUN_DIR" "$ROUND" "$PROJECT_ROOT"
 ```
 
 On a failure, stop and tell the user; never write the draft yourself in its place. On success the file is the draft: take steps 2 and 3 of 2a (`UNKNOWN` verdict: re-run the block once).
@@ -478,7 +478,7 @@ On the notification (Claude Code lead), the three steps of 2a, on `$RUN_DIR/roun
 
 #### 2e. Reviewer re-critiques
 
-Same as 2b — the backend is resolved and recorded again for this round (`LOCK_GATE=0`, `B_RETRIED=0`) — but pass `{prior_critique_or_empty}` = the previous round's critique **from the same family** (the slot `round-$((ROUND-1))-critique.md` for codex or a single Claude critic; `round-$((ROUND-1))-${LEAD_CLI}-critique.md` for the Claude critic on a `both` round) so each reviewer remembers what it said last round and can check whether the drafter addressed it. The second outside critic's prior critique is its own `outside2/round-$((ROUND-1)).md` when that round's pair record reads `counted`; otherwise empty.
+Repeat 2b with the new backend (`LOCK_GATE=0`, `B_RETRIED=0`). The prompt builder prefers the same reviewer role and carries the other role’s critique if needed. The second outside critic sees only its own counted critique. Lock gates still start cold.
 
 #### 2f. Consensus check (same as 2c)
 
@@ -495,7 +495,7 @@ When ROUND exceeds ROUND_LIMIT without consensus — or the reviewer is unavaila
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
-~/.claude/skills/koji/bin/koji-loop sizes "$RUN_DIR"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop sizes "$RUN_DIR"
 if [ -f "$RUN_DIR/unattended" ]; then
   : > "$RUN_DIR/no-consensus"   # Step 3 writes it into the plan's duet-note
   echo "Unattended run: do not ask — take option 1"
@@ -516,6 +516,8 @@ Options:
      resets LOCK_WAITS=0 and re-dispatches the lock gate's codex leg (same $PROMPT_TXT); back-off resumes
 ```
 
+To resolve open notes before implementation, use the [judge command and decision ledger](references/judge.md). Step 3 records unresolved notes as a dated erratum on unattended runs.
+
 **Options 1 and 2 lock, through Step 3.** `ROUND` is already past the limit here, so Step 3 never reads `round-${ROUND}-${LEAD_CLI}.md`: option 1 saves the last real draft, which Step 3 finds itself. For **option 2**, first write the chosen version — the last draft with the last critique's recommendations applied, as a full plan with no `VERDICT` line — to `$RUN_DIR/final-body.md` with the Write tool; Step 3 saves that file. **Option 3** writes nothing; on a seeded run, say that the saved plan is untouched.
 
 **Pair mode:** run the pair barrier first. The body lists every counted critic's verdict — the main slot, the lead-family critic on `both`, and the second outside critic. For option 2, when more than one critic recommended changes, first ask which critic's version to lock (one short `AskUserQuestion`), then write that version to `final-body.md`.
@@ -526,7 +528,7 @@ When CONSENSUS=1 (or the user picked "Lock now" at the checkpoint, or option 1 o
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
-LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 # The body to save. Never round-${ROUND}-${LEAD_CLI}.md as given: at a deadlock ROUND
 # is already past the limit, and that file does not exist. The last real draft
 # is the highest-numbered round file (parameter expansion only — render-safe);
@@ -554,7 +556,7 @@ else
   # Strip trailing VERDICT line(s) so the saved file is clean — the same widened
   # shape koji-duet-verdict reads (markdown emphasis, quotes, headings, inline
   # code), so a decorated vote is stripped too.
-  ~/.claude/skills/koji/bin/koji-py -c 'import re, sys
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c 'import re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().rstrip("\n").splitlines()
 while lines and (not lines[-1].strip() or re.match(r"^[\s*_>#`-]*VERDICT[\s*_`]*:", lines[-1], re.I)):
     lines.pop()
@@ -572,7 +574,7 @@ fi
 # each open critique quoted whole, since Step 5 deletes the run dir. Not for
 # option 2: its version already applies the reviewer's points.
 if [ ! -f "$RUN_DIR/final-body.md" ]; then
-  ~/.claude/skills/koji/bin/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE" \
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE" \
     || { touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not add the open notes"; exit 1; }
 fi
 
@@ -627,7 +629,7 @@ while IFS= read -r f; do   # find, not a glob; sorted: rounds are single digits
   ROUND_LOG="${ROUND_LOG}r${n}=$b "
   # Pair mode: the second outside critic's part of this round — first line a
   # YAML-safe suffix (" + codex high", " (+codex skipped — …)"), then `note …` lines.
-  PAIR_LOG=$(~/.claude/skills/koji/bin/koji-plan-pair log "$RUN_DIR" "$n" 2>/dev/null)
+  PAIR_LOG=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair log "$RUN_DIR" "$n" 2>/dev/null)
   PAIR_SUFFIX=$(printf '%s\n' "$PAIR_LOG" | head -n1 | grep -v '^note ' || true)
   if [ -f "$rec" ]; then
     case "$P" in agy|codex|claude) OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=$P ${E}${PAIR_SUFFIX}, " ;; *) OUTSIDE_LOG="${OUTSIDE_LOG}r${n}=none${PAIR_SUFFIX}, " ;; esac
@@ -678,7 +680,7 @@ if [ "$SEEDED" = 1 ]; then
   # In place, through the helper: the saved plan keeps its own front-matter keys
   # (status, owner, …) and gets this run's duet-* lines. A plan edited during
   # the run is never overwritten — the result goes beside it (exit 3).
-  SAVED=$(~/.claude/skills/koji/bin/koji-plan-seed writeback "$RUN_DIR" "$BODY_FILE" "$FM"); WB=$?
+  SAVED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-seed writeback "$RUN_DIR" "$BODY_FILE" "$FM"); WB=$?
   case "$WB" in
     0) echo "SAVED: $SAVED (revised in place)" ;;
     3) echo "SAVED: $SAVED (⚠ the plan changed during this run — this is the result, saved beside it; the plan is untouched)" ;;
@@ -738,14 +740,14 @@ content-area name collides with an unrelated existing file.
 ## Step 5 — Cleanup
 
 ```bash
-~/.claude/skills/koji/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # release keep-awake started in Step 1, before the run dir goes
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # release keep-awake started in Step 1, before the run dir goes
 # The keep marker is a file: KEEP=1 set in an earlier block does not reach this
 # fresh shell. A seeded plan git does not hold, or a failed save, sets it.
 if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/keep" ]; then
   echo "Process artifacts kept at: $RUN_DIR"
 fi
 : > "$RUN_DIR/koji-done"
-~/.claude/skills/koji/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)
 ```
 
 ## Step 6 — Report

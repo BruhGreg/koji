@@ -41,7 +41,7 @@ BIN="$(cd "$(dirname "$0")" && pwd)"
 TEMPLATE="$BIN/../duet-impl/references/gate-review-prompt.md"
 
 exec "$BIN/koji-py" - "$TEMPLATE" "$1" "$2" "$3" "$4" "${6:-}" <<'PY'
-import json, os, re, sys
+import hashlib, json, os, re, sys
 
 template, run, gid, n, name, cross = sys.argv[1:7]
 p = lambda f: os.path.join(run, f)
@@ -67,6 +67,15 @@ known = known.strip('\n') if known.strip() else 'KNOWN ISSUES: (none)'
 rules = read(p('rules.md')) if os.path.isfile(p('rules.md')) else ''
 if rules.strip():   # the rules ride right after the known issues, before the note and the diff
     known += '\n\n' + rules.strip('\n')
+evidence = p('gate-%s-attempt-%s.evidence' % (gid, n))
+if os.path.isfile(evidence):
+    known += '\n\n' + read(evidence).rstrip('\n')
+# Replay keys include the prompt. Bind both primary and cross reviews to
+# the exact external snapshot even if a reader normalizes the patch text.
+extra = p('gate-%s-attempt-%s.extra' % (gid, n))
+if os.path.isfile(extra):
+    with open(extra, 'rb') as fh:
+        known += '\n\nExternal snapshot SHA-256: ' + hashlib.sha256(fh.read()).hexdigest()
 patch_file = p('diff-%s-attempt-%s.patch' % (gid, n))
 
 if cross:   # one cross leg: the findings the ring gave this family to check

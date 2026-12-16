@@ -16,7 +16,7 @@ for _ in range(int(sys.argv[3])):
     pos = s.index(sys.argv[2], pos + 1)
 j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = re.compile(r"\n[ ]*```").search(s, pos).start()
 import textwrap
-b = textwrap.dedent(s[j:k]).replace("~/.claude/skills/koji/", '"$KOJI"/')
+b = textwrap.dedent(s[j:k]).replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = re.sub(r"(?m)^(\s*)source <\((.*)\)$", r'\1eval "$(\2)"', b)   # macOS bash 3.2 cannot `source <(...)`; zsh can
 open(sys.argv[4], "w").write(b + "\n")
 PY
@@ -202,4 +202,18 @@ test_wrap_commit_gate_timeout_config_and_prune_list_only() {
   assert_file_contains 'WRAP_COMMIT_GATE_TIMEOUT' "$KOJI/wrap/SKILL.md" "wrap uses configured timeout"
   assert_file_contains 'koji-run-keep prune || true' "$KOJI/wrap/SKILL.md" "wrap runs list-only prune"
   assert_file_not_contains 'koji-run-keep prune --apply' "$KOJI/wrap/SKILL.md" "wrap never auto-deletes kept runs"
+}
+
+test_failed_wrap_preserves_the_watch_until_session_cleanup() {
+  _setup
+  _cut 'koji-scratch clean' 1 "$TMP/sweep.sh"
+  _cut 'rm "$SESSION_DIR/start" "$SESSION_DIR/start-session"' 1 "$TMP/retire.sh"
+  mkdir -p "$S"; git -C "$M" rev-parse HEAD > "$S/start"
+  echo '/out/' > "$M/.gitignore"
+  ( cd "$M" && "$KOJI/bin/koji-scratch" watch )
+  _run "$M" "$TMP/sweep.sh" >/dev/null  # a failed commit executes 7 but skips 8
+  mkdir "$M/out"
+  assert_contains "$M/out" "$(_run "$M" "$TMP/sweep.sh")" "the retry reports outputs made during repair"
+  _run "$M" "$TMP/retire.sh" >/dev/null
+  assert_not_contains "$M/out" "$(_run "$M" "$TMP/sweep.sh")" "success retires the baseline"
 }
