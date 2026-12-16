@@ -138,7 +138,7 @@ test_each_mode_maps_to_its_exit_code() {
     _run FAKE_CLAUDE_MODE="$m"
     assert_exit "$want" "$RC" "$m"
   done
-  _run FAKE_CLAUDE_MODE=hang TIMEOUT_S=1
+  TIMEOUT_S=1 _run FAKE_CLAUDE_MODE=hang
   assert_exit 124 "$RC" "hang"
 }
 
