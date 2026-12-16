@@ -679,7 +679,7 @@ test_a_confirm_with_no_outside_answer_passes_on_the_archive() {
   _run "$TMP/2d.sh"
   assert_file_contains "PASS (1 medium noted)" "$TMP/out" "one medium, not counted twice"
   _run "$TMP/s6.sh"
-  assert_file_contains "Yield:     claude 1 raised, 0 agreed in 1 review(s)" "$TMP/out" "Claude's review counts once"
+  assert_file_contains "Yield:     claude 1 raised, agreement unmeasured in 1 review(s)" "$TMP/out" "Claude's review counts once"
 }
 
 # 0.16: under a Codex lead the lead's own legs are `codex`: its slot, verdict and
@@ -840,7 +840,7 @@ test_step_6_reads_new_and_old_gates() {
   assert_file_contains "o2=codex[agy high]" "$TMP/out"
   assert_file_contains "  ⚠ codex: a note" "$TMP/out"
   assert_file_contains "same-model review at n2, o1 —" "$TMP/out" "from the verdict, else the old record"
-  assert_file_contains "Yield:     claude 3 raised, 1 agreed in 2 review(s) · agy 1 raised, 1 agreed in 1 review(s)" "$TMP/out"
+  assert_file_contains "Yield:     claude 3 raised, 1 agreed in 1/2 multi-family review(s) · agy 1 raised, 1 agreed in 1 review(s)" "$TMP/out"
   assert_file_contains "n1: 1 (perf ×1); o1: 1 (style ×1); o2: 1 (deadcode ×1)" "$TMP/out"
   _pyk <<'PY'
 import os, sys

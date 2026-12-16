@@ -70,6 +70,8 @@ for p in $ORDER; do
   fi
 done
 echo "koji: outside voice order: $(printf '%s' "$ORDER" | sed 's/ / → /g')" >&2
+ORDER_NOTE=$(koji_outside_order_note)
+[ -z "$ORDER_NOTE" ] || printf 'koji: %s\n' "$ORDER_NOTE" >&2
 case " $AVAILABLE " in
   *" agy "*)
     if [ "$("$KOJI_BIN/koji-config" get agy_bypass 2>/dev/null)" = yes ]; then

@@ -5,6 +5,7 @@
 #   koji-loop start  <run-dir> <name> gate|plan|final [limit]
 #   koji-loop get    <run-dir> <name> round|mode|limit
 #   koji-loop next   <run-dir> <name>
+#   koji-loop grant  <run-dir> <name>
 #   koji-loop lockable <run-dir> <name> <verdict>
 #   koji-loop split  <run-dir> <round>
 #   koji-loop sizes  <run-dir>
@@ -223,6 +224,21 @@ case "$CMD" in
         exit 0 ;;
       final)
         put round $((R + 1)); echo $((R + 1)) ;;
+    esac
+    ;;
+
+  grant)
+    # P4: grant one extra attempt on a gate (or plan) loop, recorded in grants.
+    [ $# -eq 3 ] || usage
+    need
+    KIND=$(val kind); L=$(val limit)
+    case "$KIND" in
+      gate|plan)
+        NL=$((L + 1))
+        printf '%s\tlimit=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NL" >> "$D/grants" || die "cannot record grant"
+        put limit "$NL"
+        echo "$NL" ;;
+      *) die "grant applies to gate or plan loops, not $KIND" ;;
     esac
     ;;
 

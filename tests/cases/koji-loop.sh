@@ -291,3 +291,19 @@ test_split_sizes_and_notes_read_the_lead_cli_file() {
   local rc=0; KOJI_LEAD_FAMILY=codex "$KL" sizes "$r" >/dev/null 2>&1 || rc=$?
   assert_exit 79 "$rc" "unknown lead"
 }
+
+test_grant_extends_gate_limit_and_records_grants() {
+  # P4: blocking-gate attended retry grants +1 attempt cleanly.
+  local r="$TMP/gr"; mkdir -p "$r"
+  "$KL" start "$r" g1 gate 1
+  "$KL" next "$r" g1 >/dev/null
+  local rc=0
+  "$KL" next "$r" g1 >/dev/null || rc=$?
+  assert_exit 1 "$rc" "exhausted at cap 1"
+  assert_eq "2" "$("$KL" grant "$r" g1)" "grant raises limit to 2"
+  assert_eq "2" "$("$KL" get "$r" g1 limit)" "persisted limit is 2"
+  [ -s "$r/loop/g1/grants" ] && _ok || _fail "grant logged"
+  assert_eq "2" "$("$KL" next "$r" g1)" "next advances into attempt 2 after grant"
+  rc=0; "$KL" next "$r" g1 >/dev/null || rc=$?
+  assert_exit 1 "$rc" "exhausted again at cap 2"
+}

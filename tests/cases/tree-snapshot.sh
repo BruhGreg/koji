@@ -137,6 +137,25 @@ test_capture_never_touches_the_real_index() {
   assert_exit 0 "$RC" "same agrees without staging anything either"
 }
 
+test_capture_staged_unstaged_untracked() {
+  # M13: fixture holding staged change, unstaged edit, and untracked file together.
+  local d; d="$(_mkrepo mixed)"
+  printf 'staged\n' > "$d/staged.txt"
+  git -C "$d" add staged.txt
+  printf 'unstaged\n' >> "$d/a.txt"
+  printf 'untracked\n' > "$d/untracked.txt"
+  local before_porcelain
+  before_porcelain="$(git -C "$d" status --porcelain)"
+  ( cd "$d" && "$SNAP" capture "$TMP/mx.tree" ) >/dev/null
+  assert_eq "$before_porcelain" "$(git -C "$d" status --porcelain)" "capture preserves exact staged+unstaged+untracked state"
+  _same "$d" "$TMP/mx.tree"
+  assert_exit 0 "$RC" "same matches when nothing moved"
+  assert_eq "$before_porcelain" "$(git -C "$d" status --porcelain)" "same preserves exact index state too"
+  printf 'more\n' >> "$d/a.txt"
+  _same "$d" "$TMP/mx.tree"
+  assert_exit 1 "$RC" "same detects subsequent unstaged edit"
+}
+
 test_a_held_index_lock_does_not_fail_it() {
   # Another git process (an IDE, a status line) holding .git/index.lock used to
   # fail capture and, in stale mode, latch a full final review to REJECT.

@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# tests/cases/run-record.sh — bin/koji-run-record (R1, R2, R3, R6, I5, I7).
+
+RR="$KOJI/bin/koji-run-record"
+SNAP="$KOJI/bin/koji-tree-snapshot"
+
+_mk_repo() {
+  local d="$TMP/repo-$1"
+  mkdir -p "$d/docs/plans" "$d/docs/research"
+  (
+    cd "$d" || exit 1
+    git init -q
+    printf 'hello\n' > a.txt
+    cat > docs/plans/demo.md <<'EOF'
+---
+status: in-progress
+author-families:
+  - claude@BASE_PLACEHOLDER
+---
+# Demo plan
+Promise: emit `ok_code` when ready.
+EOF
+    git add .
+    git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init
+    local sha; sha="$(git rev-parse HEAD)"
+    sed "s/BASE_PLACEHOLDER/$sha/" docs/plans/demo.md > docs/plans/demo.md.tmp
+    mv docs/plans/demo.md.tmp docs/plans/demo.md
+    git add docs/plans/demo.md
+    git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm "pin base"
+  )
+  printf '%s\n' "$d"
+}
+
+_fake_bin() {
+  local d="$TMP/fbin"
+  mkdir -p "$d"
+  for c in agy codex claude; do
+    printf '#!/bin/sh\nexit 0\n' > "$d/$c"
+    chmod +x "$d/$c"
+  done
+  printf '%s:%s' "$d" "$(_clean_sys_path)"
+}
+
+test_start_writes_record_summary_and_exclude_families() {
+  local d; d="$(_mk_repo start)"
+  local sha; sha="$(git -C "$d" rev-parse HEAD^)"
+  local run="$TMP/run-start"; mkdir -p "$run"
+  printf 'codex|xhigh|high|opus|both|auto\n' > "$run/duet-setup"
+  printf 'codex|max|max|opus|both|agy:high\n' > "$run/duet-setup.final"
+  local p; p="$(_fake_bin)"
+
+  local out
+  out="$(env CODEX_THREAD_ID=t PATH="$p" "$RR" start "$run" \
+    --skill duet-impl --plan docs/plans/demo.md --base "$sha" \
+    --setup "$run/duet-setup" --setup-source saved \
+    --final-setup "$run/duet-setup.final" --final-source override \
+    --worktree "$d")"
+  assert_contains "setup: saved" "$out" "summary names setup source"
+  assert_contains "final:" "$out" "summary names final override"
+  assert_contains "excluded prior authors: claude" "$out" "summary names excluded prior author"
+  [ -f "$run/exclude-families" ] && _ok || _fail "exclude-families written"
+  assert_file_contains "claude" "$run/exclude-families" "claude excluded for Codex resume"
+
+  # Under Codex with claude excluded, gate-legs must drop claude (fallback to outside, not pinned claude).
+  local chk
+  chk="$("$KOJI/bin/koji-py" -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["lead"]["family"] == "gpt"
+assert r["excluded_families"] == ["claude"]
+assert r["setup"]["source"] == "saved"
+assert r["setup"]["final_tuple"].startswith("codex|max|")
+assert "claude" not in r["setup"]["gate_legs"]
+print("ok")
+' "$run/run-record.json")"
+  assert_eq "ok" "$chk" "run-record.json schema & legs verified"
+}
+
+test_concurrent_updates_preserve_all_entries() {
+  local d; d="$(_mk_repo conc)"
+  local run="$TMP/run-conc"; mkdir -p "$run"
+  ( cd "$d" && "$SNAP" capture "$run/g.tree" ) >/dev/null
+  "$RR" start "$run" --skill duet-impl --worktree "$d" >/dev/null
+
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    "$RR" receipt "$run" g1 --attempt 1 --tree "$run/g.tree" --cmd "test-$i" --exit 0 --check "c$i" --tests "$i" >/dev/null &
+  done
+  wait
+
+  local cnt
+  cnt="$("$KOJI/bin/koji-py" -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+g = json.load(open(sys.argv[2]))
+assert len(r["receipts"]) == 12, len(r["receipts"])
+assert len(g) == 12, len(g)
+print("12")
+' "$run/run-record.json" "$run/gate-g1-receipts.json")"
+  assert_eq "12" "$cnt" "all 12 concurrent receipt writes preserved under file lock"
+}
+
+test_receipt_statuses_and_gate_check() {
+  local d; d="$(_mk_repo rcpt)"
+  local run="$TMP/run-rcpt"; mkdir -p "$run"
+  ( cd "$d" && "$SNAP" capture "$run/a1.tree" ) >/dev/null
+  "$RR" start "$run" --skill duet-impl --worktree "$d" >/dev/null
+
+  # Failed command
+  assert_contains "failed" "$("$RR" receipt "$run" g1 --attempt 1 --tree "$run/a1.tree" --cmd "make test" --exit 1 --check unit)"
+  # Expected tests with missing count -> incomplete
+  assert_contains "incomplete" "$("$RR" receipt "$run" g1 --attempt 1 --tree "$run/a1.tree" --cmd "pytest" --exit 0 --check unit --expected-tests)"
+  # Zero tests -> incomplete
+  assert_contains "incomplete" "$("$RR" receipt "$run" g1 --attempt 1 --tree "$run/a1.tree" --cmd "pytest" --exit 0 --check unit --tests 0)"
+  # Required check skipped -> flagged
+  assert_contains "flagged" "$("$RR" receipt "$run" g1 --attempt 1 --tree "$run/a1.tree" --cmd "go test" --exit 0 --check unit --tests 5 --required-skip TestOutsideMac)"
+
+  local rc=0
+  "$RR" gate-check "$run" g1 --attempt 1 --tree "$run/a1.tree" --require unit >/dev/null || rc=$?
+  assert_exit 1 "$rc" "gate-check rejects flagged receipt"
+
+  # Passing receipt on same attempt + tree clears gate-check
+  assert_contains "passed" "$("$RR" receipt "$run" g1 --attempt 1 --tree "$run/a1.tree" --cmd "go test" --exit 0 --check unit --tests 5)"
+  rc=0
+  "$RR" gate-check "$run" g1 --attempt 1 --tree "$run/a1.tree" --require unit >/dev/null || rc=$?
+  assert_exit 0 "$rc" "gate-check passes on matching attempt+tree"
+
+  # Tree moves -> old receipt does NOT clear new tree
+  printf 'edit\n' >> "$d/a.txt"
+  ( cd "$d" && "$SNAP" capture "$run/a2.tree" ) >/dev/null
+  rc=0
+  "$RR" gate-check "$run" g1 --attempt 1 --tree "$run/a2.tree" --require unit >/dev/null || rc=$?
+  assert_exit 1 "$rc" "gate-check rejects receipt from older tree"
+}
+
+test_verdict_history_and_review_tree_autodiscovery() {
+  local d; d="$(_mk_repo verd)"
+  local run="$TMP/run-verd"; mkdir -p "$run"
+  ( cd "$d" && "$SNAP" capture "$run/review.tree" ) >/dev/null
+  printf 'diff --git a/a.txt b/a.txt\n' > "$run/diff.patch"
+  printf '{"verdict":"CONTESTED","totals":{"high_contested":1}}\n' > "$run/verdict.json"
+  "$RR" start "$run" --skill duet-review --worktree "$d" >/dev/null
+
+  # First pass (Step 3 preliminary): reads review.tree from disk automatically
+  "$RR" verdict "$run" "$run/verdict.json" --diff "$run/diff.patch" --stage prelim >/dev/null
+  [ -f "$run/verdict-history/verdict.v1.json" ] && _ok || _fail "v1 history saved"
+
+  # Second pass (Step 4c post-cross-review): preserves v1 immutably and creates v2
+  printf '{"verdict":"PASS","totals":{"high_contested":0}}\n' > "$run/verdict.json"
+  "$RR" verdict "$run" "$run/verdict.json" --diff "$run/diff.patch" --stage final >/dev/null
+  [ -f "$run/verdict-history/verdict.v2.json" ] && _ok || _fail "v2 history saved"
+
+  local chk
+  chk="$("$KOJI/bin/koji-py" -c '
+import json, sys
+v1 = json.load(open(sys.argv[1]))
+v2 = json.load(open(sys.argv[2]))
+assert v1["verdict"] == "CONTESTED" and v1["verdict_version"] == "v1"
+assert v2["verdict"] == "PASS" and v2["verdict_version"] == "v2"
+assert v1["tree_sha"] == v2["tree_sha"] and len(v1["tree_sha"]) == 40
+assert v1["diff_sha256"] == v2["diff_sha256"] and len(v1["diff_sha256"]) == 64
+print("ok")
+' "$run/verdict-history/verdict.v1.json" "$run/verdict-history/verdict.v2.json")"
+  assert_eq "ok" "$chk" "v1 preserved immutably alongside v2 with tree+diff hashes"
+}
+
+test_audit_prompt_claude_path_vs_cli_inline_and_staleness() {
+  local d; d="$(_mk_repo aud)"
+  local run="$TMP/run-aud"; mkdir -p "$run"
+  cp "$d/docs/plans/demo.md" "$run/plan.frozen.md"
+  printf 'diff --git a/a.txt b/a.txt\n+ok_code\n' > "$run/final-diff.patch"
+  ( cd "$d" && "$SNAP" capture "$run/audit.tree" ) >/dev/null
+  "$RR" start "$run" --skill duet-impl --plan docs/plans/demo.md --worktree "$d" >/dev/null
+
+  # Claude Code lead -> file paths
+  local run_norm; run_norm="$("$KOJI/bin/koji-py" -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$run")"
+  local p_claude="$run/audit-claude.prompt"
+  "$RR" audit-prompt "$run" --out "$p_claude" >/dev/null
+  assert_file_contains "PLAN FILE PATH: $run_norm/plan.frozen.md" "$p_claude" "Claude gets plan path"
+  assert_file_contains "DIFF FILE PATH: $run_norm/final-diff.patch" "$p_claude" "Claude gets diff path"
+  assert_file_contains "DIFF SHA-256:" "$p_claude" "Claude gets diff SHA-256"
+
+  # Codex lead -> inline frozen inputs (no $RUN_DIR path)
+  local p_codex="$run/audit-codex.prompt"
+  env CODEX_THREAD_ID=t "$RR" audit-prompt "$run" --out "$p_codex" >/dev/null
+  assert_file_contains "Promise: emit \`ok_code\` when ready." "$p_codex" "Codex gets inline frozen plan"
+  assert_file_contains "+ok_code" "$p_codex" "Codex gets inline diff"
+  assert_file_not_contains "PLAN FILE PATH:" "$p_codex" "Codex does not get RUN_DIR path"
+
+  # Audit recording + orig preservation + staleness detection (including untracked file)
+  printf '[{"promise":"emit ok_code","plan_location":"S1","evidence":"GAP","confidence":"high","notes":""}]\n' > "$run/promise-audit.json"
+  assert_eq "1 1" "$("$RR" audit "$run" "$run/promise-audit.json" --diff "$run/final-diff.patch" --tree "$run/audit.tree" --phase 3a)"
+  [ -f "$run/promise-audit.orig.json" ] && _ok || _fail "orig audit preserved"
+  assert_eq "fresh" "$("$RR" audit-stale "$run" --root "$d")" "fresh before edits"
+
+  printf 'untracked\n' > "$d/new-file.txt"
+  local rc=0 stale_out=""
+  stale_out="$("$RR" audit-stale "$run" --root "$d")" || rc=$?
+  assert_exit 1 "$rc" "stale exits 1 after untracked change"
+  assert_eq "stale" "$stale_out" "detects untracked file staleness"
+
+  # Re-audit preserves orig gap count (1) while recording current (0)
+  printf '[{"promise":"emit ok_code","plan_location":"S1","evidence":"a.txt:2","confidence":"high","notes":""}]\n' > "$run/promise-audit.json"
+  assert_eq "1 0 orig:1" "$("$RR" audit "$run" "$run/promise-audit.json" --diff "$run/final-diff.patch" --phase 3c)"
+}
+
+test_finish_records_final_tree_and_touched_paths() {
+  local d; d="$(_mk_repo fin)"
+  local base; base="$(git -C "$d" rev-parse HEAD)"
+  local run="$TMP/run-fin"; mkdir -p "$run"
+  "$RR" start "$run" --skill duet-impl --plan docs/plans/demo.md --base "$base" --worktree "$d" >/dev/null
+  printf 'changed\n' >> "$d/a.txt"
+  printf 'added\n' > "$d/b.txt"
+  printf 'PASS after 1 fix round(s)\n' > "$run/final-result"
+  "$RR" finish "$run" --root "$d" >/dev/null
+
+  local chk
+  chk="$("$KOJI/bin/koji-py" -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["final_result"] == "PASS after 1 fix round(s)"
+assert len(r["final_tree"]) == 40
+assert sorted(r["touched_paths"]) == ["a.txt", "b.txt"], r["touched_paths"]
+print("ok")
+' "$run/run-record.json")"
+  assert_eq "ok" "$chk" "finish captures final_tree, touched_paths (tracked+untracked), and final_result"
+}
+
+test_review_regressions_negative_tests_stage_downgrade_and_fresh_finish() {
+  local d; d="$(_mk_repo reg)"
+  local base; base="$(git -C "$d" rev-parse HEAD)"
+  local run="$TMP/run-reg"; mkdir -p "$run"
+  ( cd "$d" && "$KOJI/bin/koji-tree-snapshot" capture "$run/t.tree" ) >/dev/null
+
+  # 1. Negative --tests rejected (Codex M12)
+  local rc=0
+  "$RR" receipt "$run" g1 --attempt 0 --tree "$run/t.tree" --cmd "pytest" --exit 0 --expected-tests --tests -1 >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "negative --tests exits 2"
+
+  # 2. Delayed prelim verdict cannot overwrite final verdict (Codex M4)
+  printf '{"verdict":"PASS"}\n' > "$run/v.json"
+  "$RR" verdict "$run" "$run/v.json" --stage final >/dev/null
+  printf '{"verdict":"REJECT"}\n' > "$run/v.json"
+  rc=0; "$RR" verdict "$run" "$run/v.json" --stage prelim >/dev/null 2>&1 || rc=$?
+  assert_exit 1 "$rc" "stage downgrade prelim after final refused"
+
+  # 3. finish captures fresh post-3c tree (ignoring stale final.tree) & preserves trailing-space filename (Codex H2, H3)
+  ( cd "$d" && "$KOJI/bin/koji-tree-snapshot" capture "$run/final.tree" ) >/dev/null
+  printf 'post-3c fix\n' > "$d/report "
+  "$RR" start "$run" --skill duet-impl --plan docs/plans/demo.md --base "$base" --worktree "$d" >/dev/null
+  "$RR" finish "$run" --root "$d" >/dev/null
+  local chk
+  chk="$("$KOJI/bin/koji-py" -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+old_tree = open(sys.argv[2]).read().split()[0]
+assert r["final_tree"] != old_tree, "finish must capture fresh post-3c tree"
+assert "report " in r["touched_paths"], r["touched_paths"]
+print("ok")
+' "$run/run-record.json" "$run/final.tree")"
+  assert_eq "ok" "$chk" "finish captures fresh tree and preserves trailing whitespace"
+}

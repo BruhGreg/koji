@@ -142,8 +142,8 @@ The grep is a **best-effort hint, not the authority**: it catches checkbox-style
 **Flip status on shipped work — run this whenever a plan or research doc's work shipped this session, even if no TODO line changed** (a plan can ship without a TODO edit). Step 2c *reads* plan status but never *sets* it — close that gap here:
 
 - `~/.claude/skills/koji/bin/koji-plans-research --filter active` lists active plans **and** research (tab-separated; field 1 is the path, field 2 is `plan` or `research`).
-- For each **plan** whose work shipped: `~/.claude/skills/koji/bin/koji-plans-research --set-status <path> completed`. Whether it shipped is your judgment; the helper does the write; the file stays in place (the archive points *at* it — only the `status:` field flips).
-- For each **research** doc whose validation condition clearly fired this session: `~/.claude/skills/koji/bin/koji-plans-research --set-status <path> validated`. If it's ambiguous, leave it and note it. No auto-validation on a hunch.
+- For each **plan** whose work shipped: `~/.claude/skills/koji/bin/koji-plans-research --set-status <path> completed`. Whether it shipped is your judgment; the helper does the write; the file stays in place (the archive points *at* it — only the `status:` field flips). If the helper exits 2 (open `pending-checks:` or unpassed `walks:`), print its one-line reason and carry on without prompting.
+- For each **research** doc whose validation condition clearly fired this session: `~/.claude/skills/koji/bin/koji-plans-research --set-status <path> validated`. If it's ambiguous, leave it and note it. No auto-validation on a hunch. If the helper exits 2 (open `pending-checks:`), print its one-line reason and carry on without prompting.
 
 **Re-check each still-active plan's `next-step` (v0.8.0).** A `next-step:` line survives wraps untouched by default, so a step that was actually done this session keeps being rendered at every `/kick-off` until someone notices. Run this after the status flips:
 
@@ -651,17 +651,19 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    TREE_BEFORE=$(git -C "$PROJECT_ROOT" diff --binary | cksum)
    # koji-timeout is real timeout(1) when present and a supervisor otherwise, so
    # the gate is never uncapped and nothing it spawns outlives it.
-   (cd "$PROJECT_ROOT" && ~/.claude/skills/koji/bin/koji-timeout 300 bash -c "$GATE") > "$GATE_LOG" 2>&1
+   GATE_TIMEOUT="${WRAP_COMMIT_GATE_TIMEOUT:-300}"
+   case "$GATE_TIMEOUT" in ''|*[!0-9]*|0) GATE_TIMEOUT=300 ;; esac
+   (cd "$PROJECT_ROOT" && ~/.claude/skills/koji/bin/koji-timeout "$GATE_TIMEOUT" bash -c "$GATE") > "$GATE_LOG" 2>&1
    GATE_EXIT=$?
    # 124 and 125 are the supervisor's, not the gate's. Folding them into "the
    # gate failed" would cost the user their wrap and name the wrong cause: 124
-   # is the 300s deadline, 125 means the supervisor could not start at all.
+   # is the deadline, 125 means the supervisor could not start at all.
    case "$GATE_EXIT" in
      124) # A deadline IS an abort — the tree is unverified, so nothing is
           # committed. Say so once, here, and let the decision list below skip
           # its generic line rather than contradict this one.
-          echo "Commit gate TIMED OUT after 300s — the tree is unverified, so nothing is committed; changes remain staged."
-          echo "  Configure a faster gate via .koji.yaml (wrap.commit_gate), or set it to none."
+          echo "Commit gate TIMED OUT after ${GATE_TIMEOUT}s — the tree is unverified, so nothing is committed; changes remain staged."
+          echo "  Configure wrap.commit_gate_timeout (seconds) or a faster wrap.commit_gate in .koji.yaml, or set it to none."
           ;;
      125) # Only the SUPERVISOR's own 125. koji-timeout passes a command's status
           # through unchanged, and docker run and git bisect both exit 125 — so a
@@ -749,6 +751,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 7. **After committing**, run `git status`. If the worktree is clean, move on. If there are unexpected leftover changes, **report them to the user** but do NOT create additional commits. Let the user decide in the next step or manually. If the gate aborted the commit, say so here again in one line. Then clean up this session's leftovers, whether or not the commit landed (koji-scratch finds the checkout itself):
    ```bash
    ~/.claude/skills/koji/bin/koji-scratch clean   # registered temp builds, finished runs: show its line when it removed or kept anything
+   ~/.claude/skills/koji/bin/koji-run-keep prune || true   # list-only (no prompts): show completed+merged kept runs ready to retire
    ```
 
 8. **Delete the session-start sentinel and per-session state** so the next `/kick-off` creates a fresh boundary — **only when this wrap's commit landed** (or there was nothing to commit). If the gate aborted, the memory guard failed or the commit command itself failed (sub-steps 4–5), skip this step entirely: the marker and per-session state stay for the wrap that eventually lands it (sub-step 7's leftover cleanup already ran).

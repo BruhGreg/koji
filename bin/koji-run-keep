@@ -1,34 +1,275 @@
 #!/usr/bin/env bash
-# koji-run-keep — keep a /duet-impl run's small records where the plan can link to them.
+# koji-run-keep — keep a /duet-impl run's small records where the plan can link to them,
+# and safely list or retire completed+merged kept runs.
 #
-#   koji-run-keep <run_dir> <plan-slug> [extra file ...]
+#   koji-run-keep <run_dir> <plan-slug> [--review-dir <dir>] [extra file ...]
+#   koji-run-keep prune [--apply]
 #
 # Copies the run's record files (deferred-findings.md, final-fixes.md,
-# final-result, promise-audit.json, final-open-*.json, arbiter-*.json,
-# arbiter-note.md, final-lows-*.txt, gate-*-verdict.json, gate-*-backend.txt,
-# known-issues.md, rules.md, duet-setup, walk) and the extra files given into
-# $DOCS_PATH/runs/<YYYY-MM-DD>-duet-impl-<slug>/ (a taken name gets -2, -3, ...;
-# the slug is cut to [a-z0-9-]). Prints that folder, relative to the checkout,
-# and writes it to <run_dir>/kept-dir.
+# final-result, promise-audit.json, promise-audit.orig.json, arbiter-note.md,
+# known-issues.md, rules.md, duet-setup, duet-setup.final, exclude-families,
+# run-record.json, applied.json, run-notes.md, walk, final-open-*.json,
+# arbiter-*.json, final-lows-*.txt, gate-*-verdict.json, gate-*-backend.txt,
+# gate-*-receipts.json, work-*.md, verdict-history/*, work/*.md), the embedded
+# review dir's records into review/ (when --review-dir is given), and any extra
+# files given into $DOCS_PATH/runs/<YYYY-MM-DD>-duet-impl-<slug>/ (a taken name
+# gets -2, -3, ...; the slug is cut to [a-z0-9-]). Prints that folder, relative
+# to the checkout, and writes it to <run_dir>/kept-dir plus .koji-keep-complete
+# inside the destination only when EVERY copy succeeds.
 #
-# It keeps nothing, prints nothing and exits 0 when:
-#   - the project is not a koji project (no project .koji.yaml, no agent-session.md);
-#   - the runs folder or the destination is a symlink, or resolves outside the checkout;
-#   - git does not ignore the destination (it creates $DOCS_PATH/runs/.gitignore
-#     holding `*` when missing, and never edits one that exists).
-# The reason goes to stderr. A failed copy is a warning, never an exit code:
-# the run's report must not stop on a record that could not be kept.
+# `prune` (list-only by default; `--apply` deletes eligible dirs) inspects
+# $DOCS_PATH/runs/* and treats a kept run as eligible ONLY when:
+#   - .koji-keep-complete and run-record.json exist, and the run outcome is PASS;
+#   - the default integration branch's copy of the plan passes
+#     `koji-plans-research --check-complete`;
+#   - the default branch proves THIS run landed (its plan copy cites this kept
+#     dir's basename, or its tree matches final_tree across recorded touched_paths).
+# Pre-0.17 runs (no run-record.json / .koji-keep-complete) are never auto-deleted.
 # Exit 2: usage.
 set -euo pipefail
 
-USAGE="usage: koji-run-keep <run_dir> <plan-slug> [extra file ...]"
+BIN="$(cd "$(dirname "$0")" && pwd)"
+
+# ---- prune [--apply] ---------------------------------------------------------
+if [ "${1:-}" = prune ]; then
+  shift
+  APPLY=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --apply) APPLY=1; shift ;;
+      *) echo "usage: koji-run-keep prune [--apply]" >&2; exit 2 ;;
+    esac
+  done
+  eval "$("$BIN/koji-detect")"
+  [ -n "${PROJECT_ROOT:-}" ] || exit 0
+  if [ ! -f "$PROJECT_ROOT/.koji.yaml" ] && [ "${HAS_SESSION_LOG:-false}" != "true" ]; then
+    exit 0
+  fi
+  RUNS="$DOCS_PATH/runs"
+  [ -d "$RUNS" ] && [ ! -L "$RUNS" ] || exit 0
+  ROOT_REAL="$(cd "$PROJECT_ROOT" && pwd -P)" || exit 0
+  RUNS_REAL="$(cd "$RUNS" && pwd -P)" || exit 0
+  case "$RUNS_REAL/" in "$ROOT_REAL/"*) ;; *) exit 0 ;; esac
+
+  # Resolve default integration branch (origin/HEAD -> origin/main|master -> local main|master).
+  DEF=$(git -C "$PROJECT_ROOT" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  DEF="${DEF#origin/}"
+  if [ -z "$DEF" ]; then
+    for c in main master; do
+      if git -C "$PROJECT_ROOT" show-ref -q --verify "refs/remotes/origin/$c" 2>/dev/null; then DEF="$c"; break; fi
+    done
+  fi
+  if [ -z "$DEF" ]; then
+    for c in main master; do
+      if git -C "$PROJECT_ROOT" show-ref -q --verify "refs/heads/$c" 2>/dev/null; then DEF="$c"; break; fi
+    done
+  fi
+  DEF_REF=""
+  if [ -n "$DEF" ]; then
+    if git -C "$PROJECT_ROOT" show-ref -q --verify "refs/remotes/origin/$DEF" 2>/dev/null; then
+      DEF_REF="refs/remotes/origin/$DEF"
+    elif git -C "$PROJECT_ROOT" show-ref -q --verify "refs/heads/$DEF" 2>/dev/null; then
+      DEF_REF="refs/heads/$DEF"
+    fi
+  fi
+  if [ -z "$DEF_REF" ]; then
+    echo "koji kept-runs: cannot determine default branch — keeping all runs"
+    exit 0
+  fi
+
+  _size_kb() { local k; k=$(du -sk -- "$1" 2>/dev/null | awk '{ print $1 + 0 }') || true; echo "${k:-0}"; }
+  _human() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k/1048576; else if (k >= 1024) printf "%.1f MB", k/1024; else printf "%d KB", k }'; }
+  _dev() { (stat -c %d "$1" 2>/dev/null || stat -f %d "$1" 2>/dev/null) || true; }
+  _ino() { (ls -di -- "$1" 2>/dev/null | awk '{ print $1 }') || true; }
+
+  ELIG_N=0; ELIG_KB=0; RET_N=0; RET_KB=0; SKIP_N=0; MAN_N=0; MAN_KB=0
+  TMP_PLAN="$(mktemp "${TMPDIR:-/tmp}/koji-prune-plan.XXXXXX")"
+  trap 'rm -f "$TMP_PLAN"' EXIT
+
+  for D in "$RUNS"/*; do
+    [ -e "$D" ] || [ -L "$D" ] || continue
+    [ "$(basename "$D")" = ".gitignore" ] && continue
+    [ -L "$D" ] && { MAN_N=$((MAN_N + 1)); continue; }
+    [ -d "$D" ] || continue
+    D_REAL="$(cd "$D" 2>/dev/null && pwd -P)" || continue
+    case "$D_REAL/" in "$RUNS_REAL/"*) ;; *) continue ;; esac
+
+    if [ ! -f "$D/.koji-keep-complete" ] || [ ! -f "$D/run-record.json" ]; then
+      MAN_N=$((MAN_N + 1))
+      MAN_KB=$((MAN_KB + $(_size_kb "$D")))
+      continue
+    fi
+
+    # Extract run metadata & check PASS outcome via koji-py.
+    META=$("$BIN/koji-py" - "$D" "$ROOT_REAL" <<'PY' 2>/dev/null || true
+import json, os, sys
+d, root = sys.argv[1:3]
+try:
+    rec = json.load(open(os.path.join(d, "run-record.json"), encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+plan = rec.get("plan") or ""
+if os.path.isabs(plan):
+    rp = os.path.realpath(plan)
+    if rp.startswith(root + os.sep):
+        plan = os.path.relpath(rp, root)
+    else:
+        plan = ""
+plan = plan.replace("\\", "/")
+while plan.startswith("./"):
+    plan = plan[2:]
+fr = (rec.get("final_result") or "").strip()
+passed = fr.startswith("PASS")
+if not fr:
+    for vp in (os.path.join(d, "review", "verdict.json"), os.path.join(d, "verdict.json")):
+        if os.path.isfile(vp):
+            try:
+                v = (json.load(open(vp, encoding="utf-8")).get("verdict") or "").strip()
+                if v.startswith("PASS"):
+                    passed = True
+                    break
+            except Exception:
+                pass
+ft = (rec.get("final_tree") or "").strip()
+touched = [p for p in (rec.get("touched_paths") or []) if isinstance(p, str) and p.strip()]
+print("1" if passed else "0")
+print(plan)
+print(ft)
+for p in touched:
+    print("P:" + p)
+PY
+)
+    PASSED="$(printf '%s\n' "$META" | sed -n '1p')"
+    PLAN_REL="$(printf '%s\n' "$META" | sed -n '2p')"
+    FINAL_TREE="$(printf '%s\n' "$META" | sed -n '3p')"
+    [ "$PASSED" = 1 ] && [ -n "$PLAN_REL" ] || continue
+
+    # Verify default branch's copy of the plan passes the strict completion check.
+    if ! git -C "$PROJECT_ROOT" show "$DEF_REF:$PLAN_REL" > "$TMP_PLAN" 2>/dev/null; then
+      continue
+    fi
+    if ! "$BIN/koji-plans-research" --check-complete "$TMP_PLAN" >/dev/null 2>&1; then
+      continue
+    fi
+
+    # Proof THIS run landed on $DEF_REF (exact boundary citation OR exact literal-path tree match,
+    # evaluated directly in Python so special characters / trailing whitespace in filenames never skew diffs):
+    LANDED=0
+    if "$BIN/koji-py" - "$D" "$TMP_PLAN" "$PROJECT_ROOT" "$DEF_REF" "$PLAN_REL" <<'PY' >/dev/null 2>&1
+import json, os, re, subprocess, sys
+d, tmp_plan, repo, def_ref, plan_rel = sys.argv[1:6]
+bn = os.path.basename(d)
+# (a) Exact folder-name boundary match in $DEF_REF's copy of the plan (never substring: -api != -api-2).
+if re.match(r"^[A-Za-z0-9._-]+$", bn):
+    plan_txt = open(tmp_plan, encoding="utf-8", errors="replace").read()
+    if re.search(r"(?<![A-Za-z0-9._-])" + re.escape(bn) + r"(?![A-Za-z0-9._-])", plan_txt):
+        sys.exit(0)
+# (b) final_tree matches $DEF_REF across all non-plan touched_paths (literal paths, verifying paths exist).
+try:
+    rec = json.load(open(os.path.join(d, "run-record.json"), encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+ft = (rec.get("final_tree") or "").strip()
+if not ft:
+    sys.exit(1)
+chk = subprocess.run(["git", "-C", repo, "cat-file", "-e", ft + "^{tree}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+if chk.returncode != 0:
+    sys.exit(1)
+raw_paths = [p for p in (rec.get("touched_paths") or []) if isinstance(p, str) and p != ""]
+# Exclude the plan file itself: 2b --add-author-family and Step 4 always mutate it after code finishes.
+cmp_paths = [p for p in raw_paths if p != plan_rel]
+if not cmp_paths:
+    sys.exit(1)
+# Require every path to exist in at least one of (final_tree, def_ref) so phantom paths cannot pass diff --quiet.
+def tree_paths(ref, paths):
+    r = subprocess.run(
+        ["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", ref, "--"] + paths,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    if r.returncode != 0:
+        return set()
+    return set(x.decode("utf-8", "surrogateescape") for x in r.stdout.split(b"\x00") if x)
+base_sha = (rec.get("base_sha") or "").strip()
+present = tree_paths(ft, cmp_paths) | tree_paths(def_ref, cmp_paths)
+if base_sha:
+    present |= tree_paths(base_sha, cmp_paths)
+if not all(p in present for p in cmp_paths):
+    sys.exit(1)
+diff_r = subprocess.run(
+    ["git", "-C", repo, "diff", "--quiet", ft, def_ref, "--"] + cmp_paths,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+sys.exit(0 if diff_r.returncode == 0 else 1)
+PY
+    then
+      LANDED=1
+    fi
+    [ "$LANDED" = 1 ] || continue
+
+    KB="$(_size_kb "$D")"
+    ELIG_N=$((ELIG_N + 1))
+    ELIG_KB=$((ELIG_KB + KB))
+
+    if [ "$APPLY" = 1 ]; then
+      # Per-directory pre-delete safety checks right before rm -rf.
+      DV1="$(_dev "$D")"; IN1="$(_ino "$D")"
+      if [ -z "$DV1" ] || [ -z "$IN1" ] \
+         || [ -L "$D" ] \
+         || ! git -C "$PROJECT_ROOT" check-ignore -q -- "$D" 2>/dev/null \
+         || [ -n "$(git -C "$PROJECT_ROOT" ls-files -- "$D" 2>/dev/null | head -n 1)" ]; then
+        SKIP_N=$((SKIP_N + 1)); continue
+      fi
+      D_REAL2="$(cd "$D" 2>/dev/null && pwd -P)" || { SKIP_N=$((SKIP_N + 1)); continue; }
+      case "$D_REAL2/" in "$RUNS_REAL/"*) ;; *) SKIP_N=$((SKIP_N + 1)); continue ;; esac
+      if [ "$(_dev "$D")" != "$DV1" ] || [ "$(_ino "$D")" != "$IN1" ]; then
+        SKIP_N=$((SKIP_N + 1)); continue
+      fi
+      if rm -rf -- "$D" 2>/dev/null && [ ! -e "$D" ]; then
+        RET_N=$((RET_N + 1)); RET_KB=$((RET_KB + KB))
+      else
+        SKIP_N=$((SKIP_N + 1))
+      fi
+    fi
+  done
+
+  if [ "$APPLY" = 1 ]; then
+    OUT="koji kept-runs: retired $RET_N ($(_human "$RET_KB"))"
+    [ "$SKIP_N" -gt 0 ] && OUT="$OUT · $SKIP_N skipped (safety check)"
+    [ "$MAN_N" -gt 0 ] && OUT="$OUT · $MAN_N pre-0.17 manual ($(_human "$MAN_KB"))"
+    echo "$OUT"
+  else
+    if [ "$ELIG_N" -gt 0 ]; then
+      OUT="koji kept-runs: $ELIG_N completed+merged run(s) ready to retire ($(_human "$ELIG_KB")) — run 'koji-run-keep prune --apply'"
+      [ "$MAN_N" -gt 0 ] && OUT="$OUT · $MAN_N pre-0.17 manual ($(_human "$MAN_KB"))"
+      echo "$OUT"
+    elif [ "$MAN_N" -gt 0 ]; then
+      echo "koji kept-runs: $MAN_N pre-0.17 kept run(s) ($(_human "$MAN_KB")) in ${RUNS#"$PROJECT_ROOT/"} (manual cleanup)"
+    fi
+  fi
+  exit 0
+fi
+
+# ---- copy mode ---------------------------------------------------------------
+USAGE="usage: koji-run-keep <run_dir> <plan-slug> [--review-dir <dir>] [extra file ...]"
 [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
 RUN="$1"; SLUG_IN="$2"; shift 2
 [ -d "$RUN" ] || { echo "$USAGE" >&2; echo "koji-run-keep: no such run dir: $RUN" >&2; exit 2; }
+
+REVIEW_DIR=""
+EXTRAS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --review-dir)
+      [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
+      REVIEW_DIR="$2"; shift 2 ;;
+    *)
+      EXTRAS+=("$1"); shift ;;
+  esac
+done
+
 # kept-dir is the run's licence to delete its run dir. An older one never
 # carries over: every exit below (a skip too) leaves none unless this copy is whole.
 rm -f "$RUN/kept-dir"
-BIN="$(cd "$(dirname "$0")" && pwd)"
 
 eval "$("$BIN/koji-detect")"
 [ -n "${PROJECT_ROOT:-}" ] || exit 0
@@ -66,28 +307,75 @@ done
 [ ! -L "$DEST" ] || skip "$DEST is a symlink"
 
 COUNT=0; FAILED=0
-keep() {   # keep <file>: a regular file, not a link, copied by its own name
-  [ -f "$1" ] && [ ! -L "$1" ] || return 0
-  if cp "$1" "$DEST/$(basename "$1")"; then COUNT=$((COUNT + 1)); else FAILED=$((FAILED + 1)); echo "koji-run-keep: could not copy $1" >&2; fi
+keep_into() {   # keep_into <src-file> <dest-dir>: regular non-symlink file copied by basename
+  local src="$1" dst="$2"
+  [ -f "$src" ] && [ ! -L "$src" ] || return 0
+  mkdir -p "$dst" 2>/dev/null || { FAILED=$((FAILED + 1)); echo "koji-run-keep: could not create $dst" >&2; return 0; }
+  if cp "$src" "$dst/$(basename "$src")"; then COUNT=$((COUNT + 1)); else FAILED=$((FAILED + 1)); echo "koji-run-keep: could not copy $src" >&2; fi
 }
-for f in deferred-findings.md final-fixes.md final-result promise-audit.json arbiter-note.md known-issues.md rules.md duet-setup walk; do
+keep() { keep_into "$1" "$DEST"; }
+
+for f in deferred-findings.md final-fixes.md final-result promise-audit.json promise-audit.orig.json \
+         arbiter-note.md known-issues.md rules.md duet-setup duet-setup.final exclude-families \
+         run-record.json applied.json run-notes.md walk; do
   keep "$RUN/$f"
 done
-for g in "$RUN"/final-open-*.json "$RUN"/arbiter-*.json "$RUN"/final-lows-*.txt "$RUN"/gate-*-verdict.json "$RUN"/gate-*-backend.txt; do
+for g in "$RUN"/final-open-*.json "$RUN"/arbiter-*.json "$RUN"/final-lows-*.txt \
+         "$RUN"/gate-*-verdict.json "$RUN"/gate-*-backend.txt "$RUN"/gate-*-receipts.json "$RUN"/work-*.md; do
   [ -e "$g" ] || continue   # an unmatched glob stays literal
   keep "$g"
 done
-for f in "$@"; do   # an extra file was asked for by name: a missing one is a failed copy
-  [ -f "$f" ] && [ ! -L "$f" ] || { echo "koji-run-keep: extra file not found: $f" >&2; FAILED=$((FAILED + 1)); continue; }
-  keep "$f"
-done
+# Preserve immutable verdict history and lead work notes without basename collisions.
+if [ -d "$RUN/verdict-history" ] && [ ! -L "$RUN/verdict-history" ]; then
+  for g in "$RUN"/verdict-history/*; do
+    [ -e "$g" ] || continue
+    keep_into "$g" "$DEST/verdict-history"
+  done
+fi
+if [ -d "$RUN/work" ] && [ ! -L "$RUN/work" ]; then
+  for g in "$RUN"/work/*.md; do
+    [ -e "$g" ] || continue
+    keep_into "$g" "$DEST/work"
+  done
+fi
 
-if [ "$COUNT" = 0 ]; then rmdir "$DEST" 2>/dev/null || true; exit 0; fi
+# Preserve embedded /duet-review records under review/ under the same complete-copy licence.
+if [ -n "$REVIEW_DIR" ]; then
+  if [ ! -d "$REVIEW_DIR" ] || [ -L "$REVIEW_DIR" ]; then
+    echo "koji-run-keep: review dir not found or symlink: $REVIEW_DIR" >&2
+    FAILED=$((FAILED + 1))
+  else
+    for f in verdict.json applied.json run-record.json duet-setup exclude-families known-issues.md rules.md; do
+      keep_into "$REVIEW_DIR/$f" "$DEST/review"
+    done
+    for g in "$REVIEW_DIR"/*.provider "$REVIEW_DIR"/*.meta.json; do
+      [ -e "$g" ] || continue
+      keep_into "$g" "$DEST/review"
+    done
+    if [ -d "$REVIEW_DIR/verdict-history" ] && [ ! -L "$REVIEW_DIR/verdict-history" ]; then
+      for g in "$REVIEW_DIR"/verdict-history/*; do
+        [ -e "$g" ] || continue
+        keep_into "$g" "$DEST/review/verdict-history"
+      done
+    fi
+  fi
+fi
+
+if [ "${#EXTRAS[@]}" -gt 0 ]; then
+  for f in "${EXTRAS[@]}"; do   # an extra file was asked for by name: a missing one is a failed copy
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "koji-run-keep: extra file not found: $f" >&2; FAILED=$((FAILED + 1)); continue; }
+    keep "$f"
+  done
+fi
+
+if [ "$COUNT" = 0 ] && [ "$FAILED" = 0 ]; then rmdir "$DEST" 2>/dev/null || true; exit 0; fi
 REL="${DEST#"$PROJECT_ROOT"/}"
 # kept-dir is the run's licence to delete its run dir: only a complete copy earns it.
 if [ "$FAILED" -gt 0 ]; then
   echo "koji-run-keep: $FAILED file(s) not copied — the run dir stays (partial copy in $REL)" >&2
   printf '%s\n' "$REL"; exit 0
 fi
+printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DEST/.koji-keep-complete" \
+  || { echo "koji-run-keep: could not write completion marker — the run dir stays" >&2; printf '%s\n' "$REL"; exit 0; }
 printf '%s\n' "$REL" > "$RUN/kept-dir"
 printf '%s\n' "$REL"

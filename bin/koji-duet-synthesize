@@ -312,7 +312,8 @@ def main_new(argv: list) -> int:
         "totals": {"high_consensus": len(high_consensus), "high_contested": len(high_contested),
                    "medium": len(medium), "low": len(low)},
         "yield": {fam: {"raised": sum(1 for f in every if fam in f["raised_by"]),
-                        "agreed": sum(1 for f in every if fam in f["raised_by"] and len(f["agreed_by"]) > 1)}
+                        "agreed": sum(1 for f in every if fam in f["raised_by"] and len(f["agreed_by"]) > 1),
+                        "measured": len(reviewers) > 1}
                   for fam in reviewers},
         "high_consensus": high_consensus,
         "high_contested": high_contested,

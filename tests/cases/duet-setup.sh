@@ -133,13 +133,24 @@ test_merge_rejects_invalid_inputs() {
   assert_exit 1 "$rc" "overlay with a bad fan-out"
 }
 
+_with_fake_clis() {
+  local d="$TMP/fake-clis" c
+  mkdir -p "$d"
+  for c in "$@"; do
+    printf '#!/bin/sh\nexit 0\n' > "$d/$c"
+    chmod +x "$d/$c"
+  done
+  printf '%s:%s' "$d" "$(_clean_sys_path)"
+}
+
 test_summary() {
+  local p; p="$(_with_fake_clis agy codex claude)"
   # Order-neutral on purpose: which outside voice runs (agy, codex) is the
   # outside_order setting, so one voice is never named.
-  assert_eq "both families · outside max (one voice) · claude max/inherit · fan-out auto"                         "$(_ds summary 'both|max|max|inherit')"
-  assert_eq "Claude reviews, outside voice confirms · outside xhigh (one voice) · claude high/opus · fan-out auto" "$(_ds summary 'claude-then-codex|xhigh|high|opus')"
-  assert_eq "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"        "$(_ds summary 'codex|max|xhigh|opus|both|claude+agy:high')"
-  assert_eq "Claude only · outside high · claude inherit/sonnet · no fan-out"                                     "$(_ds summary 'claude|high|inherit|sonnet|both|none')"
+  assert_eq "both families · outside max (one voice) · claude max/inherit · fan-out auto"                         "$(PATH="$p" _ds summary 'both|max|max|inherit')"
+  assert_eq "Claude reviews, outside voice confirms · outside xhigh (one voice) · claude high/opus · fan-out auto" "$(PATH="$p" _ds summary 'claude-then-codex|xhigh|high|opus')"
+  assert_eq "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"        "$(PATH="$p" _ds summary 'codex|max|xhigh|opus|both|claude+agy:high')"
+  assert_eq "Claude only · outside high · claude inherit/sonnet · no fan-out"                                     "$(PATH="$p" _ds summary 'claude|high|inherit|sonnet|both|none')"
 }
 
 test_field() {
@@ -183,7 +194,8 @@ test_output_is_one_line() {
 }
 
 test_summary_names_the_voices_the_lead_allows() {
-  local t='codex|max|xhigh|opus|both|auto' e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state")
+  local p; p="$(_with_fake_clis agy codex claude)"
+  local t='codex|max|xhigh|opus|both|auto' e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" PATH="$p")
   assert_contains "(agy + codex)" "$("${e[@]}" "$DS" summary "$t")" "Claude Code"
   assert_contains "(agy + claude)" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary "$t")" "Codex"
   assert_contains "(codex + claude)" "$("${e[@]}" KOJI_LEAD_FAMILY=gemini "$DS" summary "$t")" "agy on Gemini"
@@ -194,7 +206,28 @@ test_summary_names_the_voices_the_lead_allows() {
 }
 
 test_summary_shows_an_active_outside_fanout_entry_under_a_codex_lead() {
-  local e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state")
+  local p; p="$(_with_fake_clis agy codex claude)"
+  local e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" PATH="$p")
   assert_contains "fan-out agy:high" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary 'both|xhigh|high|opus|both|agy:high')" "Codex lead, both voices: agy's entry runs"
   assert_contains "no fan-out" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary 'both|xhigh|high|opus|one|agy:high')" "one voice: the entry waits"
+}
+
+test_summary_respects_path_and_exclude_families() {
+  # P6 #2: under Codex when claude is missing from PATH, pair collapses to one voice and drops agy fan-out.
+  rm -rf "$TMP/fake-only-agy"; mkdir -p "$TMP/fake-only-agy"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP/fake-only-agy/agy"; chmod +x "$TMP/fake-only-agy/agy"
+  local p_agy="$TMP/fake-only-agy:$(_clean_sys_path)"
+  local e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" PATH="$p_agy")
+  local out
+  out="$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary 'both|xhigh|high|opus|both|agy:high')"
+  assert_contains "(one voice: under the Codex lead only agy may serve)" "$out" "missing claude collapses pair in summary"
+  assert_contains "no fan-out" "$out" "missing claude suppresses phantom agy fan-out"
+
+  # exclude-families next to setup file narrows eligible voices too.
+  local p_all; p_all="$(_with_fake_clis agy codex claude)"
+  mkdir -p "$TMP/run-excl"
+  printf 'codex|max|xhigh|opus|both|agy:high\n' > "$TMP/run-excl/duet-setup"
+  printf 'claude\n' > "$TMP/run-excl/exclude-families"
+  out="$(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" PATH="$p_all" CODEX_THREAD_ID=t "$DS" summary "$TMP/run-excl/duet-setup")"
+  assert_contains "(one voice: under the Codex lead only agy may serve)" "$out" "exclude-families excludes claude in summary"
 }

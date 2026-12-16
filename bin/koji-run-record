@@ -1,0 +1,963 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+# ^ sh runs koji-py (the first real Python 3: python3, python or py -3) on
+# this file; Python reads that line as a string and goes on.
+"""koji-run-record — unified, concurrency-safe run record helper for koji.
+
+Owns <run_dir>/run-record.json (locked via fcntl.flock on POSIX and
+msvcrt.locking on Windows, written atomically via temp file + os.replace).
+
+Subcommands:
+  start <run_dir> --skill <name> [--plan <rel>] [--walk <id>] [--base <sha>]
+        [--branch <name>] [--setup <file>] [--final-setup <file>]
+        [--setup-source <src>] [--final-source <src>] [--worktree <path>]
+        [--resume-from <path>] [--exclude <family>...] [--freeze <path>...]
+  finish <run_dir> [--result <text>] [--tree <tree_file>] [--base <sha>] [--root <repo>]
+  summary <run_dir>
+  receipt <run_dir> <gate_id> --attempt <n> --tree <tree_file> --cmd <cmd> --exit <rc>
+        [--check <name>] [--expected-tests] [--tests <n>] [--skips <n>]
+        [--required-skip <name>...] [--target <t>] [--selector <s>]
+        [--tool-ver <v>] [--bundle <path>]
+  gate-check <run_dir> <gate_id> --attempt <n> --tree <tree_file> [--require <name>...]
+  verdict <run_dir> <verdict_json> [--diff <patch>] [--tree <tree_file>]
+        [--gate <id>] [--attempt <n>] [--stage <prelim|final|confirm>]
+  audit <run_dir> <audit_json> [--diff <patch>] [--tree <tree_file>] [--phase <3a|3c>]
+  audit-stale <run_dir> [--base <sha>] [--root <repo>]
+  audit-prompt <run_dir> [--walk-scope <scope>] [--out <file>]
+"""
+import argparse
+import contextlib
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+KOJI_BIN = os.path.dirname(os.path.abspath(__file__))
+KOJI_ROOT = os.path.dirname(KOJI_BIN)
+
+
+def die(msg, code=2):
+    sys.stderr.write("koji-run-record: %s\n" % msg)
+    sys.exit(code)
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_cmd(args, cwd=None, env=None, timeout=30):
+    try:
+        r = subprocess.run(
+            args,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=timeout,
+        )
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return 125, "", str(e)
+
+
+def atomic_write_text(path, text):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = os.path.join(parent, ".%s.tmp.%d.%d" % (os.path.basename(path), os.getpid(), time.time_ns()))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_json(path, obj):
+    atomic_write_text(path, json.dumps(obj, indent=2, sort_keys=False) + "\n")
+
+
+@contextlib.contextmanager
+def locked_dir(run_dir):
+    """Cross-platform exclusive file lock on <run_dir>/.run-record.lock."""
+    os.makedirs(run_dir, exist_ok=True)
+    lock_path = os.path.join(run_dir, ".run-record.lock")
+    fh = open(lock_path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            # Ensure at least 1 byte exists for byte-range locking on Windows.
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"\0")
+                fh.flush()
+            fh.seek(0)
+            deadline = time.monotonic() + 30.0
+            while True:
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+                fh.seek(0)
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+    finally:
+        fh.close()
+
+
+def load_record(run_dir):
+    p = os.path.join(run_dir, "run-record.json")
+    if not os.path.isfile(p):
+        return {}
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_record(run_dir, data):
+    atomic_write_json(os.path.join(run_dir, "run-record.json"), data)
+
+
+def read_tree_file(tree_path):
+    if not tree_path or not os.path.isfile(tree_path):
+        return None, None
+    try:
+        line = open(tree_path, encoding="utf-8", errors="replace").readline().strip()
+    except OSError:
+        return None, None
+    parts = line.split()
+    if not parts:
+        return None, None
+    tree_sha = parts[0]
+    head_sha = parts[1] if len(parts) > 1 else None
+    return tree_sha, head_sha
+
+
+def read_lead_info():
+    rc, line, _ = run_cmd([os.path.join(KOJI_BIN, "koji-lead")])
+    parts = line.split() if rc == 0 else []
+    harness = parts[0] if len(parts) >= 1 else "unknown"
+    family = parts[1] if len(parts) >= 2 else "unknown"
+    source = parts[2] if len(parts) >= 3 else "unknown"
+    _, cli, _ = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "cli"])
+    _, model, _ = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "model"])
+    return {
+        "harness": harness,
+        "family": family,
+        "cli": cli or None,
+        "model": None if (not model or model == "-") else model,
+        "source": source,
+    }
+
+
+def family_of(tok):
+    rc, out, _ = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "family-of", tok])
+    return out if rc == 0 and out in ("claude", "gpt", "gemini") else None
+
+
+def read_plan_author_families(plan_path, base_sha, worktree):
+    """Return prior authoring families whose work overlaps this run's diff."""
+    if not plan_path:
+        return []
+    abs_plan = plan_path if os.path.isabs(plan_path) else os.path.join(worktree or os.getcwd(), plan_path)
+    if not os.path.isfile(abs_plan):
+        return []
+    rc, out, _ = run_cmd(
+        [os.path.join(KOJI_BIN, "koji-plans-research"), "--author-families", abs_plan],
+        cwd=worktree or None,
+    )
+    entries = []
+    if rc == 0 and out:
+        entries = [l.strip() for l in out.splitlines() if l.strip()]
+    else:
+        # Fallback frontmatter scan when koji-plans-research lacks --author-families yet.
+        try:
+            lines = open(abs_plan, encoding="utf-8", errors="replace").read().splitlines()[:200]
+        except OSError:
+            lines = []
+        if lines and lines[0].strip() == "---":
+            in_af = False
+            for ln in lines[1:]:
+                if ln.strip() == "---":
+                    break
+                if in_af:
+                    m = re.match(r"^\s*-\s+(.+)$", ln)
+                    if m:
+                        entries.append(m.group(1).strip().strip("\"'"))
+                        continue
+                    elif ln.strip() and not ln.strip().startswith("#"):
+                        in_af = False
+                m = re.match(r"^author-families\s*:\s*(.*)$", ln)
+                if m:
+                    rest = m.group(1).split("#", 1)[0].strip()
+                    if rest.startswith("[") and rest.endswith("]"):
+                        for x in rest[1:-1].split(","):
+                            v = x.strip().strip("\"'")
+                            if v:
+                                entries.append(v)
+                    elif rest == "":
+                        in_af = True
+
+    has_uncommitted = False
+    if worktree:
+        grc, gout, _ = run_cmd(["git", "-C", worktree, "status", "--porcelain"])
+        has_uncommitted = (grc == 0 and bool(gout.strip()))
+
+    fams = []
+    for item in entries:
+        if "@" in item:
+            f_raw, sha = item.split("@", 1)
+            f = family_of(f_raw.strip())
+            sha = sha.strip()
+            if not f:
+                continue
+            # Exclude only when the recorded base matches this run's base, or uncommitted work overlaps.
+            if base_sha and sha and (sha == base_sha or sha.startswith(base_sha) or base_sha.startswith(sha)):
+                if f not in fams:
+                    fams.append(f)
+            elif has_uncommitted and not sha:
+                if f not in fams:
+                    fams.append(f)
+        else:
+            f = family_of(item)
+            if f and has_uncommitted and f not in fams:
+                fams.append(f)
+    return fams
+
+
+def read_resume_author_families(resume_from, base_sha):
+    if not resume_from:
+        return []
+    rec_path = resume_from
+    if os.path.isdir(rec_path):
+        rec_path = os.path.join(rec_path, "run-record.json")
+    if not os.path.isfile(rec_path):
+        return []
+    try:
+        prev = json.load(open(rec_path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(prev, dict):
+        return []
+    fams = []
+    prev_base = prev.get("base_sha") or ""
+    if not base_sha or not prev_base or prev_base == base_sha:
+        lf = (prev.get("lead") or {}).get("family")
+        if lf in ("claude", "gpt", "gemini"):
+            fams.append(lf)
+        for f in prev.get("excluded_families") or []:
+            if f in ("claude", "gpt", "gemini") and f not in fams:
+                fams.append(f)
+    return fams
+
+
+def format_start_summary(rec):
+    setup = rec.get("setup") or {}
+    s_line = setup.get("summary") or setup.get("tuple") or "-"
+    s_src = setup.get("source") or "unknown"
+    parts = ["Run: %s (setup: %s)" % (s_line, s_src)]
+    if setup.get("final_summary"):
+        parts.append("final: %s (%s)" % (setup["final_summary"], setup.get("final_source") or "override"))
+    prior = rec.get("prior_author_families") or []
+    if prior:
+        parts.append("excluded prior authors: %s" % ", ".join(prior))
+    return " · ".join(parts)
+
+
+def cmd_start(args):
+    run_dir = os.path.abspath(args.run_dir)
+    if not os.path.isdir(run_dir):
+        die("run dir does not exist: %s" % run_dir)
+
+    worktree = os.path.abspath(args.worktree) if args.worktree else os.getcwd()
+    branch = args.branch
+    if not branch:
+        rc, out, _ = run_cmd(["git", "-C", worktree, "symbolic-ref", "-q", "--short", "HEAD"])
+        branch = out if rc == 0 and out else "DETACHED"
+    base_sha = args.base
+    if not base_sha:
+        rc, out, _ = run_cmd(["git", "-C", worktree, "rev-parse", "HEAD"])
+        base_sha = out if rc == 0 and out else None
+
+    lead = read_lead_info()
+
+    # Collect prior authoring families (excluding live lead in display list, including all in file).
+    prior_fams = []
+    for f in read_plan_author_families(args.plan, base_sha, worktree):
+        if f != lead.get("family") and f not in prior_fams:
+            prior_fams.append(f)
+    for f in read_resume_author_families(args.resume_from, base_sha):
+        if f != lead.get("family") and f not in prior_fams:
+            prior_fams.append(f)
+    for raw in args.exclude or []:
+        f = family_of(raw)
+        if f and f != lead.get("family") and f not in prior_fams:
+            prior_fams.append(f)
+
+    # Lock before writing exclude-families and resolving legs so overlapping starts stay consistent.
+    with locked_dir(run_dir):
+        excl_path = os.path.join(run_dir, "exclude-families")
+        if prior_fams:
+            atomic_write_text(excl_path, "\n".join(prior_fams) + "\n")
+        elif os.path.isfile(excl_path):
+            # Preserve an already-copied exclude-families (e.g. embedded review) unless explicitly empty.
+            try:
+                for ln in open(excl_path, encoding="utf-8"):
+                    f = family_of(ln.split("#", 1)[0].strip())
+                    if f and f != lead.get("family") and f not in prior_fams:
+                        prior_fams.append(f)
+            except OSError:
+                pass
+
+        setup_tuple = None
+        setup_summary = None
+        gate_legs = []
+        review_legs = []
+        final_tuple = None
+        final_summary = None
+
+        env = dict(os.environ)
+        env["KOJI_EXCLUDE_DIR"] = run_dir
+
+        if args.setup and os.path.isfile(args.setup):
+            setup_tuple = open(args.setup, encoding="utf-8").readline().strip()
+            _, setup_summary, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-setup"), "summary", args.setup], env=env)
+            _, gl, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-backend"), "gate-legs", args.setup], env=env)
+            gate_legs = [x for x in gl.splitlines() if x]
+            _, rl, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-backend"), "review-legs", args.setup], env=env)
+            review_legs = [x for x in rl.splitlines() if x]
+
+        if args.final_setup and os.path.isfile(args.final_setup):
+            final_tuple = open(args.final_setup, encoding="utf-8").readline().strip()
+            _, final_summary, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-setup"), "summary", args.final_setup], env=env)
+            _, rl, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-backend"), "review-legs", args.final_setup], env=env)
+            review_legs = [x for x in rl.splitlines() if x]
+
+        frozen = []
+        for fp in args.freeze or []:
+            abs_fp = fp if os.path.isabs(fp) else os.path.join(worktree, fp)
+            if os.path.isfile(abs_fp):
+                frozen.append({"path": fp, "sha256": sha256_file(abs_fp)})
+
+        rec = load_record(run_dir)
+        rec.update({
+            "schema_version": 1,
+            "run_id": os.path.basename(run_dir),
+            "skill": args.skill,
+            "started_at": rec.get("started_at") or now_utc(),
+            "plan": args.plan,
+            "walk": args.walk,
+            "base_sha": base_sha,
+            "branch": branch,
+            "worktree": worktree,
+            "lead": lead,
+            "prior_author_families": prior_fams,
+            "excluded_families": prior_fams,
+            "frozen_paths": frozen,
+            "setup": {
+                "tuple": setup_tuple,
+                "source": args.setup_source or "unknown",
+                "summary": setup_summary,
+                "gate_legs": gate_legs,
+                "final_tuple": final_tuple,
+                "final_source": args.final_source if final_tuple else None,
+                "final_summary": final_summary,
+                "review_legs": review_legs,
+            },
+        })
+        rec.setdefault("receipts", [])
+        rec.setdefault("verdicts", [])
+        rec.setdefault("audits", [])
+        save_record(run_dir, rec)
+
+    print(format_start_summary(rec))
+
+
+def cmd_summary(args):
+    run_dir = os.path.abspath(args.run_dir)
+    rec = load_record(run_dir)
+    if not rec:
+        die("no run-record.json in %s" % run_dir, 1)
+    print(format_start_summary(rec))
+
+
+def cmd_finish(args):
+    run_dir = os.path.abspath(args.run_dir)
+    if not os.path.isdir(run_dir):
+        die("run dir does not exist: %s" % run_dir)
+
+    with locked_dir(run_dir):
+        rec = load_record(run_dir)
+        worktree = os.path.abspath(args.root) if args.root else (rec.get("worktree") or os.getcwd())
+        base_sha = args.base or rec.get("base_sha")
+
+        # Only reuse an explicitly supplied --tree; otherwise capture a fresh live tree
+        # so Step 3c fixes (after Step 3b's final.tree) are always reflected in final_tree.
+        final_tree, head_sha = read_tree_file(args.tree) if args.tree else (None, None)
+        if not final_tree:
+            tmp_tree = os.path.join(run_dir, ".finish-tree.%d" % os.getpid())
+            rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-snapshot"), "capture", tmp_tree], cwd=worktree)
+            if rc == 0:
+                final_tree, head_sha = read_tree_file(tmp_tree)
+            try:
+                os.unlink(tmp_tree)
+            except OSError:
+                pass
+        if not final_tree and os.path.isfile(os.path.join(run_dir, "final.tree")):
+            final_tree, head_sha = read_tree_file(os.path.join(run_dir, "final.tree"))
+
+        touched_paths = []
+        if base_sha and final_tree:
+            try:
+                r = subprocess.run(
+                    ["git", "-C", worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", base_sha, final_tree],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                    timeout=60,
+                )
+                if r.returncode == 0 and r.stdout:
+                    seen = set()
+                    for raw_p in r.stdout.split(b"\x00"):
+                        if not raw_p:
+                            continue
+                        p_str = raw_p.decode("utf-8", "surrogateescape")
+                        if p_str not in seen:
+                            seen.add(p_str)
+                            touched_paths.append(p_str)
+                    touched_paths.sort()
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        final_result = args.result
+        if final_result is None:
+            fr_path = os.path.join(run_dir, "final-result")
+            if os.path.isfile(fr_path):
+                try:
+                    final_result = open(fr_path, encoding="utf-8", errors="replace").readline().strip() or None
+                except OSError:
+                    final_result = None
+
+        rec["finished_at"] = now_utc()
+        rec["final_tree"] = final_tree
+        rec["head_sha"] = head_sha
+        rec["touched_paths"] = touched_paths
+        rec["final_result"] = final_result
+        save_record(run_dir, rec)
+
+
+def cmd_receipt(args):
+    run_dir = os.path.abspath(args.run_dir)
+    if not os.path.isdir(run_dir):
+        die("run dir does not exist: %s" % run_dir)
+    tree_sha, head_sha = read_tree_file(args.tree)
+    if not tree_sha:
+        die("receipt: unreadable or missing tree file: %s" % args.tree)
+
+    if args.tests is not None and args.tests < 0:
+        die("receipt: --tests must be >= 0, got %d" % args.tests)
+    if args.skips is not None and args.skips < 0:
+        die("receipt: --skips must be >= 0, got %d" % args.skips)
+
+    req_skips = [s for s in (args.required_skip or []) if s]
+    if args.exit != 0:
+        status, reason = "failed", "exit %d" % args.exit
+    elif args.expected_tests and (args.tests is None or args.tests <= 0):
+        status, reason = "incomplete", "expected tests: count missing or zero"
+    elif args.tests is not None and args.tests == 0:
+        status, reason = "incomplete", "zero tests ran"
+    elif req_skips:
+        status, reason = "flagged", "required check skipped: %s" % ", ".join(req_skips)
+    else:
+        status, reason = "passed", ""
+
+    entry = {
+        "gate_id": args.gate_id,
+        "attempt": args.attempt,
+        "tree_sha": tree_sha,
+        "head_sha": head_sha,
+        "check": args.check or args.cmd,
+        "cmd": args.cmd,
+        "exit": args.exit,
+        "expected_tests": bool(args.expected_tests),
+        "tests": args.tests,
+        "skips": args.skips,
+        "required_skips": req_skips,
+        "target": args.target,
+        "selector": args.selector,
+        "tool_version": args.tool_ver,
+        "result_bundle": args.bundle,
+        "status": status,
+        "reason": reason,
+        "recorded_at": now_utc(),
+    }
+
+    receipts_path = os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)
+    with locked_dir(run_dir):
+        items = []
+        if os.path.isfile(receipts_path):
+            try:
+                loaded = json.load(open(receipts_path, encoding="utf-8"))
+                if isinstance(loaded, list):
+                    items = loaded
+            except (OSError, ValueError):
+                items = []
+        items.append(entry)
+        atomic_write_json(receipts_path, items)
+
+        rec = load_record(run_dir)
+        rec.setdefault("receipts", []).append({
+            "gate_id": args.gate_id,
+            "attempt": args.attempt,
+            "tree_sha": tree_sha,
+            "check": entry["check"],
+            "status": status,
+            "file": os.path.basename(receipts_path),
+        })
+        save_record(run_dir, rec)
+
+    print("receipt %s attempt %d [%s]: %s%s" % (
+        args.gate_id, args.attempt, entry["check"], status, (" (%s)" % reason if reason else "")
+    ))
+
+
+def cmd_gate_check(args):
+    run_dir = os.path.abspath(args.run_dir)
+    tree_sha, _ = read_tree_file(args.tree)
+    if not tree_sha:
+        die("gate-check: unreadable or missing tree file: %s" % args.tree)
+
+    receipts_path = os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)
+    items = []
+    if os.path.isfile(receipts_path):
+        try:
+            loaded = json.load(open(receipts_path, encoding="utf-8"))
+            if isinstance(loaded, list):
+                items = loaded
+        except (OSError, ValueError):
+            items = []
+
+    matching = [x for x in items if x.get("attempt") == args.attempt and x.get("tree_sha") == tree_sha]
+    latest_by_check = {}
+    for x in matching:
+        latest_by_check[x.get("check") or x.get("cmd")] = x
+
+    problems = []
+    if args.require:
+        for req in args.require:
+            r = latest_by_check.get(req)
+            if not r:
+                problems.append("%s: missing for this attempt/tree" % req)
+            elif r.get("status") != "passed":
+                problems.append("%s: %s (%s)" % (req, r.get("status"), r.get("reason") or "failed"))
+    else:
+        if not latest_by_check:
+            problems.append("no receipts recorded for this attempt/tree")
+        else:
+            for name, r in latest_by_check.items():
+                if r.get("status") != "passed":
+                    problems.append("%s: %s (%s)" % (name, r.get("status"), r.get("reason") or "failed"))
+
+    if problems:
+        print("gate %s attempt %d: receipts NOT clean — %s" % (args.gate_id, args.attempt, "; ".join(problems)))
+        sys.exit(1)
+    print("gate %s attempt %d: receipts clean (%d check(s) passed on %s)" % (
+        args.gate_id, args.attempt, len(args.require) if args.require else len(latest_by_check), tree_sha[:12]
+    ))
+
+
+def cmd_verdict(args):
+    run_dir = os.path.abspath(args.run_dir)
+    v_path = os.path.abspath(args.verdict_json)
+    if not os.path.isdir(run_dir):
+        die("run dir does not exist: %s" % run_dir)
+
+    hist_dir = os.path.join(run_dir, "verdict-history")
+    base_name = os.path.basename(v_path)
+    stem = base_name[:-5] if base_name.endswith(".json") else base_name
+    stage_rank = {"prelim": 1, "confirm": 2, "final": 3}
+
+    with locked_dir(run_dir):
+        if not os.path.isfile(v_path):
+            die("verdict file does not exist: %s" % v_path)
+        try:
+            v_obj = json.load(open(v_path, encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            die("cannot parse verdict JSON %s: %s" % (v_path, e))
+        if not isinstance(v_obj, dict):
+            die("verdict JSON must be an object: %s" % v_path)
+
+        rec = load_record(run_dir)
+        # Reject obsolete stage downgrade (e.g. delayed prelim overwriting a recorded final verdict).
+        if args.stage in stage_rank:
+            prev_ranks = [
+                stage_rank[e.get("stage")]
+                for e in (rec.get("verdicts") or [])
+                if e.get("file") == base_name and e.get("stage") in stage_rank
+            ]
+            if prev_ranks and stage_rank[args.stage] < max(prev_ranks):
+                die("verdict stage downgrade refused for %s (%s after higher stage)" % (base_name, args.stage), 1)
+
+        tree_file = args.tree
+        if not tree_file and os.path.isfile(os.path.join(run_dir, "review.tree")):
+            tree_file = os.path.join(run_dir, "review.tree")
+        tree_sha, head_sha = read_tree_file(tree_file)
+        diff_sha = sha256_file(args.diff) if (args.diff and os.path.isfile(args.diff)) else None
+
+        os.makedirs(hist_dir, exist_ok=True)
+        k = 1
+        while os.path.exists(os.path.join(hist_dir, "%s.v%d.json" % (stem, k))):
+            k += 1
+        hist_name = "%s.v%d.json" % (stem, k)
+        hist_path = os.path.join(hist_dir, hist_name)
+
+        if tree_sha:
+            v_obj["tree_sha"] = tree_sha
+        if head_sha and not v_obj.get("head"):
+            v_obj["head"] = head_sha
+        if diff_sha:
+            v_obj["diff_sha256"] = diff_sha
+        v_obj["verdict_version"] = "v%d" % k
+        if args.stage:
+            v_obj["stage"] = args.stage
+
+        atomic_write_json(hist_path, v_obj)
+        atomic_write_json(v_path, v_obj)
+
+        rec.setdefault("verdicts", []).append({
+            "file": base_name,
+            "history_file": os.path.join("verdict-history", hist_name),
+            "version": "v%d" % k,
+            "gate": args.gate,
+            "attempt": args.attempt,
+            "stage": args.stage,
+            "verdict": v_obj.get("verdict"),
+            "tree_sha": tree_sha,
+            "diff_sha256": diff_sha,
+            "recorded_at": now_utc(),
+        })
+        save_record(run_dir, rec)
+
+    print("verdict %s pinned as v%d%s" % (base_name, k, (" (diff %s)" % diff_sha[:12] if diff_sha else "")))
+
+
+def _validate_audit_file(path):
+    try:
+        a = json.load(open(path, encoding="utf-8"))
+        ok = isinstance(a, list) and all(
+            isinstance(p, dict)
+            and all(isinstance(p.get(k), str) and p[k].strip() for k in ("promise", "plan_location", "evidence", "confidence"))
+            and p["confidence"] in ("high", "medium", "low")
+            for p in a
+        )
+    except Exception:
+        return None
+    if not ok:
+        return None
+    return len(a), sum(1 for p in a if p["evidence"] == "GAP")
+
+
+def cmd_audit(args):
+    run_dir = os.path.abspath(args.run_dir)
+    if not os.path.isdir(run_dir):
+        die("run dir does not exist: %s" % run_dir)
+    res = _validate_audit_file(args.audit_json) if os.path.isfile(args.audit_json) else None
+    diff_sha = sha256_file(args.diff) if (args.diff and os.path.isfile(args.diff)) else None
+    tree_sha, _ = read_tree_file(args.tree)
+
+    with locked_dir(run_dir):
+        rec = load_record(run_dir)
+        orig_path = os.path.join(run_dir, "promise-audit.orig.json")
+        if res is not None and not os.path.exists(orig_path):
+            shutil.copyfile(args.audit_json, orig_path)
+
+        orig_res = _validate_audit_file(orig_path) if os.path.isfile(orig_path) else None
+        entry = {
+            "phase": args.phase or "3a",
+            "status": "ok" if res is not None else "incomplete",
+            "total": res[0] if res is not None else None,
+            "gaps": res[1] if res is not None else None,
+            "orig_total": orig_res[0] if orig_res is not None else None,
+            "orig_gaps": orig_res[1] if orig_res is not None else None,
+            "tree_sha": tree_sha,
+            "diff_sha256": diff_sha,
+            "recorded_at": now_utc(),
+        }
+        rec.setdefault("audits", []).append(entry)
+        save_record(run_dir, rec)
+
+    if res is None:
+        print("incomplete")
+    elif orig_res is not None and len(rec["audits"]) > 1:
+        print("%d %d orig:%d" % (res[0], res[1], orig_res[1]))
+    else:
+        print("%d %d" % (res[0], res[1]))
+
+
+def cmd_audit_stale(args):
+    run_dir = os.path.abspath(args.run_dir)
+    rec = load_record(run_dir)
+    audits = rec.get("audits") or []
+    if not audits:
+        print("none")
+        return
+    latest = audits[-1]
+    worktree = os.path.abspath(args.root) if args.root else (rec.get("worktree") or os.getcwd())
+    recorded_tree = latest.get("tree_sha")
+    recorded_diff = latest.get("diff_sha256")
+
+    if recorded_tree:
+        tmp_tree = os.path.join(run_dir, ".audit-stale-tree.%d" % os.getpid())
+        rc, _, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-snapshot"), "capture", tmp_tree], cwd=worktree)
+        live_tree, _ = read_tree_file(tmp_tree) if rc == 0 else (None, None)
+        try:
+            os.unlink(tmp_tree)
+        except OSError:
+            pass
+        if not live_tree:
+            print("unknown")
+            sys.exit(1)
+        if live_tree != recorded_tree:
+            print("stale")
+            sys.exit(1)
+        print("fresh")
+        return
+
+    base_sha = args.base or rec.get("base_sha")
+    if recorded_diff and base_sha:
+        try:
+            r = subprocess.run(
+                [os.path.join(KOJI_BIN, "koji-review-diff"), base_sha],
+                cwd=worktree,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError):
+            print("unknown")
+            sys.exit(1)
+        if r.returncode != 0:
+            print("unknown")
+            sys.exit(1)
+        live_sha = hashlib.sha256(r.stdout).hexdigest()
+        if live_sha != recorded_diff:
+            print("stale")
+            sys.exit(1)
+        print("fresh")
+        return
+
+    print("unknown")
+    sys.exit(1)
+
+
+def cmd_audit_prompt(args):
+    run_dir = os.path.abspath(args.run_dir)
+    plan_path = os.path.join(run_dir, "plan.frozen.md")
+    diff_path = os.path.join(run_dir, "final-diff.patch")
+    if not os.path.isfile(plan_path):
+        die("audit-prompt: missing frozen plan %s" % plan_path, 79)
+    if not os.path.isfile(diff_path):
+        die("audit-prompt: missing diff %s" % diff_path, 79)
+
+    tpl_path = os.path.join(KOJI_ROOT, "duet-impl", "references", "promise-audit-prompt.md")
+    try:
+        tpl_raw = open(tpl_path, encoding="utf-8").read()
+    except OSError as e:
+        die("audit-prompt: cannot read %s: %s" % (tpl_path, e), 79)
+
+    m = re.search(r"## Auditor prompt\s*\n+```\n(.*?)\n```", tpl_raw, re.S)
+    if not m:
+        die("audit-prompt: missing '## Auditor prompt' code block in %s" % tpl_path, 79)
+    body = m.group(1)
+
+    rc, lead_cli, _ = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "cli"])
+    if rc != 0 or not lead_cli:
+        die("audit-prompt: unknown lead (koji-lead cli failed)", 79)
+
+    diff_sha = sha256_file(diff_path)
+    walk_scope = args.walk_scope or "Full plan"
+
+    if lead_cli == "claude":
+        # Claude Code lead has Read tool and can read $RUN_DIR paths in chunks.
+        plan_val = (
+            "PLAN FILE PATH: %s\n"
+            "Read the whole frozen plan from that path with the Read tool, in parts if it is long."
+            % plan_path
+        )
+        diff_val = (
+            "DIFF FILE PATH: %s\n"
+            "DIFF SHA-256: %s\n"
+            "Read the whole cumulative diff from that path with the Read tool, in parts if it is long."
+            % (diff_path, diff_sha)
+        )
+    else:
+        # Codex and agy CLI adapters cannot read $RUN_DIR outside the repo: inline frozen inputs.
+        plan_val = open(plan_path, encoding="utf-8", errors="replace").read().rstrip("\n")
+        diff_val = open(diff_path, encoding="utf-8", errors="replace").read().rstrip("\n")
+
+    tokens = {
+        "walk_scope": walk_scope,
+        "plan_text": plan_val,
+        "diff_text": diff_val,
+    }
+
+    def sub_tok(match):
+        key = match.group(1)
+        if key in tokens:
+            return tokens[key]
+        return match.group(0)
+
+    rendered = re.sub(r"\{([a-z_]+)\}", sub_tok, body) + "\n"
+    if args.out:
+        atomic_write_text(args.out, rendered)
+        print(args.out)
+    else:
+        sys.stdout.write(rendered)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="koji-run-record")
+    sub = p.add_subparsers(dest="subcmd")
+
+    ps = sub.add_parser("start")
+    ps.add_argument("run_dir")
+    ps.add_argument("--skill", required=True)
+    ps.add_argument("--plan")
+    ps.add_argument("--walk")
+    ps.add_argument("--base")
+    ps.add_argument("--branch")
+    ps.add_argument("--setup")
+    ps.add_argument("--final-setup")
+    ps.add_argument("--setup-source")
+    ps.add_argument("--final-source")
+    ps.add_argument("--worktree")
+    ps.add_argument("--resume-from")
+    ps.add_argument("--exclude", action="append")
+    ps.add_argument("--freeze", action="append")
+
+    pf = sub.add_parser("finish")
+    pf.add_argument("run_dir")
+    pf.add_argument("--result")
+    pf.add_argument("--tree")
+    pf.add_argument("--base")
+    pf.add_argument("--root")
+
+    psum = sub.add_parser("summary")
+    psum.add_argument("run_dir")
+
+    pr = sub.add_parser("receipt")
+    pr.add_argument("run_dir")
+    pr.add_argument("gate_id")
+    pr.add_argument("--attempt", type=int, required=True)
+    pr.add_argument("--tree", required=True)
+    pr.add_argument("--cmd", required=True)
+    pr.add_argument("--exit", type=int, required=True)
+    pr.add_argument("--check")
+    pr.add_argument("--expected-tests", action="store_true")
+    pr.add_argument("--tests", type=int)
+    pr.add_argument("--skips", type=int)
+    pr.add_argument("--required-skip", action="append")
+    pr.add_argument("--target")
+    pr.add_argument("--selector")
+    pr.add_argument("--tool-ver")
+    pr.add_argument("--bundle")
+
+    pgc = sub.add_parser("gate-check")
+    pgc.add_argument("run_dir")
+    pgc.add_argument("gate_id")
+    pgc.add_argument("--attempt", type=int, required=True)
+    pgc.add_argument("--tree", required=True)
+    pgc.add_argument("--require", action="append")
+
+    pv = sub.add_parser("verdict")
+    pv.add_argument("run_dir")
+    pv.add_argument("verdict_json")
+    pv.add_argument("--diff")
+    pv.add_argument("--tree")
+    pv.add_argument("--gate")
+    pv.add_argument("--attempt", type=int)
+    pv.add_argument("--stage")
+
+    pa = sub.add_parser("audit")
+    pa.add_argument("run_dir")
+    pa.add_argument("audit_json")
+    pa.add_argument("--diff")
+    pa.add_argument("--tree")
+    pa.add_argument("--phase")
+
+    pas = sub.add_parser("audit-stale")
+    pas.add_argument("run_dir")
+    pas.add_argument("--base")
+    pas.add_argument("--root")
+
+    pap = sub.add_parser("audit-prompt")
+    pap.add_argument("run_dir")
+    pap.add_argument("--walk-scope")
+    pap.add_argument("--out")
+
+    args = p.parse_args()
+    handlers = {
+        "start": cmd_start,
+        "finish": cmd_finish,
+        "summary": cmd_summary,
+        "receipt": cmd_receipt,
+        "gate-check": cmd_gate_check,
+        "verdict": cmd_verdict,
+        "audit": cmd_audit,
+        "audit-stale": cmd_audit_stale,
+        "audit-prompt": cmd_audit_prompt,
+    }
+    if args.subcmd not in handlers:
+        p.print_help(sys.stderr)
+        sys.exit(2)
+    handlers[args.subcmd](args)
+
+
+if __name__ == "__main__":
+    main()

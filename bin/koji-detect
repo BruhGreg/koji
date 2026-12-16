@@ -134,6 +134,20 @@ _emit WRAP_STARTER "$(_resolve "wrap.starter_prompt" "true")"
 # or a shell command. /wrap itself never prompts; the duet skills ask for their
 # reviewer setup at run start (koji-duet-setup), so neither has yaml keys here.
 _emit WRAP_COMMIT_GATE "$(_resolve "wrap.commit_gate" "auto")"
+_RAW_GATE_TO="$(_resolve "wrap.commit_gate_timeout" "300")"
+case "$_RAW_GATE_TO" in
+  ''|*[!0-9]*)
+    echo "koji-detect: wrap.commit_gate_timeout='$_RAW_GATE_TO' is not a positive integer — using 300" >&2
+    _RAW_GATE_TO=300 ;;
+  *)
+    if [ "${#_RAW_GATE_TO}" -gt 6 ] || [ "$((10#$_RAW_GATE_TO))" -le 0 ]; then
+      echo "koji-detect: wrap.commit_gate_timeout='$_RAW_GATE_TO' is not a positive integer — using 300" >&2
+      _RAW_GATE_TO=300
+    else
+      _RAW_GATE_TO="$((10#$_RAW_GATE_TO))"
+    fi ;;
+esac
+_emit WRAP_COMMIT_GATE_TIMEOUT "$_RAW_GATE_TO"
 
 # Commit strategy preference (persisted via koji-config)
 COMMIT_STRATEGY="$("$KOJI_SKILLS/bin/koji-config" get commit_strategy 2>/dev/null || true)"

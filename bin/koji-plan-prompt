@@ -1,0 +1,259 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+# ^ sh runs koji-py (the first real Python 3: python3, python or py -3) on
+# this file; Python reads that line as a string and goes on.
+"""koji-plan-prompt — deterministic prompt builder for /duet-plan reviewer and step-back rounds.
+
+Usage:
+  koji-plan-prompt <main|second|lead|gate|stepback> <run_dir> <round>
+                   [--project-root <dir>] [--out <file>]
+
+Modes:
+  main      Main reviewer slot (outside voice, or single lead critic under strategy claude)
+  second    Second outside critic in pair mode (reads outside2/round-(N-1).md only if counted)
+  lead      Lead-family critic in `both` mode (appends read-only clause)
+  gate      Lock-gate cold reviewer (always empty prior critique for main or second critic)
+  stepback  Round-N fresh step-back reader over round-(N-1) draft + all open critiques
+
+Exits 79 (fail closed) on missing required inputs, unknown lead, or any
+unrecognized template placeholder. Substitutes template tokens in a single pass
+so literal `{...}` text inside the plan or critiques is preserved verbatim.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+KOJI_BIN = os.path.dirname(os.path.abspath(__file__))
+KOJI_ROOT = os.path.dirname(KOJI_BIN)
+
+
+def die(msg, code=79):
+    sys.stderr.write("koji-plan-prompt: %s\n" % msg)
+    sys.exit(code)
+
+
+def read_file(path, required=False, label=None):
+    if not os.path.isfile(path):
+        if required:
+            die("missing %s (%s)" % (label or path, path))
+        return ""
+    try:
+        txt = open(path, encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        if required:
+            die("cannot read %s: %s" % (path, e))
+        return ""
+    if required and not txt.strip():
+        die("empty %s (%s)" % (label or path, path))
+    return txt
+
+
+def run_cmd(args):
+    try:
+        r = subprocess.run(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=30,
+        )
+        return r.returncode, r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return 125, ""
+
+
+def extract_fenced_block(md_text, heading_regex, label):
+    m = re.search(heading_regex, md_text, re.M)
+    if not m:
+        die("missing section %s in prompt-templates.md" % label)
+    rest = md_text[m.end():]
+    # Stop at the next level-2 heading so we never cross into another template.
+    nxt = re.search(r"^##\s+", rest, re.M)
+    sec = rest[:nxt.start()] if nxt else rest
+    bm = re.search(r"```\n(.*?)\n```", sec, re.S)
+    if not bm:
+        die("missing fenced template block under %s" % label)
+    return bm.group(1)
+
+
+def extract_readonly_clause():
+    p = os.path.join(KOJI_ROOT, "references", "reviewer-backend.md")
+    txt = read_file(p, required=True, label="references/reviewer-backend.md")
+    m = re.search(r"^### Read-only clause[^\n]*\n(.*?)(?=^### |\Z)", txt, re.M | re.S)
+    if not m:
+        die("missing '### Read-only clause' in references/reviewer-backend.md")
+    lines = []
+    for ln in m.group(1).splitlines():
+        if ln.startswith("> "):
+            lines.append(ln[2:])
+        elif ln == ">":
+            lines.append("")
+    clause = "\n".join(lines).strip()
+    if not clause:
+        die("empty '### Read-only clause' in references/reviewer-backend.md")
+    return clause
+
+
+def render_template(template_str, tokens):
+    # Validate ONLY tokens appearing in the template itself (not in substituted values).
+    needed = set(re.findall(r"\{([A-Za-z0-9_]+)\}", template_str))
+    missing = sorted(needed - set(tokens.keys()))
+    if missing:
+        die("unrecognized template placeholder(s): %s" % ", ".join(missing))
+    return re.sub(r"\{([A-Za-z0-9_]+)\}", lambda m: tokens[m.group(1)], template_str)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="koji-plan-prompt")
+    ap.add_argument("mode", choices=("main", "second", "lead", "gate", "stepback"))
+    ap.add_argument("run_dir")
+    ap.add_argument("round", type=int)
+    ap.add_argument("--project-root")
+    ap.add_argument("--out")
+    ap.add_argument("--templates")
+    args = ap.parse_args()
+
+    if args.round < 1:
+        die("round must be >= 1, got %d" % args.round)
+    run_dir = os.path.abspath(args.run_dir)
+    if not os.path.isdir(run_dir):
+        die("run dir does not exist: %s" % run_dir)
+
+    rc_cli, lead_cli = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "cli"])
+    rc_name, lead_name = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "name"])
+    if rc_cli != 0 or not lead_cli or rc_name != 0 or not lead_name:
+        die("unknown lead (koji-lead cli/name failed)")
+
+    topic = read_file(os.path.join(run_dir, "topic.txt"), required=True, label="topic.txt").strip()
+    project_root = args.project_root or os.environ.get("PROJECT_ROOT") or ""
+    if not project_root:
+        rc_git, git_top = run_cmd(["git", "rev-parse", "--show-toplevel"])
+        if rc_git == 0 and git_top:
+            project_root = git_top
+    if not project_root:
+        die("cannot determine project root (pass --project-root or set PROJECT_ROOT)")
+
+    ledger = read_file(os.path.join(run_dir, "ledger.md"), required=False).strip()
+    settled_points = ledger if ledger else "(none yet)"
+
+    tpl_path = args.templates or os.path.join(KOJI_ROOT, "duet-plan", "references", "prompt-templates.md")
+    tpl_md = read_file(
+        tpl_path,
+        required=True,
+        label="duet-plan/references/prompt-templates.md",
+    )
+
+    if args.mode == "stepback":
+        if args.round < 2:
+            die("stepback requires round >= 2, got %d" % args.round)
+        prev = args.round - 1
+        lead_plan = read_file(
+            os.path.join(run_dir, "round-%d-%s.md" % (prev, lead_cli)),
+            required=True,
+            label="round-%d draft" % prev,
+        ).rstrip("\n")
+
+        prev_be_lines = read_file(os.path.join(run_dir, "round-%d-backend.txt" % prev)).splitlines()
+        prev_be = prev_be_lines[0].strip() if prev_be_lines else ""
+
+        crit_parts = []
+        slot_txt = read_file(os.path.join(run_dir, "round-%d-critique.md" % prev)).strip()
+        if slot_txt:
+            crit_parts.append("### Reviewer critique (round %d)\n\n%s" % (prev, slot_txt))
+        # Match koji-plan-draft: only include the lead-family critique file when prev was `both`
+        # (on `both:codex-unavailable` it was copied into the slot; on `*+lock-gate` it was archived before the gate).
+        if prev_be == "both":
+            lead_c = read_file(os.path.join(run_dir, "round-%d-%s-critique.md" % (prev, lead_cli))).strip()
+            if lead_c:
+                crit_parts.append("### %s critic (round %d)\n\n%s" % (lead_name, prev, lead_c))
+        pair_rec = read_file(os.path.join(run_dir, "round-%d-pair.txt" % prev)).splitlines()
+        pair_rec_0 = pair_rec[0].strip() if pair_rec else ""
+        if pair_rec_0.startswith("counted"):
+            o2_txt = read_file(os.path.join(run_dir, "outside2", "round-%d.md" % prev)).strip()
+            if o2_txt:
+                crit_parts.append("### Second outside critic (round %d)\n\n%s" % (prev, o2_txt))
+        if not crit_parts:
+            die("stepback: no critique files found for round %d" % prev)
+
+        body = extract_fenced_block(tpl_md, r"^## STEP BACK\b", "## STEP BACK")
+        rendered = render_template(body, {
+            "topic": topic,
+            "lead_plan": lead_plan,
+            "settled_points": settled_points,
+            "open_critique": "\n\n".join(crit_parts),
+        })
+        rendered = rendered.rstrip("\n") + "\n\n" + extract_readonly_clause() + "\n"
+    else:
+        lead_plan = read_file(
+            os.path.join(run_dir, "round-%d-%s.md" % (args.round, lead_cli)),
+            required=True,
+            label="round-%d draft" % args.round,
+        ).rstrip("\n")
+
+        cur_be_lines = read_file(os.path.join(run_dir, "round-%d-backend.txt" % args.round)).splitlines()
+        cur_be = cur_be_lines[0].strip() if cur_be_lines else ""
+
+        prior = ""
+        if args.mode == "gate" or args.round == 1 or cur_be.endswith("+lock-gate"):
+            prior = ""
+        else:
+            prev = args.round - 1
+            prev_be_lines = read_file(os.path.join(run_dir, "round-%d-backend.txt" % prev)).splitlines()
+            prev_be = prev_be_lines[0].strip() if prev_be_lines else ""
+
+            def _lead_prior():
+                if prev_be == "both" or prev_be.endswith("+lock-gate"):
+                    return read_file(os.path.join(run_dir, "round-%d-%s-critique.md" % (prev, lead_cli))).strip()
+                if prev_be in ("claude", "codex-quota-substituted", "codex-error-substituted", "both:codex-unavailable"):
+                    return read_file(os.path.join(run_dir, "round-%d-critique.md" % prev)).strip()
+                return ""
+
+            def _outside_prior():
+                if prev_be in ("codex", "both", "both:claude-unavailable") or prev_be.endswith("+lock-gate"):
+                    return read_file(os.path.join(run_dir, "round-%d-critique.md" % prev)).strip()
+                return ""
+
+            if args.mode == "second":
+                pair_rec = read_file(os.path.join(run_dir, "round-%d-pair.txt" % prev)).splitlines()
+                pair_rec_0 = pair_rec[0].strip() if pair_rec else ""
+                if pair_rec_0.startswith("counted"):
+                    prior = read_file(os.path.join(run_dir, "outside2", "round-%d.md" % prev)).strip()
+            elif args.mode == "lead":
+                prior = _lead_prior()
+            elif args.mode == "main":
+                if cur_be in ("claude", "codex-quota-substituted", "codex-error-substituted"):
+                    prior = _lead_prior()
+                else:
+                    prior = _outside_prior()
+
+        body = extract_fenced_block(tpl_md, r"^## REVIEWER\b", "## REVIEWER")
+        rendered = render_template(body, {
+            "lead_name": lead_name,
+            "topic": topic,
+            "project_root": project_root,
+            "lead_plan": lead_plan,
+            "prior_critique_or_empty": prior if prior else "(no prior critique)",
+            "settled_points": settled_points,
+        })
+        if args.mode == "lead":
+            rendered = rendered.rstrip("\n") + "\n\n" + extract_readonly_clause() + "\n"
+        else:
+            rendered = rendered.rstrip("\n") + "\n"
+
+    if args.out:
+        out_abs = os.path.abspath(args.out)
+        os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+        tmp = out_abs + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(rendered)
+        os.replace(tmp, out_abs)
+        print(out_abs)
+    else:
+        sys.stdout.write(rendered)
+
+
+if __name__ == "__main__":
+    main()

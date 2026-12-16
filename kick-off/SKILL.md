@@ -397,7 +397,7 @@ Read these files and internalize the content — do NOT dump them back to the us
 
 1. `$DOCS_PATH/AI_HANDOFF.md` — project state, architecture rules, gotchas
 2. `$TODO_PATH` — open tasks, tech debt, blockers (if `$HAS_TODO` is `true`)
-3. **Lessons (focus-filtered).** Prefer the focus-filtered candidate set via the helper; for a small `lessons.md` (≤ ~40 entries) you may read it directly and judge relevance yourself — the pre-filter is an optimization for large corpora, not a wall (a direct read replaces the helper's tally line: `source ~/.claude/skills/koji/bin/koji-source koji-detect; printf 'lessons %s\n' "$(wc -c < "$DOCS_PATH/lessons.md" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"`). Derive a focus string from (a) the user-provided focus arg if any, (b) the last session's "Notes for Next Session" field (read from `$DOCS_PATH/agent-session.md`), (c) the first 3 open items in `$TODO_PATH` if `$HAS_TODO`, and (d) the **active-plan slugs** — the session's current work, which Notes/TODO often miss (the same blind spot 2b's plan auto-load exists to cover). Concatenate with spaces:
+3. **Lessons (focus-filtered).** Prefer the focus-filtered candidate set via the helper; for a small `lessons.md` (≤ ~40 entries) you may read it directly and judge relevance yourself — the pre-filter is an optimization for large corpora, not a wall (a direct read replaces the helper's tally line: `source ~/.claude/skills/koji/bin/koji-source koji-detect; printf 'lessons %s\n' "$(wc -c < "$DOCS_PATH/lessons.md" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"`). Derive a focus string from (a) the user-provided focus arg if any, (b) the last session's "Notes for Next Session" field (read from `$DOCS_PATH/agent-session.md`), (c) up to 10 open items in `$TODO_PATH` if `$HAS_TODO`, and (d) the **active-plan slugs** — the session's current work, which Notes/TODO often miss (the same blind spot 2b's plan auto-load exists to cover). Concatenate with spaces:
 
    ```bash
    source ~/.claude/skills/koji/bin/koji-source koji-detect
@@ -431,7 +431,7 @@ Read these files and internalize the content — do NOT dump them back to the us
      [ -n "$ap_path" ] && PLAN_SLUGS="$PLAN_SLUGS $(basename "$ap_path" .md | tr '-' ' ')"
    done <<< "$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)"
    FOCUS="$FOCUS $PLAN_SLUGS"
-   LESSONS=$(~/.claude/skills/koji/bin/koji-doc-status --lessons-relevant --focus "$FOCUS" --limit 40 2>/dev/null)
+   LESSONS=$(~/.claude/skills/koji/bin/koji-doc-status --lessons-relevant --focus "$FOCUS" --limit 40 --max-bytes 24576 2>/dev/null)
    LESSONS_EXIT=$?
    printf '%s\n' "$LESSONS"   # the block's only output: a later block cannot read the variable
    printf 'lessons %s\n' "$(printf '%s' "$LESSONS" | wc -c | tr -d ' ')" >> "$SESSION_DIR/context-sizes"
@@ -741,19 +741,43 @@ One real total over everything kick-off loaded, whatever 2c did. Print it and pu
 ```bash
 source ~/.claude/skills/koji/bin/koji-source koji-detect
 ~/.claude/skills/koji/bin/koji-py -c "
-import sys
+import os, sys
+roots = []
+if len(sys.argv) > 2 and sys.argv[2]:
+    for r in (os.path.normpath(sys.argv[2]), os.path.realpath(sys.argv[2])):
+        r = r.rstrip('/') + '/'
+        if r not in roots:
+            roots.append(r)
 t = {}
 try:
     for line in open(sys.argv[1]):
         k, _, n = line.rpartition(' ')
         if k and n.strip().isdigit():
+            if ':' in k:
+                pfx, rel = k.split(':', 1)
+                cands = [os.path.normpath(rel)]
+                if os.path.isabs(rel):
+                    cands.append(os.path.realpath(rel))
+                for c in cands:
+                    for r in roots:
+                        if c.startswith(r):
+                            rel = c[len(r):]
+                            break
+                    else:
+                        continue
+                    break
+                rel = os.path.normpath(rel)
+                if rel.startswith('./'):
+                    rel = rel[2:]
+                k = '%s:%s' % (pfx, rel)
             t[k] = int(n)   # the last line per label wins
 except OSError:
     pass
 if t:
     top = sorted(t.items(), key=lambda kv: -kv[1])[:3]
-    print('Context loaded: ~%d tokens (largest: %s)' % (sum(t.values()) // 4, ', '.join('%s ~%d' % (k, n // 4) for k, n in top)))
-" "$SESSION_DIR/context-sizes" 2>/dev/null || :
+    tot = sum(t.values())
+    print('Context loaded: ~%d tokens (%.1f KB; largest: %s)' % (tot // 4, tot / 1024.0, ', '.join('%s ~%d' % (k, n // 4) for k, n in top)))
+" "$SESSION_DIR/context-sizes" "$PROJECT_ROOT" 2>/dev/null || :
 ```
 
 ### 3. Brief the user

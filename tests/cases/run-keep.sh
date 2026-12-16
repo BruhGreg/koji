@@ -120,3 +120,173 @@ test_a_stale_kept_dir_never_survives_a_skip() {
   assert_exit 0 "$RC"
   [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "the old licence is gone"
 }
+
+test_review_dir_work_notes_and_verdict_history_are_kept_under_one_licence() {
+  _proj
+  local REV="$TMP/rev"; rm -rf "$REV"; mkdir -p "$REV/verdict-history" "$R/work" "$R/verdict-history"
+  printf '{"schema_version":1}\n' > "$R/run-record.json"
+  printf 'codex|max|xhigh|opus|one|auto\n' > "$R/duet-setup.final"
+  printf '[]\n' > "$R/promise-audit.orig.json"
+  printf '[{"gate":"g1"}]\n' > "$R/gate-g1-receipts.json"
+  printf 'lead note 1\n' > "$R/work/notes.md"
+  printf 'run note\n' > "$R/run-notes.md"
+  printf 'work note\n' > "$R/work-summary.md"
+  printf '{"verdict":"PASS"}\n' > "$R/verdict-history/001-gate.json"
+  printf '{"verdict":"PASS"}\n' > "$REV/verdict.json"
+  printf '{"applied":[]}\n' > "$REV/applied.json"
+  printf '{"schema_version":1,"skill":"duet-review"}\n' > "$REV/run-record.json"
+  printf 'codex|max|xhigh|opus|one|auto\n' > "$REV/duet-setup"
+  printf 'agy xhigh — ok\n' > "$REV/outside.provider"
+  printf '{"attempts":[]}\n' > "$REV/outside.provider.meta.json"
+  printf '{"verdict":"PASS"}\n' > "$REV/verdict-history/001-prelim.json"
+  printf 'huge diff\n' > "$REV/diff.patch"
+
+  _rk full-plan --review-dir "$REV"
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"
+  local rel; rel="$(cat "$TMP/out")"
+  local D="$P/$rel"
+  [ -f "$D/.koji-keep-complete" ] && _ok || _fail ".koji-keep-complete missing"
+  [ -f "$R/kept-dir" ] && _ok || _fail "kept-dir missing"
+  local f
+  for f in run-record.json duet-setup.final promise-audit.orig.json gate-g1-receipts.json \
+           run-notes.md work-summary.md work/notes.md verdict-history/001-gate.json \
+           review/verdict.json review/applied.json review/run-record.json review/duet-setup \
+           review/outside.provider review/outside.provider.meta.json review/verdict-history/001-prelim.json; do
+    [ -f "$D/$f" ] && _ok || _fail "missing kept file: $f"
+  done
+  [ ! -e "$D/review/diff.patch" ] && _ok || _fail "review diff.patch must not be kept"
+
+  # Partial copy failure inside --review-dir suppresses BOTH .koji-keep-complete and kept-dir!
+  chmod 000 "$REV/applied.json"
+  _rk fail-plan --review-dir "$REV"
+  chmod 644 "$REV/applied.json"
+  assert_exit 0 "$RC"
+  local rel2; rel2="$(cat "$TMP/out")"
+  [ ! -e "$P/$rel2/.koji-keep-complete" ] && _ok || _fail "partial review copy must not write .koji-keep-complete"
+  [ ! -e "$R/kept-dir" ] && _ok || _fail "partial review copy must not write kept-dir"
+}
+
+test_prune_lists_and_retires_only_provably_landed_runs() {
+  P="$TMP/prune-proj"; rm -rf "$P"; mkdir -p "$P/.koji/plans" "$P/.koji/runs" "$P/src"
+  ( cd "$P" && git init -q -b main && printf 'docs_dir: .koji\n' > .koji.yaml && printf '*\n' > .koji/runs/.gitignore \
+    && printf 'v1\n' > src/app.txt && git add -A \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init )
+
+  # 1. Pre-0.17 kept dir (no run-record.json / .koji-keep-complete) -> never auto-removed
+  mkdir -p "$P/.koji/runs/2026-01-01-duet-impl-legacy"
+  printf 'PASS\n' > "$P/.koji/runs/2026-01-01-duet-impl-legacy/final-result"
+
+  # 2. Unmerged feature branch plan -> KEPT
+  ( cd "$P" && git checkout -q -b feat-unmerged \
+    && printf -- '---\nstatus: completed\n---\n# Unmerged\n' > .koji/plans/unmerged.md \
+    && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm unmerged \
+    && git checkout -q main )
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-unmerged"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-unmerged/.koji-keep-complete"
+  printf '{"plan":".koji/plans/unmerged.md","final_result":"PASS"}\n' > "$P/.koji/runs/2026-12-16-duet-impl-unmerged/run-record.json"
+
+  # 3. Completed on main, but open pending-checks -> KEPT
+  mkdir -p "$P/.koji/plans"
+  printf -- '---\nstatus: completed\npending-checks: [qa-smoke]\n---\n# OpenCheck\n\nRun: 2026-12-16-duet-impl-opencheck\n' > "$P/.koji/plans/opencheck.md"
+
+  # 4. Completed on main, basename cited (squash-merge proof!) -> ELIGIBLE
+  printf -- '---\nstatus: completed\npending-checks: [qa-smoke]\ncheck-qa-smoke: "PASS 2026-12-16"\n---\n# Cited\n\nKept: .koji/runs/2026-12-16-duet-impl-cited\n' > "$P/.koji/plans/cited.md"
+
+  # 5. Completed on main, final_tree matches main on touched_paths -> ELIGIBLE
+  printf 'v2\n' > "$P/src/app.txt"
+  printf -- '---\nstatus: completed\n---\n# TreeMatch\n' > "$P/.koji/plans/treematch.md"
+
+  ( cd "$P" && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm land )
+  local MAIN_TREE; MAIN_TREE="$(git -C "$P" rev-parse HEAD^{tree})"
+  local INIT_TREE; INIT_TREE="$(git -C "$P" rev-parse HEAD~1^{tree})"
+
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-opencheck"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-opencheck/.koji-keep-complete"
+  printf '{"plan":".koji/plans/opencheck.md","final_result":"PASS"}\n' > "$P/.koji/runs/2026-12-16-duet-impl-opencheck/run-record.json"
+
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-cited"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-cited/.koji-keep-complete"
+  printf '{"plan":".koji/plans/cited.md","final_result":"PASS"}\n' > "$P/.koji/runs/2026-12-16-duet-impl-cited/run-record.json"
+
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-treematch"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-treematch/.koji-keep-complete"
+  printf '{"plan":".koji/plans/treematch.md","final_result":"PASS","final_tree":"%s","touched_paths":["src/app.txt"]}\n' "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-treematch/run-record.json"
+
+  # 6. Ambiguous re-run: old tree on touched_paths, not cited -> KEPT
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-treematch-old"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-treematch-old/.koji-keep-complete"
+  printf '{"plan":".koji/plans/treematch.md","final_result":"PASS","final_tree":"%s","touched_paths":["src/app.txt"]}\n' "$INIT_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-treematch-old/run-record.json"
+
+  # 7. Tracked file inside an otherwise eligible dir -> refused by pre-delete safety check!
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-tracked"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-tracked/.koji-keep-complete"
+  printf '{"plan":".koji/plans/cited.md","final_result":"PASS","final_tree":"%s","touched_paths":["src/app.txt"]}\n' "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-tracked/run-record.json"
+  ( cd "$P" && git add -f .koji/runs/2026-12-16-duet-impl-tracked/.koji-keep-complete \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm tracked )
+
+  # List-only prune: reports 3 eligible (cited, treematch, tracked) + 1 pre-0.17, deletes NOTHING!
+  RC=0; ( cd "$P" && "$RK" prune ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"
+  assert_file_contains "3 completed+merged run(s) ready to retire" "$TMP/out"
+  assert_file_contains "1 pre-0.17 manual" "$TMP/out"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-cited" ] && _ok || _fail "list-only prune deleted cited"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-treematch" ] && _ok || _fail "list-only prune deleted treematch"
+
+  # Apply prune: deletes cited + treematch, skips tracked (safety check), keeps legacy/unmerged/opencheck/treematch-old!
+  RC=0; ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"
+  assert_file_contains "retired 2" "$TMP/out"
+  assert_file_contains "1 skipped (safety check)" "$TMP/out"
+  assert_file_contains "1 pre-0.17 manual" "$TMP/out"
+  [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-cited" ] && _ok || _fail "cited was not retired"
+  [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-treematch" ] && _ok || _fail "treematch was not retired"
+  [ -d "$P/.koji/runs/2026-01-01-duet-impl-legacy" ] && _ok || _fail "pre-0.17 legacy was deleted"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-unmerged" ] && _ok || _fail "unmerged run was deleted"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-opencheck" ] && _ok || _fail "open pending-check run was deleted"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-treematch-old" ] && _ok || _fail "ambiguous older re-run was deleted"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-tracked" ] && _ok || _fail "tracked dir was deleted despite safety check"
+}
+
+test_prune_boundary_match_and_literal_paths_and_plan_exclusion() {
+  P="$TMP/prune-edge"; rm -rf "$P"; mkdir -p "$P/.koji/plans" "$P/.koji/runs" "$P/src"
+  ( cd "$P" && git init -q -b main && printf 'docs_dir: .koji\n' > .koji.yaml && printf '*\n' > .koji/runs/.gitignore \
+    && printf 'v1\n' > "src/report " && git add -A \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init )
+
+  # 1. Plan cites ONLY 2026-12-16-duet-impl-api-2 -> 2026-12-16-duet-impl-api MUST NOT match! (Codex H1 / Claude #2)
+  printf -- '---\nstatus: completed\n---\n# API\n\nKept: .koji/runs/2026-12-16-duet-impl-api-2\n' > "$P/.koji/plans/api.md"
+  printf 'v2\n' > "$P/src/report "
+  ( cd "$P" && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm land )
+  local MAIN_TREE; MAIN_TREE="$(git -C "$P" rev-parse HEAD^{tree})"
+  # Now mutate the plan in a later commit (simulating Step 4 edit) while src/report  stays identical!
+  printf '\nNote after merge.\n' >> "$P/.koji/plans/api.md"
+  ( cd "$P" && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm plan-edit )
+
+  # Older run `api` (NOT cited — only `api-2` is cited) -> MUST stay kept!
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-api"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-api/.koji-keep-complete"
+  printf '{"plan":".koji/plans/api.md","final_result":"PASS"}\n' > "$P/.koji/runs/2026-12-16-duet-impl-api/run-record.json"
+
+  # Cited run `api-2` -> eligible!
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-api-2"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-api-2/.koji-keep-complete"
+  printf '{"plan":".koji/plans/api.md","final_result":"PASS"}\n' > "$P/.koji/runs/2026-12-16-duet-impl-api-2/run-record.json"
+
+  # Phantom/truncated path `src/report` (missing trailing space!) -> MUST NOT pass proof (b)! (Codex H2)
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-phantom"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-phantom/.koji-keep-complete"
+  printf '{"plan":".koji/plans/api.md","final_result":"PASS","final_tree":"%s","touched_paths":["src/report"]}\n' "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-phantom/run-record.json"
+
+  # Real literal trailing-space path + plan file in touched_paths (plan later edited) -> proof (b) SUCCEEDS! (Claude #7 + Codex H2)
+  mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-literal"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-literal/.koji-keep-complete"
+  printf '{"plan":".koji/plans/api.md","final_result":"PASS","final_tree":"%s","touched_paths":[".koji/plans/api.md","src/report "]}\n' "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-literal/run-record.json"
+
+  RC=0; ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"
+  assert_file_contains "retired 2" "$TMP/out"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-api" ] && _ok || _fail "api was falsely deleted by api-2 citation"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-phantom" ] && _ok || _fail "phantom path falsely authorized deletion"
+  [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-api-2" ] && _ok || _fail "exact-boundary api-2 was not retired"
+  [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-literal" ] && _ok || _fail "literal trailing-space + plan-excluded run was not retired"
+}

@@ -203,7 +203,7 @@ esac
 echo "Round $ROUND reviewer: $ROUND_BACKEND (lock gate: $LOCK_GATE)"
 ```
 
-Then **run the leg(s) matching `ROUND_BACKEND`**. Every leg fills the same "## REVIEWER — every round" template from `$PROMPT_TEMPLATES` — `{topic}`, `{project_root}`, `{lead_name}` = `koji-lead name`, `{lead_plan}` = contents of `$LEAD_FILE`, `{prior_critique_or_empty}` = the previous round's critique **from the same family** when one exists (empty on round 1 and at the lock gate, where codex reads the plan cold), `{settled_points}` = contents of `$RUN_DIR/ledger.md`, or `(none yet)`. The backend never changes the prompt. `codex` and `claude` write the critique to `$CRITIQUE_FILE` — the slot. **`both` runs the two legs in parallel** on the same draft: the codex leg writes the slot, the Claude leg writes `$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md` — two families never share a file (the slot rule). Dispatch both before returning control; collect each on its own notification. **A leg that is merely pending is not unavailable**: after the first notification, if the other leg has no terminal result yet (codex: no `.exit` file classified; Claude: no result), confirm what arrived and return control — the next notification re-invokes you. Degrade only on a terminal failure (codex non-`OK` state; Claude missing VERDICT twice). 2c runs once both families have a terminal result.
+Then **run the leg(s) matching `ROUND_BACKEND`**. Every leg builds its prompt deterministically through `bin/koji-plan-prompt` from `$PROMPT_TEMPLATES` (`main`, `second`, `lead`, or `gate` at the lock gate) — preserving the exact same-family prior critique rules, cold lock-gate priors, ledger settled points, and read-only clause without hand-assembly. The backend never changes the reviewer template. `codex` and `claude` write the critique to `$CRITIQUE_FILE` — the slot. **`both` runs the two legs in parallel** on the same draft: the codex leg writes the slot, the Claude leg writes `$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md` — two families never share a file (the slot rule). Dispatch both before returning control; collect each on its own notification. **A leg that is merely pending is not unavailable**: after the first notification, if the other leg has no terminal result yet (codex: no `.exit` file classified; Claude: no result), confirm what arrived and return control — the next notification re-invokes you. Degrade only on a terminal failure (codex non-`OK` state; Claude missing VERDICT twice). 2c runs once both families have a terminal result.
 
 ##### 2b — pair mode: the second outside critic (when `$RUN_DIR/outside-pair` exists)
 
@@ -233,12 +233,11 @@ Every dispatch of the codex leg below — an ordinary round, a `both` round, the
    # The provider comes from the run dir, never a variable: --only "" would walk the whole order.
    P2=$(~/.claude/skills/koji/bin/koji-plan-pair pin "$RUN_DIR") \
      || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "no pinned provider for the second outside critic"
-   # The same filled "## REVIEWER — every round" template as the codex leg; its
-   # {prior_critique_or_empty} is THIS slot's own previous critique —
-   # outside2/round-<ROUND-1>.md when round-<ROUND-1>-pair.txt reads `counted` —
-   # and empty on round 1 and at the lock gate.
-   CRITIQUE_PROMPT="<the filled template>"
-   printf '%s\n' "$CRITIQUE_PROMPT" > "$S2.prompt"
+   # Build the filled "## REVIEWER — every round" prompt deterministically (cold at the lock gate).
+   PROMPT_MODE=second
+   case "$(cat "$RUN_DIR/round-${ROUND}-backend.txt" 2>/dev/null)" in *+lock-gate) PROMPT_MODE=gate ;; esac
+   ~/.claude/skills/koji/bin/koji-plan-prompt "$PROMPT_MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$S2.prompt" >/dev/null \
+     || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "failed to build the second outside critic prompt"
    EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
      || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$S2.exit" 79 "cannot read the run's duet setup — effort unresolved"
    case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac
@@ -259,40 +258,19 @@ Every dispatch of the codex leg below — an ordinary round, a `both` round, the
 # a hole in it, or write output to the wrong path, and the reviewer's honest
 # answer to the wrong question then classifies as a clean pass.
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
-LEAD_NAME=$(~/.claude/skills/koji/bin/koji-lead name) || exit 1   # the reviewer is told who drafted
-# The draft is what the critic is being asked to review. $LEAD_FILE comes from
-# an earlier block, so in a fresh shell `cat` fails while the surrounding prompt
-# still builds — codex then critiques nothing, and an honest `VERDICT: AGREE`
-# classifies as OK and can lock.
-: "${LEAD_FILE:?LEAD_FILE unset — re-substitute it in this block}"
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-: "${CRITIQUE_FILE:?CRITIQUE_FILE unset — re-substitute it in this block}"
+: "${ROUND:?ROUND unset — re-substitute it in this block}"
+LEAD_CLI=$(~/.claude/skills/koji/bin/koji-lead cli) || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$RUN_DIR/round-${ROUND}-critique.md.exit" 79 "the lead is unknown"
+LEAD_FILE="$RUN_DIR/round-${ROUND}-${LEAD_CLI}.md"
+CRITIQUE_FILE="$RUN_DIR/round-${ROUND}-critique.md"
 [ -s "$LEAD_FILE" ] || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "plan draft missing or empty — not dispatching a critique of nothing"
-: "${TOPIC:?TOPIC unset — re-substitute it in this block}"
-# The agent fills the template into $CRITIQUE_PROMPT inline — example shape:
-CRITIQUE_PROMPT="You are the adversarial reviewer for a plan drafted by another agent in a separate context...
-
-TOPIC: $TOPIC
-REPOSITORY: $PROJECT_ROOT
-
-$LEAD_NAME's current plan:
-
----
-$(cat "$LEAD_FILE")
----
-
-(no prior critique on round 1)
-
-End with VERDICT line."
-
-# Prompt goes to a file and the outside voice reads it from stdin: a plan plus
-# prior rounds can exceed the argv ceiling (macOS ARG_MAX ≈ 1 MB shared with
-# env), and an E2BIG never starts a provider — empty .raw, which downstream reads
-# as "no critique". printf is a builtin, so writing the file has no such limit. A
-# redirect from a regular file EOFs immediately, preserving the old
-# `< /dev/null` guarantee that no provider blocks waiting on stdin.
+# Prompt goes to a file via koji-plan-prompt and the outside voice reads it from
+# stdin: avoids ARG_MAX / E2BIG and hand-assembled template drift (cold at lock gate).
 PROMPT_TXT="$CRITIQUE_FILE.prompt"
-printf '%s\n' "$CRITIQUE_PROMPT" > "$PROMPT_TXT"
+PROMPT_MODE=main
+case "$(cat "$RUN_DIR/round-${ROUND}-backend.txt" 2>/dev/null)" in *+lock-gate) PROMPT_MODE=gate ;; esac
+~/.claude/skills/koji/bin/koji-plan-prompt "$PROMPT_MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$PROMPT_TXT" >/dev/null \
+  || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "failed to build the reviewer prompt"
 # Fresh shell: the effort comes from the run's setup file, not a Step 1 variable.
 EFFORT=$(~/.claude/skills/koji/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) \
   || exec ~/.claude/skills/koji/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "cannot read the run's duet setup — effort unresolved"
@@ -364,8 +342,12 @@ If the Claude substitute itself fails twice (below), use the same fail-closed te
 Record the tree state first — the Claude backend has no `-s read-only` sandbox, only an instruction, so the run detects (not prevents) a reviewer that edits:
 
 ```bash
+: "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
+: "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
+: "${ROUND:?ROUND unset — re-substitute it in this block}"
 : "${CRITIQUE_FILE:?CRITIQUE_FILE unset — re-substitute it in this block}"   # an empty prefix would write ".fp" into the repo root
 ~/.claude/skills/koji/bin/koji-tree-fingerprint > "$CRITIQUE_FILE.fp"   # compared on collection
+~/.claude/skills/koji/bin/koji-plan-prompt lead "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$RUN_DIR/round-${ROUND}-lead.prompt" >/dev/null || exit 1
 ```
 
 **Call the `Agent` tool** — a literal tool call; do not narrate "spawning a reviewer" and write the critique yourself. The reviewer runs in a **fresh Agent context, never a fork** — a fork inherits the drafter's reasoning, which is exactly the blind spot an adversarial round exists to expose.
@@ -373,7 +355,7 @@ Record the tree state first — the Claude backend has no `-s read-only` sandbox
 - `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` (e.g. `koji-reviewer-max`) when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose`. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, re-dispatch with `general-purpose`.
 - `description`: `Duet plan round <ROUND>: reviewer critique (Claude)`
 - `model`: **omit this parameter** when `$CLAUDE_MODEL` is `inherit`; otherwise pass its value (`fable` / `opus` / `sonnet`)
-- `prompt`: the same filled "## REVIEWER — every round" template the codex leg composes, followed by the **read-only clause** from `../references/reviewer-backend.md`
+- `prompt`: the contents of `$RUN_DIR/round-${ROUND}-lead.prompt` (built by `koji-plan-prompt lead`, which already appends the **read-only clause** from `../references/reviewer-backend.md`; under Codex/agy lead pass that file on stdin to `koji-lead-exec`)
 - `run_in_background`: `true`
 
 Tell the user: *"Round $ROUND: $LEAD_CLI reviewer critiquing in the background."* Then return control. When the notification arrives, Write the `<result>` text (restoring `&lt;` and `&gt;`, then `&amp;`) via the Write tool to **`$CRITIQUE_FILE` — the slot** — or, on a `both` round, to **`$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md`** (the slot is the outside voice's). Confirm the last line is a `VERDICT:` marker. If it is missing and `B_RETRIED=0`, set `B_RETRIED=1` and re-invoke the same Agent call once with *"Your last response was missing the VERDICT line — re-output the same critique with the marker appended."*; a second miss → the DISAGREE terminal above — except on a `both` round, where the Claude critic alone is unavailable: record `both:claude-unavailable` (the slot holds codex's critique and the round proceeds on it; with codex *also* unavailable, `both:unavailable` + the DISAGREE terminal). **Do not run `koji-codex-classify` on it.** Then compare the tree fingerprint:
@@ -468,7 +450,7 @@ esac
 
 #### 2d-1. Step back (only when 2d-0 printed STEP BACK)
 
-Three rounds of patching drew new findings each time, so round 4 opens with a fresh reader instead of another patch. **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — with the "## STEP BACK" template from `$PROMPT_TEMPLATES`, as 2b's Claude critic is dispatched (same agent type, the setup's model, the read-only clause): `{topic}`, `{lead_plan}` = contents of `round-$((ROUND-1))-${LEAD_CLI}.md`, `{settled_points}` = contents of `$RUN_DIR/ledger.md` or `(none yet)`, `{open_critique}` = every critique of round `$((ROUND-1))` (the slot, and the Claude and second outside critiques when present, each under a one-line header). Write its reply to `$RUN_DIR/round-$ROUND-stepback.md`. An empty or failed reply is logged as `⚠ step back unavailable` and the round goes on without it.
+Three rounds of patching drew new findings each time, so round 4 opens with a fresh reader instead of another patch. First build its prompt deterministically with `~/.claude/skills/koji/bin/koji-plan-prompt stepback "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$RUN_DIR/round-${ROUND}-stepback.prompt"` (it fills "## STEP BACK" from `$PROMPT_TEMPLATES` with `round-$((ROUND-1))-${LEAD_CLI}.md`, `$RUN_DIR/ledger.md`, every open critique of round `$((ROUND-1))`, and appends the read-only clause). Then **Call the `Agent` tool** — a **fresh Agent context, never a fork**, in the background — as 2b's Claude critic is dispatched (same agent type, the setup's model) using `$RUN_DIR/round-${ROUND}-stepback.prompt` (or stdin to `koji-lead-exec` under a Codex/agy lead). Write its reply to `$RUN_DIR/round-$ROUND-stepback.md`. An empty or failed reply is logged as `⚠ step back unavailable` and the round goes on without it.
 
 #### 2d. Drafter responds (background)
 
@@ -687,6 +669,7 @@ duet-round-reviewers: $ROUND_LOG
 duet-outside: $OUTSIDE_LOG
 EOF
 if [ -n "$OUTSIDE_NOTES" ]; then printf 'duet-outside-notes: %s\n' "$OUTSIDE_NOTES" >> "$FM" || FM_FAILED=1; fi
+# If the plan is designed to be walked in parts with /duet-impl, add a `walks:` map to its front matter so --set-walk can complete it.
 if [ "$FM_FAILED" = 1 ]; then
   touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not write the front matter — nothing was written"; exit 1
 fi

@@ -84,7 +84,15 @@ case "${FAKE_CODEX_MODE:-ok}" in
     printf '%s\n' '{"type":"item.completed","item":{"id":"item_1","type":"error","message":"model rerouted: gpt-a -> gpt-b (capacity)"}}'
     msg '[]'; done_ ;;
   # the provider's content filter ends the turn; and a reply that only quotes it
-  filtered) failturn "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request." ;;
+  filtered)
+    printf '1\n' >> "$D/codex.calls"
+    failturn "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request." ;;
+  filtered-once)
+    printf '1\n' >> "$D/codex.calls"
+    if [ "$(wc -l < "$D/codex.calls" | tr -d ' ')" -eq 1 ]; then
+      failturn "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."
+    fi
+    reply '[]' ;;
   quotedfilter)
     start; msg 'The log says: This content was flagged for possible cybersecurity risk.'
     echo "Error: stream disconnected before completion" >&2; exit 1 ;;
@@ -836,14 +844,23 @@ test_a_model_reroute_is_noted() {
 }
 
 test_a_content_filter_refusal_is_named_in_the_record() {
-  # The record says why, so the caller can change the prompt instead of
-  # treating the voice as down. The exit code and the classifier's state stay.
+  # I3: codex retries a provider content-filter refusal once; if still refused,
+  # the record still names the filter and the classifier's state stays ERROR.
   _setup codex
   _run findings FAKE_CODEX_MODE=filtered
   assert_exit 1 "$RC" "codex's own exit code"
+  assert_eq "2" "$(wc -l < "$TMP/rec/codex.calls" | tr -d ' ')" "codex retried once after content filter"
   assert_eq "none - — codex: refused by the provider's filter" "$(_line1)"
+  assert_file_contains "codex: codex hit provider content filter — one retry" "$TMP/run/x.provider" "retry note in record"
+  [ -f "$TMP/run/x.provider.1.codex.try1.events" ] && _ok || _fail "try1 events preserved"
   assert_file_contains "koji-outside: codex failed: refused by the provider's filter" "$TMP/run/x.err"
   assert_eq ERROR "$(_state)" "the classifier's state is unchanged"
+  _setup codex
+  _run findings FAKE_CODEX_MODE=filtered-once
+  assert_exit 0 "$RC" "retry after transient content filter succeeds"
+  assert_eq "2" "$(wc -l < "$TMP/rec/codex.calls" | tr -d ' ')" "two codex calls total"
+  assert_contains "codex " "$(_line1)" "codex answered"
+  assert_file_contains "codex: codex hit provider content filter — one retry" "$TMP/run/x.provider"
   _setup codex
   _run findings FAKE_CODEX_MODE=quotedfilter
   assert_eq "none - — codex: error (exit 1)" "$(_line1)" "the phrase in a reply on stdout is not a refusal"
@@ -980,4 +997,197 @@ test_a_saved_order_with_no_voice_for_the_lead_walks_the_default() {
   assert_contains "agy " "$(_line1)" "agy answered"
   assert_file_contains "outside_order (codex) has no voice for a Codex lead — walked agy,claude" "$TMP/run/x.provider" "the record says so"
   if _started codex; then _fail "codex ran under a codex lead"; else _ok; fi
+
+  # P5: preflight also prints the fallback warning.
+  local pf_err=""
+  pf_err="$(env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$KOJI/bin/koji-outside-preflight" 2>&1 >/dev/null || true)"
+  assert_contains "outside_order (codex) has no voice for a Codex lead — walked agy,claude" "$pf_err" "preflight prints fallback warning"
+}
+
+test_meta_json_separates_requested_flagged_and_observed() {
+  # M2: meta.json keeps requested, flagged, and observed effort/model separate.
+  _setup agy claude
+  _run prose FAKE_AGY_EFFORTS="low,medium,high" FAKE_AGY_MODEL="gemini-4-neon"
+  assert_exit 0 "$RC"
+  [ -f "$TMP/run/x.provider.meta.json" ] && _ok || _fail "meta.json created"
+  local chk
+  chk="$("$KOJI/bin/koji-py" -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+a = d["attempts"][0]
+assert d["requested_effort"] == "xhigh"
+assert a["provider"] == "agy"
+assert a["requested_effort"] == "xhigh"
+assert a["flagged_effort"] == "high"
+assert a["observed_effort"] is None
+assert a["flagged_model"] == "gemini-4-neon"
+assert a["observed_model"] is None
+assert a["usable"] is True
+print("ok")
+' "$TMP/run/x.provider.meta.json")"
+  assert_eq "ok" "$chk" "agy meta separates requested/flagged/observed"
+
+  _setup claude
+  _run prose CODEX_THREAD_ID=t
+  assert_exit 0 "$RC"
+  chk="$("$KOJI/bin/koji-py" -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+a = d["attempts"][0]
+assert a["provider"] == "claude"
+assert a["observed_effort"] is None
+assert a["flagged_model"] is None
+assert a["observed_model"] is not None
+print("ok")
+' "$TMP/run/x.provider.meta.json")"
+  assert_eq "ok" "$chk" "claude meta records observed_model without fabricating observed_effort"
+}
+
+test_exclude_families_file_blocks_prior_author_family() {
+  # R1: $RECORD_DIR/exclude-families excludes prior authoring families across fresh shells.
+  _setup agy codex claude
+  printf 'claude\n' > "$TMP/run/exclude-families"
+  _run prose CODEX_THREAD_ID=t
+  assert_exit 0 "$RC" "walk skips both codex (lead) and claude (excluded), uses agy"
+  assert_contains "agy " "$(_line1)" "agy answered"
+  if _started claude; then _fail "excluded claude ran"; else _ok; fi
+
+  # Pinned --only on an excluded family refuses with exit 78.
+  _setup agy codex claude
+  printf 'claude\n' > "$TMP/run/exclude-families"
+  RC=0
+  env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect prose --only claude \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+  assert_exit 78 "$RC" "excluded --only claude refused with 78"
+}
+
+test_ssh_invalid_lead_family_gives_env_hint_not_koji_lead_set() {
+  # P6 #4: marker-free SSH session with KOJI_LEAD_FAMILY=codex gets KOJI_LEAD_FAMILY hint, not koji-lead set.
+  _setup agy codex
+  local pf_err="" rc=0
+  pf_err="$(env KOJI_LEAD_FAMILY=codex PATH="$PATH_FAKE" "$KOJI/bin/koji-outside-preflight" 2>&1)" || rc=$?
+  assert_exit 78 "$rc" "invalid KOJI_LEAD_FAMILY exits 78"
+  assert_contains "KOJI_LEAD_FAMILY=claude|gpt|gemini" "$pf_err" "env hint shown"
+  case "$pf_err" in *"koji-lead set"*) _fail "must not suggest koji-lead set for env harness" ;; *) _ok ;; esac
+}
+
+test_replay_reconstructs_completed_walk_with_zero_cli_calls_and_enforces_invariants() {
+  # R4: wrap fake-agy with an invocation counter to prove --replay runs ZERO provider CLIs.
+  _setup agy codex
+  mv "$TMP/fake/agy" "$TMP/fake/agy.real"
+  cat > "$TMP/fake/agy" <<FAKE
+#!/usr/bin/env bash
+echo x >> "$TMP/agy.calls"
+exec "$TMP/fake/agy.real" "\$@"
+FAKE
+  chmod +x "$TMP/fake/agy"
+  rm -f "$TMP/agy.calls"
+
+  _run findings FAKE_AGY_REPLY='[]'
+  assert_exit 0 "$RC" "initial dispatch succeeds"
+  local CALLS1; CALLS1="$(wc -l < "$TMP/agy.calls" | tr -d ' ')"
+  assert_eq "1" "$(wc -l < "$FAKE_AGY_DIR/stream.calls" | tr -d ' ')" "initial dispatch invoked agy stream once"
+  [ -f "$TMP/run/x.provider.dispatch.json" ] && _ok || _fail "dispatch journal created"
+  [ -f "$TMP/run/x.provider.1.agy.exit" ] && _ok || _fail "durable attempt .exit created"
+
+  # 1. Crash after walk_done: true (simulate lost x.raw / x.provider) -> --replay succeeds with ZERO CLI calls!
+  rm -f "$TMP/run/x.raw" "$TMP/run/x.provider" "$TMP/run/x.provider.meta.json"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings --replay \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+  assert_exit 0 "$RC" "replay returns 0"
+  assert_eq "$CALLS1" "$(wc -l < "$TMP/agy.calls" | tr -d ' ')" "replay made ZERO provider CLI calls (not even lookups)"
+  assert_eq "1" "$(wc -l < "$FAKE_AGY_DIR/stream.calls" | tr -d ' ')" "replay stream counter == 1"
+  assert_contains "agy " "$(_line1)" "replay restored .provider"
+  [ -f "$TMP/run/x.provider.meta.json" ] && _ok || _fail "replay restored .meta.json"
+  assert_eq "[]" "$(tr -d '[:space:]' < "$TMP/run/x.raw")" "replay restored stdout"
+
+  # Save valid record content to verify exit 81 never overwrites $RECORD.
+  local saved_rec; saved_rec="$(cat "$TMP/run/x.provider")"
+
+  # 2. Mutated prompt -> exit 81, $RECORD untouched!
+  printf 'different prompt\n' > "$TMP/prompt2"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings --replay \
+    < "$TMP/prompt2" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 81 "$RC" "mutated prompt exits 81"
+  assert_eq "$saved_rec" "$(cat "$TMP/run/x.provider")" "prompt mismatch leaves record untouched"
+
+  # 3. Different --only pin -> exit 81, $RECORD untouched!
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings --only agy --replay \
+    < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 81 "$RC" "different pin exits 81"
+  assert_eq "$saved_rec" "$(cat "$TMP/run/x.provider")" "pin mismatch leaves record untouched"
+
+  # 4. Different lead family -> exit 81, $RECORD untouched!
+  RC=0
+  env CODEX_THREAD_ID=t PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings --replay \
+    < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 81 "$RC" "different lead family exits 81"
+  assert_eq "$saved_rec" "$(cat "$TMP/run/x.provider")" "lead mismatch leaves record untouched"
+
+  # 5. Dirty working tree -> exit 81, $RECORD untouched!
+  echo dirty > "$TMP/repo/dirty.txt"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings --replay \
+    < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 81 "$RC" "dirty tree exits 81"
+  assert_eq "$saved_rec" "$(cat "$TMP/run/x.provider")" "tree mismatch leaves record untouched"
+  rm -f "$TMP/repo/dirty.txt"
+
+  # 6. Crash mid-walk (walk_done: false) -> exit 80, $RECORD untouched!
+  "$KOJI/bin/koji-py" -c '
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p)); d["walk_done"] = False
+json.dump(d, open(p, "w"))
+' "$TMP/run/x.provider.dispatch.json"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings --replay \
+    < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 80 "$RC" "walk_done=false exits 80"
+  assert_eq "$saved_rec" "$(cat "$TMP/run/x.provider")" "walk_done=false leaves record untouched"
+  assert_eq "$CALLS1" "$(wc -l < "$TMP/agy.calls" | tr -d ' ')" "all failed replays invoked zero CLIs"
+
+  # 7. Restore walk_done=true, then run a fresh normal dispatch -> rotates completed journal!
+  "$KOJI/bin/koji-py" -c '
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p)); d["walk_done"] = True
+json.dump(d, open(p, "w"))
+' "$TMP/run/x.provider.dispatch.json"
+  _run findings FAKE_AGY_REPLY='[]'
+  assert_exit 0 "$RC" "fresh normal dispatch succeeds"
+  assert_eq "2" "$(wc -l < "$FAKE_AGY_DIR/stream.calls" | tr -d ' ')" "fresh dispatch invoked agy stream a second time"
+  local rot_count; rot_count="$(find "$TMP/run" -maxdepth 1 -name 'x.provider.dispatch.[0-9]*.json' | wc -l | tr -d ' ')"
+  assert_eq "1" "$rot_count" "previous completed journal rotated to .dispatch.<ts>.json"
+
+  # 8. Unanswered/failed walk (walk_done: true, answer: null) -> --replay refuses with exit 80! (Claude #5)
+  "$KOJI/bin/koji-py" -c '
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p)); d["walk_done"] = True; d["answer"] = None
+json.dump(d, open(p, "w"))
+' "$TMP/run/x.provider.dispatch.json"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings --replay \
+    < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 80 "$RC" "failed/unanswered walk must not replay"
+
+  # 9. Non-git dir (nogit fingerprint) -> --replay refuses with exit 81! (Codex M6)
+  mkdir -p "$TMP/nogit"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/nogit" "$TMP/run/x.provider" --expect findings --replay \
+    < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 81 "$RC" "nogit directory refuses replay with 81"
+
+  # 10. Zero-attempt breaker-skipped dispatch refreshes .meta.json to empty attempts (Codex L2)
+  : > "$TMP/run/.outside-timeout-agy"
+  : > "$TMP/run/.outside-timeout-codex"
+  RC=0
+  env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/repo" "$TMP/run/x.provider" --expect findings \
+    < "$TMP/prompt" > "$TMP/run/r.out" 2> "$TMP/run/r.err" || RC=$?
+  assert_exit 124 "$RC" "breaker skips all providers"
+  assert_eq "0" "$("$KOJI/bin/koji-py" -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["attempts"]))' "$TMP/run/x.provider.meta.json")" "meta.json cleared to empty attempts on zero-attempt dispatch"
 }

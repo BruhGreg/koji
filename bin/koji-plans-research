@@ -126,7 +126,7 @@ _fm_walks_scoped() {
     in_fm && /^---[[:space:]]*$/ { exit 0 }
     in_fm && in_w {
       if ($0 ~ /^[[:space:]]*(#.*)?$/) next
-      if ($0 ~ /^[[:space:]]+[A-Za-z0-9_-]+[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
+      if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
         if (match($0, /^[[:space:]]*-[[:space:]]+/)) { line = substr($0, RLENGTH + 1) } else { line = $0 }
         sub(/^[[:space:]]+/, "", line)
         sc = ""
@@ -165,13 +165,198 @@ _fm_walks_scoped() {
 
 _fm_walks() { _fm_walks_scoped "$1" | cut -f1; }
 
+# Strict frontmatter validator + pending-checks / author-families parser.
+# Uses koji-py so YAML edge cases (duplicate keys, unclosed/overlong >200-line
+# frontmatter, quoted/free-text check items, inline & block lists) fail closed
+# identically for completion guards and kept-run pruning.
+_kpy() {
+  local d; case "$0" in */*) d="${0%/*}" ;; *) d=. ;; esac
+  "$(cd "$d" 2>/dev/null && pwd)/koji-py" "$@"
+}
+
+# _fm_strict_checks <file> — prints open pending checks (one per line).
+# Exit 0 when frontmatter is valid (empty output = no open checks).
+# Exit 3 when frontmatter is malformed, unclosed (>200 lines), or has duplicate keys.
+_fm_strict_checks() {
+  local file="$1"
+  _kpy - "$file" <<'PY'
+import re, sys
+path = sys.argv[1]
+try:
+    raw = open(path, encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(3)
+lines = raw.replace("\r\n", "\n").split("\n")
+if not lines or lines[0] != "---":
+    sys.exit(0)   # no frontmatter: no pending checks declared
+end = None
+for i in range(1, min(len(lines), 200)):
+    if re.match(r"^---\s*$", lines[i]):
+        end = i
+        break
+if end is None:
+    print("MALFORMED_FRONTMATTER: unclosed or >200 lines")
+    sys.exit(3)
+
+fm = lines[1:end]
+seen_keys = set()
+scalars = {}
+pending_items = []
+in_pending = False
+prev_key_empty = False
+
+def strip_comment(s):
+    q = None
+    out = []
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if q:
+            out.append(ch)
+            if q == '"' and ch == "\\" and i + 1 < len(s):
+                i += 1
+                out.append(s[i])
+            elif ch == q:
+                q = None
+        else:
+            if ch in ('"', "'"):
+                q = ch
+                out.append(ch)
+            elif ch == "#" and (i == 0 or s[i - 1].isspace()):
+                break
+            else:
+                out.append(ch)
+        i += 1
+    return "".join(out).strip()
+
+def unquote(s):
+    s = s.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        inner = s[1:-1]
+        if s[0] == '"':
+            inner = inner.replace('\\"', '"').replace('\\\\', '\\')
+        else:
+            inner = inner.replace("''", "'")
+        return inner.strip()
+    return s
+
+for ln in fm:
+    if not ln.strip() or ln.lstrip().startswith("#"):
+        continue
+    if in_pending:
+        if ln[0].isspace() or ln.startswith("-"):
+            m = re.match(r"^\s*-\s*(.*)$", ln)
+            if m:
+                val = unquote(strip_comment(m.group(1)))
+                if val:
+                    pending_items.append(val)
+                else:
+                    pending_items.append("<empty-pending-check>")
+                continue
+            else:
+                # Non-list indented line inside pending-checks: fail closed
+                pending_items.append("<malformed-pending-check>")
+                continue
+        else:
+            in_pending = False
+    if ln[0].isspace():
+        if prev_key_empty:
+            continue   # indented item/entry of an active block key (e.g. walks:)
+        print("MALFORMED_FRONTMATTER: unexpected indented line: %s" % ln.strip()[:80])
+        sys.exit(3)
+    if ln.startswith("-"):
+        if prev_key_empty:
+            continue   # zero-indent block list item under an active block key (e.g. walks:)
+        print("MALFORMED_FRONTMATTER: unexpected list item: %s" % ln.strip()[:80])
+        sys.exit(3)
+    m = re.match(r"^([A-Za-z0-9_-]+)\s*:(.*)$", ln)
+    if not m:
+        print("MALFORMED_FRONTMATTER: unparseable line: %s" % ln.strip()[:80])
+        sys.exit(3)
+    key, rest = m.group(1), m.group(2)
+    if key in seen_keys:
+        print("DUPLICATE_KEY:%s" % key)
+        sys.exit(3)
+    seen_keys.add(key)
+    val_raw = strip_comment(rest)
+    scalars[key] = unquote(val_raw)
+    prev_key_empty = (val_raw == "")
+    if key == "pending-checks":
+        if val_raw == "":
+            in_pending = True
+        elif val_raw.startswith("["):
+            if not val_raw.endswith("]"):
+                pending_items.append("<malformed-inline-pending-checks>")
+            else:
+                inner = val_raw[1:-1].strip()
+                if inner:
+                    for part in inner.split(","):
+                        item = unquote(part)
+                        pending_items.append(item if item else "<empty-pending-check>")
+        else:
+            pending_items.append(unquote(val_raw))
+
+slug_re = re.compile(r"^[A-Za-z0-9_-]+$")
+for item in pending_items:
+    if not slug_re.match(item):
+        # Free-text or malformed item: fail closed as still pending
+        print(item)
+    else:
+        chk = scalars.get("check-" + item, "")
+        if not (chk == "PASS" or chk.startswith("PASS ")):
+            print(item)
+PY
+}
+
+# _fm_author_families <file> — prints entries from `author-families:` (one per line).
+_fm_author_families() {
+  local file="$1"
+  _kpy - "$file" <<'PY'
+import re, sys
+path = sys.argv[1]
+try:
+    lines = open(path, encoding="utf-8", errors="replace").read().replace("\r\n", "\n").split("\n")[:201]
+except OSError:
+    sys.exit(0)
+if not lines or lines[0] != "---":
+    sys.exit(0)
+in_af = False
+for ln in lines[1:]:
+    if re.match(r"^---\s*$", ln):
+        break
+    if in_af:
+        m = re.match(r"^\s*-\s+(.+)$", ln)
+        if m:
+            v = m.group(1).split("#", 1)[0].strip().strip("\"'")
+            if v:
+                print(v)
+            continue
+        elif ln.strip() and not ln.lstrip().startswith("#"):
+            in_af = False
+    m = re.match(r"^author-families\s*:\s*(.*)$", ln)
+    if m:
+        rest = m.group(1).split("#", 1)[0].strip()
+        if rest.startswith("[") and rest.endswith("]"):
+            for part in rest[1:-1].split(","):
+                v = part.strip().strip("\"'")
+                if v:
+                    print(v)
+        elif rest == "":
+            in_af = True
+        else:
+            v = rest.strip("\"'")
+            if v:
+                print(v)
+PY
+}
+
 # 0 when the plan lists walks and every one's `walk-<id>` value starts with PASS.
 _walks_all_pass() {
   local file="$1" ids id any=0
   ids=$(_fm_walks "$file")
   for id in $ids; do
     any=1
-    case "$(_fm_get "$file" "walk-$id")" in PASS*) ;; *) return 1 ;; esac
+    case "$(_fm_get "$file" "walk-$id")" in PASS|"PASS "*) ;; *) return 1 ;; esac
   done
   [ "$any" = 1 ]
 }
@@ -270,6 +455,9 @@ _resolve_kind() {
   if [ ! -f "$abs" ]; then
     return 1
   fi
+  if [ -L "$abs" ]; then
+    return 2
+  fi
 
   # Reject scaffold files (README.md, .gitkeep) — they're not working-doc
   # entries even though they live under $PLANS_DIR / $RESEARCH_DIR.
@@ -279,15 +467,21 @@ _resolve_kind() {
 
   # Canonicalize the path before the prefix check so a symlink farm or a
   # `plans/foo/../../setup.md` (caught above, belt-and-braces) can't slip past.
-  local abs_real plans_real research_real
-  abs_real="$(cd "$(dirname "$abs")" 2>/dev/null && pwd -P)/$(basename "$abs")"
-  plans_real="$(cd "$PLANS_DIR" 2>/dev/null && pwd -P)"
-  research_real="$(cd "$RESEARCH_DIR" 2>/dev/null && pwd -P)"
+  # Guard non-empty resolved dirs: an empty $research_real would collapse to `/*`
+  # and match unrelated files anywhere on the filesystem.
+  local abs_dir abs_real plans_real research_real
+  abs_dir="$(cd "$(dirname "$abs")" 2>/dev/null && pwd -P)" || return 2
+  [ -n "$abs_dir" ] || return 2
+  abs_real="$abs_dir/$(basename "$abs")"
+  plans_real=""; [ -d "$PLANS_DIR" ] && plans_real="$(cd "$PLANS_DIR" 2>/dev/null && pwd -P)" || true
+  research_real=""; [ -d "$RESEARCH_DIR" ] && research_real="$(cd "$RESEARCH_DIR" 2>/dev/null && pwd -P)" || true
 
-  case "$abs_real" in
-    "$plans_real"/*)    echo "plan $abs_real";    return 0 ;;
-    "$research_real"/*) echo "research $abs_real"; return 0 ;;
-  esac
+  if [ -n "$plans_real" ]; then
+    case "$abs_real" in "$plans_real"/*) echo "plan $abs_real"; return 0 ;; esac
+  fi
+  if [ -n "$research_real" ]; then
+    case "$abs_real" in "$research_real"/*) echo "research $abs_real"; return 0 ;; esac
+  fi
   return 2
 }
 
@@ -390,6 +584,17 @@ cmd_set_status() {
     return 2
   fi
 
+  # R6: pending human/device checks block completed (plan) and validated (research).
+  if { [ "$kind" = plan ] && [ "$new_status" = completed ]; } || { [ "$kind" = research ] && [ "$new_status" = validated ]; }; then
+    local open_checks="" chk_rc=0
+    open_checks="$(_fm_strict_checks "$abs")" || chk_rc=$?
+    if [ "$chk_rc" -ne 0 ] || [ -n "$open_checks" ]; then
+      printf 'ERROR: %s cannot move to %s — open pending checks or malformed frontmatter (%s); clear slug checks with --clear-check <id>, or edit free-text items / fix frontmatter\n' \
+        "${abs#"$PROJECT_ROOT/"}" "$new_status" "$(printf '%s\n' "$open_checks" | paste -sd, - | sed 's/,/, /g')" >&2
+      return 2
+    fi
+  fi
+
   local today tmp
   today=$(date +%Y-%m-%d)
   tmp=$(mktemp "${abs}.XXXXXX")
@@ -412,6 +617,16 @@ cmd_set_status() {
     rm -f "$tmp"
     _fm_put "$abs" status "$new_status"
   else
+    # Refuse files that open a frontmatter block (`---`) without closing it in 200 lines:
+    # prepending a second frontmatter block would corrupt the file.
+    local first_line=""
+    IFS= read -r first_line < "$abs" || true
+    first_line="${first_line%$'\r'}"
+    if [ "$first_line" = "---" ]; then
+      rm -f "$tmp"
+      printf 'ERROR: %s has unclosed or overlong (>200 lines) frontmatter — refusing to prepend a second block\n' "${abs#"$PROJECT_ROOT/"}" >&2
+      return 3
+    fi
     # No frontmatter. Prepend a minimal block. Honor the file's existing line
     # endings when re-appending the body (cat preserves CRLF/LF as-is).
     {
@@ -562,14 +777,30 @@ cmd_set_walk() {
     return 3
   fi
 
+  # M8: warn clearly when walks: is missing or does not list this walk id.
+  local listed_walks
+  listed_walks="$(_fm_walks "$abs")"
+  if [ -z "$listed_walks" ]; then
+    printf 'WARN: %s has no walks: map in frontmatter — status cannot auto-complete until walks: lists each walk id\n' "${abs#"$PROJECT_ROOT/"}" >&2
+  elif ! printf '%s\n' "$listed_walks" | grep -qxF -- "$id"; then
+    printf 'WARN: walk %s is not listed in walks: of %s — status will not count it toward completion\n' "$id" "${abs#"$PROJECT_ROOT/"}" >&2
+  fi
+
   local val
   val="$outcome $(date +%Y-%m-%d)"
   _fm_put "$abs" "walk-$id" "$(_fm_quote "$val")"
 
-  local status new
+  local status new open_checks="" chk_rc=0
   status=$(_fm_get "$abs" status)
   if _walks_all_pass "$abs"; then
-    new=completed
+    open_checks="$(_fm_strict_checks "$abs")" || chk_rc=$?
+    if [ "$chk_rc" -eq 0 ] && [ -z "$open_checks" ]; then
+      new=completed
+    else
+      printf 'NOTE: %s — all walks passed, but pending checks remain (%s); status stays %s\n' \
+        "${abs#"$PROJECT_ROOT/"}" "$(printf '%s\n' "$open_checks" | paste -sd, - | sed 's/,/, /g')" "${status:-$(_default_status plan)}" >&2
+      if [ "$status" = completed ]; then new=pending; else new="$status"; fi
+    fi
   elif [ "$status" = completed ]; then
     new=pending
   else
@@ -579,6 +810,143 @@ cmd_set_walk() {
     cmd_set_status "$abs" "$new" >/dev/null || return $?
   fi
   printf 'set %s walk-%s=%s status=%s\n' "${abs#"$PROJECT_ROOT/"}" "$id" "$val" "${new:-$(_default_status plan)}"
+}
+
+# --clear-check <path> <id>: mark a pending check cleared via `check-<id>: "PASS <date>"`.
+cmd_clear_check() {
+  local input="$1" id="$2"
+  case "$id" in
+    ""|*[!A-Za-z0-9_-]*) printf 'ERROR: check id must match [A-Za-z0-9_-]+: %s\n' "$id" >&2; return 2 ;;
+  esac
+  local result rc=0
+  if result=$(_resolve_kind "$input"); then :; else rc=$?; fi
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in
+      1) printf 'ERROR: file not found: %s\n' "$input" >&2 ;;
+      2) printf 'ERROR: file is not under $PLANS_DIR or $RESEARCH_DIR: %s\n' "$input" >&2 ;;
+      3) printf 'ERROR: scaffold file (README.md / .gitkeep) is not a plan/research entry: %s\n' "$input" >&2 ;;
+      4) printf 'ERROR: path may not contain ".." or "." segments: %s\n' "$input" >&2 ;;
+    esac
+    return "$rc"
+  fi
+  local abs="${result#* }"
+  if ! _has_fm "$abs"; then
+    printf 'ERROR: %s has no frontmatter block — add one before clearing a check\n' "${abs#"$PROJECT_ROOT/"}" >&2
+    return 3
+  fi
+  local val="PASS $(date +%Y-%m-%d)"
+  _fm_put "$abs" "check-$id" "$(_fm_quote "$val")"
+  printf 'set %s check-%s=%s\n' "${abs#"$PROJECT_ROOT/"}" "$id" "$val"
+}
+
+# --add-author-family <path> <family@sha>: record an authoring family+base in
+# single-line inline list `author-families: [...]` (safe for _fm_put).
+cmd_add_author_family() {
+  local input="$1" entry="$2"
+  case "$entry" in
+    ""|*$'\n'*|*$'\t'*|*,*|*\[*|*\]*) printf 'ERROR: invalid author-family entry: %s\n' "$entry" >&2; return 2 ;;
+  esac
+  local result rc=0
+  if result=$(_resolve_kind "$input"); then :; else rc=$?; fi
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in
+      1) printf 'ERROR: file not found: %s\n' "$input" >&2 ;;
+      2) printf 'ERROR: file is not under $PLANS_DIR or $RESEARCH_DIR: %s\n' "$input" >&2 ;;
+      3) printf 'ERROR: scaffold file (README.md / .gitkeep) is not a plan/research entry: %s\n' "$input" >&2 ;;
+      4) printf 'ERROR: path may not contain ".." or "." segments: %s\n' "$input" >&2 ;;
+    esac
+    return "$rc"
+  fi
+  local abs="${result#* }"
+  if ! _has_fm "$abs"; then
+    printf 'ERROR: %s has no frontmatter block\n' "${abs#"$PROJECT_ROOT/"}" >&2
+    return 3
+  fi
+  # Rewrite author-families cleanly as one inline list (removing any old block-list items).
+  _kpy - "$abs" "$entry" <<'PY' || return 1
+import os, re, sys, time
+path, entry = sys.argv[1:3]
+raw = open(path, encoding="utf-8", errors="replace", newline="").read()
+crlf = "\r\n" if "\r\n" in raw[:512] else "\n"
+lines = raw.replace("\r\n", "\n").split("\n")
+if not lines or lines[0] != "---":
+    sys.exit(3)
+end = None
+for i in range(1, min(len(lines), 200)):
+    if re.match(r"^---\s*$", lines[i]):
+        end = i
+        break
+if end is None:
+    sys.exit(3)
+items = []
+out = [lines[0]]
+i = 1
+found_idx = None
+while i < end:
+    ln = lines[i]
+    m = re.match(r"^author-families\s*:\s*(.*)$", ln)
+    if m:
+        if found_idx is None:
+            found_idx = len(out)
+        rest = m.group(1).split("#", 1)[0].strip()
+        if rest.startswith("[") and rest.endswith("]"):
+            for p in rest[1:-1].split(","):
+                v = p.strip().strip("\"'")
+                if v and v not in items:
+                    items.append(v)
+        elif rest == "":
+            i += 1
+            while i < end:
+                bm = re.match(r"^\s*-\s+(.+)$", lines[i])
+                if bm:
+                    v = bm.group(1).split("#", 1)[0].strip().strip("\"'")
+                    if v and v not in items:
+                        items.append(v)
+                    i += 1
+                elif not lines[i].strip() or lines[i].lstrip().startswith("#"):
+                    i += 1
+                else:
+                    break
+            continue
+        else:
+            v = rest.strip("\"'")
+            if v and v not in items:
+                items.append(v)
+        i += 1
+        continue
+    out.append(ln)
+    i += 1
+if entry not in items:
+    items.append(entry)
+rendered = "author-families: [%s]" % ", ".join('"%s"' % x.replace('"', '\\"') for x in items)
+if found_idx is not None:
+    out.insert(found_idx, rendered)
+else:
+    out.append(rendered)
+out.extend(lines[end:])
+tmp = "%s.tmp.%d.%d" % (path, os.getpid(), time.time_ns())
+with open(tmp, "w", encoding="utf-8", newline="") as f:
+    f.write(crlf.join(out))
+os.replace(tmp, path)
+PY
+  printf 'set %s author-families+=%s\n' "${abs#"$PROJECT_ROOT/"}" "$entry"
+}
+
+# --check-complete <file>: exit 0 iff <file> (any path, e.g. temp copy from git show)
+# has valid frontmatter, status == completed, all walks passing (if listed), and
+# zero open pending checks. Shared strict gate for kept-run pruning.
+cmd_check_complete() {
+  local f="$1"
+  [ -f "$f" ] || return 1
+  _has_fm "$f" || return 1
+  local open_checks="" chk_rc=0
+  open_checks="$(_fm_strict_checks "$f")" || chk_rc=$?
+  [ "$chk_rc" -eq 0 ] && [ -z "$open_checks" ] || return 1
+  [ "$(_fm_get "$f" status)" = completed ] || return 1
+  if [ -n "$(_fm_walks "$f")" ] && ! _walks_all_pass "$f"; then
+    return 1
+  fi
+  return 0
 }
 
 # --- dispatch ---
@@ -607,6 +975,28 @@ case "${1:-}" in
   --set-walk)
     [ $# -ge 4 ] || { echo "ERROR: --set-walk requires <path> <walk-id> <outcome>" >&2; exit 1; }
     cmd_set_walk "$2" "$3" "$4"
+    ;;
+  --pending-checks)
+    [ $# -ge 2 ] || { echo "ERROR: --pending-checks requires a path" >&2; exit 1; }
+    [ -f "$2" ] || { printf 'ERROR: file not found: %s\n' "$2" >&2; exit 1; }
+    _fm_strict_checks "$2"
+    ;;
+  --clear-check)
+    [ $# -ge 3 ] || { echo "ERROR: --clear-check requires <path> <check-id>" >&2; exit 1; }
+    cmd_clear_check "$2" "$3"
+    ;;
+  --author-families)
+    [ $# -ge 2 ] || { echo "ERROR: --author-families requires a path" >&2; exit 1; }
+    [ -f "$2" ] || { printf 'ERROR: file not found: %s\n' "$2" >&2; exit 1; }
+    _fm_author_families "$2"
+    ;;
+  --add-author-family)
+    [ $# -ge 3 ] || { echo "ERROR: --add-author-family requires <path> <family@sha>" >&2; exit 1; }
+    cmd_add_author_family "$2" "$3"
+    ;;
+  --check-complete)
+    [ $# -ge 2 ] || { echo "ERROR: --check-complete requires a file path" >&2; exit 1; }
+    cmd_check_complete "$2"
     ;;
   --filter)
     [ $# -ge 2 ] || { echo "ERROR: --filter requires a name (active-plan|active-research|active|invalid)" >&2; exit 1; }

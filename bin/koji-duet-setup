@@ -158,7 +158,11 @@ case "${1:-}" in
   summary)
     [ $# -eq 2 ] || _usage
     SRC="$2"   # the tuple, or a setup file holding it (the run's duet-setup)
-    if [ -f "$SRC" ] && [ -r "$SRC" ]; then SRC="$(head -n1 "$SRC")"; fi
+    SETUP_DIR=""
+    if [ -f "$SRC" ] && [ -r "$SRC" ]; then
+      SETUP_DIR="$(cd "$(dirname "$SRC")" 2>/dev/null && pwd || true)"
+      SRC="$(head -n1 "$SRC")"
+    fi
     T="$(_validate "$SRC")" || exit 1
     _split "$T"
     # The real lead (bin/koji-lead). Under Claude Code this output is unchanged.
@@ -169,8 +173,10 @@ case "${1:-}" in
     if [ "$F1" != claude ]; then
       if [ "$F5" != both ]; then VOICES=" (one voice)"
       else
-        EL=$( KOJI_BIN="$KB"; . "$KB/koji-dispatch-lib" 2>/dev/null || exit 0
-              for p in agy codex claude; do koji_outside_eligible "$p" && printf '%s ' "$p"; done; true ) || EL=""
+        EL=$( KOJI_BIN="$KB"; KOJI_EXCLUDE_DIR="$SETUP_DIR"; . "$KB/koji-dispatch-lib" 2>/dev/null || exit 0
+              for p in agy codex claude; do
+                koji_outside_eligible "$p" && command -v "$p" >/dev/null 2>&1 && printf '%s ' "$p"
+              done; true ) || EL=""
         set -- $EL
         if [ $# -ge 2 ]; then VOICES=" ($1 + $2)"
         else VOICES=" (one voice: under the $LEAD lead only ${1:-no CLI} may serve)"; fi

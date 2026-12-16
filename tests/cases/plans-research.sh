@@ -182,3 +182,121 @@ test_walks_unescapes_yaml_quoting_in_a_scope() {
   f="$(_plan e1 "walks:" "  A: 'Fix owner''s parser and ship #42'" '  B: "say \"hi\" #1 \\ x"  # c' "status: pending")"
   assert_eq "$(printf 'A\tFix owner'"'"'s parser and ship #42\nB\tsay "hi" #1 \\ x')" "$("$PR" --walks "$f")" "doubled quote, escaped quote and backslash"
 }
+
+test_resolve_kind_rejects_missing_dir_escape_and_symlinks() {
+  # R6 security fix: when RESEARCH_DIR is missing, --get on an arbitrary repo file must NOT match `/*`.
+  local root="$TMP/esc"; mkdir -p "$root/.koji/plans"
+  printf '0.17.0\n' > "$root/VERSION"
+  cat > "$root/.koji/plans/real.md" <<'EOF'
+---
+status: pending
+---
+# Real
+EOF
+  ln -s "$root/VERSION" "$root/.koji/plans/link.md"
+  local rc=0
+  env PROJECT_ROOT="$root" PLANS_DIR="$root/.koji/plans" RESEARCH_DIR="$root/.koji/no-such-research" \
+    "$PR" --get VERSION >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "missing RESEARCH_DIR must not match VERSION via /*"
+  rc=0
+  env PROJECT_ROOT="$root" PLANS_DIR="$root/.koji/plans" RESEARCH_DIR="$root/.koji/no-such-research" \
+    "$PR" --get .koji/plans/link.md >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "symlink inside plans dir is rejected"
+}
+
+test_pending_checks_block_completion_until_cleared_and_fail_closed() {
+  local f rc
+  f="$(_plan pc1 "status: in-progress" "pending-checks: [ios-smoke, e2e-device]")"
+  assert_eq "$(printf 'ios-smoke\ne2e-device')" "$("$PR" --pending-checks "$f")" "lists both open checks"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "completed refused while pending checks remain"
+  assert_eq in-progress "$(_status "$f")" "status unchanged"
+
+  "$PR" --clear-check "$f" ios-smoke >/dev/null
+  assert_eq "e2e-device" "$("$PR" --pending-checks "$f")" "only second check remains"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "still refused with one open check"
+
+  "$PR" --clear-check "$f" e2e-device >/dev/null
+  assert_eq "" "$("$PR" --pending-checks "$f")" "all checks cleared"
+  "$PR" --set-status "$f" completed >/dev/null
+  assert_eq completed "$(_status "$f")" "completed succeeds once all checks pass"
+  rc=0; "$PR" --check-complete "$f" || rc=$?
+  assert_exit 0 "$rc" "--check-complete passes on completed plan"
+
+  # Free-text item fails closed (never silently dropped)
+  f="$(_plan pc2 "status: in-progress" "pending-checks:" "  - run the real iPhone test")"
+  assert_eq "run the real iPhone test" "$("$PR" --pending-checks "$f")" "free-text check stays pending"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "free-text check blocks completion"
+
+  # Duplicate key fails closed
+  f="$(_plan pc3 "status: in-progress" "pending-checks: [a]" "pending-checks: []")"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "duplicate key fails closed"
+}
+
+test_set_walk_exits_0_without_promoting_when_pending_checks_open_and_warns_missing_walks() {
+  local f out err rc
+  f="$(_plan pw1 "status: in-progress" "walks: [A]" "pending-checks: [device-check]")"
+  rc=0
+  out="$("$PR" --set-walk "$f" A PASS 2>"$TMP/pw1.err")" || rc=$?
+  assert_exit 0 "$rc" "--set-walk exits 0 even when pending checks hold status back"
+  assert_eq in-progress "$(_status "$f")" "status not promoted while check is pending"
+  assert_file_contains "pending checks remain" "$TMP/pw1.err" "note explains why status stayed"
+
+  # M8: plan without walks: emits clear warning
+  f="$(_plan pw2 "status: pending")"
+  "$PR" --set-walk "$f" A PASS >/dev/null 2>"$TMP/pw2.err"
+  assert_file_contains "has no walks: map" "$TMP/pw2.err" "warns when walks: is absent"
+}
+
+test_add_author_family_rewrites_clean_inline_list() {
+  local f
+  f="$(_plan af1 "status: in-progress" "author-families:" "  - claude@abc123")"
+  "$PR" --add-author-family "$f" "gpt@abc123" >/dev/null
+  assert_eq "$(printf 'claude@abc123\ngpt@abc123')" "$("$PR" --author-families "$f")" "both families kept"
+  # No orphaned block-list lines left behind
+  assert_eq "0" "$(grep -c '^  - claude@abc123' "$f" || true)" "old block-list lines removed cleanly"
+  # Idempotent
+  "$PR" --add-author-family "$f" "gpt@abc123" >/dev/null
+  assert_eq "2" "$("$PR" --author-families "$f" | wc -l | tr -d ' ')" "no duplicate entry"
+}
+
+test_review_regressions_strict_frontmatter_and_walks() {
+  local f rc=0
+  # 1. Zero-indent block list under walks: completes cleanly (Claude #3 / Codex M10)
+  f="$(_plan zi1 "status: in-progress" "walks:" "- A" "- B" "walk-A: \"PASS 2026-12-16\"")"
+  "$PR" --set-walk "$f" B "PASS" >/dev/null
+  assert_file_contains "status: completed" "$f" "zero-indent walks list auto-completes"
+  "$PR" --check-complete "$f" >/dev/null && _ok || _fail "--check-complete accepts zero-indent walks list"
+
+  # 2. Indented list following inline pending-checks: [] fails closed (Codex H4)
+  f="$(_plan badind "status: pending" "pending-checks: []" "  - rogue")"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "indented line after pending-checks: [] rejected"
+
+  # 3. PASS_PENDING does NOT clear a pending check (Codex H4)
+  f="$(_plan passpfx "status: pending" "pending-checks: [device]" "check-device: PASS_PENDING")"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "PASS_PENDING must not clear pending check"
+
+  # 4. Quoted walk key "A": UI with walk-A: REJECT blocks completion (Codex H4)
+  f="$(_plan qwalk "status: in-progress" "walks:" '  "A": UI' 'walk-A: "REJECT 2026-12-16"')"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  assert_exit 2 "$rc" "quoted walk key with REJECT blocks completed"
+
+  # 5. Unclosed frontmatter (>200 lines) refused without prepending second block (Codex M11)
+  f="$PLANS_DIR/unclosed.md"
+  { printf -- '---\nstatus: pending\n'; for i in $(seq 1 205); do printf 'k%d: v\n' "$i"; done; printf -- '---\n# Body\n'; } > "$f"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] && _ok || _fail "overlong frontmatter must fail"
+  assert_eq "2" "$(grep -c '^---$' "$f")" "no duplicate frontmatter block prepended"
+
+  # 6. CRLF preserved by --add-author-family (Codex L1)
+  f="$PLANS_DIR/crlf-af.md"
+  printf -- '---\r\nstatus: pending\r\n---\r\n# Body\r\n' > "$f"
+  "$PR" --add-author-family "$f" "claude@abc123" >/dev/null
+  "$KOJI/bin/koji-py" -c 'import sys; b=open(sys.argv[1],"rb").read(); assert b"\r\n" in b and b"claude@abc123" in b' "$f" \
+    && _ok || _fail "CRLF lost in --add-author-family"
+}

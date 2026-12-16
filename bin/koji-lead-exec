@@ -38,7 +38,11 @@ case "$FAM:$HARNESS" in
 esac
 case "$FAM" in
   unknown)
-    echo "koji-lead-exec: cannot tell which model family leads this session — declare it once: ~/.claude/skills/koji/bin/koji-lead set <your model id>" >&2
+    if [ "$HARNESS" = env ]; then
+      echo "koji-lead-exec: KOJI_LEAD_FAMILY='${KOJI_LEAD_FAMILY:-}' is not a known model family — set KOJI_LEAD_FAMILY=claude|gpt|gemini (or a model id)" >&2
+    else
+      echo "koji-lead-exec: cannot tell which model family leads this session — declare it once: ~/.claude/skills/koji/bin/koji-lead set <your model id>" >&2
+    fi
     exit 78 ;;
 esac
 

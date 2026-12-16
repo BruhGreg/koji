@@ -60,7 +60,13 @@ koji_harness_guard() {    # koji_harness_guard <who>
   fi
   fam=$(koji_lead_family)
   if [ "$fam" = unknown ]; then
-    echo "$who: cannot tell which model family leads this session — agy serves Gemini, Claude and GPT models and names none. Tell koji once per conversation: ~/.claude/skills/koji/bin/koji-lead set gemini|claude|gpt (or your model id), then run this again. No outside process started; until then, do NOT substitute a reviewer of your own family." >&2
+    local harness
+    harness=$("$KOJI_BIN/koji-lead" harness 2>/dev/null || echo unknown)
+    if [ "$harness" = env ]; then
+      echo "$who: KOJI_LEAD_FAMILY='${KOJI_LEAD_FAMILY:-}' is not a known model family — set KOJI_LEAD_FAMILY=claude|gpt|gemini (or a model id), then run this again. No outside process started; until then, do NOT substitute a reviewer of your own family." >&2
+    else
+      echo "$who: cannot tell which model family leads this session — agy serves Gemini, Claude and GPT models and names none. Tell koji once per conversation: ~/.claude/skills/koji/bin/koji-lead set gemini|claude|gpt (or your model id), then run this again. No outside process started; until then, do NOT substitute a reviewer of your own family." >&2
+    fi
     return 78
   fi
   return 0
@@ -95,20 +101,45 @@ koji_family_guard() {
 # codex sets its own, and may need CODEX_HOME.
 KOJI_CHILD_ENV=(env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID
   -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u KOJI_LEAD_FAMILY -u KOJI_ROLE
+  -u KOJI_EXCLUDE_DIR -u KOJI_EXCLUDE_FILE
   -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID KOJI_OUTSIDE_DEPTH=1)
+
+# koji_excluded_families [dir] — prints normalized excluded families (claude,
+# gpt, gemini), one per line, from <dir>/exclude-families, $KOJI_EXCLUDE_DIR/exclude-families,
+# and $KOJI_EXCLUDE_FILE. File-backed so exclusions survive fresh shell blocks and
+# embedded /duet-review runs without relying on exported environment variables.
+koji_excluded_families() {
+  local dir="${1:-${KOJI_EXCLUDE_DIR:-}}" f line norm seen=" " out=""
+  for f in "${KOJI_EXCLUDE_FILE:-}" "${dir:+$dir/exclude-families}"; do
+    [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%%#*}"
+      line=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+      [ -n "$line" ] || continue
+      norm=$("$KOJI_BIN/koji-lead" family-of "$line" 2>/dev/null || echo unknown)
+      case "$norm" in
+        claude|gpt|gemini)
+          case "$seen" in *" $norm "*) ;; *) seen="$seen$norm "; out="${out:+$out }$norm" ;; esac ;;
+      esac
+    done < "$f"
+  done
+  printf '%s' "$out"
+  return 0
+}
 
 # koji_outside_eligible <provider> — 0 when it may be this lead's outside voice.
 # One family per CLI: agy = Gemini, codex = GPT, claude = Claude. An outside
-# voice is never the lead's own CLI and never the lead's family. So: Claude Code
-# → agy, codex; Codex → agy, claude; agy on Gemini → codex, claude; agy on
-# Claude → codex; agy on GPT → claude. An unknown lead has none (the guard
-# refuses it first). agy's real model is checked again in koji-agy-exec.
+# voice is never the lead's own CLI, never the lead's family, and never a prior
+# authoring family listed in exclude-families for this run.
 koji_outside_eligible() {
-  local fam cli vfam
+  local fam cli vfam ex
   fam=$(koji_lead_family); cli=$("$KOJI_BIN/koji-lead" cli 2>/dev/null) || return 1
   [ "$fam" != unknown ] && [ -n "$cli" ] || return 1
   case "$1" in agy) vfam=gemini ;; codex) vfam=gpt ;; claude) vfam=claude ;; *) return 1 ;; esac
-  [ "$1" != "$cli" ] && [ "$vfam" != "$fam" ]
+  [ "$1" != "$cli" ] && [ "$vfam" != "$fam" ] || return 1
+  ex="$(koji_excluded_families)"
+  case " $ex " in *" $vfam "*) return 1 ;; esac
+  return 0
 }
 
 # --- argument checks ----------------------------------------------------------

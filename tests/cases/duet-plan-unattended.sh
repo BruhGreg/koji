@@ -80,7 +80,7 @@ test_2b_goes_on_with_a_real_draft() {
 test_step_1_and_duet_impl_show_the_mode() {
   local s line
   for s in duet-plan duet-impl; do
-    line=$(grep -F 'Duet setup: $("$KDS" summary "$TUPLE")' "$KOJI/$s/SKILL.md" | head -n1)
+    line=$(grep -F 'Duet setup: $("$KDS" summary ' "$KOJI/$s/SKILL.md" | head -n1)
     assert_contains '$([ -f "$RUN_DIR/unattended" ] && echo " · unattended")' "$line" "$s: an owner sees the mode at the start"
   done
 }

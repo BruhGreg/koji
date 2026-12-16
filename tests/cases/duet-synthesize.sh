@@ -309,3 +309,17 @@ test_one_findings_file_for_two_reviewers_is_refused() {
     assert_exit 64 "$RC" "a hard link: the same inode"
   else _ok; fi
 }
+
+test_yield_measured_flag_distinguishes_single_vs_multi_family() {
+  # S2: keep integer agreed while marking single-reviewer runs measured=false.
+  printf '[%s]\n' "$(_fd a.py 1 race high 'solo finding')" > "$TMP/solo.json"
+  _nf "$TMP/v-solo.json" --slot "claude=$TMP/solo.json"
+  assert_eq "1" "$(_field "$TMP/v-solo.json" 'd["yield"]["claude"]["raised"]')" "solo raised int"
+  assert_eq "0" "$(_field "$TMP/v-solo.json" 'd["yield"]["claude"]["agreed"]')" "solo agreed stays int 0"
+  assert_eq "False" "$(_field "$TMP/v-solo.json" 'd["yield"]["claude"]["measured"]')" "solo measured=False"
+
+  printf '[%s]\n' "$(_fd a.py 1 race high 'pair finding')" > "$TMP/pair.json"
+  _nf "$TMP/v-pair.json" --slot "claude=$TMP/solo.json" --slot "codex=$TMP/pair.json"
+  assert_eq "True" "$(_field "$TMP/v-pair.json" 'd["yield"]["claude"]["measured"]')" "multi-family measured=True"
+  assert_eq "True" "$(_field "$TMP/v-pair.json" 'd["yield"]["codex"]["measured"]')" "multi-family measured=True"
+}

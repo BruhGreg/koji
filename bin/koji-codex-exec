@@ -78,9 +78,9 @@ note() { printf 'koji-note: %s\n' "$*" >&2; }
 #
 # The trap is installed before the second mktemp so a failure there cannot
 # leak the first file.
-TASK_DIR=""; LAST=""; EVENTS=""; RAWERR=""; OWN_LOGS=0
+TASK_DIR=""; LAST=""; EVENTS=""; RAWERR=""; OWN_LOGS=0; PARSED_REPLY=""; PARSED_ERR=""
 PROMPT_BODY=$(mktemp "${TMPDIR:-/tmp}/koji-codex-body.XXXXXX") || { echo "koji-codex-exec: cannot create a prompt buffer in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
-trap 'rm -f "$PROMPT_BODY" "${PROMPT_BUF:-}" ${LAST:+"$LAST"}; [ "$OWN_LOGS" = 1 ] && rm -f ${EVENTS:+"$EVENTS"} ${RAWERR:+"$RAWERR"}; rm -rf ${TASK_DIR:+"$TASK_DIR"}' EXIT
+trap 'rm -f "$PROMPT_BODY" "${PROMPT_BUF:-}" ${LAST:+"$LAST"} ${PARSED_REPLY:+"$PARSED_REPLY"} ${PARSED_ERR:+"$PARSED_ERR"}; [ "$OWN_LOGS" = 1 ] && rm -f ${EVENTS:+"$EVENTS"} ${RAWERR:+"$RAWERR"}; rm -rf ${TASK_DIR:+"$TASK_DIR"}' EXIT
 PROMPT_BUF=$(mktemp "${TMPDIR:-/tmp}/koji-codex-exec.XXXXXX") || { echo "koji-codex-exec: cannot create a prompt buffer in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
 
 koji_buffer_prompt koji-codex-exec "$PROMPT_BODY" || exit $?
@@ -157,21 +157,32 @@ fi
 # The prompt read can wait on a slow writer, so the family rule is checked again
 # at the launch: an agy lead that declared GPT meanwhile is refused.
 koji_family_guard koji-codex-exec gpt || exit $?
-"${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$TIMEOUT" \
-  codex exec - --json -o "$LAST" \
-    -C "$PROJECT_ROOT" -s read-only \
-    -c "model_reasoning_effort=\"$EFFORT\"" \
-  < "$PROMPT_BUF" > "$EVENTS" 2> "$RAWERR"
-RC=$?
+PARSED_REPLY=$(mktemp "${TMPDIR:-/tmp}/koji-codex-reply.XXXXXX") \
+  && PARSED_ERR=$(mktemp "${TMPDIR:-/tmp}/koji-codex-perr.XXXXXX") \
+  || { echo "koji-codex-exec: cannot create parser buffers in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
 
-# --- hand on the reply and codex's terminal error text, nothing else ---------------
+_codex_call() {
+  local t="$1"
+  : > "$LAST" 2>/dev/null || true
+  "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$t" \
+    codex exec - --json -o "$LAST" \
+      -C "$PROJECT_ROOT" -s read-only \
+      -c "model_reasoning_effort=\"$EFFORT\"" \
+    < "$PROMPT_BUF" > "$EVENTS" 2> "$RAWERR"
+  RC=$?
+}
+
+# --- parse the reply and codex's terminal error text, nothing else ----------------
 # stdout: the -o file (empty when the turn failed). stderr: koji-timeout's own
 # lines, codex's `Error: ` lines, one `codex: <message>` line per distinct
 # turn.failed message, and a note for a model reroute. A line that is not JSON —
 # a final event cut off by a kill — is skipped, and the status is kept as is.
-python3 -c '
+PARSE_OK=0
+_codex_parse() {
+  : > "$PARSED_REPLY"; : > "$PARSED_ERR"
+  python3 -c '
 import json, sys
-last, events, rawerr = sys.argv[1:4]
+last, events, rawerr, out_r, out_e = sys.argv[1:6]
 def read(p):
     try:
         return open(p, encoding="utf-8", errors="replace").read()
@@ -198,14 +209,45 @@ for line in read(events).splitlines():
         m = str(it.get("message") or "")
         if it.get("type") == "error" and m.startswith("model rerouted:"):
             err.append("koji-note: " + m)
-# Everything is read first, so a failure above writes nothing and the fallback
-# below cannot print the reply twice.
 if reply:
-    sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
-sys.stderr.write("".join(l + "\n" for l in err))
-' "$LAST" "$EVENTS" "$RAWERR"
-# If python could not run, the reply must still reach the caller.
-[ "$?" = 0 ] || { cat "$LAST" 2>/dev/null; echo "koji-codex-exec: cannot read codex's events — the reply is passed on, its errors are not" >&2; }
+    open(out_r, "w", encoding="utf-8").write(reply if reply.endswith("\n") else reply + "\n")
+open(out_e, "w", encoding="utf-8").write("".join(l + "\n" for l in err))
+' "$LAST" "$EVENTS" "$RAWERR" "$PARSED_REPLY" "$PARSED_ERR"
+  if [ "$?" = 0 ]; then PARSE_OK=1; else PARSE_OK=0; fi
+}
+
+START=$SECONDS
+_codex_call "$TIMEOUT"
+_codex_parse
+
+# Provider content-filter refusal (e.g. false-positive cybersecurity flag on a
+# large review prompt): retry the exact same call once, mirroring koji-agy-exec's
+# single network-error retry, keeping try 1's logs as .try1.{events,stderr}.
+REMAINING=$((10#$TIMEOUT - (SECONDS - START)))
+if [ "$PARSE_OK" = 1 ] && [ "$RC" != 0 ] && [ "$RC" != 78 ] && [ "$RC" != 79 ] && [ "$RC" != 124 ] && [ "$RC" != 125 ] \
+   && [ "$REMAINING" -ge "${KOJI_CODEX_FILTER_MIN_REMAINING:-10}" ] \
+   && grep -qiF 'flagged for possible cybersecurity risk' "$PARSED_ERR" 2>/dev/null; then
+  if [ "$OWN_LOGS" = 0 ]; then
+    STEM="${EVENTS%.events}"
+    mv -f "$EVENTS" "$STEM.try1.events" 2>/dev/null || true
+    mv -f "$RAWERR" "$STEM.try1.stderr" 2>/dev/null || true
+    : > "$EVENTS" 2>/dev/null || true
+    : > "$RAWERR" 2>/dev/null || true
+  fi
+  note "codex hit provider content filter — one retry"
+  koji_family_guard koji-codex-exec gpt || exit $?
+  _codex_call "$REMAINING"
+  _codex_parse
+fi
+
+if [ "$PARSE_OK" = 1 ]; then
+  [ -s "$PARSED_REPLY" ] && cat "$PARSED_REPLY"
+  [ -s "$PARSED_ERR" ] && cat "$PARSED_ERR" >&2
+else
+  # If python could not run, the reply must still reach the caller.
+  cat "$LAST" 2>/dev/null
+  echo "koji-codex-exec: cannot read codex's events — the reply is passed on, its errors are not" >&2
+fi
 # A usable reply (exit 0, not blank) frees koji's own saved session: the id is
 # this call's one top-level thread.started thread_id; two distinct ids → none.
 if [ "$RC" = 0 ] && grep -q '[^[:space:]]' "$LAST" 2>/dev/null; then

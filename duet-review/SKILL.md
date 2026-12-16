@@ -51,6 +51,7 @@ echo "Session: $SESSION_DIR"
 - **Verdict only, no auto-apply** → `NO_AUTO_APPLY`. By default consensus mechanical fixes prompt the 4-choice apply menu. If the user wants the report without any apply prompt ("no auto-apply", "just the verdict", "report only, don't touch my files", "don't apply anything"), set `NO_AUTO_APPLY=1` — the apply step is skipped and the verdict is emitted as-is. (A required cross-review still runs first; see Step 5.)
 - **Known issues** → `$RUN_DIR/known-issues.md`. By default there is none. If the user or the plan names issues as already known and accepted, write the file with the Write tool right after Step 1's block, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). If the invocation phrase carries `known issues: <path>` — `/duet-impl`'s embedded final review — set `KNOWN_ISSUES_FROM` to that path instead: Step 1 copies the file verbatim, and no new list is written.
 - **Project rules** → `$RUN_DIR/rules.md`. Step 1 builds it, with no input from you. If the phrase carries `rules: <path>` (the embedded final review), set `RULES_FROM` to that path: Step 1 copies the file verbatim.
+- **Excluded authoring families** → `$RUN_DIR/exclude-families`. If the phrase carries `exclude families: <path>` (an embedded review of a cross-lead run), set `EXCLUDE_FAMILIES_FROM` to that path: Step 1 copies it into `$RUN_DIR/exclude-families` before resolving legs.
 
 **Duet setup** → `TUPLE` (`STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT`). Who reviews, at what effort, on which Claude model, with one outside voice or both, and who fans out is decided at the start of this run — never from `.koji.yaml`. Full contract: [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: (1) if the invocation phrase carries `duet setup: <tuple>` — `/duet-impl`'s embedded final review — validate it and use it verbatim: no overlay, no prompt, no save (`EMBEDDED=1`); (2) otherwise baseline (last pick, else defaults) → phrase overlay ("outside at max", "claude reviewer on sonnet", "both outside voices" → `VOICES=both`, "quick review" → high (its `none` fan-out is this run only, below), a fan-out phrase below; a phrase that names one provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so) → if the phrase did not fix the reviewers, ask: *reuse* the last setup, or the dialog. This skill's dialog asks **Reviewer B: outside voice (the outside_order walk) / both outside voices (your pair — only when both are on PATH) / your own family (same-model, quota escape hatch)** — an outside answer sets `VOICES` and keeps a saved `both` / `claude-then-codex` strategy as-is, your own family sets `claude` — then effort for both families and the reviewer model. Under `claude` the second family is `$LEAD_CLI-b`, a **fresh-context reviewer of your own family** (never a fork) on the same prompt: two contexts of one model agreeing is two readings by one model family, so the disagreement signal is weaker and exact-fingerprint agreement inflates the auto-apply bucket; Step 6 says so.
 
@@ -75,6 +76,7 @@ SINCE="${SINCE:-}"                   # floor ref for WORKTREE mode (default HEAD
 NO_AUTO_APPLY="${NO_AUTO_APPLY:-}"   # "1" → skip the apply prompt, emit verdict only (Step 5)
 KNOWN_ISSUES_FROM="${KNOWN_ISSUES_FROM:-}"   # "known issues: <path>" from /duet-impl → copied below
 RULES_FROM="${RULES_FROM:-}"                 # "rules: <path>" from /duet-impl → copied below
+EXCLUDE_FAMILIES_FROM="${EXCLUDE_FAMILIES_FROM:-}"   # "exclude families: <path>" from /duet-impl → copied below
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"      # outside-voice quota back-off interval (s), default 15 min
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off retries (~5h)
 # Duet setup (see Arguments). The tuple was resolved just before this block —
@@ -89,7 +91,6 @@ EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl
 RUN_FANOUT="<depth words: +claude, none, or empty>"   # this run only, never saved (Arguments: Fan-out)
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
-echo "Duet setup: $("$KDS" summary "$TUPLE")"
 printf '%s %s\n' "$QUOTA_BACKOFF" "$QUOTA_MAX_WAITS" > "$RUN_DIR/quota"   # the step checks run in fresh shells
 # Step 5 runs in a fresh shell: the skip lives in a file. Embedded: /duet-impl's Step 3c owns every fix.
 if [ "$NO_AUTO_APPLY" = "1" ] || [ "$EMBEDDED" = "1" ]; then : > "$RUN_DIR/no-auto-apply"; fi
@@ -98,6 +99,10 @@ if [ "$NO_AUTO_APPLY" = "1" ] || [ "$EMBEDDED" = "1" ]; then : > "$RUN_DIR/no-au
 if [ -n "$KNOWN_ISSUES_FROM" ]; then
   cp "$KNOWN_ISSUES_FROM" "$RUN_DIR/known-issues.md" 2>/dev/null \
     || echo "⚠ known issues file $KNOWN_ISSUES_FROM is not readable — reviewing without it"
+fi
+if [ -n "$EXCLUDE_FAMILIES_FROM" ]; then
+  [ -f "$EXCLUDE_FAMILIES_FROM" ] && cp "$EXCLUDE_FAMILIES_FROM" "$RUN_DIR/exclude-families" 2>/dev/null \
+    || { echo "ERROR: exclude-families file $EXCLUDE_FAMILIES_FROM is missing or unreadable — refusing to review without prior-author exclusions" >&2; exit 1; }
 fi
 
 if [ "$WORKTREE" != "1" ] && [ -z "$BASE" ] && [ "$STAGED" != "1" ]; then
@@ -169,6 +174,11 @@ else
 fi
 
 DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
+SETUP_SOURCE="${SETUP_SOURCE:-saved}"
+[ "$EMBEDDED" = "1" ] && SETUP_SOURCE="embedded"
+RECORD_BASE="${BASE:-HEAD}"
+[ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
+~/.claude/skills/koji/bin/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" || true
 echo "Diff: $DIFF_LINES lines → $DIFF_FILE"
 
 if [ "$DIFF_LINES" = "0" ]; then
@@ -400,6 +410,7 @@ SYNTH_RC=0
   --base "$BASE" --head "$HEAD_SHA" ${STALE:+--snapshot-stale} \
   --out "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts
 [ "$SYNTH_RC" -lt 64 ] || { echo "ERROR: no verdict — koji-duet-synthesize exit $SYNTH_RC (its reason is above). Stop; never triage by hand."; exit 1; }
+~/.claude/skills/koji/bin/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage prelim >/dev/null || true
 VERDICT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
 CROSS_REQUIRED=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(str(json.load(open(sys.argv[1]))['cross_review_required']).lower())" "$RUN_DIR/verdict.json")
 echo "First-pass verdict: $VERDICT  (cross_review_required=$CROSS_REQUIRED)"
@@ -531,6 +542,7 @@ SYNTH_RC=0
   --base "$BASE" --head "$HEAD_SHA" ${STALE:+--snapshot-stale} \
   --out "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts
 [ "$SYNTH_RC" -lt 64 ] || { echo "ERROR: no verdict — koji-duet-synthesize exit $SYNTH_RC (its reason is above). Stop; never triage by hand."; exit 1; }
+~/.claude/skills/koji/bin/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage final >/dev/null || true
 FINAL_VERDICT=$(~/.claude/skills/koji/bin/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
 echo "Post-cross-review verdict: $FINAL_VERDICT"
 ```
@@ -600,7 +612,7 @@ mkdir -p "$(dirname "$REPO_RULES")" "$SESSION_DIR"
 # category/file and mis-gating auto-apply of code edits (safety-sensitive).
 ```
 
-If `~/.claude/skills/koji/bin/koji-duet-rule-match check "$category" "$REPO_RULES" "$SESSION_RULES"` exits 0 (the category is whitelisted at either scope) → auto-apply silently (use Edit tool with `suggested_fix.details`). Add to `auto_applied` list in the verdict.
+If `~/.claude/skills/koji/bin/koji-duet-rule-match check "$category" "$REPO_RULES" "$SESSION_RULES"` exits 0 (the category is whitelisted at either scope) → auto-apply silently (use Edit tool with `suggested_fix.details`). Record it in `$RUN_DIR/applied.json` under `auto_applied` (leaving `$RUN_DIR/verdict.json` immutable).
 
 ### 5b. Otherwise, prompt with 4 choices
 
@@ -621,7 +633,7 @@ Use `AskUserQuestion`:
 
 ### 5d. Apply
 
-For choices 1, 3, 4: invoke the Edit tool with `suggested_fix.details` to apply the fix. For choice 2: add to `user_held`. Update `$RUN_DIR/verdict.json` accordingly (move findings between `auto_applied` / `user_held`).
+For choices 1, 3, 4: invoke the Edit tool with `suggested_fix.details` to apply the fix and record it under `auto_applied`. For choice 2: record it under `user_held`. Write apply/hold outcomes to a separate `$RUN_DIR/applied.json` (`verdict_version`, `diff_sha256`, `auto_applied`, `user_held`, `reported_only`) — never mutate `$RUN_DIR/verdict.json` in place.
 
 ---
 
@@ -650,7 +662,12 @@ import json, sys
 v = json.load(open(sys.argv[1]))
 print("Families: " + ", ".join(v.get("reviewers", [])) + " | unavailable: " + (", ".join(v.get("unavailable", [])) or "none"))
 y = list(v.get("yield", {}).items())
-print("Yield: " + " · ".join(f"{f} {c['raised']}{' raised' if i == 0 else ''}, {c['agreed']}{' agreed' if i == 0 else ''}" for i, (f, c) in enumerate(y)))
+def fmt_y(i, f, c):
+    r_lbl = f"{c['raised']}{' raised' if i == 0 else ''}"
+    if c.get("measured") is False or len(y) == 1:
+        return f"{f} {r_lbl}, agreement unmeasured"
+    return f"{f} {r_lbl}, {c['agreed']}{' agreed' if i == 0 else ''}"
+print("Yield: " + " · ".join(fmt_y(i, f, c) for i, (f, c) in enumerate(y)))
 PY
 ```
 

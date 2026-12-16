@@ -4,7 +4,7 @@
 # each provider's adapter until one gives a usable reply, and records who
 # answered.
 #
-#   koji-outside-exec <timeout> <effort> <root> <record> --expect <kind> [--leg <leg> | --only <provider>]
+#   koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect <kind> [--leg <leg> | --only <provider>] [--replay]
 #                                          # prompt on stdin, reply on stdout
 #   koji-outside-exec --order              # the effective order, space-separated
 #   koji-outside-exec --available          # installed providers in order; exit 1 if none
@@ -32,11 +32,14 @@
 #            handed over by file, a codex model reroute, skips) and this
 #            dispatcher's (⚠ tree moved, skips)
 # Each attempt's raw stdout and stderr stay next to it, numbered per dispatch:
-#   <record>.<n>.<provider>.out / .err   (n = 1, 2, … — a retry never overwrites)
+#   <record>.<n>.<provider>.out / .err / .exit (n = 1, 2, … — a retry never overwrites)
 #   <record>.<n>.<provider>.events / .stderr  (the CLI's event stream and raw
 #                                         stderr, written while it runs; when
-#                                         agy makes a fresh call, its first try
+#                                         agy or codex retries, its first try
 #                                         is kept as .try1.events / .try1.stderr)
+#   <record>.dispatch.json                (walk-level journal for --replay; a
+#                                         completed walk rotates to .dispatch.<ts>.json
+#                                         before a fresh dispatch)
 # Collection sites print it; `read -r B _ < record` gives the provider.
 #
 # Every attempt is fingerprinted before and after (koji-tree-fingerprint
@@ -54,6 +57,11 @@
 #        (before any provider is looked at), or a pinned provider of the lead's
 #        own family
 #   79   the CALLER is broken (bad args, missing record, empty or stuck stdin)
+#   80   --replay only: journal missing, walk_done != true, or durable attempt
+#        files missing — cannot replay (callers must never write 80 to .exit)
+#   81   --replay only: request digest, working tree fingerprint, or provider
+#        eligibility mismatch — cannot replay; leaves <record> untouched
+#        (callers must never write 81 to .exit)
 #   125  the environment is broken (temp dir)
 #   127  no outside voice is installed; the record says `none`
 #   else every provider failed: the LAST attempt's stdout, stderr and exit
@@ -85,12 +93,15 @@ esac
 # --- front door: guard, arguments, prompt — before any provider -----------------
 koji_harness_guard koji-outside-exec || exit $?
 
-USAGE="usage: koji-outside-exec <timeout> <effort> <root> <record> --expect findings|cross|consult|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude]"
+REPLAY=0
+if [ "${1:-}" = "--replay" ]; then REPLAY=1; shift; fi
+USAGE="usage: koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect findings|cross|consult|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude] [--replay]"
 [ "$#" -ge 4 ] || { echo "$USAGE" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"; RECORD="$4"; shift 4
 EXPECT=""; ONLY=""; LEG=""; HAS_ONLY=0; HAS_LEG=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --replay) REPLAY=1; shift ;;
     --expect|--only|--leg)
       [ "$#" -ge 2 ] || { echo "koji-outside-exec: $1 needs a value" >&2; exit 79; }
       case "$1" in --expect) EXPECT="$2" ;; --only) ONLY="$2"; HAS_ONLY=1 ;; --leg) LEG="$2"; HAS_LEG=1 ;; esac
@@ -117,15 +128,14 @@ case "$RECORD" in
 esac
 case "$RECORD" in */*) RECORD_DIR="${RECORD%/*}" ;; *) RECORD_DIR=. ;; esac
 [ -d "$RECORD_DIR" ] || { echo "koji-outside-exec: the record's directory '$RECORD_DIR' does not exist — the dispatch block did not restore \$RUN_DIR" >&2; exit 79; }
+export KOJI_EXCLUDE_DIR="$RECORD_DIR"
 koji_check_dispatch_args koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" || exit $?
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/koji-outside.XXXXXX") || { echo "koji-outside-exec: cannot create a work dir in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
-trap 'rm -rf "$WORK"' EXIT
+LOCK_OWNED=0; REC_LOCK=""
+trap 'rm -rf "$WORK"; [ "$LOCK_OWNED" = 1 ] && [ -n "$REC_LOCK" ] && rmdir "$REC_LOCK" 2>/dev/null || true' EXIT
 koji_buffer_prompt koji-outside-exec "$WORK/prompt" || exit $?
-
-# A dispatch that dies after this point still leaves a record that says `none`.
-printf 'none - — dispatch did not finish\n' > "$RECORD" 2>/dev/null \
-  || { echo "koji-outside-exec: cannot write the record '$RECORD' — no call made" >&2; exit 125; }
+JOURNAL="$RECORD.dispatch.json"
 
 # --- helpers ----------------------------------------------------------------------
 _refusal() {   # _refusal <reply-file> — shaped like a quota refusal, not like an answer
@@ -188,8 +198,44 @@ _reason() {   # _reason <attempt-dir> — one short phrase; only a real quota sa
     *)       echo "error (exit $rc)" ;;
   esac
 }
+_write_meta() {
+  "$KOJI_BIN/koji-py" -c '
+import json, os, sys
+tsv, dest, req = sys.argv[1:4]
+attempts = []
+if os.path.isfile(tsv):
+    for line in open(tsv, encoding="utf-8", errors="replace"):
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) < 7:
+            continue
+        att, prov, req_eff, used, rc, usable, reason = parts[:7]
+        used_parts = used.split(None, 1) if used else []
+        flagged_eff = used_parts[0] if used_parts else req_eff
+        model_tok = used_parts[1] if len(used_parts) > 1 else None
+        flagged_model = model_tok if prov == "agy" else None
+        observed_model = model_tok if prov == "claude" else None
+        attempts.append({
+            "attempt": int(att) if att.isdigit() else att,
+            "provider": prov,
+            "requested_effort": req_eff,
+            "flagged_effort": flagged_eff,
+            "observed_effort": None,
+            "flagged_model": flagged_model,
+            "observed_model": observed_model,
+            "rc": int(rc) if rc.lstrip("-").isdigit() else rc,
+            "usable": usable == "1",
+            "reason": reason,
+        })
+tmp = dest + ".tmp." + str(os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"schema_version": 1, "requested_effort": req, "attempts": attempts}, f, indent=2)
+    f.write("\n")
+os.replace(tmp, dest)
+' "$WORK/meta.tsv" "$RECORD.meta.json" "$EFFORT" 2>/dev/null || true
+}
 _record() {   # _record <line-1> — line 1 plus every note
   { printf '%s\n' "$1"; cat "$WORK/notes"; } > "$RECORD" 2>/dev/null || true
+  _write_meta
 }
 # The tree check. Both fingerprints run in PROJECT_ROOT (the digest is
 # cwd-relative), bounded: the fingerprint reads untracked files, and it must
@@ -217,115 +263,446 @@ _in_tree() {   # _in_tree <dir> — <dir> is inside the reviewed worktree and no
   ! git -C "$top" check-ignore -q "$d" 2>/dev/null
 }
 
-# --- the provider walk ----------------------------------------------------------------
-if [ -n "$ONLY" ]; then CANDIDATES="$ONLY"; else CANDIDATES=$(koji_outside_order); fi
-: > "$WORK/notes"
+_journal_init() {
+  "$KOJI_BIN/koji-py" -c '
+import json, os, sys, time
+jpath, did, digest, n, effort, expect, pin, lead_fam, excl, base_order, tree_fp, notes_path, fam_skip, brk_skip, cands = sys.argv[1:16]
+if os.path.isfile(jpath):
+    try:
+        prev = json.load(open(jpath, encoding="utf-8"))
+    except Exception:
+        prev = {}
+    if prev.get("walk_done") is True:
+        ts = int(time.time())
+        base = jpath[:-len(".dispatch.json")] if jpath.endswith(".dispatch.json") else jpath
+        rot = "%s.dispatch.%d.json" % (base, ts)
+        if os.path.exists(rot):
+            rot = "%s.dispatch.%d.%d.json" % (base, ts, os.getpid())
+        try:
+            os.replace(jpath, rot)
+        except OSError:
+            pass
+pre_notes = open(notes_path, encoding="utf-8", errors="replace").read().splitlines() if os.path.isfile(notes_path) else []
+doc = {
+    "schema_version": 1,
+    "dispatch_id": did,
+    "request_digest": digest,
+    "dispatch_n": int(n),
+    "effort": effort,
+    "expect": expect,
+    "effective_pin": pin,
+    "lead_family": lead_fam,
+    "excluded_families": sorted(set(x for x in excl.split() if x)),
+    "base_order": [x for x in base_order.split() if x],
+    "tree_fp": tree_fp,
+    "walk_done": False,
+    "pre_notes": pre_notes,
+    "family_skipped": [x for x in fam_skip.split() if x],
+    "breaker_skipped": [x for x in brk_skip.split() if x],
+    "candidates": [x for x in cands.split() if x],
+    "events": [],
+    "answer": None,
+    "terminal_rc": None,
+}
+tmp = jpath + ".tmp." + str(os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(doc, f, indent=2)
+    f.write("\n")
+os.replace(tmp, jpath)
+' "$JOURNAL" "$DISPATCH_ID" "$REQUEST_DIGEST" "$N" "$EFFORT" "$EXPECT" "$EFFECTIVE_PIN" "$LEAD_FAM" "$EXCL_LIST" "$BASE_ORDER" "$PRE_TREE_FP" "$WORK/notes" "$FAMILY_SKIPPED" "$BREAKER_SKIPPED" "$CANDIDATES" 2>/dev/null
+}
+_journal_add_not_installed() {
+  [ "${JOURNAL_DURABLE:-0}" = 1 ] || return 0
+  "$KOJI_BIN/koji-py" -c '
+import json, os, sys
+jpath, did, prov = sys.argv[1:4]
+doc = json.load(open(jpath, encoding="utf-8"))
+if doc.get("dispatch_id") != did:
+    sys.exit(1)
+doc.setdefault("events", []).append({"type": "not_installed", "provider": prov})
+tmp = jpath + ".tmp." + str(os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(doc, f, indent=2)
+    f.write("\n")
+os.replace(tmp, jpath)
+' "$JOURNAL" "$DISPATCH_ID" "$1" 2>/dev/null || JOURNAL_DURABLE=0
+}
+_journal_add_attempt() {
+  [ "${JOURNAL_DURABLE:-0}" = 1 ] || return 0
+  "$KOJI_BIN/koji-py" -c '
+import json, os, sys
+jpath, did, att, prov, rc, outf, errf, exitf, used, moved, changed, usable, reason = sys.argv[1:14]
+doc = json.load(open(jpath, encoding="utf-8"))
+if doc.get("dispatch_id") != did:
+    sys.exit(1)
+doc.setdefault("events", []).append({
+    "type": "attempt",
+    "attempt": int(att) if att.isdigit() else att,
+    "provider": prov,
+    "rc": int(rc) if rc.lstrip("-").isdigit() else rc,
+    "out": outf,
+    "err": errf,
+    "exit_file": exitf,
+    "used": used,
+    "moved": moved == "1",
+    "changed_suffix": changed,
+    "usable": usable == "1",
+    "reason": reason,
+})
+tmp = jpath + ".tmp." + str(os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(doc, f, indent=2)
+    f.write("\n")
+os.replace(tmp, jpath)
+' "$JOURNAL" "$DISPATCH_ID" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" "${11}" 2>/dev/null || JOURNAL_DURABLE=0
+}
+_journal_finish() {
+  [ "$REPLAY" = 0 ] || return 0
+  [ "${JOURNAL_DURABLE:-0}" = 1 ] || return 0
+  "$KOJI_BIN/koji-py" -c '
+import json, os, sys
+jpath, did, ans, rc = sys.argv[1:5]
+doc = json.load(open(jpath, encoding="utf-8"))
+if doc.get("dispatch_id") != did:
+    sys.exit(1)
+doc["walk_done"] = True
+doc["answer"] = ans or None
+doc["terminal_rc"] = int(rc) if rc.lstrip("-").isdigit() else rc
+tmp = jpath + ".tmp." + str(os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(doc, f, indent=2)
+    f.write("\n")
+os.replace(tmp, jpath)
+' "$JOURNAL" "$DISPATCH_ID" "$1" "$2" 2>/dev/null || true
+}
+
+# --- request identity (shared by --replay and normal dispatch) -------------------
 LEAD_FAM=$(koji_lead_family)
-[ "$LEAD_FAM" = claude ] || printf 'lead: %s (%s)\n' "$(koji_lead_name)" "$LEAD_FAM" >> "$WORK/notes"
-[ -n "$ONLY" ] || koji_outside_order_note >> "$WORK/notes"
-if [ -n "$ONLY" ] && ! koji_outside_eligible "$ONLY"; then
-  _record "none - — $ONLY is the lead's own family or CLI ($LEAD_FAM)"
-  echo "koji-outside-exec: $ONLY is the lead's own family or CLI (lead: $LEAD_FAM) — it cannot be the outside voice; no call made" >&2
-  exit 78
-fi
-FAMILY_SKIPPED=""
-KEEP=""
-for p in $CANDIDATES; do
-  if koji_outside_eligible "$p"; then KEEP="${KEEP:+$KEEP }$p"
-  elif command -v "$p" >/dev/null 2>&1; then   # a CLI that is not installed is no news
-    FAMILY_SKIPPED="${FAMILY_SKIPPED:+$FAMILY_SKIPPED }$p"
-    printf "%s: the lead's own family or CLI (%s) — skipped\n" "$p" "$LEAD_FAM" >> "$WORK/notes"
-  fi
-done
-CANDIDATES="$KEEP"
-# The tree check runs only where this dispatcher's own writes cannot move the
-# digest: each attempt's .out/.err streams into the record's directory, and the
-# fingerprint's temp list goes to TMPDIR.
+BASE_ORDER=$(koji_outside_order)
+EXCL_LIST="$(koji_excluded_families)"
+EFFECTIVE_PIN="${ONLY:-order}"
 TREE_CHECK=1
 if _in_tree "$RECORD_DIR" || _in_tree "${TMPDIR:-/tmp}"; then
   TREE_CHECK=0
-  printf 'tree check skipped — the record or TMPDIR is inside the reviewed tree\n' >> "$WORK/notes"
 fi
-# Breaker: a provider that timed out earlier in THIS run (same run dir) is
-# SKIPPED for the rest of it. Only moving it last was not enough: with the
-# other provider out of quota, every back-off cycle re-ran the hung one for its
-# full TIMEOUT. A pinned call (--leg agy|codex|claude, --only) still runs it; a usable
-# reply from it clears the mark.
-BREAKER_SKIPPED=""
-if [ -z "$ONLY" ]; then
+if [ "$TREE_CHECK" = 1 ]; then
+  PRE_TREE_FP=$(_fp)
+else
+  PRE_TREE_FP="unknown"
+fi
+REQUEST_DIGEST=$("$KOJI_BIN/koji-py" -c '
+import hashlib, json, sys
+prompt_path, effort, expect, pin, lead_fam, excl, base_order, tree_fp = sys.argv[1:9]
+p_hash = hashlib.sha256(open(prompt_path, "rb").read()).hexdigest()
+payload = {
+    "prompt_sha256": p_hash,
+    "effort": effort,
+    "expect": expect,
+    "effective_pin": pin,
+    "lead_family": lead_fam,
+    "excluded_families": sorted(set(x for x in excl.split() if x)),
+    "base_order": [x for x in base_order.split() if x],
+    "tree_fp": tree_fp,
+}
+print(hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest())
+' "$WORK/prompt" "$EFFORT" "$EXPECT" "$EFFECTIVE_PIN" "$LEAD_FAM" "$EXCL_LIST" "$BASE_ORDER" "$PRE_TREE_FP" 2>/dev/null) || REQUEST_DIGEST=""
+
+# --- replay path (verified BEFORE touching $RECORD; zero provider CLI calls) ----
+if [ "$REPLAY" = 1 ]; then
+  if [ "$TREE_CHECK" != 1 ] || [ -z "$PRE_TREE_FP" ] || [ "$PRE_TREE_FP" = "unknown" ] || [ "$PRE_TREE_FP" = "nogit" ] || [ -z "$REQUEST_DIGEST" ]; then
+    echo "koji-outside-exec: --replay refused: working tree fingerprint is unavailable ($PRE_TREE_FP)" >&2
+    exit 81
+  fi
+  RVAL_RC=0
+  "$KOJI_BIN/koji-py" -c '
+import base64, json, os, sys
+jpath, digest, work = sys.argv[1:4]
+if not os.path.isfile(jpath):
+    sys.stderr.write("koji-outside-exec: --replay: no dispatch journal at %s\n" % jpath)
+    sys.exit(80)
+try:
+    doc = json.load(open(jpath, encoding="utf-8"))
+except Exception as e:
+    sys.stderr.write("koji-outside-exec: --replay: unreadable journal (%s)\n" % e)
+    sys.exit(80)
+if not isinstance(doc, dict) or doc.get("walk_done") is not True:
+    sys.stderr.write("koji-outside-exec: --replay: dispatch walk did not finish (walk_done != true)\n")
+    sys.exit(80)
+if not doc.get("answer"):
+    sys.stderr.write("koji-outside-exec: --replay: prior walk had no usable answer — refusing to replay a failure\n")
+    sys.exit(80)
+if doc.get("request_digest") != digest:
+    sys.stderr.write("koji-outside-exec: --replay: request digest mismatch (prompt, tree, pin, lead, exclusions, or order changed)\n")
+    sys.exit(81)
+events = doc.get("events")
+if not isinstance(events, list):
+    sys.stderr.write("koji-outside-exec: --replay: malformed journal events\n")
+    sys.exit(80)
+lines = []
+winner_seen = False
+for ev in events:
+    if not isinstance(ev, dict):
+        sys.stderr.write("koji-outside-exec: --replay: malformed journal event\n")
+        sys.exit(80)
+    et = ev.get("type")
+    if et == "not_installed":
+        lines.append("NOT_INSTALLED\t%s" % (ev.get("provider") or ""))
+    elif et == "attempt":
+        outf, errf, exitf = ev.get("out") or "", ev.get("err") or "", ev.get("exit_file") or ""
+        if not (outf and errf and exitf and os.path.isfile(outf) and os.path.isfile(errf) and os.path.isfile(exitf)):
+            sys.stderr.write("koji-outside-exec: --replay: missing durable attempt file(s) for %s\n" % (ev.get("provider") or "?"))
+            sys.exit(80)
+        try:
+            rc_val = int(open(exitf, encoding="utf-8").read().strip())
+        except Exception:
+            sys.stderr.write("koji-outside-exec: --replay: corrupt durable exit file %s\n" % exitf)
+            sys.exit(80)
+        if ev.get("rc") != rc_val:
+            sys.stderr.write("koji-outside-exec: --replay: durable exit file disagrees with journal for %s\n" % (ev.get("provider") or "?"))
+            sys.exit(80)
+        if ev.get("provider") == doc.get("answer") and ev.get("usable") is True:
+            winner_seen = True
+        chg_b64 = base64.b64encode((ev.get("changed_suffix") or "").encode("utf-8")).decode("ascii")
+        lines.append("\t".join([
+            "ATTEMPT",
+            str(ev.get("attempt", 1)),
+            str(ev.get("provider", "")),
+            "1" if ev.get("moved") else "0",
+            outf,
+            errf,
+            exitf,
+            chg_b64,
+        ]))
+if not winner_seen:
+    sys.stderr.write("koji-outside-exec: --replay: journal winner missing from durable attempt events\n")
+    sys.exit(80)
+with open(os.path.join(work, "notes"), "w", encoding="utf-8", newline="\n") as f:
+    for ln in (doc.get("pre_notes") or []):
+        f.write(ln + "\n")
+with open(os.path.join(work, "replay.events"), "w", encoding="utf-8", newline="\n") as f:
+    for ln in lines:
+        f.write(ln + "\n")
+with open(os.path.join(work, "replay.meta"), "w", encoding="utf-8", newline="\n") as f:
+    f.write("JOURNAL_ANSWER=%s\n" % (doc.get("answer") or ""))
+    f.write("FAMILY_SKIPPED=%s\n" % " ".join(doc.get("family_skipped") or []))
+    f.write("BREAKER_SKIPPED=%s\n" % " ".join(doc.get("breaker_skipped") or []))
+    f.write("CANDIDATES=%s\n" % " ".join(doc.get("candidates") or []))
+' "$JOURNAL" "$REQUEST_DIGEST" "$WORK" || RVAL_RC=$?
+  [ "$RVAL_RC" = 0 ] || exit "$RVAL_RC"
+
+  JOURNAL_ANSWER=""; FAMILY_SKIPPED=""; BREAKER_SKIPPED=""; CANDIDATES=""
+  while IFS='=' read -r k v; do
+    case "$k" in
+      JOURNAL_ANSWER)  JOURNAL_ANSWER="$v" ;;
+      FAMILY_SKIPPED)  FAMILY_SKIPPED="$v" ;;
+      BREAKER_SKIPPED) BREAKER_SKIPPED="$v" ;;
+      CANDIDATES)      CANDIDATES="$v" ;;
+    esac
+  done < "$WORK/replay.meta"
+
+  if [ -n "$ONLY" ] && ! koji_outside_eligible "$ONLY"; then
+    echo "koji-outside-exec: --replay refused: pinned provider '$ONLY' is no longer eligible" >&2
+    exit 81
+  fi
+  if [ -n "$JOURNAL_ANSWER" ] && ! koji_outside_eligible "$JOURNAL_ANSWER"; then
+    echo "koji-outside-exec: --replay refused: winning provider '$JOURNAL_ANSWER' is no longer eligible" >&2
+    exit 81
+  fi
+
+  SUMMARY=""; TRIED=""; LAST=""; ANSWER=""; ANSWER_USED=""
+  while IFS=$'\t' read -r ev_type f2 f3 f4 f5 f6 f7 f8; do
+    [ -n "$ev_type" ] || continue
+    if [ "$ev_type" = "NOT_INSTALLED" ]; then
+      printf '%s: not installed — skipped\n' "$f2" >> "$WORK/notes"
+      continue
+    fi
+    N="$f2"; p="$f3"; MOVED="$f4"; OUTF="$f5"; ERRF="$f6"; EXITF="$f7"; CHG_B64="$f8"
+    d="$WORK/$p"; mkdir -p "$d"
+    cp "$OUTF" "$d/out" 2>/dev/null || { echo "koji-outside-exec: --replay: cannot read $OUTF" >&2; exit 80; }
+    cp "$ERRF" "$d/err.all" 2>/dev/null || { echo "koji-outside-exec: --replay: cannot read $ERRF" >&2; exit 80; }
+    cp "$EXITF" "$d/exit" 2>/dev/null || { echo "koji-outside-exec: --replay: cannot read $EXITF" >&2; exit 80; }
+    rc=$(tr -d '[:space:]' < "$d/exit")
+    grep -E '^koji-note: ' "$d/err.all" | sed "s/^koji-note: /$p: /" >> "$WORK/notes"
+    USED=$(grep -E '^koji-used: ' "$d/err.all" | tail -1 | sed 's/^koji-used: //')
+    if [ "$MOVED" = "1" ]; then
+      CHG_TXT=$("$KOJI_BIN/koji-py" -c 'import base64, sys; sys.stdout.write(base64.b64decode(sys.argv[1]).decode("utf-8", "replace"))' "$CHG_B64" 2>/dev/null || true)
+      printf '%s: ⚠ working tree changed during the %s attempt (%s or concurrent work) — review snapshot may be stale%s\n' "$p" "$p" "$p" "$CHG_TXT" >> "$WORK/notes"
+    fi
+    grep -v -E '^koji-(note|used): ' "$d/err.all" > "$d/err"
+    TRIED="${TRIED:+$TRIED }$p"; LAST="$p"
+    USABLE=0; _usable "$d" && USABLE=1
+    if [ -s "$d/classify-note" ]; then
+      SEE=" — see $OUTF"
+      while IFS= read -r line; do printf '%s: %s%s\n' "$p" "$line" "$SEE"; done < "$d/classify-note" >> "$WORK/notes"
+    fi
+    if [ "$USABLE" = 1 ]; then
+      if ! koji_outside_eligible "$p"; then
+        echo "koji-outside-exec: --replay refused: provider '$p' is no longer eligible" >&2
+        exit 81
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$N" "$p" "$EFFORT" "$(printf '%s' "$USED" | tr '\t\n' '  ')" "$rc" "1" "" >> "$WORK/meta.tsv"
+      ANSWER="$p"; ANSWER_USED="$USED"; break
+    fi
+    _reason "$d" > "$d/reason"
+    REASON_TXT="$(tr '\t\n' '  ' < "$d/reason")"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$N" "$p" "$EFFORT" "$(printf '%s' "$USED" | tr '\t\n' '  ')" "$rc" "0" "$REASON_TXT" >> "$WORK/meta.tsv"
+    SUMMARY="${SUMMARY:+$SUMMARY; }$p: $(cat "$d/reason")"
+  done < "$WORK/replay.events"
+else
+  # A dispatch that dies after this point still leaves a record that says `none`.
+  printf 'none - — dispatch did not finish\n' > "$RECORD" 2>/dev/null \
+    || { echo "koji-outside-exec: cannot write the record '$RECORD' — no call made" >&2; exit 125; }
+
+  # --- the provider walk ----------------------------------------------------------------
+  if [ -n "$ONLY" ]; then CANDIDATES="$ONLY"; else CANDIDATES="$BASE_ORDER"; fi
+  : > "$WORK/notes"
+  [ "$LEAD_FAM" = claude ] || printf 'lead: %s (%s)\n' "$(koji_lead_name)" "$LEAD_FAM" >> "$WORK/notes"
+  [ -n "$ONLY" ] || koji_outside_order_note >> "$WORK/notes"
+  if [ -n "$ONLY" ] && ! koji_outside_eligible "$ONLY"; then
+    if [ -n "$EXCL_LIST" ]; then
+      _record "none - — $ONLY is excluded for this run or the lead's own family/CLI (lead: $LEAD_FAM; excluded: $EXCL_LIST)"
+      echo "koji-outside-exec: $ONLY is excluded for this run or the lead's own family/CLI (lead: $LEAD_FAM; excluded: $EXCL_LIST) — it cannot be the outside voice; no call made" >&2
+    else
+      _record "none - — $ONLY is the lead's own family or CLI ($LEAD_FAM)"
+      echo "koji-outside-exec: $ONLY is the lead's own family or CLI (lead: $LEAD_FAM) — it cannot be the outside voice; no call made" >&2
+    fi
+    exit 78
+  fi
+  FAMILY_SKIPPED=""
   KEEP=""
   for p in $CANDIDATES; do
-    if [ -e "$RECORD_DIR/.outside-timeout-$p" ]; then
-      BREAKER_SKIPPED="${BREAKER_SKIPPED:+$BREAKER_SKIPPED }$p"
-      printf '%s: timed out earlier in this run — skipped\n' "$p" >> "$WORK/notes"
-    else
-      KEEP="${KEEP:+$KEEP }$p"
+    if koji_outside_eligible "$p"; then KEEP="${KEEP:+$KEEP }$p"
+    elif command -v "$p" >/dev/null 2>&1; then   # a CLI that is not installed is no news
+      FAMILY_SKIPPED="${FAMILY_SKIPPED:+$FAMILY_SKIPPED }$p"
+      printf "%s: the lead's own family or CLI (%s) — skipped\n" "$p" "$LEAD_FAM" >> "$WORK/notes"
     fi
   done
   CANDIDATES="$KEEP"
-fi
-# Every dispatch keeps its attempts under its own number: a malformed-reply or
-# quota retry reuses the record path, and must not overwrite the reply that
-# explains why it was retried.
-N=1
-while [ -e "$RECORD.$N.agy.err" ] || [ -e "$RECORD.$N.codex.err" ] || [ -e "$RECORD.$N.claude.err" ]; do N=$((N+1)); done
-SUMMARY=""; TRIED=""; LAST=""; ANSWER=""; ANSWER_USED=""
-for p in $CANDIDATES; do
-  if ! command -v "$p" >/dev/null 2>&1; then
-    printf '%s: not installed — skipped\n' "$p" >> "$WORK/notes"
-    continue
+  if [ "$TREE_CHECK" = 0 ]; then
+    printf 'tree check skipped — the record or TMPDIR is inside the reviewed tree\n' >> "$WORK/notes"
   fi
-  d="$WORK/$p"; mkdir -p "$d"
-  # Straight into the numbered artifacts, so a running or killed attempt can be
-  # inspected; the private copies are taken after. If the record dir refuses a
-  # file, the attempt runs into the private dir instead.
-  OUTF="$RECORD.$N.$p.out"; ERRF="$RECORD.$N.$p.err"
-  { : > "$OUTF" && : > "$ERRF"; } 2>/dev/null || { OUTF="$d/out"; ERRF="$d/err.all"; }
-  # Each adapter streams its CLI's events (and raw stderr) next to the attempt's files.
-  EVF="$RECORD.$N.$p.events"; [ "$OUTF" = "$d/out" ] && EVF=""
-  FP_BEFORE=""; [ "$TREE_CHECK" = 1 ] && FP_BEFORE=$(_fp)
-  [ "$TREE_CHECK" = 1 ] && _mf "$d/manifest.before"
-  KOJI_ROLE=outside KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
-  rc=$?
-  MOVED=0; [ "$TREE_CHECK" = 1 ] && [ "$FP_BEFORE" != "$(_fp)" ] && MOVED=1
-  printf '%s\n' "$rc" > "$d/exit"
-  [ "$OUTF" = "$d/out" ] || cp "$OUTF" "$d/out" 2>/dev/null || : > "$d/out"
-  [ "$ERRF" = "$d/err.all" ] || cp "$ERRF" "$d/err.all" 2>/dev/null || : > "$d/err.all"
-  [ "$rc" = 124 ] && { : > "$RECORD_DIR/.outside-timeout-$p"; } 2>/dev/null
-  # Notes go to the record, never to the call site's .err: a note that merely
-  # mentions quota must not turn a timeout into a five-hour back-off. Both
-  # adapters hand on only their own lines and their CLI's terminal error text
-  # (codex runs in --json mode: its transcript never reaches stderr), so a
-  # koji-note/koji-used line here is the adapter's.
-  grep -E '^koji-note: ' "$d/err.all" | sed "s/^koji-note: /$p: /" >> "$WORK/notes"
-  USED=$(grep -E '^koji-used: ' "$d/err.all" | tail -1 | sed 's/^koji-used: //')
-  [ "$MOVED" = 0 ] || printf '%s: ⚠ working tree changed during the %s attempt (%s or concurrent work) — review snapshot may be stale%s\n' "$p" "$p" "$p" "$(_changed "$d")" >> "$WORK/notes"
-  grep -v -E '^koji-(note|used): ' "$d/err.all" > "$d/err"
-  TRIED="${TRIED:+$TRIED }$p"; LAST="$p"
+  # Breaker: a provider that timed out earlier in THIS run (same run dir) is
+  # SKIPPED for the rest of it. Only moving it last was not enough: with the
+  # other provider out of quota, every back-off cycle re-ran the hung one for its
+  # full TIMEOUT. A pinned call (--leg agy|codex|claude, --only) still runs it; a usable
+  # reply from it clears the mark.
+  BREAKER_SKIPPED=""
+  if [ -z "$ONLY" ]; then
+    KEEP=""
+    for p in $CANDIDATES; do
+      if [ -e "$RECORD_DIR/.outside-timeout-$p" ]; then
+        BREAKER_SKIPPED="${BREAKER_SKIPPED:+$BREAKER_SKIPPED }$p"
+        printf '%s: timed out earlier in this run — skipped\n' "$p" >> "$WORK/notes"
+      else
+        KEEP="${KEEP:+$KEEP }$p"
+      fi
+    done
+    CANDIDATES="$KEEP"
+  fi
+  # Every dispatch keeps its attempts under its own number: a malformed-reply or
+  # quota retry reuses the record path, and must not overwrite the reply that
+  # explains why it was retried. Brief per-record lock serializes N allocation + journal init
+  # so concurrent dispatches sharing $RECORD never collide on N or overwrite each other's journal.
+  REC_LOCK="$RECORD.lock"
+  LOCK_OWNED=0
+  _i=0
+  while [ "$_i" -lt 50 ]; do
+    if mkdir "$REC_LOCK" 2>/dev/null; then LOCK_OWNED=1; break; fi
+    sleep 0.1 2>/dev/null || sleep 1
+    _i=$((_i + 1))
+  done
+  N=1
+  if [ -f "$JOURNAL" ]; then
+    PREV_N=$("$KOJI_BIN/koji-py" -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(int(d.get("dispatch_n") or 0))
+except Exception:
+    print(0)' "$JOURNAL" 2>/dev/null || echo 0)
+    case "$PREV_N" in ''|*[!0-9]*) PREV_N=0 ;; esac
+    [ "$PREV_N" -ge 1 ] && N=$((PREV_N + 1))
+  fi
+  while [ -e "$RECORD.$N.agy.err" ] || [ -e "$RECORD.$N.codex.err" ] || [ -e "$RECORD.$N.claude.err" ] \
+     || [ -e "$RECORD.$N.agy.exit" ] || [ -e "$RECORD.$N.codex.exit" ] || [ -e "$RECORD.$N.claude.exit" ]; do N=$((N+1)); done
+  DISPATCH_ID="$$-$(date +%s)-$N"
+  JOURNAL_DURABLE=1
+  _journal_init || JOURNAL_DURABLE=0
+  if [ "$LOCK_OWNED" = 1 ]; then rmdir "$REC_LOCK" 2>/dev/null || true; LOCK_OWNED=0; fi
+  SUMMARY=""; TRIED=""; LAST=""; ANSWER=""; ANSWER_USED=""
+  for p in $CANDIDATES; do
+    if ! command -v "$p" >/dev/null 2>&1; then
+      printf '%s: not installed — skipped\n' "$p" >> "$WORK/notes"
+      _journal_add_not_installed "$p"
+      continue
+    fi
+    d="$WORK/$p"; mkdir -p "$d"
+    # Straight into the numbered artifacts, so a running or killed attempt can be
+    # inspected; the private copies are taken after. If the record dir refuses a
+    # file, the attempt runs into the private dir instead.
+    OUTF="$RECORD.$N.$p.out"; ERRF="$RECORD.$N.$p.err"; EXITF="$RECORD.$N.$p.exit"
+    { : > "$OUTF" && : > "$ERRF"; } 2>/dev/null || { OUTF="$d/out"; ERRF="$d/err.all"; EXITF=""; JOURNAL_DURABLE=0; }
+    # Each adapter streams its CLI's events (and raw stderr) next to the attempt's files.
+    EVF="$RECORD.$N.$p.events"; [ "$OUTF" = "$d/out" ] && EVF=""
+    FP_BEFORE=""; if [ "$TREE_CHECK" = 1 ]; then if [ -z "$TRIED" ] && [ -n "$PRE_TREE_FP" ]; then FP_BEFORE="$PRE_TREE_FP"; else FP_BEFORE=$(_fp); fi; fi
+    [ "$TREE_CHECK" = 1 ] && _mf "$d/manifest.before"
+    KOJI_ROLE=outside KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
+    rc=$?
+    MOVED=0; [ "$TREE_CHECK" = 1 ] && [ "$FP_BEFORE" != "$(_fp)" ] && MOVED=1
+    printf '%s\n' "$rc" > "$d/exit"
+    if [ -n "$EXITF" ]; then
+      printf '%s\n' "$rc" > "$EXITF.tmp.$$" 2>/dev/null && mv "$EXITF.tmp.$$" "$EXITF" 2>/dev/null || { rm -f "$EXITF.tmp.$$" 2>/dev/null; JOURNAL_DURABLE=0; }
+    fi
+    [ "$OUTF" = "$d/out" ] || cp "$OUTF" "$d/out" 2>/dev/null || : > "$d/out"
+    [ "$ERRF" = "$d/err.all" ] || cp "$ERRF" "$d/err.all" 2>/dev/null || : > "$d/err.all"
+    [ "$rc" = 124 ] && { : > "$RECORD_DIR/.outside-timeout-$p"; } 2>/dev/null
+    # Notes go to the record, never to the call site's .err: a note that merely
+    # mentions quota must not turn a timeout into a five-hour back-off. Both
+    # adapters hand on only their own lines and their CLI's terminal error text
+    # (codex runs in --json mode: its transcript never reaches stderr), so a
+    # koji-note/koji-used line here is the adapter's.
+    grep -E '^koji-note: ' "$d/err.all" | sed "s/^koji-note: /$p: /" >> "$WORK/notes"
+    USED=$(grep -E '^koji-used: ' "$d/err.all" | tail -1 | sed 's/^koji-used: //')
+    CHG_TXT=""
+    if [ "$MOVED" != 0 ]; then
+      CHG_TXT="$(_changed "$d")"
+      printf '%s: ⚠ working tree changed during the %s attempt (%s or concurrent work) — review snapshot may be stale%s\n' "$p" "$p" "$p" "$CHG_TXT" >> "$WORK/notes"
+    fi
+    grep -v -E '^koji-(note|used): ' "$d/err.all" > "$d/err"
+    TRIED="${TRIED:+$TRIED }$p"; LAST="$p"
 
-  case "$rc" in
-    78|79)   # never retried elsewhere: a refusal or a broken block is not fixed by another provider
-      _record "none - — $p: exit $rc"
-      cat "$d/out"; cat "$d/err" >&2
-      exit "$rc" ;;
-  esac
-  USABLE=0; _usable "$d" && USABLE=1
-  # The classifier's note (an escape repair, or findings that did not parse)
-  # goes to the record, with the attempt's reply file when the record keeps it.
-  if [ -s "$d/classify-note" ]; then
-    SEE=""; [ "$OUTF" = "$d/out" ] || SEE=" — see $OUTF"
-    while IFS= read -r line; do printf '%s: %s%s\n' "$p" "$line" "$SEE"; done < "$d/classify-note" >> "$WORK/notes"
-  fi
-  if [ "$USABLE" = 1 ]; then ANSWER="$p"; ANSWER_USED="$USED"; rm -f "$RECORD_DIR/.outside-timeout-$p"; break; fi
-  _reason "$d" > "$d/reason"
-  SUMMARY="${SUMMARY:+$SUMMARY; }$p: $(cat "$d/reason")"
-done
+    case "$rc" in
+      78|79)   # never retried elsewhere: a refusal or a broken block is not fixed by another provider
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$N" "$p" "$EFFORT" "$(printf '%s' "$USED" | tr '\t\n' '  ')" "$rc" "0" "exit $rc" >> "$WORK/meta.tsv"
+        _record "none - — $p: exit $rc"
+        cat "$d/out"; cat "$d/err" >&2
+        exit "$rc" ;;
+    esac
+    USABLE=0; _usable "$d" && USABLE=1
+    # The classifier's note (an escape repair, or findings that did not parse)
+    # goes to the record, with the attempt's reply file when the record keeps it.
+    if [ -s "$d/classify-note" ]; then
+      SEE=""; [ "$OUTF" = "$d/out" ] || SEE=" — see $OUTF"
+      while IFS= read -r line; do printf '%s: %s%s\n' "$p" "$line" "$SEE"; done < "$d/classify-note" >> "$WORK/notes"
+    fi
+    if [ "$USABLE" = 1 ]; then
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$N" "$p" "$EFFORT" "$(printf '%s' "$USED" | tr '\t\n' '  ')" "$rc" "1" "" >> "$WORK/meta.tsv"
+      [ "$JOURNAL_DURABLE" = 1 ] && _journal_add_attempt "$N" "$p" "$rc" "$OUTF" "$ERRF" "$EXITF" "$USED" "$MOVED" "$CHG_TXT" "1" ""
+      ANSWER="$p"; ANSWER_USED="$USED"; rm -f "$RECORD_DIR/.outside-timeout-$p"; break
+    fi
+    _reason "$d" > "$d/reason"
+    REASON_TXT="$(tr '\t\n' '  ' < "$d/reason")"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$N" "$p" "$EFFORT" "$(printf '%s' "$USED" | tr '\t\n' '  ')" "$rc" "0" "$REASON_TXT" >> "$WORK/meta.tsv"
+    [ "$JOURNAL_DURABLE" = 1 ] && _journal_add_attempt "$N" "$p" "$rc" "$OUTF" "$ERRF" "$EXITF" "$USED" "$MOVED" "$CHG_TXT" "0" "$REASON_TXT"
+    SUMMARY="${SUMMARY:+$SUMMARY; }$p: $(cat "$d/reason")"
+  done
+fi
 
 if [ -n "$ANSWER" ]; then
   EFF_USED="${ANSWER_USED%% *}"; [ -n "$EFF_USED" ] || EFF_USED="$EFFORT"
   MODEL_USED=""; case "$ANSWER_USED" in *" "*) MODEL_USED=" (${ANSWER_USED#* })" ;; esac
   if [ -n "$SUMMARY" ]; then _record "$ANSWER $EFF_USED — answered after $SUMMARY$MODEL_USED"
   else _record "$ANSWER $EFF_USED — ok$MODEL_USED"; fi
+  _journal_finish "$ANSWER" 0
   if [ -s "$WORK/$ANSWER/reply" ]; then cat "$WORK/$ANSWER/reply"; else cat "$WORK/$ANSWER/out"; fi
   cat "$WORK/$ANSWER/err" >&2
   exit 0
@@ -335,6 +712,7 @@ if [ -z "$TRIED" ] && [ -n "$BREAKER_SKIPPED" ]; then
   # Every provider left was skipped by the breaker: a timeout, not a missing
   # install — the call site degrades (final review) or substitutes (gate) now.
   _record "none - — skipped: $BREAKER_SKIPPED timed out earlier in this run"
+  _journal_finish "" 124
   echo "koji-outside-exec: every outside voice still in the order timed out earlier in this run ($BREAKER_SKIPPED) — no call made" >&2
   exit 124
 fi
@@ -346,6 +724,7 @@ if [ -z "$TRIED" ]; then
     _record "none - — no outside voice installed (order: $CANDIDATES)"
     echo "koji-outside-exec: no outside voice is installed (order: $CANDIDATES) — no call made" >&2
   fi
+  _journal_finish "" 127
   exit 127
 fi
 
@@ -354,6 +733,7 @@ _record "none - — $SUMMARY"
 d="$WORK/$LAST"; rc=$(cat "$d/exit")
 cat "$d/out"; cat "$d/err" >&2
 if [ "$rc" != 0 ]; then
+  _journal_finish "" "$rc"
   for p in $TRIED; do
     [ -f "$WORK/$p/reason" ] && printf 'koji-outside: %s failed: %s\n' "$p" "$(cat "$WORK/$p/reason")" >&2
   done
@@ -363,10 +743,12 @@ fi
 # sites own that case (their malformed-reply retry); prose sites have no such
 # path, so a blank or unusable prose reply must not pass as a position.
 if [ "$EXPECT" = prose ]; then
+  _journal_finish "" 75
   for p in $TRIED; do
     [ -f "$WORK/$p/reason" ] && printf 'koji-outside: %s failed: %s\n' "$p" "$(cat "$WORK/$p/reason")" >&2
   done
   echo "koji-outside-exec: no outside voice gave a usable reply" >&2
   exit 75
 fi
+_journal_finish "" 0
 exit 0

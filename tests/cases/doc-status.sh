@@ -254,3 +254,27 @@ test_scan_tagged_leaves_the_memory_folder_out() {
   assert_contains "docs/real.md" "$out"
   assert_not_contains "memory" "$out"
 }
+
+test_lessons_max_bytes_caps_bodies_and_lists_overflow_titles() {
+  : > "$DOCS_PATH/lessons.md"
+  local i pad
+  pad=$(printf 'x%.0s' $(seq 1 220))
+  for i in 1 2 3 4 5; do
+    printf '2026-12-0%d [ui] canvas big lesson %d\n  detail line %s\n\n' "$((10 - i))" "$i" "$pad" >> "$DOCS_PATH/lessons.md"
+  done
+  local out; out=$("$DS" --lessons-relevant --focus "canvas" --limit 10 --max-bytes 600)
+  assert_contains "canvas big lesson 1" "$out" "first match shown in full"
+  assert_contains "detail line $pad" "$out" "full body included while under budget"
+  assert_contains "- 2026-12-0" "$out" "overflow matches emitted as compact title lines"
+  assert_contains "> Note:" "$out" "byte-budget note footer printed"
+  assert_contains "budget 600 bytes" "$out" "footer names byte cap"
+  assert_file_not_contains "first 3" "$KOJI/kick-off/SKILL.md" "stale first 3 wording removed"
+  assert_file_contains "--max-bytes 24576" "$KOJI/kick-off/SKILL.md" "kick-off passes default 24 KB cap"
+
+  # Cold-start (--focus "") also respects --max-bytes, and overflow is strictly one-way (Codex M13 + Claude #8)
+  printf '2026-12-01 [ui] tiny tail lesson\n  tiny\n\n' >> "$DOCS_PATH/lessons.md"
+  local cold; cold=$("$DS" --lessons-relevant --focus "" --limit 10 --max-bytes 600)
+  assert_contains "### More matched lessons (titles only" "$cold" "cold start enforces --max-bytes"
+  assert_contains "- 2026-12-01 [ui] tiny tail lesson" "$cold" "one-way overflow: tiny later entry stays title-only"
+  assert_not_contains "  tiny" "$cold" "tiny later body not printed after titles-only header"
+}

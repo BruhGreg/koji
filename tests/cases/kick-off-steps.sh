@@ -53,8 +53,16 @@ test_2d_prints_one_total_with_the_three_largest() {
   _repo; _cut "Context loaded: ~%d tokens" "$TMP/tot.sh"
   printf 'handoff 4000\nlessons 8000\nplan:a.md 2000\ntodo 400\nplan:a.md 6000\n' > "$SZ"
   out=$(_run "$TMP/tot.sh")
-  # plan:a.md counted once (last line wins): 4000+8000+6000+400 = 18400 bytes = 4600 tokens
-  assert_eq "Context loaded: ~4600 tokens (largest: lessons ~2000, plan:a.md ~1500, handoff ~1000)" "$out"
+  # plan:a.md counted once (last line wins): 4000+8000+6000+400 = 18400 bytes = 4600 tokens (18.0 KB)
+  assert_eq "Context loaded: ~4600 tokens (18.0 KB; largest: lessons ~2000, plan:a.md ~1500, handoff ~1000)" "$out"
+}
+
+test_2d_normalizes_dot_paths_and_project_root() {
+  # P6 #3: docs/plans/./x.md and docs/plans/x.md deduplicate to one plan entry.
+  _repo; _cut "Context loaded: ~%d tokens" "$TMP/tot.sh"
+  printf 'plan:docs/plans/x.md 4000\nplan:docs/plans/./x.md 4000\nplan:%s/docs/plans/x.md 4000\n' "$TMP/r" > "$SZ"
+  out=$(_run "$TMP/tot.sh")
+  assert_eq "Context loaded: ~1000 tokens (3.9 KB; largest: plan:docs/plans/x.md ~1000)" "$out"
 }
 
 test_2d_is_silent_with_no_tally() {

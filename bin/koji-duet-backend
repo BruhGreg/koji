@@ -121,6 +121,7 @@ _need_lead() {   # the leg subcommands cannot name a leg without the lead
 }
 _eligible() (   # the CLIs this lead may use, outside_order first; a subshell keeps the lib's shell options out
   local p seen=""
+  KOJI_EXCLUDE_DIR="${EXCLUDE_DIR:-${KOJI_EXCLUDE_DIR:-}}"
   . "$KOJI_BIN/koji-dispatch-lib" 2>/dev/null || return 0
   for p in $(koji_outside_order) agy codex claude; do
     case " $seen " in *" $p "*) continue ;; esac
@@ -136,7 +137,11 @@ _outside_legs() {   # _outside_legs <one|both>
     el=$(_eligible) || el=""
     for p in $el; do n=$((n+1)); done
     if [ "$n" -lt 2 ]; then
-      printf 'koji-duet-backend: both outside voices asked, but under the %s lead only %s may serve — one outside voice (the outside_order walk) instead\n' "$LEAD_NAME" "${el% }" >&2
+      if [ "$n" -eq 0 ]; then
+        printf 'koji-duet-backend: both outside voices asked, but no outside voice is eligible for this run — one outside voice (the outside_order walk) instead\n' >&2
+      else
+        printf 'koji-duet-backend: both outside voices asked, but under the %s lead only %s may serve — one outside voice (the outside_order walk) instead\n' "$LEAD_NAME" "${el% }" >&2
+      fi
       printf 'outside\n'; return 0
     fi
     # command -v per CLI, not koji-outside-exec --available: that lists only
@@ -160,6 +165,7 @@ case "$CONTEXT" in
       printf 'ERROR: outside-legs --voices wants one or both\n' >&2; exit 2
     fi
     [ -n "$SETUP_FILE" ] || { printf 'ERROR: %s needs the setup file\n' "$CONTEXT" >&2; exit 2; }
+    EXCLUDE_DIR="$(cd "$(dirname "$SETUP_FILE")" 2>/dev/null && pwd || true)"
     TUPLE=$(_tuple "$SETUP_FILE") || exit $?
     STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)
     VOICES=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)
