@@ -4,15 +4,16 @@
 # KOJI_STATE_DIR are fake, so Claude's folder and the session state are too.
 
 KM="$KOJI/bin/koji-memory"
+unset CLAUDE_CONFIG_DIR  # The override case supplies its own.
 export HOME="$TMP/home" KOJI_STATE_DIR="$TMP/state"
 mkdir -p "$HOME"
 G() { git -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
 
 _proj() {   # fresh repo at $TMP/p with one commit; sets P (git's own form) and CF (Claude's folder)
-  rm -rf "$TMP/p" "$TMP/state" "$HOME/.claude" "$TMP/wt"
-  mkdir -p "$TMP/p"
-  ( cd "$TMP/p" && git init -q && echo hi > README && git add . && G commit -qm one )
-  P=$(cd "$TMP/p" && git rev-parse --show-toplevel)
+  rm -rf "$TMP/p" "$TMP/state" "$HOME/.claude" "$TMP/wt" || return 1
+  mkdir -p "$TMP/p" || return 1
+  ( cd "$TMP/p" && git init -q && echo hi > README && git add . && G commit -qm one ) || return 1
+  P=$(cd "$TMP/p" && git rev-parse --show-toplevel) || return 1
   CF="$HOME/.claude/projects/$(printf '%s' "$P" | sed 's/[^A-Za-z0-9]/-/g')/memory"
   unset CLAUDECODE
 }
@@ -654,18 +655,30 @@ test_guard_other_homes_are_blanket_while_the_configured_folder_scans_secrets() {
 }
 
 test_guard_unstages_deletions_and_renames_when_not_adopted() {
-  _proj
-  mkdir -p "$P/docs/memory"; printf '# M\n' > "$P/docs/memory/MEMORY.md"; printf 'one\n' > "$P/docs/memory/a.md"; printf 'two\n' > "$P/docs/memory/b.md"
-  ( cd "$P" && git add -A && G commit -qm n )
-  ( cd "$P" && git rm -q docs/memory/a.md && git mv docs/memory/b.md docs/memory/c.md )
-  out=$(_km guard-staged); assert_exit 0 $?
-  assert_eq "" "$(git -C "$P" diff --cached --name-only)" "the deletion and both rename halves are unstaged"
-  [ ! -e "$P/docs/memory/a.md" ] && _ok || _fail "reset must not touch the worktree"
-  # the same with no Python
-  ( cd "$P" && git rm -q docs/memory/a.md 2>/dev/null; git mv docs/memory/b.md docs/memory/c.md 2>/dev/null; true )
-  git -C "$P" reset -q; git -C "$P" checkout -q -- . ; ( cd "$P" && git rm -q docs/memory/a.md && git mv docs/memory/b.md docs/memory/c.md )
-  _nopy; _kmnp guard-staged >/dev/null 2>&1; assert_exit 0 $? "no Python"
-  assert_eq "" "$(git -C "$P" diff --cached --name-only)" "no Python: nothing left staged"
+  local mode staged expected
+  expected=$'D\tdocs/memory/a.md\nD\tdocs/memory/b.md\nA\tdocs/memory/c.md'
+  for mode in python no-python; do
+    _proj && (
+      cd "$P" && mkdir -p docs/memory &&
+      printf '# M\n' > docs/memory/MEMORY.md &&
+      printf 'one\n' > docs/memory/a.md && printf 'two\n' > docs/memory/b.md &&
+      git add -A && G commit -qm n &&
+      git rm -q docs/memory/a.md && git mv docs/memory/b.md docs/memory/c.md
+    ) || { _fail "$mode rename setup failed"; return; }
+    staged=$(git -C "$P" diff --cached --no-renames --name-status) || { _fail "$mode staged diff failed"; return; }
+    assert_eq "$expected" "$staged" "$mode deletion and both rename paths staged"
+    [ "$staged" = "$expected" ] || return
+    if [ "$mode" = python ]; then
+      _km guard-staged >/dev/null
+    else
+      _nopy
+      _kmnp guard-staged >/dev/null 2>&1
+    fi
+    assert_exit 0 $? "$mode guard"
+    git -C "$P" diff --cached --quiet && _ok || _fail "$mode left changes staged"
+    [ ! -e "$P/docs/memory/a.md" ] && [ ! -e "$P/docs/memory/b.md" ] && _ok || _fail "$mode restored a deleted file"
+    assert_eq two "$(cat "$P/docs/memory/c.md")" "$mode preserves the rename"
+  done
 }
 
 test_no_python_guard_fails_closed_on_a_git_failure() {
@@ -758,21 +771,22 @@ test_email_punycode_and_retina_exemption() {
 test_adopt_adds_nothing_for_a_hand_migrated_index_but_keeps_a_unique_rule() {
   # 0.15.0: a copied index (same heading, same links) appends no section; a
   # line only the old index has is the owner's, and is kept.
-  _proj
-  mkdir -p "$P/docs/memory"
-  printf '# Memory\n- [r](r.md) — r\n' > "$P/docs/memory/MEMORY.md"
-  _note "$P/docs/memory/r.md" r-note project "r"
-  printf '# Memory\n- [r](r.md) — r, worded otherwise\n' > "$CF/MEMORY.md"
-  _km adopt >/dev/null 2>&1
-  idx="$P/docs/memory/MEMORY.md"
-  assert_file_not_contains "From Claude's machine-local index" "$idx" "nothing appended"
-  _proj
-  mkdir -p "$P/docs/memory" "$CF"
-  printf '# Memory\n- [r](r.md) — r\n' > "$P/docs/memory/MEMORY.md"
-  _note "$P/docs/memory/r.md" r-note project "r"
-  printf '# Memory\n- [r](r.md) — r\nAlways run the suite before a ship.\n' > "$CF/MEMORY.md"
-  _km adopt >/dev/null 2>&1
-  idx="$P/docs/memory/MEMORY.md"
+  local variant idx
+  for variant in copied unique; do
+    _proj && mkdir -p "$P/docs/memory" "$CF" &&
+      printf '# Memory\n- [r](r.md) — r\n' > "$P/docs/memory/MEMORY.md" &&
+      _note "$P/docs/memory/r.md" r-note project "r" &&
+      printf '# Memory\n- [r](r.md) — r, worded otherwise\n' > "$CF/MEMORY.md" ||
+      { _fail "$variant index setup failed"; return; }
+    if [ "$variant" = unique ]; then
+      printf 'Always run the suite before a ship.\n' >> "$CF/MEMORY.md" || { _fail "rule setup failed"; return; }
+    fi
+    _km adopt >/dev/null || { _fail "$variant adoption failed"; return; }
+    idx="$P/docs/memory/MEMORY.md"
+    if [ "$variant" = copied ]; then
+      assert_file_not_contains "From Claude's machine-local index" "$idx" "nothing appended"
+    fi
+  done
   assert_file_contains "Always run the suite before a ship." "$idx" "the unique rule is kept"
   n=$(grep -c '^# Memory' "$idx"); assert_eq 1 "$n" "the old heading is not copied"
 }

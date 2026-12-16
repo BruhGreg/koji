@@ -38,7 +38,7 @@ test_the_step_2_block_records_the_last_session_entry_size() {
 
 test_blocks_that_use_detected_variables_source_koji_detect_first() {
   local a
-  for a in 'FOCUS_EXTRA=$(' 'mkdir -p "$SESSION_DIR"' 'OLD_BLOCK_DETECTED=false' 'NEW_BLOCK_FILE=$(mktemp)' 'claude_md_migration_declined_$SESSION_HASH" true' \
+  for a in 'mkdir -p "$SESSION_DIR"' 'OLD_BLOCK_DETECTED=false' 'NEW_BLOCK_FILE=$(mktemp)' 'claude_md_migration_declined_$SESSION_HASH" true' \
     'RC_BLOCK_DETECTED=false' 'claude_md_research_capture_declined_$SESSION_HASH" true' 'CBF_EXISTS=true' 'codebase_conventions_declined_$SESSION_HASH" true' \
     'bypass_migration_declined_$SESSION_HASH" true' 'STACK_FILE:'; do
     _cut "$a" "$TMP/blk.sh"

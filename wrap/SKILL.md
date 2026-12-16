@@ -67,7 +67,7 @@ If only Claude would write this entry, it's noise.
 ### If — and only if — a candidate clears all three gates AND passes the user-test:
 
 1. Read `$DOCS_PATH/lessons.md`.
-2. Append the new entry **at the top** (below the header comment), one per line:
+2. Keep the title, preamble and history intact. Insert each new lesson **before the first dated entry**. If there are none, append after the preamble. Use one line per entry.
    ```
    YYYY-MM-DD — [tag1,tag2] — what went wrong → rule to prevent it
    ```
@@ -150,35 +150,52 @@ The grep is a **best-effort hint, not the authority**: it catches checkbox-style
 ```bash
 source ~/.claude/skills/koji/bin/koji-source koji-detect
 [ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
-ACTIVE_PLANS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)
+ACTIVE_PLANS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan) || exit $?
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
-if [ -n "$SESSION_START" ] && git rev-parse --verify "$SESSION_START" >/dev/null 2>&1; then
-  SESSION_SUBJECTS=$(git log --format=%s "$SESSION_START..HEAD" 2>/dev/null || true)
-  TOUCHED=$( (git diff --name-only "$SESSION_START..HEAD" 2>/dev/null; git diff --name-only HEAD 2>/dev/null) | sort -u)
-else
-  SESSION_SUBJECTS=""
-  TOUCHED=$(git diff --name-only HEAD 2>/dev/null)
+SESSION_RANGE=""
+SESSION_SUBJECTS=""
+if [ -n "$SESSION_START" ] && git -C "$PROJECT_ROOT" rev-parse --verify "${SESSION_START}^{commit}" >/dev/null 2>&1; then
+  SESSION_RANGE="$SESSION_START..HEAD"
+  SESSION_SUBJECTS=$(git -C "$PROJECT_ROOT" log --format=%s "$SESSION_RANGE" 2>/dev/null || true)
 fi
-printf '%s\n' "$ACTIVE_PLANS" | cut -f1,7
+
+if [ -n "$ACTIVE_PLANS" ]; then
+  printf 'Plan path\tRecorded step\tTouched\tSlug in session subject\n'
+  while IFS=$'\t' read -r plan_path plan_kind plan_status plan_source plan_origin plan_target plan_step; do
+    touched=no
+    if [ -n "$(git --no-optional-locks --literal-pathspecs -C "$PROJECT_ROOT" status \
+      --porcelain=v1 --untracked-files=all -- "$plan_path" 2>/dev/null)" ]; then
+      touched=yes
+    elif [ -n "$SESSION_RANGE" ] && [ -n "$(git --literal-pathspecs -C "$PROJECT_ROOT" diff \
+      --name-only --no-renames "$SESSION_RANGE" -- "$plan_path" 2>/dev/null)" ]; then
+      touched=yes
+    fi
+    slug_in_subject=no
+    plan_slug=${plan_path##*/}
+    plan_slug=${plan_slug%.md}
+    if [ -n "$plan_slug" ] && printf '%s\n' "$SESSION_SUBJECTS" | grep -Fq -e "$plan_slug"; then
+      slug_in_subject=yes
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$plan_path" "$plan_step" "$touched" "$slug_in_subject"
+  done <<< "$ACTIVE_PLANS"
+fi
 ```
 
-(Step 2c recomputes `SESSION_START`/`TOUCHED` for itself — each Bash block is a fresh shell; the duplication is deliberate.) Each record is tab-separated; field 1 is the plan path, field 7 its `next-step` (`-` when empty). A plan is a **candidate** when any of these hold — plans matching none are never prompted:
+Use the printed rows. A dash in the recorded step column means the plan has no step. The touched flag includes changes since the session marker, staged and unstaged changes, and untracked files that Git does not ignore. Without a valid marker, use only the working-tree evidence.
 
-- its path is in `TOUCHED` (the plan file itself was edited this session), or
-- its slug (file name without `.md`) appears in a `SESSION_SUBJECTS` line, or
-- you can tell from this session's work that the step the `next-step` describes was done or has changed — you have the session in working memory, the same signal Pass B relies on.
+For a plan with a recorded step, consider whether to update it when the touched flag or subject match is `yes`, or when you know session work affected the step. Show the current step and decide whether to keep or rewrite it.
 
-Skip candidates whose `next-step` is `-`. For each remaining candidate, show the current `next-step` and decide **keep** or **rewrite**:
+Rewrite only when concrete evidence shows the step is done or superseded. A commit subject, completed TODO or status change can supply that evidence. When in doubt, keep the step.
 
-Rewrite only on a concrete signal that the step was done or superseded (a commit subject, a TODO you just completed, a status you just flipped). When in doubt, keep.
+For a touched plan with no recorded step, suggest a first action if session context or a plan you already read supports it. Label it `Suggested next step` and include the plan path. Leave the file as it is and continue without a prompt.
 
-Write through the helper — never edit frontmatter by hand:
+Use the helper to rewrite a recorded step.
 
 ```bash
 ~/.claude/skills/koji/bin/koji-plans-research --set-next-step "<path>" "<one line>"
 ```
 
-The text must be one line; the helper stores it as a quoted scalar (so `#` and `:` survive `--get`) and refuses a file with no frontmatter (exit 3 — leave that one alone and note it). Close with one line, `next-step: rewrote N, kept M`, or print nothing when there were no candidates.
+Use one line of text. The helper stores it as a quoted scalar so `#` and `:` survive `--get`. If the helper exits 3, keep the file as it is and report that it has no frontmatter. Summarize recorded-step decisions as `next-step: rewrote N, kept M` when there were candidates.
 
 ---
 
@@ -192,12 +209,20 @@ The goal: keep `## Load on Kick-Off` aligned with where the project is going. Th
 
 A and B propose **adds**. C proposes **removes**. All three feed one proposal — adds and removes flow together so the list doesn't grow unbounded across sessions.
 
-**Gate — skip the whole step if there's nothing to consider:**
+**Check the gate and show the document reports.**
 
 ```bash
-TAGGED_EXISTS=$(git grep -l -E '^[[:space:]]*covers[[:space:]]*:' -- '*.md' 2>/dev/null | head -1)
-ACTIVE_PLAN_COUNT=$(~/.claude/skills/koji/bin/koji-plans-research --count active-plan 2>/dev/null || echo 0)
-LOKO_HAS_BULLETS=$(awk '/^## Load on Kick-Off[[:space:]]*$/{f=1;next} f && /^## /{exit} f && /^[[:space:]]*[-*][[:space:]]+/{print;exit}' "$DOCS_PATH/agent-session.md" 2>/dev/null)
+source ~/.claude/skills/koji/bin/koji-source koji-detect || exit $?
+TAGGED_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --scan-tagged) || exit $?
+LOKO_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --load-on-kickoff) || exit $?
+ACTIVE_PLAN_COUNT=$(~/.claude/skills/koji/bin/koji-plans-research --count active-plan) || exit $?
+TAGGED_EXISTS=$(printf '%s\n' "$TAGGED_REPORT" | cut -f1 | sed -n '1p')
+LOKO_HAS_BULLETS=$(printf '%s\n' "$LOKO_REPORT" | cut -f1 | sed -n '1p')
+printf 'TAGGED_EXISTS=%s\nACTIVE_PLAN_COUNT=%s\nLOKO_HAS_BULLETS=%s\n' \
+  "$TAGGED_EXISTS" "$ACTIVE_PLAN_COUNT" "$LOKO_HAS_BULLETS"
+printf 'Plans directory %s\n' "${PLANS_DIR#"$PROJECT_ROOT/"}"
+if [ -n "$TAGGED_REPORT" ]; then printf 'Tagged docs\n%s\n' "$TAGGED_REPORT"; fi
+if [ -n "$LOKO_REPORT" ]; then printf 'Load on Kick-Off\n%s\n' "$LOKO_REPORT"; fi
 ```
 
 If `TAGGED_EXISTS` empty AND `ACTIVE_PLAN_COUNT` is `0` AND `LOKO_HAS_BULLETS` empty → nothing to add, nothing to review. If the repo has any tracked `.md` files, print the one-line nudge below; otherwise skip silently. Exit.
@@ -213,13 +238,6 @@ The nudge (only fires in the all-empty case above, and only when tracked `.md` f
 
 > Note: no docs are tagged with `covers:` yet. Run `/inspect-doc-drift` to tag docs so `/wrap` can auto-suggest context for future sessions.
 
-**Load the doc-status reports:**
-
-```bash
-TAGGED_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --scan-tagged 2>/dev/null || true)
-LOKO_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --load-on-kickoff 2>/dev/null || true)
-```
-
 Each record is tab-separated: `<path>\t<status>\t<drift>\t<last_commit>\t<covers>\t<missing>`. For Pass A/B, **skip rows with `status ∈ {malformed, exempt}`** in `TAGGED_REPORT` — malformed has no usable covers; exempt declared `covers: none` (re-suggesting would contradict intent). Pass C scores everything in `LOKO_REPORT` (including exempt and untagged — those are docs the user opted into).
 
 **Compute session context:**
@@ -227,18 +245,19 @@ Each record is tab-separated: `<path>\t<status>\t<drift>\t<last_commit>\t<covers
 The session boundary lives in `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.config/koji/sessions/<project>-<hash>/start` — global state, never in the repo; in a linked worktree with no marker of its own, the main checkout's marker when it names an ancestor of HEAD). Read it — do NOT use `HEAD@{1}`, which is reflog movement (branch switches, rebases, amends all break it).
 
 ```bash
-source ~/.claude/skills/koji/bin/koji-source koji-detect
+source ~/.claude/skills/koji/bin/koji-source koji-detect || exit $?
 [ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
 SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
+SESSION_SUBJECTS=
 if [ -n "$SESSION_START" ] && git rev-parse --verify "$SESSION_START" >/dev/null 2>&1; then
   TOUCHED=$( (git diff --name-only "$SESSION_START..HEAD" 2>/dev/null; git diff --name-only HEAD 2>/dev/null) | sort -u)
+  SESSION_SUBJECTS=$(git log --format=%s "$SESSION_START..HEAD")
 else
   # Sentinel missing (/wrap without prior /kick-off) OR session-start commit was rewritten (rebase orphan). Degrade to working-tree only.
-  TOUCHED=$(git diff --name-only HEAD 2>/dev/null)
+  TOUCHED=$(git diff --name-only HEAD 2>/dev/null || git diff --cached --name-only 2>/dev/null || true)
 fi
+printf 'Touched paths\n%s\nSession commit subjects\n%s\n' "$TOUCHED" "$SESSION_SUBJECTS"
 ```
-
-`$SESSION_START` (when set) is also used by Pass B below for `git log "$SESSION_START..HEAD"` subjects.
 
 ---
 
@@ -261,10 +280,10 @@ Label each candidate with the reason: `covers <path> — <N> files changed`.
 Fetch active plans (only when `ACTIVE_PLAN_COUNT > 0` per the gate above):
 
 ```bash
-ACTIVE_PLANS_RECORDS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)
+~/.claude/skills/koji/bin/koji-plans-research --filter active-plan
 ```
 
-Each record is tab-separated: `<path>\t<kind>\t<status>\t<status_source>\t<origin>\t<target>\t<next_step>`. For each record, check whether `<path>` is already listed in `## Load on Kick-Off`. Use the same path-matching Pass C uses for removes (handles both `[label](path)` and plain-path bullet forms, including the `/`-prefixed root-relative form). If NOT already listed, mark as a **Pass A candidate**. Label:
+Each record has seven tab-separated fields (`<path>\t<kind>\t<status>\t<status_source>\t<origin>\t<target>\t<next_step>`). Compare the project-relative plan paths with field 1 of the printed `LOKO_REPORT`. Mark each unlisted plan as a **Pass A candidate** with this label.
 
 > `active plan (status: <pending|in-progress>)`
 
@@ -276,7 +295,7 @@ Pass B runs **unless** the session is genuinely empty (no commits this session, 
 
 **Signals available to Claude for Pass B:**
 
-- **This session's work**: commits made during this session (`git log "$SESSION_START..HEAD"` subjects when `$SESSION_START` is set; otherwise rely on lessons + Claude's working memory), lessons appended to `lessons.md` this wrap, and Claude's context of what was discussed / attempted / changed (already in Claude's working memory — no re-read needed).
+- **This session's work** uses the printed session commit subjects, lessons added this wrap and Claude's context about the work.
 - **Next-session mission**: the "Notes for Next Session" field wrap is writing (wrap has it in hand), `TODO.md` open items (if the file exists), and the starter prompt wrap is generating (same — in hand).
 
 **Candidate pool for Pass B**: every tagged doc *not* already in `## Load on Kick-Off` and *not* already a Pass A candidate. (No double-suggesting.) For each candidate, gather: path, `covers:` paths, and the first 3 non-empty body lines (to signal the doc's purpose).
@@ -325,7 +344,7 @@ If any marker matches, flag the doc as **self-tagged temp**. For self-tagged tem
 Load per-bullet history from the helper:
 
 ```bash
-LOKO_HISTORY=$(~/.claude/skills/koji/bin/koji-doc-status --loko-history 2>/dev/null || true)
+~/.claude/skills/koji/bin/koji-doc-status --loko-history
 ```
 
 Each row is tab-separated: `<path>\t<presence>\t<mentioned>\t<commits_since_add>` with `presence ∈ {new, recent, established}` and `mentioned ∈ {yes, no}`. The helper scans active-log `## Session:` bodies for the path or basename — archived sessions are not consulted, so the signal weakens with `archive.keep=1`. (Acceptable for the 80% case; revisit if it bites.)
@@ -344,10 +363,10 @@ Skip Pre-check 2 if any of:
 
 **Pre-check 3 — completed plans (runs after the session-mention pre-check, before scoring):**
 
-For each LOKO entry whose path starts with `$PLANS_DIR/`, query its current status:
+For each LOKO entry under the printed plans directory, query its current status by project-relative path.
 
 ```bash
-PLAN_RECORD=$(~/.claude/skills/koji/bin/koji-plans-research --get "<path>" 2>/dev/null || true)
+~/.claude/skills/koji/bin/koji-plans-research --get "<path>"
 ```
 
 Parse the tab-separated record (`<path>\t<kind>\t<status>\t<status_source>\t...`). If `<kind>` is `plan` AND `<status>` is `completed`, mark as **deterministic** removal. Label:
@@ -356,7 +375,7 @@ Parse the tab-separated record (`<path>\t<kind>\t<status>\t<status_source>\t...`
 
 The `status: completed` field is an explicit author-controlled signal (the same way self-tagged temp markers are author-controlled). Treating it as deterministic lets the auto-mode fallback apply the removal without confirmation — symmetric with how Pass A.2 auto-adds active plans.
 
-Skip Pre-check 3 if `LOKO_REPORT` is empty or has zero entries under `$PLANS_DIR/`.
+Skip Pre-check 3 if `LOKO_REPORT` has no entries under the printed plans directory.
 
 **Score each candidate against this-session + next-session signals** (same signals as Pass B):
 
@@ -391,17 +410,25 @@ If Pass C produces zero remove candidates after guards, that's fine — proceed 
 
 Merge Pass A + Pass B (adds) and Pass C (removes). If both lists are empty, skip silently — no prompt, no output.
 
-**Drop recently dropped docs from the adds** (every add path: A.1, A.2 and B). A doc that left `## Load on Kick-Off` within the last 3 wraps stays out until then:
+**Normalize the merged additions.** Replace the example below with one proposed path per line. Keep each path's proposal reason. Compare the normalized paths with the printed `LOKO_REPORT`. Drop duplicate and already listed additions. Keep the original bullet text for any removals.
+
+```bash
+~/.claude/skills/koji/bin/koji-doc-status --loko-normalize <<'LOKO_CANDIDATES'
+docs/example.md
+LOKO_CANDIDATES
+```
+
+**Filter the additions.** A doc that left `## Load on Kick-Off` within the last 3 wraps stays out until then.
 
 ```bash
 ~/.claude/skills/koji/bin/koji-doc-status --loko-dropped 3
 ```
 
-Remove each listed path from the add candidates and print `not re-added: <doc> — left Load on Kick-Off within the last 3 wraps` for it. Then continue with what is left.
+Remove each listed path from the normalized additions and print `not re-added: <doc> — left Load on Kick-Off within the last 3 wraps` for it. Then continue with what is left.
 
 **Render the proposal as text first:**
 
-> **Update `## Load on Kick-Off`?**
+> **Load on Kick-Off changes**
 >
 > **Add (<X>):**
 >   - docs/<A>.md (touched 3 files in backend/<module>/)
@@ -419,6 +446,14 @@ Remove each listed path from the add candidates and print `not re-added: <doc> �
 
 Omit the Add or Remove block if its list is empty.
 
+**Print the added bytes before editing the bullets.** Replace the example with the filtered additions, one project-relative path per line. Leave the input empty if the proposal only removes bullets. Show the per-file amounts and the total from the helper alongside the proposal.
+
+```bash
+~/.claude/skills/koji/bin/koji-doc-status --loko-preview <<'LOKO_ADDITIONS'
+docs/example.md
+LOKO_ADDITIONS
+```
+
 **Apply the auto policy** — no prompt. The proposal text already printed; decide what to apply automatically:
 
 - **Adds**: apply automatically. Pass A is deterministic; Pass B already errs toward skipping. Low downside.
@@ -426,16 +461,16 @@ Omit the Add or Remove block if its list is empty.
 - **Removes — judgment-only** (no deterministic backing, picked purely by Claude theme call): apply automatically **only when `presence=established`** (≥ 2 wraps in LOKO). Two wraps of grace before judgment-removes auto-apply gives the user a cycle to notice and pin a doc they want to keep — without that grace, the asymmetric ratchet (adds via judgment auto-apply, removes via judgment never apply) lets the LOKO list grow unbounded across sessions.
 - **Removes — judgment + `presence=recent` or `presence=new`**: list as **advisory** and do NOT remove. Auto mode shouldn't yank a freshly-added doc on a hunch — let it ride one more wrap so the user can pin if they meant to keep it.
 
-After applying (or not), emit a one-liner:
+After applying, give the user a one-line summary and tell them how to undo the bullet changes.
 
-> Updated `## Load on Kick-Off`: +<X>, -<Y>. To revert: `git restore "$DOCS_PATH/agent-session.md"`.
+> Updated `## Load on Kick-Off` (+<X>, -<Y>). To undo this update, remove the added bullets and restore the removed bullets in that section.
 > Advisory removals (not applied): docs/<P>.md, docs/<Q>.md. Edit `## Load on Kick-Off` in `agent-session.md` to drop them.
 
 Skip either line if its bucket is empty. If nothing was applied and nothing is advisory, skip the one-liner entirely.
 
 ---
 
-**If the user picks A/B/C/D (or auto mode applies), update `agent-session.md`:**
+**Apply the selected bullet changes in `agent-session.md`.**
 
 **Adds**:
 1. Check if a `## Load on Kick-Off` H2 section exists above the first `## Session:` entry.
@@ -447,11 +482,11 @@ Skip either line if its bucket is empty. If nothing was applied and nothing is a
 
 **Removes**:
 1. Locate the `## Load on Kick-Off` section.
-2. For each chosen doc path, find the bullet line (matching the resolved `.md` path — handles markdown-link form `[label](path.md)` and plain-path form). Delete only that line.
+2. Find the original bullet lines for each selected path. Apply `--loko-normalize` to each plain path or Markdown link target for comparison. Remove matching bullets and retain their original text for undo.
 3. Preserve formatting of unaffected lines: bullet style, links, indentation, comments.
 4. Do NOT delete the H2 itself even if the section ends up empty — leave the heading + any HTML comments. Kick-off treats an empty section as a no-op.
 
-(The single summary line emitted earlier — `Updated ## Load on Kick-Off: +X, -Y. To revert: …` — is the only post-apply output. Do not emit a second per-bullet "Report" block here. One line, then move on.)
+Use the summary line above after applying the edits.
 
 ### Cold-start behavior
 

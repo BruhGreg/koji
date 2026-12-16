@@ -15,37 +15,48 @@ allowed-tools:
 
 **Language:** write prose and questions in the conversation's language; keep headings, YAML frontmatter, commands and file names unchanged.
 
-Run the preamble to detect project configuration and environment:
+Run the preamble to detect project configuration and environment.
 
 ```bash
 source ~/.claude/skills/koji/bin/koji-source koji-detect
-~/.claude/skills/koji/bin/koji-update-check
-
-echo "=== koji kick-off ==="
-echo "Project: $PROJECT_NAME"
-echo "koji: v$(tr -d '[:space:]' < "$KOJI_SKILLS/VERSION" 2>/dev/null)"
-
-echo "Has session log: $HAS_SESSION_LOG"
-echo "Has handoff: $HAS_HANDOFF"
-echo "Has lessons: $HAS_LESSONS"
-echo "Has TODO: $HAS_TODO"
-
-# --- Standing session instructions (optional, user-level) ---
-SESSION_INSTRUCTIONS=$(~/.claude/skills/koji/bin/koji-config get session_instructions 2>/dev/null || true)
-if [ -n "$SESSION_INSTRUCTIONS" ]; then echo "Session instructions: $SESSION_INSTRUCTIONS"; fi
-
-# --- Detect gstack ---
-if [ -d "$HOME/.claude/skills/gstack" ] && [ -f "$HOME/.claude/skills/gstack/VERSION" ]; then
-  GSTACK_VERSION=$(cat "$HOME/.claude/skills/gstack/VERSION" 2>/dev/null | tr -d '[:space:]')
-  echo "gstack: v$GSTACK_VERSION (available)"
-  echo "HAS_GSTACK=true"
+if ! KICKOFF_CHILDREN=$(~/.claude/skills/koji/bin/koji-detect --kickoff-children); then
+  printf '%s\n' 'Could not check this folder for child projects. Stop kick-off here.' >&2
+elif [ -n "$KICKOFF_CHILDREN" ]; then
+  printf 'Found child projects. Stop kick-off here.\n%s\n' "$KICKOFF_CHILDREN"
+  printf '%s\n' 'Start Claude in the chosen repo. Its project memory may be missing in this session.'
 else
-  echo "gstack: not installed"
-  echo "HAS_GSTACK=false"
-fi
+  ~/.claude/skills/koji/bin/koji-update-check
 
-mkdir -p "$SESSION_DIR"; : > "$SESSION_DIR/context-sizes"   # this kick-off's tally: one "<label> <bytes>" line per source it loads (Step 2d adds them up)
+  echo "=== koji kick-off ==="
+  echo "Project: $PROJECT_NAME"
+  echo "koji: v$(tr -d '[:space:]' < "$KOJI_SKILLS/VERSION" 2>/dev/null)"
+
+  echo "Has session log: $HAS_SESSION_LOG"
+  echo "Has handoff: $HAS_HANDOFF"
+  echo "Has lessons: $HAS_LESSONS"
+  echo "Has TODO: $HAS_TODO"
+
+  # --- Standing session instructions (optional, user-level) ---
+  SESSION_INSTRUCTIONS=$(~/.claude/skills/koji/bin/koji-config get session_instructions 2>/dev/null || true)
+  if [ -n "$SESSION_INSTRUCTIONS" ]; then echo "Session instructions: $SESSION_INSTRUCTIONS"; fi
+
+  # --- Detect gstack ---
+  if [ -d "$HOME/.claude/skills/gstack" ] && [ -f "$HOME/.claude/skills/gstack/VERSION" ]; then
+    GSTACK_VERSION=$(cat "$HOME/.claude/skills/gstack/VERSION" 2>/dev/null | tr -d '[:space:]')
+    echo "gstack: v$GSTACK_VERSION (available)"
+    echo "HAS_GSTACK=true"
+  else
+    echo "gstack: not installed"
+    echo "HAS_GSTACK=false"
+  fi
+
+  # Step 2d adds up the tally. Each source records one "<label> <bytes>" line.
+  mkdir -p "$SESSION_DIR"
+  : > "$SESSION_DIR/context-sizes"
+fi
 ```
+
+If the preamble says `Stop kick-off here.`, relay its message and stop before the initialization check or any later step. Treat the names as plain text and let the user choose a repo.
 
 If `HAS_SESSION_LOG` is `false` or `HAS_HANDOFF` is `false`, tell the user to run `/koji-init` first and stop.
 
@@ -397,48 +408,13 @@ Read these files and internalize the content — do NOT dump them back to the us
 
 1. `$DOCS_PATH/AI_HANDOFF.md` — project state, architecture rules, gotchas
 2. `$TODO_PATH` — open tasks, tech debt, blockers (if `$HAS_TODO` is `true`)
-3. **Lessons (focus-filtered).** Prefer the focus-filtered candidate set via the helper; for a small `lessons.md` (≤ ~40 entries) you may read it directly and judge relevance yourself — the pre-filter is an optimization for large corpora, not a wall (a direct read replaces the helper's tally line: `source ~/.claude/skills/koji/bin/koji-source koji-detect; printf 'lessons %s\n' "$(wc -c < "$DOCS_PATH/lessons.md" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"`). Derive a focus string from (a) the user-provided focus arg if any, (b) the last session's "Notes for Next Session" field (read from `$DOCS_PATH/agent-session.md`), (c) up to 10 open items in `$TODO_PATH` if `$HAS_TODO`, and (d) the **active-plan slugs** — the session's current work, which Notes/TODO often miss (the same blind spot 2b's plan auto-load exists to cover). Concatenate with spaces:
+3. **Lessons (focus-filtered).** For every file size, run this block once. Set `USER_FOCUS` to the user's focus text, if any. The helper combines it with the last session's notes, up to ten open TODO items and active plan names.
 
    ```bash
-   source ~/.claude/skills/koji/bin/koji-source koji-detect
-   # The Notes-block + top-of-TODO derivation lives in koji-doc-status
-   # (--kickoff-focus): parser-heavy awk shouldn't sit inline in a rendered
-   # SKILL.md. Pass the TODO path only when $HAS_TODO is true (empty arg = no
-   # TODO segment). The helper emits a leading-space-prefixed segment per source
-   # in the same order as the old inline block, with no trailing newline, so
-   # prepending $USER_FOCUS reproduces the former byte-for-byte FOCUS string.
-   FOCUS="${USER_FOCUS:-}"
-   TODO_ARG=""
-   [ "$HAS_TODO" = "true" ] && TODO_ARG="${TODO_PATH:-}"
-   # Capture the focus-extractor's output AND exit separately: inlining the
-   # command substitution into the append would discard its status, so a failed
-   # extraction (Notes/TODO focus existed but the helper errored) would degrade
-   # to cold-start recency with no warning. $FOCUS_EXTRA is empty on failure, so
-   # the happy-path FOCUS string is unchanged.
-   FOCUS_EXTRA=$(~/.claude/skills/koji/bin/koji-doc-status --kickoff-focus "$DOCS_PATH/agent-session.md" "$TODO_ARG" 2>/dev/null)
-   FOCUS_EXIT=$?
-   FOCUS="$FOCUS$FOCUS_EXTRA"
-   # (d) Fold active-plan slugs into FOCUS — the session's current work, and the
-   # dynamic part of LOKO (active plans auto-flow into Load-on-Kick-Off during
-   # their lifecycle). Notes/TODO often miss them, leaving the lessons filter
-   # blind to the active plan exactly when 2b's plan auto-load has to rescue it.
-   # Hyphens → spaces so slug words match lesson tokens. Render-safe: named-var
-   # read, no $N field refs (same pattern as 2b's records walk). 2b re-fetches
-   # these records independently in its own block (cheap, read-only) — bash vars
-   # do not survive across steps, so each block fetches what it needs.
-   PLAN_SLUGS=""
-   while IFS=$'\t' read -r ap_path ap_rest; do
-     [ -n "$ap_path" ] && PLAN_SLUGS="$PLAN_SLUGS $(basename "$ap_path" .md | tr '-' ' ')"
-   done <<< "$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)"
-   FOCUS="$FOCUS $PLAN_SLUGS"
-   LESSONS=$(~/.claude/skills/koji/bin/koji-doc-status --lessons-relevant --focus "$FOCUS" --limit 40 --max-bytes 24576 2>/dev/null)
-   LESSONS_EXIT=$?
-   printf '%s\n' "$LESSONS"   # the block's only output: a later block cannot read the variable
-   printf 'lessons %s\n' "$(printf '%s' "$LESSONS" | wc -c | tr -d ' ')" >> "$SESSION_DIR/context-sizes"
-   [ "$FOCUS_EXIT" = 0 ] && [ "$LESSONS_EXIT" = 0 ] || echo "FOCUS_EXIT=$FOCUS_EXIT LESSONS_EXIT=$LESSONS_EXIT"
+   ~/.claude/skills/koji/bin/koji-kickoff-lessons "${USER_FOCUS:-}"
    ```
 
-   These are **candidate** lessons — recall is intentionally wide (any focus-token hit, plus a recent baseline). Judge which actually bear on the focus; ignore the rest. Internalize the ones that matter. **If `$FOCUS_EXIT` is non-zero (focus extraction failed), OR `$LESSONS_EXIT` is non-zero, OR `$LESSONS` is empty when focus signals exist**, fall back to reading the top of `lessons.md` directly (first 10 entries) so kick-off still works without focus context — AND surface one line in the kick-off brief naming the degradation, e.g. `> Note: lessons helper degraded (exit $LESSONS_EXIT) — using recency fallback instead of focus ranking.` (and record the fallback read: `source ~/.claude/skills/koji/bin/koji-source koji-detect; printf 'lessons-fallback %s\n' "$(head -n 60 "$DOCS_PATH/lessons.md" | wc -c | tr -d ' ')" >> "$SESSION_DIR/context-sizes"`, about 10 entries) (or, when `$FOCUS_EXIT` is the nonzero one, `> Note: focus extraction degraded (exit $FOCUS_EXIT) — session-notes/TODO focus may be missing; using recency fallback.`). A nonzero `$FOCUS_EXIT` matters because it means session notes / TODO focus existed but couldn't be read, so the lessons ranking silently lost its focus signal — exactly the silent-degrade shape that kept a BSD-awk bug invisible across multiple versions; visibility is cheap insurance. Cold-start (no focus signals — fresh session with no args, empty Notes, no TODO) returns top 10 by recency automatically and is the documented happy path — no warn needed.
+   Judge which candidates matter. The helper includes recent lessons and matches, or the newest ten without focus. It limits the entire result to 24,576 bytes and records the exact size. On selection failure it supplies a bounded excerpt. Mention any warning in one line in the brief. Accept an empty result. Do not read `lessons.md` again.
 4. `$DOCS_PATH/agent-session.md` — read the **last** session entry for continuity (what was done, notes for next session)
 5. `$MEM_PATH/MEMORY.md` — only when 0j printed `MEM_READ=1` (the project's memory index; Claude Code loads it by itself otherwise)
 
@@ -469,60 +445,50 @@ CURRENT_BRANCH=$(git branch --show-current 2>/dev/null)
 [ -n "$CURRENT_BRANCH" ] || CURRENT_BRANCH="detached"   # --show-current prints empty (not non-zero) on detached HEAD
 UNCOMMITTED=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
 
-# Active plans + research entries from $PLANS_DIR and $RESEARCH_DIR.
-# Filter rules (encoded in koji-plans-research --filter):
-#   active-plan     → kind=plan,     status ∈ {pending, in-progress}, status_source ≠ invalid
-#   active-research → kind=research, status = unvalidated,           status_source ≠ invalid
-#   invalid         → kept separately for the Frontmatter warnings line
-#
-# Counts come from `--count`; records (used for the per-kind rendering below)
-# come from `--filter`. The filtering lives in the helper script — SKILL.md
-# used to inline awk with `$N` field refs, which a transport-layer somewhere
-# between disk and execution can strip (observed during a /kick-off session
-# 2026-05; `$2`/`$3`/`$4` vanished while `$PLANS_RESEARCH` survived). Helper
-# scripts execute via bash directly, not through the skill renderer, so
-# their awk is safe regardless of mechanism.
-ACTIVE_PLANS=$(~/.claude/skills/koji/bin/koji-plans-research --count active-plan 2>/dev/null || echo 0)
-ACTIVE_RESEARCH=$(~/.claude/skills/koji/bin/koji-plans-research --count active-research 2>/dev/null || echo 0)
-INVALID_FM=$(~/.claude/skills/koji/bin/koji-plans-research --count invalid 2>/dev/null || echo 0)
-
 echo "Branch: $CURRENT_BRANCH"
 echo "Uncommitted changes: $UNCOMMITTED"
-echo "Active plans: $ACTIVE_PLANS"
-echo "Active research: $ACTIVE_RESEARCH"
-if [ "$INVALID_FM" -gt 0 ]; then echo "Frontmatter warnings: $INVALID_FM"; fi
+
+for filter in active-plan active-research invalid; do
+  case "$filter" in
+    active-plan) label="Active plans" ;;
+    active-research) label="Active research" ;;
+    invalid) label="Frontmatter warnings" ;;
+  esac
+  if records=$(~/.claude/skills/koji/bin/koji-plans-research --filter "$filter"); then
+    count=0
+    if [ -n "$records" ]; then
+      count=$(printf '%s\n' "$records" | wc -l | tr -d ' ')
+    elif [ "$filter" = invalid ]; then
+      continue
+    fi
+    printf '%s: %s\n' "$label" "$count"
+    [ "$count" = 0 ] || printf '%s\n' "$records"
+  else
+    printf 'Could not list %s records.\n' "$filter" >&2
+  fi
+done
 ```
 
-Internalize. Include branch in the brief header. Warn if uncommitted changes > 0.
+Include the branch in the brief header. Warn if there are uncommitted changes.
 
-If `$ACTIVE_PLANS > 0` or `$ACTIVE_RESEARCH > 0`, **render one line per kind** in the brief (Step 3) — only when the count is positive — formatted as:
+Use the printed records in the brief. The seven tab-separated fields are `path\tkind\tstatus\tstatus_source\torigin\ttarget\tnext_step`.
 
-> **Pending plans:** <slug-1> (in-progress), <slug-2> (pending, inferred)
-> **Pending research:** <slug-3> (UNVALIDATED — <next-step from frontmatter>)
+Show one line for each kind with active records. For each entry, show the project-relative path and status. Add `inferred` when field 4 is `inferred`. Append ` — <next-step>` when field 7 contains a step. Omit the dash and step when field 7 is `-`.
 
-The `(inferred)` annotation fires when `status_source = inferred` (file has no YAML status; default applied). The trailing `— <next-step>` on research lines comes from the `next-step:` frontmatter field; omit the dash and the string when the field is empty (`-`).
+> **Pending plans:** `docs/plans/first.md` (in-progress — Run the fixtures), `docs/plans/second.md` (pending, inferred)
+> **Pending research:** `docs/research/idea.md` (unvalidated — Check the logs)
 
-If `$INVALID_FM > 0`, list the invalid entries on a separate line so the user notices the typo and can fix it:
+List invalid records on a separate line. Include each path and the raw status from field 3.
 
 > **Frontmatter warnings:** <path> (invalid status: `<raw>`)
 
-When you need the records themselves (to render the per-kind lines above), fetch them per filter — do NOT inline-awk a full `--list` to refilter, that's the trap this step's design exists to avoid:
-
-```bash
-ACTIVE_PLANS_RECORDS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-plan 2>/dev/null || true)
-ACTIVE_RESEARCH_RECORDS=$(~/.claude/skills/koji/bin/koji-plans-research --filter active-research 2>/dev/null || true)
-INVALID_RECORDS=$(~/.claude/skills/koji/bin/koji-plans-research --filter invalid 2>/dev/null || true)
-```
-
-Each record is tab-separated: `path\tkind\tstatus\tstatus_source\torigin\ttarget\tnext_step`. Walk lines using `while IFS=$'\t' read -r p_path p_kind p_status p_src p_origin p_target p_next; do …; done <<< "$ACTIVE_PLANS_RECORDS"` (or read into your head — the records are short).
-
 **Active-plan auto-load (always fires when set is small):**
 
-Variables already in scope from the records-fetch above. If `$ACTIVE_PLANS` is `1` or `2`, walk `$ACTIVE_PLANS_RECORDS`, **Read each `path`** (project-relative — prefix with `$PROJECT_ROOT/` if your read tool needs absolute paths), internalize the body, and append one line per loaded plan to the brief:
+If the printed active-plan count is `1` or `2`, read each printed plan path and use the plan body as context. Prefix the path with `$PROJECT_ROOT/` if your read tool needs an absolute path. Add one line per loaded plan to the brief.
 
 > Active plan loaded: \<slug\> (\<status\>)
 
-Record each loaded plan's size (label `plan:<project-relative path>`, so 2c's working-doc line for the same file replaces it, not doubles it):
+Record each loaded plan's size as `plan:<project-relative path>`. Step 2c can then count the same file once.
 
 ```bash
 source ~/.claude/skills/koji/bin/koji-source koji-detect
@@ -595,15 +561,17 @@ The section is optional. If it's absent, skip this entire step silently. Bullets
 **Query per-bullet status via the shared helper** (`koji-doc-status`, also used by `/inspect-doc-drift`):
 
 ```bash
-LOKO_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --load-on-kickoff 2>/dev/null || true)
+LOKO_REPORT=$(~/.claude/skills/koji/bin/koji-doc-status --load-on-kickoff) || exit $?
 # stale_action read via the helper, NOT an inline awk: the skill renderer
 # strips awk `$N`/`$0` field refs, which would break the quote-stripping below
 # and silently fall back to `warn` regardless of the configured value.
 STALE_ACTION=$(~/.claude/skills/koji/bin/koji-doc-status --get-docs-key stale_action 2>/dev/null | grep -E '^[a-z_]+$' || true)
 [ -n "${STALE_ACTION:-}" ] || STALE_ACTION=warn
+printf 'STALE_ACTION=%s\n' "$STALE_ACTION"
+if [ -n "$LOKO_REPORT" ]; then printf '%s\n' "$LOKO_REPORT"; fi
 ```
 
-Each record in `$LOKO_REPORT` is tab-separated:
+Use the printed policy and the tab-separated records from `LOKO_REPORT`.
 
 ```
 <path>\t<status>\t<drift>\t<last_commit>\t<covers>\t<missing>
@@ -656,6 +624,7 @@ case "$_budget_silent_raw" in
   true|TRUE|True|yes|YES|Yes|on|ON|On|1) BUDGET_SILENT=true ;;
   *) BUDGET_SILENT=false ;;
 esac
+printf 'BUDGET_WARN=%s BUDGET_SILENT=%s\n' "$BUDGET_WARN" "$BUDGET_SILENT"
 ```
 
 **In the brief** (step 3 below), append one line summarizing the doc-load pass — always show size, and always include all four count buckets even when zero (consistent shape makes drift/untagged growth obvious across sessions):
@@ -789,8 +758,8 @@ Output a concise briefing (not a wall of text):
 > Last session: [1-line summary of what was done]
 > Handoff says: [1-line — highest priority open task from TODO.md if it exists, otherwise from AI_HANDOFF.md]
 > Watching out for: [1-line gotcha from lessons, if relevant — otherwise skip]
-> [If active plans > 0: **Pending plans:** <slug> (<status>[, inferred]), ...]
-> [If active research > 0: **Pending research:** <slug> (UNVALIDATED[ — <next-step>]), ...]
+> [If active plans > 0: **Pending plans:** <path> (<status>[, inferred][ — <next-step from field 7>]), ...]
+> [If active research > 0: **Pending research:** <path> (<status>[, inferred][ — <next-step from field 7>]), ...]
 > [If invalid frontmatter > 0: **Frontmatter warnings:** <path> (invalid status: `<raw>`)]
 > [If tier 2: Also read: plan X, 2 related archived sessions]
 > [If tier 3: Codebase: React 18 + Express, 12 source dirs]

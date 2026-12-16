@@ -99,30 +99,6 @@ test_lessons_under_the_cap_print_no_note() {
   assert_not_contains "Note:" "$out" "the cold start is a top-10 by design, not a cut"
 }
 
-test_kick_off_prints_the_lessons_it_asked_for() {
-  # The block used to end on an assignment: the agent got nothing, the note included.
-  _lessons 45
-  printf '# Agent Session Log\n' > "$SESSION"
-  python3 -I - "$KOJI/kick-off/SKILL.md" "$TMP/lessons-block.sh" <<'PY'
-import sys, textwrap
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index("**Lessons (focus-filtered).**"); j = s.index("```bash", i) + len("```bash\n"); k = s.index("```", j)
-b = textwrap.dedent(s[j:k]).replace("~/.claude/skills/koji/", '"$KOJI"/')
-assert b.count('source "$KOJI"/bin/koji-source koji-detect\n') == 1
-# The case exports the koji-detect variables itself (DOCS_PATH, HAS_TODO), so the block's detect line is a no-op here.
-open(sys.argv[2], "w").write(b.replace('source "$KOJI"/bin/koji-source koji-detect\n', ':\n'))
-PY
-  local out; out=$(export KOJI; USER_FOCUS="canvas zoom" HAS_TODO=false bash "$TMP/lessons-block.sh" 2>&1)
-  assert_contains "canvas lesson number 1" "$out" "the candidates reach the agent"
-  assert_contains "> Note: 5 more candidate lesson(s) are not shown" "$out" "and so does the note"
-  assert_not_contains "LESSONS_EXIT" "$out" "a clean run prints no status line"
-  mkdir -p "$TMP/stub/bin"
-  printf '#!/usr/bin/env bash\ncase "$1" in --kickoff-focus) exit 3 ;; *) exit 4 ;; esac\n' > "$TMP/stub/bin/koji-doc-status"
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/stub/bin/koji-plans-research"
-  chmod +x "$TMP/stub/bin/"*
-  out=$(export KOJI="$TMP/stub"; USER_FOCUS="canvas" HAS_TODO=false bash "$TMP/lessons-block.sh" 2>&1)
-  assert_contains "FOCUS_EXIT=3 LESSONS_EXIT=4" "$out" "a failed helper shows its status"
-}
 
 # --- kickoff focus: the first TODO section's items only ---
 
@@ -255,26 +231,84 @@ test_scan_tagged_leaves_the_memory_folder_out() {
   assert_not_contains "memory" "$out"
 }
 
-test_lessons_max_bytes_caps_bodies_and_lists_overflow_titles() {
-  : > "$DOCS_PATH/lessons.md"
-  local i pad
-  pad=$(printf 'x%.0s' $(seq 1 220))
-  for i in 1 2 3 4 5; do
-    printf '2026-12-0%d [ui] canvas big lesson %d\n  detail line %s\n\n' "$((10 - i))" "$i" "$pad" >> "$DOCS_PATH/lessons.md"
-  done
-  local out; out=$("$DS" --lessons-relevant --focus "canvas" --limit 10 --max-bytes 600)
-  assert_contains "canvas big lesson 1" "$out" "first match shown in full"
-  assert_contains "detail line $pad" "$out" "full body included while under budget"
-  assert_contains "- 2026-12-0" "$out" "overflow matches emitted as compact title lines"
-  assert_contains "> Note:" "$out" "byte-budget note footer printed"
-  assert_contains "budget 600 bytes" "$out" "footer names byte cap"
-  assert_file_not_contains "first 3" "$KOJI/kick-off/SKILL.md" "stale first 3 wording removed"
-  assert_file_contains "--max-bytes 24576" "$KOJI/kick-off/SKILL.md" "kick-off passes default 24 KB cap"
+test_lessons_byte_ceiling_includes_labels_notices_and_newlines() {
+  # Keep stdout as bytes. Shell command substitution would drop newlines.
+  python3 -I - "$DS" "$DOCS_PATH/lessons.md" <<'PY'
+from pathlib import Path
+import re, subprocess, sys
+ds, path = sys.argv[1], Path(sys.argv[2])
 
-  # Cold-start (--focus "") also respects --max-bytes, and overflow is strictly one-way (Codex M13 + Claude #8)
-  printf '2026-12-01 [ui] tiny tail lesson\n  tiny\n\n' >> "$DOCS_PATH/lessons.md"
-  local cold; cold=$("$DS" --lessons-relevant --focus "" --limit 10 --max-bytes 600)
-  assert_contains "### More matched lessons (titles only" "$cold" "cold start enforces --max-bytes"
-  assert_contains "- 2026-12-01 [ui] tiny tail lesson" "$cold" "one-way overflow: tiny later entry stays title-only"
-  assert_not_contains "  tiny" "$cold" "tiny later body not printed after titles-only header"
+def select(cap=None, focus="canvas", limit=40):
+    args = [ds, "--lessons-relevant", "--focus", focus, "--limit", str(limit)]
+    if cap is not None:
+        args.extend(["--max-bytes", str(cap)])
+    raw = subprocess.check_output(args)
+    assert not cap or len(raw) <= cap, (cap, len(raw))
+    raw.decode("utf-8")
+    assert b"lessons.md" not in raw
+    return raw
+
+def counts(raw, expected):
+    note = re.findall(rb"^> Note: (\d+) full, (\d+) titles, (\d+) omitted\.$", raw, re.M)
+    assert len(note) == 1, raw[-200:]
+    full, titles, omitted = map(int, note[0])
+    assert full + titles + omitted == expected
+    assert full == len(re.findall(rb"^2026-", raw, re.M))
+    assert titles == len(re.findall(rb"^- 2026-", raw, re.M))
+    return full, titles, omitted
+
+def lessons(n, size):
+    rows = [f"2026-01-01 canvas #{i:02}\n  {'x'*size}\n".encode() for i in range(n)]
+    path.write_bytes(b"".join(rows))
+    return [r + b"\n" for r in rows]
+
+rows = lessons(45, 220)
+assert select() == select(0)
+assert counts(select(24576), 45) == (40, 0, 5)
+raw = select(600)
+full, titles, omitted = counts(raw, 45)
+assert full == 2 and titles and omitted and raw.startswith(b"".join(rows[:2]))
+assert len(b"".join(rows[:3])) > 600
+assert b"- 2026-01-01 canvas #02" in raw
+assert counts(select(600, ""), 10)[:2] == (full, titles)
+assert counts(select(600, "", 2), 10) == (2, 0, 8)
+assert counts(select(600, limit=3), 45) == (2, 1, 42)
+
+rows = lessons(20, 2020)
+assert len(path.read_bytes()) >= 40000
+full, titles, omitted = counts(select(24576), 20)
+assert 0 < full < 20 and titles > 0
+# Once labels start, even a later body small enough to fit stays out.
+path.write_bytes(b"2026-01-01 canvas\n" + b"x"*5000 + b"\n2026-01-02 canvas\n  tiny\n")
+raw = select(600, "")
+assert counts(raw, 2) == (0, 2, 0) and b"tiny" not in raw
+
+rows = lessons(2, 120)
+whole = b"".join(rows)
+assert select(len(whole)) == whole
+assert counts(select(len(whole)-1), 2)[0] == 1
+edge = len(rows[0]) + len(b"> Note: 1 full, 0 titles, 1 omitted.\n")
+assert counts(select(edge), 2) == (1, 0, 1)
+assert counts(select(edge-1), 2)[0] == 0
+
+path.write_text("2026-01-01 canvas " + "漢🚀é"*12000, encoding="utf-8")
+assert select(1) == b"" and select(3) == b"+1\n"
+for cap in [2, 9, 12, 32, 36, 37, *range(55, 67), 600, 24576]:
+    raw = select(cap)
+    if cap >= 55:
+        assert counts(raw, 1) == (0, 1, 0) and b"..." in raw
+PY
+  assert_exit 0 $? 'bounded selector'
+}
+
+test_lessons_invalid_max_bytes_is_a_usage_error() {
+  local value
+  for value in "" -1 1.5 2bad; do
+    "$DS" --lessons-relevant --max-bytes "$value" > "$TMP/output" 2> "$TMP/error"
+    assert_exit 2 $? "invalid budget [$value]"
+    assert_file_contains '--max-bytes' "$TMP/error"
+    [ ! -s "$TMP/output" ] && _ok || _fail 'invalid input printed lessons'
+  done
+  "$DS" --lessons-relevant --max-bytes > "$TMP/output" 2> "$TMP/error"
+  assert_exit 2 $? 'missing byte count'
 }

@@ -1,6 +1,7 @@
 # Lessons Learned
 
-<!-- Append new entries at the top.                                                   -->
+<!-- Keep the title, preamble and history. Insert before the first dated entry.       -->
+<!-- If there are no entries yet, append after this preamble.                         -->
 <!-- Format:                                                                          -->
 <!--   YYYY-MM-DD — [tag1,tag2] — what went wrong → rule to prevent it                -->
 <!-- Tags are optional but recommended — they sharpen focus-filtered loading at       -->

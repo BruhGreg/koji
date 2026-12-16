@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# koji-kickoff-lessons [user-focus] — deliver and count one bounded payload.
+# The kick-off preamble has already created SESSION_DIR.
+set -euo pipefail
+
+bin=$(dirname "$0")
+source "$bin/koji-source" koji-detect
+export PROJECT_ROOT DOCS_PATH PLANS_DIR RESEARCH_DIR
+file="$DOCS_PATH/lessons.md"
+cap=24576
+focus=${1:-}
+
+# Read independently of koji-doc-status, even when every mode failed.
+excerpt() {
+  local LC_ALL=C prefix n marker=$'\n> Lesson excerpt truncated.\n'
+  head -c "$((cap + 1))" "$file" > "$buffer" || return 1
+  bytes=$(wc -c < "$buffer") || return 1
+  if (( bytes > cap )); then
+    # read to EOF, preserving newlines. Skip a partial final UTF-8 character.
+    IFS= read -r -d '' prefix < "$buffer" || :
+    n=$((cap - ${#marker}))
+    while (( n > 0 )) && [[ ${prefix:n:1} == [$'\200'-$'\277'] ]]; do
+      n=$((n - 1))
+    done
+    if (( n > 0 && ${#prefix} == bytes )); then
+      printf '%s%s' "${prefix:0:n}" "$marker" > "$buffer" || return 1
+    else
+      printf '> Lessons omitted.\n' > "$buffer" || return 1
+    fi
+    bytes=$(wc -c < "$buffer") || return 1
+  fi
+}
+
+select_lessons() {
+  local todo="" extra plan rest rc=0
+  [ "$HAS_TODO" = true ] && todo=$TODO_PATH
+  if extra=$("$bin/koji-doc-status" --kickoff-focus "$DOCS_PATH/agent-session.md" "$todo" 2>/dev/null); then
+    focus="$focus$extra"
+  else
+    echo "koji: focus extraction failed (exit $?). Using remaining lesson signals." >&2
+  fi
+  while IFS=$'\t' read -r plan rest; do
+    [ -n "$plan" ] || continue
+    plan=${plan##*/}
+    plan=${plan%.md}
+    focus="$focus ${plan//-/ }"
+  done <<< "$("$bin/koji-plans-research" --filter active-plan 2>/dev/null || true)"
+
+  "$bin/koji-doc-status" --lessons-relevant --focus "$focus" --limit 40 --max-bytes "$cap" > "$buffer" 2>/dev/null || rc=$?
+  bytes=$(wc -c < "$buffer") || return 1
+  if (( rc != 0 || bytes > cap )); then
+    echo "koji: lesson selection failed (exit $rc, $((bytes)) bytes). Using a bounded excerpt." >&2
+    excerpt || return 1
+  fi
+}
+
+bytes=0
+if [ -f "$file" ] && [ -r "$file" ]; then
+  if buffer=$(mktemp "${TMPDIR:-/tmp}/koji-lessons.XXXXXXXX"); then
+    trap 'rm -f "$buffer"' EXIT
+    if select_lessons && (( bytes <= cap )); then
+      cat "$buffer"
+    else
+      echo 'koji: could not read or buffer lessons. Lessons omitted.' >&2
+      bytes=0
+    fi
+  else
+    echo 'koji: could not create a lesson buffer. Lessons omitted.' >&2
+  fi
+elif [ "$HAS_LESSONS" = true ] || [ -e "$file" ] || [ -L "$file" ]; then
+  echo 'koji: could not read lessons.md. Lessons omitted.' >&2
+fi
+printf 'lessons %d\n' "$((bytes))" >> "$SESSION_DIR/context-sizes"

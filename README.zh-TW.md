@@ -17,6 +17,8 @@ cd ~/.claude/skills/koji && ./setup
 
 ## 快速開始
 
+請在專案資料夾內啟動 Claude，讓它載入正確的專案記憶。如果上層資料夾尚未初始化，也不在 Git 儲存庫內，`/kick-off` 會列出直屬的子專案，然後停止，不會檢查更新或寫入工作階段資料。請選擇專案，在該資料夾內啟動 Claude。
+
 ```bash
 > /koji-init       # 建立 .koji/ 與 TODO.md,詢問 2 個設定問題
 > /kick-off        # 開始工作階段(第一次為空白上下文)
@@ -102,9 +104,9 @@ wrap:
 
 ## 重要功能
 
-**焦點過濾的 kick-off 上下文。** `/kick-off` 不會把所有東西都倒出來——它會從 `lessons.md` 拉出一組「廣泛召回」的候選教訓(凡是符合你的 kick-off 參數、上次工作階段的註記,或未完成 TODO 的項目,加上一個最近性基準),再判斷哪些真正與本次工作階段相關,忽略其餘雜訊。預設的位元組上限（`--max-bytes 24576`）讓 kick-off 保持精簡，超出預算的匹配項目以單行標題列出，不會無聲遺漏。相關性的判斷由代理決定,而非 bash 關鍵字評分。可用 `YYYY-MM-DD — [領域1,領域2] — …` 標記項目以加強匹配。
+**依焦點篩選教訓。** `/kick-off` 先選最近三則教訓，再依你指定的焦點、上次的工作階段註記、未完成的 TODO 和進行中的計畫名稱加入相關項目。沒有焦點時，則選最近十則。代理會判斷哪些教訓適用。包括簡短標題和省略筆數在內，總量上限為 24,576 位元組。若篩選失敗，會顯示警告，並在同一上限內擷取檔案開頭。新增 `YYYY-MM-DD — [領域1,領域2] — …` 時，請放在前言之後、舊教訓之前。
 
-**Load on Kick-Off。** 在 `agent-session.md` 中加入 `## Load on Kick-Off` 區段,列出工作階段開始時要載入上下文的文件。`/wrap` 會提議新增/移除以保持對齊——包含進行中的計畫,會在生命週期內自動加入 LOKO,在完成時自動移除。詳見 [`kick-off/SKILL.md`](kick-off/SKILL.md)。
+**Load on Kick-Off。** 在 `agent-session.md` 的 `## Load on Kick-Off` 區段列出要載入的文件。`/wrap` 會在修改清單前，顯示每份新增文件會多載入多少位元組。工作文件與計入警告門檻的文件分開計算，移除項目另列。進行中的計畫只有一或兩份時，系統會自動載入，加入清單會增加 0 位元組。達三份以上時，由清單決定啟動時載入哪些計畫。詳見 [kick-off](kick-off/SKILL.md)。
 
 **文件漂移偵測。** 任何文件都可以用 `covers:` frontmatter 標記它所描述的程式碼路徑。當被覆蓋路徑自文件最後編輯以來的提交數超過閾值時,`/kick-off` 會警告。`/inspect-doc-drift` 會稽核整個專案。完全確定性——不需要 LLM。
 
@@ -134,7 +136,7 @@ wrap:
 
 **外部聲音:agy 優先,codex 其次,claude 第三。** 每個跨模型技能中的第二個模型永遠不是主導者的家族。每個 CLI 只代表一個家族(agy 是 Gemini、codex 是 GPT、claude 是 Claude),且絕不是主導者自己的 CLI,所以「兩個都用」的組合依主導者而定:Claude Code 用 agy + codex,Codex 用 agy + claude,Gemini 上的 agy 用 codex + claude。Claude CLI 這個聲音唯讀(可上網搜尋)、單一執行、不留會話。koji 先問 agy(Google Antigravity CLI),再問 codex,最後 claude:當其中一個沒有可用的回答——配額、錯誤、逾時、空白回覆,或格式不符的回覆——同一份提示就交給下一個,而執行紀錄會寫明是誰回答的。duet 設定選了兩個外部聲音時,koji 改為同時詢問符合資格的那兩個,各自是獨立的審查者。用 `koji-config set outside_order codex,agy` 更改順序。agy 使用你的 Gemini 模型——GPT 模型,或與主導者同一家族的模型,會被拒絕——功夫則取它所提供、且不超過你所選的最高層級。**agy 預設只讀取檔案**:當審查需要 shell 指令時,改由 codex 回答。一個全域設定 `koji-config set agy_bypass yes` 讓 agy 以略過權限(bypass)模式執行 shell 工具——只在 koji 的包裝器內,你自己的 agy 設定不受影響——並以拒絕規則擋下大部分的寫入與副作用(shell 重新導向與 `$(...)` 除外);專案檔案變動時,`/duet-impl` 的關卡仍會拒絕通過。預設關閉,是因為審查內容可能包含不受信任的文字,例如 PR diff 或網頁。超過約 160 KB 的提示會改以檔案交給 agy 讀取,因為 agy 會截斷內嵌的長提示;codex 在超過 1,048,576 個字元(它可接受的上限)時也以同樣方式交付。koji 讀取的是 codex 的事件,而非它的對話紀錄,因此只是提到配額或 429 的審查,絕不會被誤判為配額不足。`/duet-impl` 的關卡只會在它審查過的那棵樹上通過:若樹在審查期間變動,該關卡會重新審查,而最終審查會以失敗收場(fail closed)。文件資料夾中的記憶筆記不會進入那棵樹,也不會出現在任何審查 diff 中。每一次呼叫都在期限內、並透過同一個包裝器執行——在每一台機器上皆然,包含未安裝 `coreutils` 的原生 macOS。審查過程衍生的任何程序都不會存活得比它久。各種失敗模式被明確區分,因此沒有一種能被讀成一次乾淨的審查:當工作階段「本身」就跑在 codex 或 agy 代理之下時,整個執行會直接停止(審查者 A 不能是外部聲音自己的模型);派送區塊若遺失變數或組出空白提示,會被回報為區塊有誤,絕不會被悄悄降級成替代審查者;而真正的環境失敗——暫存目錄滿了、CLI 卡住——則依照審查者失敗一貫的方式降級,並附上明說的橫幅。koji 也會對已知有 stdin 死鎖問題的 codex CLI 版本提出警告,因為 koji 正是以 stdin 餵入每一份提示。
 
-**計畫與研究工作文件。** `.koji/plans/`(已決定、待實作的工作)與 `.koji/research/`(調查發現,待驗證)。研究檔案以主題為定址單位——新發現會累積進現有主題檔案(`## Decisions` 段落由新到舊),而不是另開以工作階段命名的平行檔案。輕量的 YAML frontmatter(`status:` 欄位,依類型而定:plans 為 pending/in-progress/completed/archived,research 為 unvalidated/validated/archived)。計畫與研究文件可宣告 `pending-checks:`（例如裝置或人工檢查），在用 `koji-plans-research --clear-check <path> <id>` 清除前會擋下 `completed`/`validated`。`/kick-off` 會在工作階段開始時列出待辦項目;`/duet-impl` 會在執行結束時透過 `koji-plans-research --set-status` 將計畫標記為 `completed`;`--set-next-step <path> "<text>"` 則改寫 `next-step:` 那一行;只要本工作階段動到某個進行中的計畫,`/wrap` 就會重新確認它的 `next-step`。漂移豁免(不是程式碼覆蓋文件)。
+**計畫與研究工作文件。** `.koji/plans/`(已決定、待實作的工作)與 `.koji/research/`(調查發現,待驗證)。研究檔案以主題為定址單位——新發現會累積進現有主題檔案(`## Decisions` 段落由新到舊),而不是另開以工作階段命名的平行檔案。輕量的 YAML frontmatter(`status:` 欄位,依類型而定:plans 為 pending/in-progress/completed/archived,research 為 unvalidated/validated/archived)。計畫與研究文件可宣告 `pending-checks:`（例如裝置或人工檢查），在用 `koji-plans-research --clear-check <path> <id>` 清除前會擋下 `completed`/`validated`。`/kick-off` 會列出進行中的計畫與研究的狀態，以及已記錄的下一步。`/duet-impl` 會將已完成的計畫標記為 `completed`。可用 `koji-plans-research --set-next-step <path> "<text>"` 記錄下一步。`/wrap` 會依本次工作核對已記錄的下一步。若本次修改的計畫沒有下一步，可提出建議，保留檔案原文。工作文件免做漂移檢查。
 
 ## 更詳細的文件
 

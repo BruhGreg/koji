@@ -2,6 +2,7 @@
 # koji-detect — detect project config and emit shell variables
 #
 # Usage: source <(~/.claude/skills/koji/bin/koji-detect)
+#        koji-detect --kickoff-children   # display immediate child projects
 #
 # Reads .koji.yaml from project root, falls back to ~/.koji/config.yaml,
 # then to hardcoded defaults. Outputs shell variable assignments.
@@ -12,7 +13,12 @@ KOJI_SKILLS="$HOME/.claude/skills/koji"
 case "$0" in */bin/koji-detect) _kd_own="$(cd "${0%/bin/koji-detect}" 2>/dev/null && pwd)" && [ -x "$_kd_own/bin/koji-config" ] && KOJI_SKILLS="$_kd_own" ;; esac
 
 # --- Detect project root ---
-PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+if PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  HAS_GIT_ROOT=true
+else
+  HAS_GIT_ROOT=false
+  PROJECT_ROOT="$(pwd)"
+fi
 PROJECT_NAME="$(basename "$PROJECT_ROOT")"
 
 # --- YAML reader (simple key extraction, no external deps) ---
@@ -97,6 +103,28 @@ _resolve() {
   echo "$default"
 }
 
+DOCS_DIR="$(_resolve "docs_dir" "docs")"
+
+if [ "${1:-}" = --kickoff-children ]; then
+  if [ "$HAS_GIT_ROOT" = true ] || [ -f "$PROJECT_CONFIG" ]; then
+    exit 0
+  fi
+  for dir in "$PROJECT_ROOT/$DOCS_DIR" "$PROJECT_ROOT/.koji"; do
+    if [ -f "$dir/agent-session.md" ] && [ -f "$dir/AI_HANDOFF.md" ]; then
+      exit 0
+    fi
+  done
+
+  # Keep each name on one display line, even if it contains control bytes.
+  find -P . -mindepth 1 -maxdepth 1 -type d -print0 |
+    while IFS= read -r -d '' child; do
+      if [ ! -L "$child/.koji.yaml" ] && [ -f "$child/.koji.yaml" ]; then
+        LC_ALL=C printf '  %q\n' "${child##*/}"
+      fi
+    done
+  exit 0
+fi
+
 # --- Emit variables ---
 # Safe emission: use printf %q so values are escaped for safe sourcing.
 # Without this, a path or config value containing $(), backticks, or quotes
@@ -107,7 +135,6 @@ _emit PROJECT_ROOT "$PROJECT_ROOT"
 _emit PROJECT_NAME "$PROJECT_NAME"
 _emit KOJI_SKILLS "$KOJI_SKILLS"
 
-DOCS_DIR="$(_resolve "docs_dir" "docs")"
 _emit DOCS_DIR "$DOCS_DIR"
 _emit DOCS_PATH "$PROJECT_ROOT/$DOCS_DIR"
 

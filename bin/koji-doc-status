@@ -248,8 +248,44 @@ list_loko_bullets() {
   list_loko_bullets_from_stdin < "$session"
 }
 
-# Extract `.md` paths from LOKO bullets on stdin. Skips URLs and non-.md lines.
-# Output is project-root relative (leading "/" stripped).
+# Normalize path lines lexically, so aliases resolve the same way even in old
+# snapshots or when a file is missing. A leading slash means the project
+# root. Preserve leading .. components for existing shared documents.
+normalize_loko_paths() {
+  awk -v mode="${1:-files}" '
+    /^[[:alpha:]][[:alnum:]+.-]*:\/\// || /^mailto:/ || /^\/\// { next }
+    {
+      if (mode == "files") sub(/\.md[?#].*$/, ".md")
+      n = split($0, parts, "/")
+      depth = 0
+      for (i = 1; i <= n; i++) {
+        if (parts[i] == "" || parts[i] == ".") continue
+        if (parts[i] == ".." && depth && stack[depth] != "..") {
+          depth--
+        } else {
+          stack[++depth] = parts[i]
+        }
+      }
+      path = ""
+      for (i = 1; i <= depth; i++) path = path (i == 1 ? "" : "/") stack[i]
+      if (mode == "directory") print path
+      else if (path ~ /\.md$/ && !seen[path]++) print path
+    }
+  '
+}
+
+# Match normalized paths even when docs_dir contains ./ or a trailing slash.
+normalize_doc_dir() {
+  local dir="$1" rel
+  case "$dir" in
+    "$PROJECT_ROOT"/*)
+      rel=$(normalize_loko_paths directory <<< "${dir#"$PROJECT_ROOT"/}")
+      if [ -n "$rel" ]; then dir="$PROJECT_ROOT/$rel"; fi ;;
+  esac
+  printf '%s' "$dir"
+}
+
+# Extract `.md` targets from LOKO bullets on stdin.
 # Handles markdown-link anchor/query/title variants: `[doc](foo.md)`,
 # `[doc](foo.md#section)`, `[doc](foo.md?v=1)`, `[doc](foo.md "title")`.
 extract_loko_paths() {
@@ -261,16 +297,73 @@ extract_loko_paths() {
       path=$(printf '%s' "$bullet" | sed -nE 's/.*\(([^)#?]*\.md)[^)]*\).*/\1/p' | awk 'NR==1{print;exit}')
     else
       path=$(printf '%s' "$bullet" | awk '{print $1}')
+      case "$path" in
+        *.md|*.md\#*|*.md\?*) ;;
+        *) path=$(printf '%s' "$bullet" | sed -nE 's/^([^#?]*\.md)([?#].*|[[:space:]].*|$)$/\1/p') ;;
+      esac
     fi
-    case "$path" in
-      http://*|https://*|mailto:*) continue ;;
-    esac
-    case "$path" in
-      *.md) ;;
-      *) continue ;;
-    esac
-    printf '%s\n' "${path#/}"
-  done
+    printf '%s\n' "$path"
+  done | normalize_loko_paths
+}
+
+# Read candidate paths on stdin. Use the plan filter behind kick-off's auto-load
+# and the same document status report used for its later LOKO pass.
+loko_preview() {
+  local candidates listed active plans helper stale_action
+  candidates=$(normalize_loko_paths)
+  listed=$(list_loko_bullets | extract_loko_paths)
+  helper="$(dirname "$0")/koji-plans-research"
+  [ -x "$helper" ] || helper="$HOME/.claude/skills/koji/bin/koji-plans-research"
+  active=$("$helper" --filter active-plan | cut -f1 | normalize_loko_paths)
+  plans=$(printf '%s\n' "$active" | grep -c . || true)
+  if [ "$plans" -gt 2 ]; then active=; fi
+  stale_action=$(read_docs_key stale_action || true)
+
+  local rel abs status category bytes reason budget=0 working=0 incomplete=false
+  printf 'Path\tAdded bytes\tCategory\tStatus\n'
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    abs="$PROJECT_ROOT/$rel"
+    status=$(compute_status "$abs" | cut -f2)
+    category=warning-budget
+    if [ "$status" = working-doc ]; then category=working-doc; fi
+    bytes=0
+    reason="$status"
+    if grep -qxF -- "$rel" <<< "$listed"; then
+      reason=already-listed
+      if [ "$status" = missing ]; then reason=already-listed-missing
+      elif [ ! -r "$abs" ]; then reason=already-listed-unreadable
+      fi
+    elif [ "$status" = missing ]; then
+      bytes=-
+      incomplete=true
+    elif [ ! -r "$abs" ]; then
+      bytes=-
+      reason=unreadable
+      incomplete=true
+    elif grep -qxF -- "$rel" <<< "$active"; then
+      reason=auto-loaded
+    elif [ "$status" = stale ] && [ "$stale_action" = skip ]; then
+      reason=stale-skipped
+    elif ! bytes=$(wc -c 2>/dev/null < "$abs" | tr -d '[:space:]'); then
+      bytes=-
+      reason=unreadable
+      incomplete=true
+    elif [ "$category" = working-doc ]; then
+      working=$((working + bytes))
+    else
+      budget=$((budget + bytes))
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$rel" "$bytes" "$category" "$reason"
+  done <<< "$candidates"
+
+  if [ "$incomplete" = true ]; then
+    printf 'Total added bytes unknown. Measured %s bytes (warning budget %s, working docs %s).\n' \
+      "$((budget + working))" "$budget" "$working"
+  else
+    printf 'Total added bytes %s (warning budget %s, working docs %s).\n' \
+      "$((budget + working))" "$budget" "$working"
+  fi
 }
 
 # --- commit listing helpers ---
@@ -472,7 +565,7 @@ loko_dropped() {
   commits=$(cd "$PROJECT_ROOT" && git log -n "$((n + 1))" --format=%H -- "$session_rel" 2>/dev/null || true)
   [ -n "$commits" ] || return 0
   now_file=$(mktemp)
-  list_loko_bullets | extract_loko_paths | awk '!seen[$0]++' > "$now_file" || true
+  list_loko_bullets | extract_loko_paths > "$now_file" || true
   past=$(
     while IFS= read -r c; do
       [ -n "$c" ] || continue
@@ -496,7 +589,7 @@ loko_history() {
   [ -f "$session_file" ] || return 0
 
   local loko_paths
-  loko_paths=$(list_loko_bullets | extract_loko_paths | awk '!seen[$0]++')
+  loko_paths=$(list_loko_bullets | extract_loko_paths)
   [ -n "$loko_paths" ] || return 0
 
   # Stash session bodies in a tempfile and grep the FILE, not
@@ -521,8 +614,7 @@ loko_history() {
       local snapshot_loko
       snapshot_loko=$(cd "$PROJECT_ROOT" && { git show "$commit:$session_file_rel" 2>/dev/null \
         | list_loko_bullets_from_stdin \
-        | extract_loko_paths \
-        | awk '!seen[$0]++'; } || true)
+        | extract_loko_paths; } || true)
       [ -n "$snapshot_loko" ] || continue
       while IFS= read -r snap_p; do
         [ -n "$snap_p" ] || continue
@@ -586,14 +678,9 @@ loko_history() {
 # bearing lesson that a keyword index() couldn't have known to keep.
 # Tokens: from --focus, lowercased, punctuation turned to spaces, then
 #   space-split; stopwords and <3-char tokens dropped; duplicates removed.
-# Output: the UNION of (a) a recent-N baseline (N=3) and (b) EVERY entry whose
-#   lowercased text contains ANY focus token (substring match), deduped, capped
-#   only by --limit (default 40 — a safety bound on a pathological corpus, not a
-#   relevance gate). The baseline comes first, newest first. The other
-#   candidates follow, ordered by how many distinct focus tokens each contains
-#   (more first); ties go newest first. When the cap cuts, a last `> Note:`
-#   line says how many candidates are not shown.
-# Cold-start (no --focus): top 10 by recency (pre-v0.5 kick-off fallback).
+# The three newest entries come first. Other matches follow by distinct
+# token count, newest first for ties. Without focus use the newest ten.
+# --limit caps entries (including labels). --max-bytes caps all stdout.
 lessons_relevant() {
   local lessons_file="$DOCS_PATH/lessons.md"
   local focus="$1"
@@ -610,6 +697,32 @@ lessons_relevant() {
   focus=$(printf '%s' "$focus" | tr '\n' ' ')
 
   LC_ALL=C awk -v focus="$focus" -v limit="$limit" -v max_bytes="$max_bytes" '
+    function notice(full, titles,    skipped, msg) {
+      skipped = no - full - titles
+      if (full == no) return ""
+      msg = sprintf("> Note: %d full, %d titles, %d omitted.\n", full, titles, skipped)
+      if (full || titles || length(msg) <= mb) return msg
+      # Only tiny budgets need a shorter notice. All candidates are omitted.
+      msg = sprintf("%d omitted\n", no)
+      if (length(msg) > mb) msg = sprintf("+%d\n", no)
+      return length(msg) <= mb ? msg : ""
+    }
+
+    function label(entry, room,    line, n) {
+      line = entry
+      sub(/\n.*/, "", line)
+      n = room - 3  # "- " and newline
+      if (n > 120) n = 120
+      if (length(line) > n) {
+        n -= 3
+        if (n < 10) return ""  # leave at least the date
+        # C locale counts bytes. Back up if the next byte is a continuation.
+        while (n > 0 && substr(line, n+1, 1) ~ /[\200-\277]/) n--
+        line = substr(line, 1, n) "..."
+      }
+      return "- " line "\n"
+    }
+
     BEGIN {
       stop = "the|and|for|with|that|this|from|into|but|not|when|how|why|where|what|some|any|all|every|each|will|can|should|must|just|only|than|then|else|like|over|under|been|have|has|had|was|were|are|is|be|to|of|in|on|at|by|or|as|if|it|we|us|our|they|them|their|use|using|used|now|new|run|via|per|too|also|see|via|set|get|got|put"
       lf = tolower(focus)
@@ -665,11 +778,8 @@ lessons_relevant() {
 
       # Cold-start fallback: no focus tokens → top 10 most recent (same byte budget!)
       if (n_tok == 0) {
-        cap = 10
-        if (limit + 0 > 0 && limit + 0 < cap) cap = limit + 0
         no = 0
-        for (i = 1; i <= ne && i <= cap; i++) order[++no] = i
-        max_out = no
+        for (i = 1; i <= ne && i <= 10; i++) order[++no] = i
       } else {
         # Wide-recall pre-filter. Mark which entries qualify: the recent-N
         # baseline OR any-token-hit. Emit the baseline first, then the other
@@ -689,9 +799,6 @@ lessons_relevant() {
           if (!keep[i] && hits[i] > 0) keep[i] = 1
         }
 
-        max_out = limit + 0
-        if (max_out <= 0) max_out = 40
-
         # Order: baseline entries by index, then the rest by hits (selection
         # sort that shifts, so ties stay newest first).
         no = 0
@@ -709,41 +816,41 @@ lessons_relevant() {
         }
       }
 
-      # Each index appears once, so the union is deduped. Cap at --limit and
-      # (when --max-bytes > 0) switch one-way to one-line titles once the byte
-      # budget is reached so context stays bounded without hiding matched lessons.
-      out = 0
-      used_bytes = 0
+      max_out = limit + 0
+      if (max_out <= 0) max_out = 40
+      if (max_out > no) max_out = no
       mb = max_bytes + 0
-      titles_only = 0
-      for (a = 1; a <= no && out < max_out; a++) {
-        e = entries[order[a]]
-        elen = length(e) + 2
-        if (mb > 0 && (titles_only > 0 || used_bytes + elen > mb)) {
-          if (titles_only == 0) print "### More matched lessons (titles only — byte budget reached)"
-          first_line = e
-          sub(/\n.*/, "", first_line)
-          print "- " first_line
-          titles_only++
-          out++
-        } else {
-          print e
-          print ""
-          used_bytes += elen
-          out++
-        }
+      if (mb == 0) {
+        for (a = 1; a <= max_out; a++) print entries[order[a]] "\n"
+        if (n_tok && no > max_out)
+          printf "> Note: %d more candidate lesson(s) are not shown (--limit).\n", no - max_out
+        exit
       }
-      if (titles_only > 0) {
-        print ""
-        printf "> Note: %d matched lesson(s) listed by title only (budget %d bytes; --max-bytes). Read lessons.md for full entries.\n", titles_only, mb
+
+      # Fit the longest whole prefix, reserving a notice only if needed.
+      used = full = titles = 0
+      while (full < max_out) {
+        size = length(entries[order[full+1]]) + 2
+        if (used + size > mb) break
+        used += size
+        full++
       }
-      if (n_tok == 0) exit
-      # Say when the cap cut: what it dropped are the OLDEST matches, and the
-      # consuming prompt cannot rank what it never saw. On stdout, the stream
-      # the caller keeps (/kick-off drops stderr).
-      kept = 0
-      for (i = 1; i <= ne; i++) if (keep[i]) kept++
-      if (kept > out) printf "> Note: %d more candidate lesson(s) are not shown: they rank below the %d above (--limit). Read lessons.md for them, or give a narrower focus.\n", kept - out, out
+      while (full && used + length(notice(full, 0)) > mb) {
+        used -= length(entries[order[full]]) + 2
+        full--
+      }
+      # After the first cut, only labels may follow. Recount the remaining
+      # candidates each time so count and byte omissions never overlap.
+      for (a = full + 1; a <= max_out; a++) {
+        room = mb - used - length(notice(full, titles+1))
+        line = label(entries[order[a]], room)
+        if (line == "") break
+        labels[++titles] = line
+        used += length(line)
+      }
+      for (a = 1; a <= full; a++) print entries[order[a]] "\n"
+      for (a = 1; a <= titles; a++) printf "%s", labels[a]
+      printf "%s", notice(full, titles)
     }
   ' "$lessons_file"
 }
@@ -824,6 +931,13 @@ kickoff_focus() {
 
 # --- dispatch ---
 
+case "$DOCS_PATH/ $PLANS_DIR/ $RESEARCH_DIR/" in
+  */./*|*/../*|*//*)
+    DOCS_PATH=$(normalize_doc_dir "$DOCS_PATH")
+    PLANS_DIR=$(normalize_doc_dir "$PLANS_DIR")
+    RESEARCH_DIR=$(normalize_doc_dir "$RESEARCH_DIR") ;;
+esac
+
 case "${1:-}" in
   --scan-tagged)
     cd "$PROJECT_ROOT"
@@ -857,6 +971,12 @@ case "${1:-}" in
   --loko-dropped)
     loko_dropped "${2:-3}"
     ;;
+  --loko-normalize)
+    normalize_loko_paths
+    ;;
+  --loko-preview)
+    loko_preview
+    ;;
   --count-sessions)
     count_total_sessions "$DOCS_PATH/agent-session.md"
     ;;
@@ -869,7 +989,12 @@ case "${1:-}" in
       case "$1" in
         --focus) lr_focus="${2:-}"; shift 2 ;;
         --limit) lr_limit="${2:-40}"; shift 2 ;;
-        --max-bytes) lr_max_bytes="${2:-0}"; shift 2 ;;
+        --max-bytes)
+          case "${2-}" in
+            ''|*[!0-9]*) echo "koji-doc-status: --max-bytes requires a nonnegative decimal integer" >&2; exit 2 ;;
+          esac
+          lr_max_bytes="$2"
+          shift 2 ;;
         --) shift; break ;;
         *) shift ;;
       esac
@@ -928,6 +1053,10 @@ Usage:
   koji-doc-status --loko-dropped [N]     # paths in Load on Kick-Off in the last
                                          # N+1 committed versions of the session
                                          # log (default N=3) but not in it now
+  koji-doc-status --loko-normalize      # unique project-relative Markdown paths
+                                         # from stdin, one path per line
+  koji-doc-status --loko-preview        # added bytes from proposed LOKO paths
+                                         # on stdin, one path per line
   koji-doc-status <path> [<path> ...]    # specific doc paths
 
   koji-doc-status --commits <path> [--limit N] [--by-size|--per-path]
@@ -944,11 +1073,14 @@ Usage:
                                          # Render-safe reader for /kick-off's
                                          # stale_* and budget_* config.
 
+  koji-doc-status --lessons-relevant [--focus TEXT] [--limit N] [--max-bytes N]
+                                         # newest first, then focus matches
+                                         # (40 entries, 0 = no byte cap)
   koji-doc-status --kickoff-focus <session-file> <todo-file-or-empty>
                                          # build /kick-off's lessons-focus
                                          # signal: the last "### Notes for Next
-                                         # Session" block (head 20) + top of TODO sans
-                                         # "## Completed" (head 30), space-joined.
+                                         # Session" block (first 20 lines) and
+                                         # up to 10 open TODO items.
                                          # No trailing newline. Caller prepends
                                          # user focus: FOCUS="$USER_FOCUS$(...)".
 

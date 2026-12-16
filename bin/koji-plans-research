@@ -422,10 +422,14 @@ _emit_record() {
     next_step=""
   fi
 
+  # Keep tabs in YAML scalars from becoming field separators.
+  origin="${origin//$'\t'/ }"
+  target="${target//$'\t'/ }"
+  next_step="${next_step//$'\t'/ }"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$rel" \
     "$kind" \
-    "$status" \
+    "${status//$'\t'/ }" \
     "$status_source" \
     "${origin:--}" \
     "${target:--}" \
@@ -1022,6 +1026,7 @@ Usage:
 
 Output (--list, --get, --filter) is tab-separated:
   <path>\t<kind>\t<status>\t<status_source>\t<origin>\t<target>\t<next_step>
+Tabs in YAML scalars appear as spaces in these records.
 
 --count prints a single integer (number of records matching the filter).
 
