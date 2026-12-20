@@ -366,7 +366,7 @@ OUT="${RUN_DIR:?}/round-${ROUND:?}-lead.out"
 echo $? > "$OUT.exit"; echo "agy critic: exit $(cat "$OUT.exit")"; sed -n 's/^koji-used: /agy critic ran: /p' "$OUT.err"
 ```
 
-Exit 0 → `$OUT` is the reply: handle it as the `<result>` text below. 78 or 79 → stop the run. Any other code → say why in one line (`$OUT.err`), then run the Agent call below for this round.
+Exit 0 → `$OUT` is the reply: handle it as the `<result>` text below. For its one retry without a `VERDICT:` line, append that reminder to `$RUN_DIR/round-${ROUND}-lead.prompt` and run this block again, not the Agent tool. 78 or 79 → stop the run. Any other code → say why in one line (`$OUT.err`), then run the Agent call below for this round.
 
 **No `critic:` line: Call the `Agent` tool** — a literal tool call; do not narrate "spawning a reviewer" and write the critique yourself. The reviewer runs in a **fresh Agent context, never a fork** — a fork inherits the drafter's reasoning, which is exactly the blind spot an adversarial round exists to expose.
 

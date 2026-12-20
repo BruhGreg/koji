@@ -359,7 +359,7 @@ test_receipt_requires_the_selected_external_snapshot() {
   local g="$gate-attempt-0" prompt="$R/prompt-core-attempt-0.txt" rc=0
   echo 'Verify selected paths' > "$gate-phase.md"
   _block duet-impl "The attempt number lives on disk"
-  _rr receipt "$R" core --attempt 0 --tree "$g.tree" --cmd plain --review-command plain-test --exit 0 >/dev/null
+  _rr receipt "$R" core --attempt 0 --tree "$g.tree" --check manual --cmd plain --review-command plain-test --exit 0 >/dev/null
   "$B/koji-py" - "$gate-receipts.json" <<'PY'
 import json, sys
 path = sys.argv[1]
@@ -424,6 +424,23 @@ test_embedded_resume_checks_live_external_inputs() {
   _status resume 1 'checkpoint inputs changed'
 }
 
+test_a_lost_final_setup_stops_the_resume() {
+  _progress_setup lost-final duet-impl
+  printf 'codex|high|high|inherit|codex|auto\n' > "$R/duet-setup.final"
+  _rr start "$R" --skill duet-impl --setup "$R/duet-setup" --final-setup "$R/duet-setup.final" >/dev/null
+  local g="$R/gate-core-attempt-0"
+  "$B/koji-loop" start "$R" gate-core gate 0
+  ( cd "$P" && "$B/koji-tree-snapshot" capture "$g.tree" ) >/dev/null
+  git -C "$P" diff HEAD > "$R/diff-core-attempt-0.patch"
+  printf 'claude\n' > "$g-backend.txt"; echo '[]' > "$R/findings-core-attempt-0-claude.json"
+  _block duet-impl 'the merged HIGHs failed the check'
+  _status resume 0 'Step 2d'
+  mv "$R/duet-setup.final" "$TMP/kept"
+  _status resume 1 "final review setup changed"
+  sed 's/high/max/' "$TMP/kept" > "$R/duet-setup.final"
+  _status resume 1 "final review setup changed"
+}
+
 test_receipt_in_parent_and_replaced_round_metadata() {
   _progress_setup receipts duet-impl
   local file="$(cd "$TMP" && pwd -P)/sibling file" gate="$R/gate-core"
@@ -440,6 +457,8 @@ test_receipt_in_parent_and_replaced_round_metadata() {
   _rr final-scope "$R" "$R/verdict.json"
   "$B/koji-loop" start "$R" final final
   _rr receipt "$R" final-fixes-1 --attempt 0 --tree "$tree" --cmd old --exit 0 >/dev/null
+  _rr verdict "$R" "$R/verdict.json" --gate core --attempt 0 --tree "$tree" >/dev/null
+  _rr verdict "$R" "$R/verdict.json" --gate final-fixes-1 --attempt 0 --tree "$tree" >/dev/null
   "$B/koji-py" -c 'import json,sys; p=sys.argv[1]; r=json.load(open(p)); r["checkpoint"]={"gate":"final-fixes-1"}; json.dump(r,open(p,"w"))' "$R/run-record.json"
   echo '{"verdict":"CONTESTED"}' > "$R/verdict.json"
   _rr final-scope "$R" "$R/verdict.json" >/dev/null
@@ -451,6 +470,7 @@ assert [r["gate_id"] for r in record["receipts"]] == ["core"]
 assert [r["gate_id"] for r in record["replaced_receipts"]] == ["final-fixes-1"]
 PY
   assert_exit 0 $? 'do not require a stale receipt in a replacement round'
+  assert_eq "  core #0" "$(_rr attempts "$R" | cut -d: -f1)" 'nor report its verdict'
 }
 
 test_running_knows_a_live_call_from_a_dead_one() {

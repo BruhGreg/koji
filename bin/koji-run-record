@@ -622,14 +622,7 @@ def cmd_receipt(args):
     entry.update(links)
     receipts_path = os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)
     with locked_dir(run_dir):
-        items = []
-        if os.path.isfile(receipts_path):
-            try:
-                loaded = json.load(open(receipts_path, encoding="utf-8"))
-                if isinstance(loaded, list):
-                    items = loaded
-            except (OSError, ValueError):
-                items = []
+        items = load_receipts(run_dir, args.gate_id)
         items.append(entry)
         atomic_write_json(receipts_path, items)
 
@@ -652,26 +645,30 @@ def cmd_receipt(args):
 
 
 def load_receipts(run_dir, gate):
-    try:
-        loaded = json.load(open(os.path.join(run_dir, "gate-%s-receipts.json" % gate), encoding="utf-8"))
-    except (OSError, ValueError):
+    path = os.path.join(run_dir, "gate-%s-receipts.json" % gate)
+    if not os.path.exists(path):
         return []
-    return loaded if isinstance(loaded, list) else []
+    try:
+        loaded = json.load(open(path, encoding="utf-8"))
+        if not isinstance(loaded, list):
+            raise ValueError("not a list")
+    except (OSError, ValueError) as error:   # never "no checks": a lost failure would read as a pass
+        die("cannot read the receipts in %s: %s" % (path, error), 1)
+    return loaded
 
 
 def required_checks(run_dir, gate, attempt):
-    """The checks a pass needs, whether or not this attempt recorded them: those
-    frozen with it (2c), one whose last receipt at this gate is not a pass, and
-    every check of an earlier final fix round (no later gate would repeat it)."""
+    """The checks a pass needs: every one this gate froze (2c) or recorded so far,
+    and those of the earlier final fix rounds. A pass on an older tree says
+    nothing about this one, and a frozen check may never have run."""
     names = []
-    frozen = os.path.join(run_dir, "gate-%s-attempt-%d.checks" % (gate, attempt))
-    if os.path.isfile(frozen):
-        names += [l.rstrip("\n") for l in open(frozen, encoding="utf-8") if l.strip()]
-    last = {x.get("check") or x.get("cmd"): x for x in load_receipts(run_dir, gate)}
-    names += [name for name, x in last.items() if x.get("status") != "passed"]
     final = re.fullmatch(r"final-fixes-(\d+)", gate)
-    for k in range(1, int(final.group(1)) if final else 1):
-        names += [x.get("check") or x.get("cmd") for x in load_receipts(run_dir, "final-fixes-%d" % k)]
+    for g in ["final-fixes-%d" % k for k in range(1, int(final.group(1)) if final else 1)] + [gate]:
+        for a in range(attempt + 1):
+            frozen = os.path.join(run_dir, "gate-%s-attempt-%d.checks" % (g, a))
+            if os.path.exists(frozen):
+                names += [l.rstrip("\n") for l in open(frozen, encoding="utf-8") if l.strip()]
+        names += [x.get("check") or x.get("cmd") for x in load_receipts(run_dir, g)]
     return list(dict.fromkeys(names))
 
 
@@ -679,7 +676,7 @@ def cmd_gate_check(args):
     run_dir = os.path.abspath(args.run_dir)
     items = load_receipts(run_dir, args.gate_id)
     needed = list(dict.fromkeys((args.require or []) + required_checks(run_dir, args.gate_id, args.attempt)))
-    if args.optional and not needed and not os.path.exists(os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)):
+    if args.optional and not needed:
         return
     tree_sha, _, external = receipt_scope(args)
 
@@ -690,8 +687,6 @@ def cmd_gate_check(args):
         latest_by_check[x.get("check") or x.get("cmd")] = x
 
     problems = []
-    if not args.require:
-        needed = list(dict.fromkeys(needed + list(latest_by_check)))
     if not needed:
         problems.append("no receipts recorded for this attempt/tree")
     for req in needed:
@@ -718,15 +713,16 @@ def review_seconds(tree_file):
 
 
 def solo_findings(verdict):
-    """Per family, the findings no other family raised or confirmed. Only where
-    more than one family answered: alone, every finding is solo."""
+    """Per family, the findings no other family raised, confirmed or not. Only
+    where more than one family answered: alone, every finding is solo."""
     if len(verdict.get("reviewers") or []) < 2:
         return None
     count = {}
     for bucket in ("high_consensus", "high_contested", "medium", "low"):
         for f in verdict.get(bucket) or []:
-            if len(f.get("agreed_by") or []) == 1:
-                count[f["agreed_by"][0]] = count.get(f["agreed_by"][0], 0) + 1
+            by = f.get("raised_by") or f.get("agreed_by") or []   # a cross-review adds to agreed_by
+            if len(by) == 1:
+                count[by[0]] = count.get(by[0], 0) + 1
     return count
 
 
@@ -965,10 +961,11 @@ def cmd_final_scope(args):
             rec = load_record(d)
             def replaced(gate):
                 return re.fullmatch(r"final-fixes-\d+", gate) and belongs(gate)
-            old_checks = [row for row in rec.get("receipts", []) if replaced(row["gate_id"])]
-            if old_checks:
-                rec.setdefault("replaced_receipts", []).extend(old_checks)
-                rec["receipts"] = [row for row in rec["receipts"] if not replaced(row["gate_id"])]
+            for key, gate in (("receipts", "gate_id"), ("verdicts", "gate")):
+                old_rows = [row for row in rec.get(key, []) if replaced(row.get(gate) or "")]
+                if old_rows:
+                    rec.setdefault("replaced_" + key, []).extend(old_rows)
+                    rec[key] = [row for row in rec[key] if not replaced(row.get(gate) or "")]
             if replaced(rec.get("checkpoint", {}).get("gate", "")):
                 del rec["checkpoint"]
             if rec:
@@ -1173,6 +1170,8 @@ def check_run(d, rec):
     rc, branch, _ = run_cmd(["git", "symbolic-ref", "-q", "--short", "HEAD"])
     require(rc in (0, 1) and (branch or "DETACHED") == rec["branch"], "branch changed")
     require(read(d / "duet-setup") == rec["setup"]["tuple"], "setup changed")
+    final = d / "duet-setup.final"   # lost, it would hand the final review to the gates' reviewers
+    require((read(final) if final.exists() else None) == rec["setup"].get("final_tuple"), "final review setup changed")
 
 
 def gate_inputs(d, cp):

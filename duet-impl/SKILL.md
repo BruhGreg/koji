@@ -190,6 +190,9 @@ fi
 FROM_GATE_REACHED="${FROM_GATE_REACHED:-}"  # loop state for the FROM_GATE resume skip (Step 2a)
 NO_FINAL_REVIEW="${NO_FINAL_REVIEW:-}"      # skip end-of-run /duet-review (Step 3b)
 NO_PROMISE_AUDIT="${NO_PROMISE_AUDIT:-}"    # skip the promise audit (Step 3a)
+# A separate final setup whose reviewers cannot run stops now, not after every gate.
+[ "$NO_FINAL_REVIEW" = 1 ] || [ ! -f "$RUN_DIR/duet-setup.final" ] \
+  || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup.final" > /dev/null || exit 1
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"        # outside-voice quota back-off interval (s) — final gate (/duet-review) only
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"     # cap on quota back-off retries — final gate only (~5h)
 ARBITER=$("$KDS" resolve "$TUPLE" arbiter) || exit 1   # CLI effort model seconds; the lead has no deadline
@@ -352,7 +355,8 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     # The gate's checks, each with a receipt bound to (attempt, $TREE_REC): GATE_CHECK_CMD, else the commands
     # .koji.yaml's gate_checks lists for the files of the whole segment. $G.checks names them: a pass needs each.
     if [ -n "${GATE_CHECK_CMD:-}" ]; then
-      printf '%s\n' "${GATE_CHECK_NAME:-gate-check}" > "$G.checks" || exit 1
+      # Without a name, the command is the name: another command can never stand in for a failed one.
+      printf '%s\n' "$(printf '%s' "${GATE_CHECK_NAME:-$GATE_CHECK_CMD}" | tr '\n' ' ')" > "$G.checks" || exit 1
     else
       ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$SEGMENT_START_SHA" "$TREE" --extra "$RUN_DIR/gate-$gate_id" "$attempt" ) > "$G.checks" || exit 1
     fi
@@ -1287,6 +1291,12 @@ elif os.path.exists(sys.argv[5]):   # unattended: the `fix` rulings, and fixes n
     todo = [f for f in json.load(open(last_open)) if f.get('ruling') == 'fix' or f.get('category') == 'unreviewed']
 else:        # the owner sent the last round back: all it did not accept or call covered
     todo = [f for f in json.load(open(last_open)) if f.get('ruling') not in ('accept', 'covered')]
+if any(f.get('category') == 'unreviewed' for f in todo):   # no one verified the last round's fixes: this review must
+    last = os.path.join(os.path.dirname(out), 'gate-final-fixes-%d-attempt-0.prior.json' % (n - 1))
+    fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+    have = {fp(f) for f in todo}
+    note = 'ALREADY FIXED, NOT VERIFIED: '
+    todo += [dict(f, description=note + f.get('description', '').replace(note, '')) for f in json.load(open(last)) if fp(f) not in have]
 json.dump(todo, open(out, 'w'), indent=1)
 print(len(todo))
 PY
@@ -1302,7 +1312,7 @@ else
 fi
 ```
 
-**2. Fix, then review the fixes once.** Apply each finding in `gate-$FX-attempt-0.prior.json` with the Edit tool (its `suggested_fix.details`, or the arbiter's `fix`), as 2d's retry does. Then run 2c → 2d once with `gate_id=$FX`, `gate_name="final fixes $N"` and `SEGMENT_START_SHA=$START_SHA` (step 1 wrote its phase file). The `.base` file makes it a fix review (the fix diff and the findings to fix); its budget of 0 makes it one review, then the consult and a deferral, never a retry. Then come back here.
+**2. Fix, then review the fixes once.** Apply each finding in `gate-$FX-attempt-0.prior.json` with the Edit tool (its `suggested_fix.details`, or the arbiter's `fix`), as 2d's retry does; one marked `ALREADY FIXED` is there for the reviewers. Then run 2c → 2d once with `gate_id=$FX`, `gate_name="final fixes $N"` and `SEGMENT_START_SHA=$START_SHA` (step 1 wrote its phase file). The `.base` file makes it a fix review (the fix diff and the findings to fix); its budget of 0 makes it one review, then the consult and a deferral, never a retry. Then come back here.
 
 **3. Open findings.** To send a LOW finding to the arbiter too, list its fingerprints, one per line, in `$RUN_DIR/final-lows-$N.txt`. The block looks each up in the final review's and the fix reviews' `low` lists and the lead's archive, and warns about one it does not find.
 
@@ -1422,6 +1432,14 @@ Record (options 1 and 3, or no open finding), with `CHOICE` set to `apply` or `a
 
 ```bash
 N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" final round) || exit 1
+: "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
+# What step 3 verified must still hold: no later check failed, and only `apply` may move the tree.
+FX="final-fixes-$N"; G="$RUN_DIR/gate-$FX-attempt-0"
+if [ -f "$G.base" ] && [ ! -e "$RUN_DIR/$FX.unreviewed" ]; then
+  { [ "$CHOICE" = apply ] || ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$G.tree" ) >/dev/null 2>&1; } \
+    && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$G.tree" --optional >/dev/null 2>&1 \
+    || { echo "STALE: the fixed tree or one of its checks changed after step 3. Repeat from step 3."; exit 1; }
+fi
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$RUN_DIR" "$N" "$CHOICE" <<'PY' || exit 1
 import json, os, sys
 run, n, choice = sys.argv[1], int(sys.argv[2]), sys.argv[3]

@@ -51,10 +51,13 @@ echo "Project: $PROJECT_NAME"
 If no outside voice is installed (none of the outside CLIs your lead may use is on PATH, in the configured order), warn and continue in lead-only mode (degraded — true triangulation needs both AI voices):
 
 ```bash
-if ! "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec --available >/dev/null 2>&1; then
-  echo "WARN: no outside voice on PATH (agy, codex or claude, never your own family). Running in lead-only mode (no triangulation)."
-  NO_CODEX=1
-fi
+case "${VOICES:-one}" in
+  agy|codex|claude) ;;   # the user named it: Step 1 checks it, and stops without it
+  *) if ! "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec --available >/dev/null 2>&1; then
+       echo "WARN: no outside voice on PATH (agy, codex or claude, never your own family). Running in lead-only mode (no triangulation)."
+       NO_CODEX=1
+     fi ;;
+esac
 ```
 
 ## Arguments / question extraction

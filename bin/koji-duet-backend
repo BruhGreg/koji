@@ -186,8 +186,9 @@ case "$CONTEXT" in
     case "$CONTEXT:$STRATEGY" in
       outside-legs:claude) ;;
       gate-legs:claude) printf '%s\n' "$LEAD_CLI" ;;
-      gate-legs:claude-then-codex) printf '%s\n' "$LEAD_CLI"; _outside_legs "$VOICES" >/dev/null ;;   # the confirm's legs: say now when the pair cannot run
-      gate-legs:both) printf '%s\n' "$LEAD_CLI"; _outside_legs "$VOICES" ;;
+      # The outside legs first: when they cannot run, nothing is printed.
+      gate-legs:claude-then-codex) _outside_legs "$VOICES" >/dev/null; printf '%s\n' "$LEAD_CLI" ;;   # the confirm's legs: say now when the pair cannot run
+      gate-legs:both) OUT=$(_outside_legs "$VOICES"); printf '%s\n%s\n' "$LEAD_CLI" "$OUT" ;;
       review-legs:claude) printf '%s-b\n' "$LEAD_CLI" ;;
       *) _outside_legs "$VOICES" ;;
     esac

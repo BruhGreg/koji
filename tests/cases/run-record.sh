@@ -146,11 +146,18 @@ test_gate_check_optional_and_the_checks_it_remembers() {
   _gc g1 --attempt 0 --optional; assert_exit 1 "$rc"; assert_contains "manual: failed" "$OUT" "a check no one listed counts too"
   _gc g1 --attempt 1 --optional; assert_exit 1 "$rc"
   assert_contains "manual: missing" "$OUT" "a failed check is still owed by the next attempt"
-  assert_not_contains "unit: missing" "$OUT" "a passed one is not"
-  _rc g1 1 manual 0
+  assert_contains "unit: missing" "$OUT" "so is a passed one: the fix changed the tree"
+  _rc g1 1 manual 0; _rc g1 1 unit 0
   _gc g1 --attempt 1 --optional; assert_exit 0 "$rc" "$OUT"
-  printf '{broken' > "$run/gate-g2-receipts.json"
+  # Frozen, then interrupted before its receipt: the next attempt and the next final round still owe it.
+  printf 'unit\n' > "$run/gate-g3-attempt-0.checks"; cp "$run/gate-g3-attempt-0.checks" "$run/gate-final-fixes-1-attempt-0.checks"
+  _gc g3 --attempt 1 --optional; assert_exit 1 "$rc"; assert_contains "unit: missing" "$OUT"
+  _gc final-fixes-2 --attempt 0 --optional; assert_exit 1 "$rc"; assert_contains "unit: missing" "$OUT"
+  printf '{broken' > "$run/gate-g2-receipts.json"; cp "$run/gate-g2-receipts.json" "$run/gate-final-fixes-1-receipts.json"
   _gc g2 --attempt 0 --optional; assert_exit 1 "$rc" "an unreadable record is not a pass"
+  _rc final-fixes-2 0 unit 0
+  _gc final-fixes-2 --attempt 0 --optional; assert_exit 1 "$rc" "nor is an earlier round's"; assert_contains "cannot read the receipts" "$OUT"
+  rc=0; _rc g2 0 unit 0 2>/dev/null || rc=$?; assert_exit 1 "$rc"; assert_eq '{broken' "$(cat "$run/gate-g2-receipts.json")" "and no new receipt replaces it"
 }
 
 test_attempts_prints_one_line_per_attempt() {
@@ -160,13 +167,13 @@ test_attempts_prints_one_line_per_attempt() {
   _vd() { printf '%s' "$2" > "$run/v.json"; "$RR" verdict "$run" "$run/v.json" --gate "$1" --attempt 0 --tree "$run/t" >/dev/null; }
   _vd g1 '{"verdict":"REJECT","reviewers":["claude"],"yield":{"claude":{"raised":1}},"medium":[{"agreed_by":["claude"]}]}'
   touch -t 202001010000 "$run/t"
-  _vd g1 '{"verdict":"PASS-WITH-NOTES","reviewers":["claude","codex"],"yield":{"claude":{"raised":2},"codex":{"raised":1}},"high_consensus":[{"agreed_by":["claude","codex"]}],"low":[{"agreed_by":["claude"]}]}'
+  _vd g1 '{"verdict":"PASS-WITH-NOTES","reviewers":["claude","codex"],"yield":{"claude":{"raised":2},"codex":{"raised":1}},"high_consensus":[{"agreed_by":["claude","codex"]}],"medium":[{"raised_by":["codex"],"agreed_by":["claude","codex"]}],"low":[{"agreed_by":["claude"]}]}'
   rm "$run/t"
   _vd g2 '{"verdict":"PASS","reviewers":["agy"],"yield":{"agy":{"raised":0}}}'
   OUT=$("$RR" attempts "$run")
   assert_eq 2 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" "the confirm's verdict replaces the first one"
   assert_contains "g1 #0: PASS-WITH-NOTES · " "$OUT"
-  assert_contains " min · claude 2 (1 alone), codex 1 (0 alone)" "$OUT"
+  assert_contains " min · claude 2 (1 alone), codex 1 (1 alone)" "$OUT" "a cross-review that agrees did not raise it"
   assert_contains "g2 #0: PASS · agy 0" "$OUT" "no tree: no time; one family: nothing to compare"
   assert_eq "" "$("$RR" attempts "$TMP")" "no record, no lines"
 }

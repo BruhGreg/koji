@@ -252,6 +252,11 @@ test_a_named_provider_is_the_only_outside_leg() {
       assert_contains "${v##*:}" "$(cat "$TMP/be.err")"
     done
   done
+  for c in both claude-then-codex; do   # nor the lead's own leg alone: a caller could take it for the whole list
+    printf '%s|max|xhigh|opus|codex|auto\n' "$c" > "$TMP/duet-setup"
+    rc=0; PATH="$(_clis agy)" "$BE" gate-legs "$TMP/duet-setup" > "$TMP/be.out" 2>/dev/null || rc=$?
+    assert_exit 1 "$rc" "$c"; assert_eq "" "$(cat "$TMP/be.out")" "gate-legs $c"
+  done
 }
 
 test_the_critic_option_is_named_as_ignored_at_gates_and_reviews() {

@@ -136,6 +136,17 @@ test_step_1_defaults_to_one_voice_and_says_why_a_pair_cannot_run() {
   assert_eq outside "$(cat "$R/legs")" "Claude-only mode keeps one placeholder leg"
 }
 
+test_a_named_provider_is_not_lost_to_the_saved_order() {
+  # The saved order allows only agy, which is gone; codex is installed and the user named it.
+  _step1 "" codex; printf 'outside_order: agy\n' > "$TMP/state/config.yaml"
+  _cut "If no outside voice is installed" "$TMP/pre.sh"; echo 'echo "mode=${NO_CODEX:-0}"' >> "$TMP/pre.sh"
+  _pre() { ( export KOJI PATH="$TMP/fake:$(_clean_sys_path)" KOJI_STATE_DIR="$TMP/state"; env "$@" bash "$TMP/pre.sh" ) 2>&1; }
+  assert_contains "mode=0" "$(_pre VOICES=codex)"; assert_contains "mode=1" "$(_pre VOICES=one)" "without a name: lead-only, as before"
+  _step1 "VOICES=codex" codex; assert_exit 0 "$RC" "$OUT"; assert_eq codex "$(cat "$R/legs")"
+  _step1 "VOICES=codex" agy; assert_exit 1 "$RC" "named and not installed: stop"
+  rm -f "$TMP/state/config.yaml"
+}
+
 # --- 2b: one block per leg, pinned, with the run's agy model ---------------------------
 _dispatch() {   # _dispatch <LEG|-> <ROUND> → RC; the stub writes <record>.args/.model
   mkdir -p "$TMP/stub"

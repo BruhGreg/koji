@@ -268,6 +268,38 @@ test_final_a_failed_check_is_an_open_high() {
   assert_file_not_contains "unreviewed" "$TMP/run/final-open-1.json"
 }
 
+test_final_a_check_that_fails_after_step_3_stops_the_record() {
+  _final_fixture
+  _run "$TMP/3c-1.sh"; _reviewed 1
+  printf '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  _check 1 unit 0
+  _run "$TMP/3c-2.sh"
+  CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  rm "$TMP/run/final-result"; _check 1 unit 1
+  CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC"; assert_file_contains "Repeat from step 3" "$TMP/out"
+  CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "apply does not hide it"
+  _check 1 unit 0; printf 'moved\n' >> "$P/a.txt"
+  CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "as is, but not as reviewed"
+  [ ! -e "$TMP/run/final-result" ]; assert_exit 0 $? "nothing recorded"
+  CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "the owner's applied fixes move the tree"
+  # Step 3 again: what moved is an open HIGH, and Record then runs.
+  _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq REJECT "$(cat "$TMP/run/final-result")"
+}
+
+test_final_round_two_reviews_the_fixes_round_one_did_not() {
+  _final_fixture; : > "$TMP/run/unattended"
+  _run "$TMP/3c-1.sh"
+  _run "$TMP/3c-2.sh"   # the fix review of round 1 never ran
+  printf '[{"fingerprint":"c.txt:3:perf","ruling":"fix","reason":"cheap","fix":"cache it"}]' > "$TMP/run/arbiter-1.json"
+  _run "$TMP/3c-3.sh"; "$KL" next "$TMP/run" final >/dev/null
+  _run "$TMP/3c-1.sh"
+  assert_eq "final fixes 1:unreviewed: c.txt:perf: a.txt:bug:ALREADY FIXED, NOT VERIFIED b.txt:race:ALREADY FIXED, NOT VERIFIED" \
+    "$(python3 -c 'import json,sys; print(" ".join("%s:%s:%s" % (f["file"], f["category"], f["description"].split(": ")[0] if "ALREADY" in f["description"] else "") for f in json.load(open(sys.argv[1]))))' "$TMP/run/gate-final-fixes-2-attempt-0.prior.json")" \
+    "the reviewers get the HIGHs whose fixes no one verified"
+  assert_eq "tree HEAD" "$(cat "$TMP/run/gate-final-fixes-2-attempt-0.base")" "and the diff of both rounds"
+}
+
 test_final_round_two_repeats_the_checks_of_round_one() {
   _unattended_round_one "[$H3]" "[$H3_FIX,$M1_OK]"
   _check 1 unit 1
@@ -1051,6 +1083,7 @@ i = s.index("## Step 1 — Identify checkpoints"); j = s.index("```bash\n", i) +
 b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = b.replace("<resolved-path>", "plan.md").replace("<EFFECTIVE tuple>", "${T_TUPLE:-codex|high|high|inherit|one|auto}")
 b = b.replace("<final-review depth words: +claude, none, or empty>", "")
+b = b.replace('FINAL_TUPLE_IN="<separate', 'FINAL_TUPLE_IN="${T_FINAL:-}"; : "<separate', 1)
 b = b.replace("<walk id the phrase names, or empty>", "${T_WALK:-}").replace("<the scope the phrase gives it, or empty>", "${T_SCOPE:-}")
 open(sys.argv[2], "w").write(b + "\n")
 PY
@@ -1068,6 +1101,16 @@ test_step_1_refuses_a_walked_plan_without_a_listed_walk_name() {
   assert_file_contains "name the walk" "$TMP/out"
   T_WALK='a b' _step1 "walks: [A]"
   assert_exit 1 "$RC" "a bad id"
+}
+
+test_step_1_stops_for_a_final_setup_that_cannot_run() {
+  # The lead is Claude, so `claude only` can never be the final review's outside voice.
+  T_FINAL='codex|max|max|opus|claude|auto' _step1 "status: pending"
+  assert_exit 1 "$RC" "$(cat "$TMP/out")"; assert_file_contains "cannot be an outside voice of this run" "$TMP/out"
+  NO_FINAL_REVIEW=1 T_FINAL='codex|max|max|opus|claude|auto' _step1 "status: pending"
+  assert_exit 0 "$RC" "no final review: nothing to check"
+  T_FINAL='codex|max|max|opus|one|auto' _step1 "status: pending"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "codex|max" "$RUN1/duet-setup.final"
 }
 
 test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
@@ -1208,6 +1251,17 @@ test_replacement_final_verdict_restarts_the_fix_round() {
   saved=$(find "$r/verdict-history" -name final-scope.json | head -1)
   assert_file_contains h1 "$saved" 'retain original HIGHs even if the child is gone'
   assert_file_contains 'before consult' "$(dirname "$saved")/verdict-history/findings-final-fixes-1-attempt-0.pre-consult.json"
+}
+
+test_an_unnamed_check_is_named_after_its_command() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; printf 'line two\n' >> "$P/a.txt"
+  _run "$TMP/2c.sh" "GATE_CHECK_CMD=exit 3"
+  assert_file_contains "receipt g1 attempt 0 [exit 3]: failed" "$TMP/out"
+  _run "$TMP/2c.sh" GATE_CHECK_CMD=true
+  assert_file_contains "exit 3: failed" "$TMP/out" "another command that passes does not stand in for it"
+  _run "$TMP/2c.sh" "GATE_CHECK_CMD=true
+true"
+  assert_eq "true true" "$(cat "$TMP/run/gate-g1-attempt-0.checks")" "one name, one line"
 }
 
 test_gate_checks_of_the_config_get_one_receipt_each() {

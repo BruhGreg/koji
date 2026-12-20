@@ -418,7 +418,7 @@ else echo "DONE:$ANSWERED"; fi
 ```
 
 - **`WAIT`** → return control for active calls. If quota retries are pending after an interruption, use `resume` to check the wake time and launch only the listed missing calls. Keep the same wait count.
-- **`BACKOFF`** → tell the user *"outside voice quota/rate-limit — backing off <s>s, retry <k>/<max>"*, run a background `sleep <QUOTA_BACKOFF>` (`run_in_background: true`) and return control. When it notifies, re-run the dispatch block of every call the line listed, all at once: each reads the same prompt, and a one-voice call walks the whole order again.
+- **`BACKOFF`** → tell the user *"outside voice quota/rate-limit — backing off <s>s, retry <k>/<max>"*, run a background `sleep <QUOTA_BACKOFF>` (`run_in_background: true`) and return control. When it notifies, re-run the dispatch block of every call the line listed, all at once: each reads the same prompt, and an `outside` call walks the whole order again.
 - **`NONE`** → no family answered: print `ERROR: no reviewer completed — no verdict` and stop (`exit 1`) before Step 3. A failed call never becomes `[]`, so nothing can synthesize into a PASS.
 - **`DONE`** → Step 2e when you fanned out, then Step 3. A family with no validated call goes to the synthesizer as unavailable, and Step 6 names it.
 
@@ -582,8 +582,9 @@ for OLD in "$X.failed" "$X.exit" "$X.wake.$W"; do
   [ ! -e "$OLD" ] || rm "$OLD" || exit 1
 done
 [ -s "$X.prompt" ] || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$X.exit" 79 "cross-review prompt missing (run 4a) — not dispatching a cross-review of nothing"
-# Pinned to F under both outside voices. One voice walks the order again, so a
-# failed provider falls to the next at once; 4c names whoever answered.
+# Pinned to F when F is a leg of its own (both outside voices, or the one the owner
+# named). An `outside` leg walks the order again, so a failed provider falls to
+# the next at once; 4c names whoever answered.
 LEG=outside; grep -qx "$F" "$RUN_DIR/legs" && LEG="$F"
 EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || exit 1
 case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not re-defaulted
