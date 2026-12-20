@@ -54,6 +54,8 @@ test_the_list_is_read_whatever_the_editor_wrote() {
   done
   printf '  gate_checks:\n    - "web/* => false"\n' > "$P/.koji.yaml"; _gc
   assert_exit 1 "$RC" "an indented list is never 'no list'"; assert_file_contains "line 1: gate_checks must be at the start" "$TMP/err"
+  echo '{"docs_dir": ".koji", "gate_checks": ["web/* => false"]}' > "$P/.koji.yaml"; _gc; assert_exit 1 "$RC" "nor one on a single line"
+  printf 'docs_dir: .koji   # no gate_checks: here\n' > "$P/.koji.yaml"; _gc; assert_exit 0 "$RC" "a comment is not a list"
   printf 'gate_checks:\n  - "a => b"\nwrap:\n  x: y\ngate_checks:\n  - "c => d"\n' > "$P/.koji.yaml"
   _gc; assert_exit 1 "$RC" "two lists, with another key between them"; assert_file_contains "line 5: gate_checks is listed twice" "$TMP/err"
 }

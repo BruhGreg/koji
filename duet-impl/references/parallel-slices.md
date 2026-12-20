@@ -51,4 +51,6 @@ The rules above for workers also hold here: edit and test only in that path, and
 
 `land` refuses while the gate is open or the run is blocked. It merges the slice with the review fixes, all of it or nothing, and names the files that both sides changed when they conflict. Then it removes the worktree, unless that would lose something; it says what. Review the landed code with that segment's gate, as if you had written it in the lead checkout.
 
-Step 3 stops while a slice is open, and Step 6 keeps the run folder. A walk that resumes at a gate takes over the open slices that earlier runs of the same plan and walk built in this checkout. Only the owner may give a slice up: delete its line from `$RUN_DIR/ahead`. The worktree stays.
+Step 3 stops while a slice is open, and Step 6 keeps the run folder. Only the owner may give a slice up: delete its line from `$RUN_DIR/ahead`. The worktree stays.
+
+A new run never takes over the slices of an earlier one. Step 1 names them when it resumes at a gate. Read such a worktree before you write the same step again, and bring over by hand what is still right.

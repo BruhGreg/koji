@@ -152,8 +152,13 @@ _open_run_inside() {
   { [ ! -f "$REG" ] || awk -F'\t' '$3 == "run" {print $4}' "$REG"
     for f in "$KOJI_STATE_DIR/runs"/*; do [ ! -f "$f" ] || cut -f 1 "$f"; done
   } | while IFS= read -r dir; do
-    case "$dir" in "$1"/*) [ ! -d "$dir" ] || { [ -f "$dir/koji-done" ] && [ ! -f "$dir/keep" ]; } || { printf '%s\n' "${dir##*/}"; break; } ;; esac
+    [ -d "$dir" ] && { [ ! -f "$dir/koji-done" ] || [ -f "$dir/keep" ]; } && _inside "$dir" "$1" && ! [ "$dir" -ef "$1" ] || continue
+    printf '%s\n' "${dir##*/}"; break
   done
+}
+_open_slices() {   # the run folder $1 has slices that have not landed, or that cannot be read
+  local out
+  [ -f "$1/ahead" ] && { ! out="$("$KOJI_BIN/koji-slices" left "$1" 2>/dev/null)" || [ -n "$out" ]; }
 }
 _tree_hold() {   # _tree_hold <path> [run | own | build]
   local p="$1" found
@@ -929,12 +934,13 @@ with it:
     fi
     KEEP="$(mktemp "$REG_DIR/.keep.XXXXXX")" || { echo "koji cleanup: skipped — cannot write in $REG_DIR"; exit 0; }
     trap 'rm -f "$KEEP"' EXIT
-    # A pending external run's linked builds must wait too.
+    # The linked builds of a run that has to stay must wait too.
     DONE_RUNS=" "; KNOWN_RUNS=" "
     while IFS="$TAB" read -r ts run kind p _pu _se _ino birth; do
       [ "${kind:-}" = run ] && [ "${run:--}" != - ] || continue
       KNOWN_RUNS="$KNOWN_RUNS$run "
       _holds_external "$p" && continue
+      _open_slices "$p" && continue
       if { [ -f "$p/koji-done" ] && _same_path "$p" "${_ino:-}" "$birth"; } || [ $((NOW - ${ts:-0})) -gt 604800 ]; then DONE_RUNS="$DONE_RUNS$run "; fi
     done < "$REG"
     REMOVED=0; REMOVED_KB=0; GONE=0; DROPPED=0; KEPT=0; KEPT_LIST=""
@@ -963,7 +969,7 @@ with it:
       if [ -z "$WAIT" ] && [ "$kind" = run ]; then   # a run that is done, or 7 days old
         if [ -f "$p/keep" ]; then WAIT="has a keep file"
         elif _holds_external "$p"; then WAIT="unfinished run with external baselines"
-        elif [ -f "$p/ahead" ] && { ! found="$("$KOJI_BIN/koji-slices" left "$p" 2>/dev/null)" || [ -n "$found" ]; }; then WAIT="has slices that have not landed"
+        elif _open_slices "$p"; then WAIT="has slices that have not landed"
         elif [ ! -f "$p/koji-done" ] && [ -s "$p/made" ]; then WAIT="unfinished run with marked paths"
         elif [ -f "$p/koji-done" ]; then _process_made "$p"; fi
         if [ -n "$WAIT" ]; then   # named in the line, whoever's it is

@@ -150,6 +150,7 @@ JSON
   for n in 1 2 3 4; do _cut "### Step 3c — One fix round" "$n" "$TMP/3c-$n.sh"; done
 }
 
+FB="$KOJI/bin/koji-final-bound"
 _final_tree() { ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/final.tree" >/dev/null ); }
 
 test_final_review_without_fixes_still_binds_the_result_to_its_tree() {
@@ -161,6 +162,8 @@ test_final_review_without_fixes_still_binds_the_result_to_its_tree() {
   CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC"; assert_file_contains "Repeat Step 3b, the final review" "$TMP/out"
   CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "no fix ruling: nothing may move it"
   cp "$TMP/a.before" "$P/a.txt"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq PASS "$(cat "$TMP/run/final-result")"
+  ( cd "$P" && "$KOJI/bin/koji-run-record" receipt "$TMP/run" final-fixes-0 --attempt 0 --tree "$TMP/run/final.tree" --check unit --cmd unit --exit 1 ) >/dev/null
+  CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "a check that failed since"; assert_file_contains "unit: failed" "$TMP/out"
 }
 
 test_final_round_after_accepted_unverified_fixes_can_still_finish() {
@@ -182,11 +185,16 @@ test_final_review_runs_the_listed_checks_for_the_last_segment() {
   printf 'gate_checks:\n  - "web/* => echo bad && exit 3"\n  - "*.md => exit 9"\n' > "$P/.koji.yaml"
   _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   _run "$TMP/3c-1.sh"; assert_file_contains "fix 1 finding(s)" "$TMP/out" "a pass by the reviewers does not hide it"
-  assert_file_contains "echo bad && exit 3: failed" "$TMP/run/gate-final-fixes-1-attempt-0.prior.json"; assert_file_not_contains "exit 9" "$TMP/run/gate-final-fixes-1-attempt-0.prior.json"
+  assert_file_contains "echo bad && exit 3: failed" "$TMP/out"; assert_file_not_contains "exit 9" "$TMP/out"
+  assert_file_contains "gate-final-fixes-0-receipts.json" "$TMP/run/gate-final-fixes-1-attempt-0.prior.json"; assert_file_not_contains "exit 3" "$TMP/run/gate-final-fixes-1-attempt-0.prior.json" "reviewers read this: no command"
   _reviewed 1; echo '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"; _run "$TMP/3c-2.sh"
-  assert_file_contains "echo bad && exit 3: missing" "$TMP/run/final-open-1.json" "the fix round owes it too"
-  printf 'gate_checks:\n  - "web/* => true"\n' > "$P/.koji.yaml"; rm "$TMP/run"/gate-final-fixes-0-*
-  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; _run "$TMP/3c-1.sh"; assert_file_contains "nothing to fix" "$TMP/out" "$(cat "$TMP/out")"
+  assert_file_contains "echo bad && exit 3: missing" "$TMP/out" "the fix round owes it too"
+  # The command itself was wrong: the final review runs again, and the old command is not owed any more.
+  printf 'gate_checks:\n  - "web/* => test -e %s/up"\n' "$TMP" > "$P/.koji.yaml"; echo y >> "$P/web/client.ts"
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; _run "$TMP/3c-1.sh"; assert_file_contains "fix 1 finding(s)" "$TMP/out"; assert_file_not_contains "exit 3" "$TMP/out"
+  # It failed only for a moment: the same tree and verdict, and no fix round that waits for a review.
+  : > "$TMP/up"; _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; _run "$TMP/3c-1.sh"; assert_file_contains "nothing to fix" "$TMP/out" "$(cat "$TMP/out")"
+  _run "$TMP/3c-2.sh"; assert_file_contains "0 open finding(s)" "$TMP/out"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
 }
 
 test_final_round_one_fixes_the_highs_with_one_review() {
@@ -295,7 +303,8 @@ test_final_a_failed_check_is_an_open_high() {
   printf '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
   _check 1 unit 1
   _run "$TMP/3c-2.sh"
-  assert_file_contains "a required check has no passed result on the fixed tree (unit: failed" "$TMP/run/final-open-1.json"
+  assert_file_contains "a required check has no passed result on the fixed tree" "$TMP/run/final-open-1.json"
+  assert_file_contains "unit: failed" "$TMP/out"; assert_file_not_contains "unit" "$TMP/run/final-open-1.json" "the arbiter reads this: no command"
   : > "$TMP/run/unattended"
   printf '[%s,{"fingerprint":"final fixes 1:0:unreviewed","ruling":"accept","reason":"flaky"}]' "$M1_OK" > "$TMP/run/arbiter-1.json"
   _run "$TMP/3c-3.sh"
@@ -323,7 +332,11 @@ test_final_a_check_that_fails_after_step_3_stops_the_record() {
   [ ! -e "$TMP/run/final-result" ]; assert_exit 0 $? "nothing recorded"
   CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "no fix ruling: nothing was applied, so nothing may move it"
   printf '[{"fingerprint":"c.txt:3:perf","ruling":"fix","reason":"cheap","fix":"cache it"}]' > "$TMP/run/arbiter-1.json"; _run "$TMP/3c-3.sh"
-  CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "the owner's applied fixes move the tree"
+  CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "someone else's edit, while the owner was asked"
+  ( cd "$P" && "$FB" "$TMP/run" 1 before-apply ) > "$TMP/out"; assert_exit 1 $? "so nothing is applied on top of it"
+  sed '$d' "$P/a.txt" > "$TMP/a" && cp "$TMP/a" "$P/a.txt"
+  ( cd "$P" && "$FB" "$TMP/run" 1 before-apply ) > "$TMP/out"; assert_exit 0 $? "$(cat "$TMP/out")"; printf 'moved\n' >> "$P/a.txt"
+  CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "the owner's applied fixes move the tree: $(cat "$TMP/out")"
   # Step 3 again: what moved is an open HIGH, and Record then runs.
   _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq REJECT "$(cat "$TMP/run/final-result")"
@@ -362,7 +375,7 @@ test_final_round_two_repeats_the_checks_of_round_one() {
   printf 'fixed\n' >> "$P/a.txt"; _reviewed 2
   printf '[]' > "$TMP/run/findings-final-fixes-2-attempt-0.json"
   _run "$TMP/3c-2.sh"
-  assert_file_contains "(unit: missing for this attempt/tree" "$TMP/run/final-open-2.json" "the check of round 1 did not run"
+  assert_file_contains "unit: missing for this attempt/tree" "$TMP/out" "the check of round 1 did not run"
   _check 2 unit 0
   _run "$TMP/3c-2.sh"
   assert_file_contains "0 open finding(s)" "$TMP/out"
@@ -1166,14 +1179,14 @@ test_step_1_stops_for_a_final_setup_that_cannot_run() {
   assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "codex|max" "$RUN1/duet-setup.final"
 }
 
-test_step_1_takes_over_open_slices_when_it_resumes_at_a_gate() {
+test_step_1_names_the_open_slices_of_an_earlier_run() {
   local old slice; _step1 "status: pending"; old=$RUN1; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   slice=$(cd "$P" && "$KL" start "$old" gate-g1 gate 1 >/dev/null && "$KOJI/bin/koji-tree-snapshot" capture "$old/gate-g1-attempt-0.tree" >/dev/null &&
     "$KOJI/bin/koji-slices" ahead "$old" g1 next 2>/dev/null)
-  RC=0; ( export KOJI TMPDIR="$TMP/t1" FROM_GATE=g1 PREVIOUS_RUN=--prior-run-git-only; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
-  assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "taken over from" "$TMP/out"
+  RC=0; ( export KOJI TMPDIR="$TMP/t1" FROM_GATE=g2 PREVIOUS_RUN=--prior-run-git-only; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "built ahead by an earlier run and not in this checkout: $slice" "$TMP/out"
   RUN1=$(sed -n 's/^Start SHA: [0-9a-f]* | Run dir: \([^ ]*\) |.*$/\1/p' "$TMP/out")
-  assert_contains "$slice (built ahead of gate g1)" "$("$KOJI/bin/koji-slices" left "$RUN1")" "Step 3 of this run stops for it"
+  assert_eq "" "$("$KOJI/bin/koji-slices" left "$RUN1")" "this run skips gate g1, so nothing of it may stop Step 3"
 }
 
 test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
@@ -1181,6 +1194,8 @@ test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
   "$cfg" set duet_setup "$saved" >/dev/null
   T_TUPLE='codex|high|high|inherit|claude|none' _step1 "status: pending"   # the lead is Claude
   assert_exit 1 "$RC"; assert_eq "$saved" "$("$cfg" get duet_setup)" "a setup that cannot run replaces nothing"
+  T_FINAL='codex|max|max|opus|claude|auto' _step1 "status: pending"
+  assert_exit 1 "$RC"; assert_eq "$saved" "$("$cfg" get duet_setup)" "nor one whose final review cannot"
   SETUP_RUN_ONLY=1 _step1 "status: pending"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "$saved" "$("$cfg" get duet_setup)" "this run only: the saved pick stays"

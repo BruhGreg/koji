@@ -659,11 +659,11 @@ def load_receipts(run_dir, gate):
     return loaded
 
 
-def receipt_names(receipt):
-    """The names a receipt answers to. v0.19 called every unnamed check `gate-check`;
+def receipt_name(receipt):
+    """Its check. v0.19 called every unnamed one `gate-check` and wrote no `listed`:
     the command is its name now."""
     name, cmd = receipt.get("check") or receipt.get("cmd"), receipt.get("cmd")
-    return [name, cmd.replace("\n", " ⏎ ")] if name == "gate-check" and cmd else [name]
+    return cmd.replace("\n", " ⏎ ") if name == "gate-check" and cmd and "listed" not in receipt else name
 
 
 def required_checks(run_dir, gate, attempt):
@@ -687,8 +687,7 @@ def required_checks(run_dir, gate, attempt):
             if lines(g, a, "idle") is None:
                 by_hand.update(frozen)
         for x in load_receipts(run_dir, g):
-            own = receipt_names(x)
-            names.append(own[0] if own[0] in names else own[-1])   # frozen under that name: the name was chosen
+            names.append(receipt_name(x))
             if not x.get("listed"):
                 by_hand.add(names[-1])
     idle = lines(gate, attempt, "idle") or []
@@ -707,7 +706,7 @@ def cmd_gate_check(args):
                 and x.get("head_sha") == head_sha and x.get("external_sha256") == external]
     latest_by_check = {}
     for x in matching:
-        latest_by_check.update(dict.fromkeys(receipt_names(x), x))
+        latest_by_check[receipt_name(x)] = x
 
     problems = []
     if not needed:

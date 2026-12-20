@@ -525,6 +525,16 @@ test_a_finished_run_waits_for_an_unfinished_run_inside_it() {
   rm "$b/keep"; out=$(_in a clean); [ ! -e "$a" ] && _ok || _fail "both are done: $out"
 }
 
+test_an_unfinished_run_inside_is_found_under_another_spelling() {
+  _projects
+  local a="$TMP/tmp/Duet-outer" b="$TMP/tmp/duet-outer/duet-inner" out
+  mkdir -p "$a"; [ -d "$TMP/tmp/duet-outer" ] || { _ok; return; }   # a file system that tells them apart
+  mkdir "$b"; echo records > "$b/verdict"; : > "$a/koji-done"
+  . /dev/stdin <<< "$(sed -n '/^_open_run_inside() {/,/^}/p; /^_inside() {/,/^}/p' "$KOJI/bin/koji-scratch")"
+  REG="$TMP/reg"; KOJI_STATE_DIR="$TMP/none" ; printf '1\tduet-inner\trun\t%s\n' "$b" > "$REG"
+  assert_eq duet-inner "$(_open_run_inside "$a")"; assert_eq "" "$(_open_run_inside "$b")" "never itself"
+}
+
 test_marked_parent_waits_for_a_snap_that_times_out_during_measurement() {
   _projects
   local d="$TMP/tmp/build" r="$TMP/tmp/duet-owner" out

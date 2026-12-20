@@ -375,8 +375,6 @@ _ahead() {   # _ahead <dir> [file…] — a lead under review at gate g1, with t
   ( cd "$L" && "$KOJI/bin/koji-loop" start "$R" gate-g1 gate 1 && "$KOJI/bin/koji-tree-snapshot" capture "$R/gate-g1-attempt-0.tree" ) > /dev/null
   A=$(_from "$L" ahead "$R" g1 next 2>"$TMP/err") || return 1
 }
-_walk() { printf '{"plan":"%s","walk":null}' "${2:-plan.md}" > "$1/run-record.json"; }   # _walk <run-dir> [plan]
-_next_run() { R="$TMP/$1"; mkdir "$R"; _walk "$R" "${2:-}"; }
 _close() { echo 0123456789 > "$R/gate-g1-snapshot.txt"; }
 _land() { RC=0; _from "$L" land "$A" > "$TMP/out" 2>&1 || RC=$?; }
 _same_lead() { assert_eq "$1" "$(git -C "$L" status --porcelain; cat "$L/long" "$L/one" 2>/dev/null | cksum)" "$2"; }
@@ -479,26 +477,27 @@ test_a_later_slice_cannot_hide_what_landed_before() {
   assert_file_contains "it holds manual.patch" "$TMP/out"; assert_eq mine "$(cat "$(dirname "$B")/manual.patch")" "someone else's file stays"
 }
 
-test_open_slices_survive_a_hand_edit_and_a_new_run() {
-  local R1 group B; _ahead carry || { _fail setup; return; }
+test_open_slices_survive_a_hand_edit() {
+  local B; _ahead edit || { _fail setup; return; }
   printf '%s' "$(cat "$R/ahead")" > "$R/ahead"   # an editor dropped the last newline
   assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"
-  printf 'g1 no tab\n' >> "$R/ahead.bad"; mkdir "$TMP/bad"; mv "$R/ahead.bad" "$TMP/bad/ahead"
+  mkdir "$TMP/bad"; printf 'g1 no tab\n' > "$TMP/bad/ahead"
   "$SLICES" left "$TMP/bad" > "$TMP/out" 2>&1; assert_exit 1 $? "a line it cannot read is not 'none open'"
   B=$(_from "$L" ahead "$R" g1 more 2>/dev/null); assert_contains "$A (built" "$("$SLICES" left "$R")"; assert_contains "$B (built" "$("$SLICES" left "$R")" "a new line, not the end of the last one"
-  git -C "$L" worktree remove --force "$B"; rm -rf "$(dirname "$B")"; grep -v "$B" "$R/ahead" > "$TMP/l"; cp "$TMP/l" "$R/ahead"
-  echo "BLOCKED (gate g1)" > "$R/final-result"; _walk "$R"; R1=$R; group=$(dirname "$A")
-  _next_run carry-other other.md; _from "$L" carry "$R" > "$TMP/out"; assert_file_contains "not known to be a run of this plan" "$TMP/out"
-  assert_eq "" "$("$SLICES" left "$R")" "another plan's slice would stop this walk for ever"; assert_contains "$A (built" "$("$SLICES" left "$R1")"
-  _next_run carry-run2; printf 'g1\t%s\n' "$A" > "$R/ahead"; assert_eq "" "$("$SLICES" left "$R")" "a carry that stopped half way: still the earlier run's"
-  _from "$L" carry "$R" > "$TMP/out"; assert_file_contains "taken over from" "$TMP/out"
-  assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"; assert_eq "" "$("$SLICES" left "$R1")"; assert_eq 1 "$(grep -c . "$R/ahead")"
-  _from "$L" carry "$R" > "$TMP/out"; assert_eq "" "$(cat "$TMP/out")" "once"
-  echo x > "$A/added"; _land; assert_exit 1 "$RC"; assert_file_contains "still under review" "$TMP/out"
-  _close; R1=$R; _next_run carry-run3; _from "$L" carry "$R" > /dev/null; _land   # g1 closed in the earlier run; this one skips it
-  assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ ! -e "$group" ]; assert_exit 0 $?
-  _ahead gone || { _fail setup; return; }
-  rm -rf "$R"; _next_run carry-run4; _from "$L" carry "$R" > "$TMP/out" 2>&1; assert_file_contains "built ahead in a run that is gone" "$TMP/out"
+  awk '{ printf "%s\r\n", $0 } END { printf "\r\n" }' "$R/ahead" > "$TMP/l"; cp "$TMP/l" "$R/ahead"   # and one on Windows
+  echo x > "$A/added"; _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$B (built ahead of gate g1)" "$("$SLICES" left "$R")"
+}
+
+test_a_new_run_names_the_slices_of_an_earlier_one_and_leaves_them_there() {
+  local old B; _ahead earlier || { _fail setup; return; }
+  B=$(_from "$L" ahead "$R" g1 other 2>/dev/null); _from "$L" earlier "$R" > "$TMP/out"; assert_eq "" "$(cat "$TMP/out")" "its own are not an earlier run's"
+  old=$R; R="$TMP/earlier-2"; mkdir "$R"; _from "$L" earlier "$R" > "$TMP/out"; assert_exit 0 $?
+  assert_file_contains "not in this checkout: $A (gate g1, run $old)" "$TMP/out"; assert_file_contains "$B (gate g1" "$TMP/out"
+  assert_eq "" "$("$SLICES" left "$R")" "a gate of the earlier run can never stop this one"; assert_contains "$A (built" "$("$SLICES" left "$old")"
+  echo kept > "$A/ignored"; R=$old; _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -d "$A" ]; assert_exit 0 $?
+  R="$TMP/earlier-2"; _from "$L" earlier "$R" > "$TMP/out"; assert_file_not_contains "$A (" "$TMP/out" "it landed, its folder stayed"
+  rm -rf "$old"; _from "$L" earlier "$R" > "$TMP/out"; assert_file_contains "$B (gate g1" "$TMP/out" "also when the run folder is gone"
 }
 
 test_land_keeps_a_worktree_that_holds_more() {

@@ -461,13 +461,14 @@ test_an_unreadable_root_leaves_no_complete_snapshot() {
 
 test_an_old_run_with_open_slices_is_kept() {
   _proj; local R out; R=$(_run); _sc add "$R" --kind run --run "$(basename "$R")" >/dev/null; _sc snap "$R" >/dev/null
-  printf 'g1\t%s\n' "$TMP/gone/next" > "$R/ahead"
+  printf 'g1\t%s\n' "$TMP/gone/next" > "$R/ahead"; mkdir "$TMP/tmp/linked-build"; _sc add "$TMP/tmp/linked-build" --kind build --run "$(basename "$R")" >/dev/null
   python3 - "$TMP/state/scratch" <<'PY'
 import glob, re, sys
 for p in glob.glob(sys.argv[1] + "/*.tsv"):   # eight days ago
     s = open(p).read(); open(p, "w").write(re.sub(r"(?m)^\d+", lambda m: str(int(m.group()) - 8 * 86400), s))
 PY
   out=$(_sc clean); assert_contains "has slices that have not landed" "$out"; [ -f "$R/ahead" ]; assert_exit 0 $? "land needs this record: $out"
+  [ -d "$TMP/tmp/linked-build" ]; assert_exit 0 $? "its build waits too: $out"
   echo "$TMP/gone/next" > "$R/ahead.landed"; out=$(_sc clean); _gone "$R"; assert_exit 0 $? "all landed: $out"
 }
 

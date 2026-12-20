@@ -10,14 +10,14 @@
 #       is closed (passed or deferred). Review fixes in the lead are expected: it merges
 #       them. All of it or nothing; then it removes the worktree, unless something would be lost.
 #   left <run-dir>                     each slice of `ahead` that has not landed
-#   carry <run-dir>                    a resumed walk takes over the open slices that this
-#       checkout's earlier runs of the same plan and walk built
+#   earlier <run-dir>                  names the open slices of this checkout's other runs.
+#       They stay with those runs
 set -euo pipefail
 unset CDPATH
 BIN=$(cd "$(dirname "$0")" && pwd -P)
 SNAP="$BIN/koji-tree-snapshot"
 die() { echo "koji-slices: $*" >&2; exit 1; }
-usage() { echo "usage: koji-slices start <name> <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land <slice-path> | left <run-dir> | carry <run-dir>" >&2; exit 2; }
+usage() { echo "usage: koji-slices start <name> <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land <slice-path> | left <run-dir> | earlier <run-dir>" >&2; exit 2; }
 
 # A worker may lack the local settings that identify the lead's private notes.
 # Always carry the lead exclusions forward, including on a later patch export.
@@ -102,22 +102,13 @@ add_line() {   # add_line <file> <line>: an edit by hand can drop the last newli
 }
 open_slices() {   # open_slices <run-dir> — "<gate-id><tab><path>" of each slice that has not landed
   [ -f "$1/ahead" ] || return 0
-  local gate path self; self=$(cd "$1" && pwd -P)
+  local gate path
   while IFS=$'\t' read -r gate path || [ -n "$gate" ]; do
-    [ -n "$gate$path" ] || continue
+    path="${path%$'\r'}"   # an editor on Windows
+    [ -n "${gate%$'\r'}$path" ] || continue
     [ -n "$path" ] || die "cannot read this line of $1/ahead: $gate"
-    ! grep -qxF -- "$path" "$1/ahead.landed" 2>/dev/null || continue
-    # `.run` names the run that has it now: a resumed walk may have taken it over.
-    [ ! -f "${path%/*}/.run" ] || [ "$(cat "${path%/*}/.run")" = "$self" ] || continue
-    printf '%s\t%s\n' "$gate" "$path"
+    grep -qxF -- "$path" "$1/ahead.landed" 2>/dev/null || printf '%s\t%s\n' "$gate" "$path"
   done < "$1/ahead"
-}
-same_walk() {   # same_walk <run-dir> <run-dir>: both run records name the same plan and walk
-  "$BIN/koji-py" -c '
-import json, sys
-a, b = (json.load(open(d + "/run-record.json", encoding="utf-8")) for d in sys.argv[1:])
-sys.exit(any(a[k] != b[k] for k in ("plan", "walk")))
-' "$1" "$2" 2>/dev/null
 }
 # The slice at $slice, checked: sets base and tree. Run from the lead with group and omit set.
 slice_tree() {
@@ -264,7 +255,7 @@ case "${1:-}" in
     [ -d "$run" ] || die "the run folder is gone: $run"
     open_slices "$run" | cut -f 2- | grep -qxF -- "$slice" || die "this slice has landed already"
     case "$(head -n 1 "$run/final-result" 2>/dev/null)" in BLOCKED*) die "the run is blocked: $(head -n 1 "$run/final-result")" ;; esac
-    [ -e "$group/.closed" ] || gate_closed "$run" "$gate" || die "gate $gate is still under review"
+    gate_closed "$run" "$gate" || die "gate $gate is still under review"
     verify_private
     slice_tree
     patch="$group/$(basename "$slice").patch"
@@ -300,14 +291,14 @@ case "${1:-}" in
     rm "$patch"
     echo "removed the worktree: everything in it has landed"
     # The records go with the last slice, when nothing else is left.
-    records=(.lead .omit .base .source-tree .run .gate .closed .why .lead-patch .merge .merge-index)
+    records=(.lead .omit .base .source-tree .run .gate .why .lead-patch .merge .merge-index)
     others=(); for path in "${records[@]}"; do others+=(! -name "$path"); done
     others=$(find "$group" -mindepth 1 -maxdepth 1 "${others[@]}")
     if [ -z "$others" ]; then
       (cd "$group" && rm -rf "${records[@]}") && rmdir "$group"
     else echo "kept $group: it holds $(printf '%s' "$others" | sed 's,.*/,,' | tr '\n' ' ')"; fi
     ;;
-  carry)
+  earlier)
     [ "$#" -eq 2 ] && [ -d "$2" ] || usage
     run=$(cd "$2" && pwd -P)
     cd "$lead"
@@ -316,18 +307,13 @@ case "${1:-}" in
     parent=$(dirname "$main")
     for group in "${parent%/}"/.koji-slices.*; do
       [ -f "$group/.run" ] && [ "$(cat "$group/.lead")" = "$lead" ] || continue
-      prior=$(cat "$group/.run"); gate=$(cat "$group/.gate")
+      prior=$(cat "$group/.run")
       [ "$prior" != "$run" ] || continue
-      if [ ! -d "$prior" ]; then echo "⚠ $group: built ahead in a run that is gone, so nothing tracks it. Look at it by hand"; continue; fi
-      open=$(open_slices "$prior" | while IFS=$'\t' read -r _ path; do [ "${path%/*}" != "$group" ] || printf '%s\n' "$path"; done)
-      [ -n "$open" ] || continue
-      if ! same_walk "$prior" "$run"; then echo "⚠ $group: built ahead by $prior, which is not known to be a run of this plan and walk. Left to it"; continue; fi
-      ! gate_closed "$prior" "$gate" || : > "$group/.closed"   # this run may never walk that gate again
-      while IFS= read -r path; do
-        grep -qxF -- "$gate"$'\t'"$path" "$run/ahead" 2>/dev/null || add_line "$run/ahead" "$gate"$'\t'"$path"
-        echo "taken over from $prior: $path (built ahead of gate $gate)"
-      done <<< "$open"
-      printf '%s\n' "$run" > "$group/.run"   # last: from here on they are this run's. Interrupted before it: carry again
+      for path in "$group"/*/; do
+        path="${path%/}"
+        [ -d "$path" ] && ! grep -qxF -- "$path" "$prior/ahead.landed" 2>/dev/null || continue
+        echo "⚠ built ahead by an earlier run and not in this checkout: $path (gate $(cat "$group/.gate"), run $prior)"
+      done
     done
     ;;
   *) usage ;;

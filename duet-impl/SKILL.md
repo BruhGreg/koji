@@ -181,13 +181,12 @@ fi
 # Gate legs for gates 1..N-1 (gate N is the embedded /duet-review, handed the final tuple).
 # Its stderr stays visible: it says why a pair falls back to one voice.
 LEGS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend gate-legs "$RUN_DIR/duet-setup") || exit 1
-[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 # Intent-set vars (see "Intent, not flags" above). Initialized here so the
 # reads below run cleanly under set -u even when no intent was signalled.
 FROM_GATE="${FROM_GATE:-}"           # gate name to resume from (Step 2a)
 if [ -n "$FROM_GATE" ]; then
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths carry "$RUN_DIR" "${PREVIOUS_RUN:-}" || exit 1
-  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices carry "$RUN_DIR" || exit 1   # what the earlier run built ahead and did not land
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices earlier "$RUN_DIR" || exit 1   # names what an earlier run built ahead and did not land (Parallel slices)
 fi
 FROM_GATE_REACHED="${FROM_GATE_REACHED:-}"  # loop state for the FROM_GATE resume skip (Step 2a)
 NO_FINAL_REVIEW="${NO_FINAL_REVIEW:-}"      # skip end-of-run /duet-review (Step 3b)
@@ -195,6 +194,7 @@ NO_PROMISE_AUDIT="${NO_PROMISE_AUDIT:-}"    # skip the promise audit (Step 3a)
 # A separate final setup whose reviewers cannot run stops now, not after every gate.
 [ "$NO_FINAL_REVIEW" = 1 ] || [ ! -f "$RUN_DIR/duet-setup.final" ] \
   || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup.final" > /dev/null || exit 1
+[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"        # outside-voice quota back-off interval (s) — final gate (/duet-review) only
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"     # cap on quota back-off retries — final gate only (~5h)
 ARBITER=$("$KDS" resolve "$TUPLE" arbiter) || exit 1   # CLI effort model seconds; the lead has no deadline
@@ -1196,6 +1196,7 @@ else
   # The last segment has no gate: what .koji.yaml's gate_checks lists for the whole diff runs here. Step 3c fixes a failure.
   : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
   G="$RUN_DIR/gate-final-fixes-0"; read -r TREE _ < "$RUN_DIR/final.tree"
+  rm "$G-receipts.json" 2>/dev/null || :   # an earlier final review's results
   ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$START_SHA" "$TREE" --extra "$G" 0 ) > "$G-attempt-0.checks" || exit 1
   while IFS= read -r CHK <&3; do
     CHK_RC=0; ( cd "$PROJECT_ROOT" && sh -c "$CHK" ) < /dev/null 3<&- || CHK_RC=$?
@@ -1296,8 +1297,8 @@ while [ "$k" -ge 1 ]; do
   k=$((k-1))
 done
 CHECKS=""   # what Step 3b's own checks say about the final tree
-if [ "$N" = 1 ]; then CHECKS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" --optional 2>&1) && CHECKS=""; fi
-TODO=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" "$RUN_DIR/unattended" "${CHECKS#*— }" <<'PY'
+if [ "$N" = 1 ]; then CHECKS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" --optional 2>&1) && CHECKS="" || echo "$CHECKS"; fi
+TODO=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" "$RUN_DIR/unattended" "$CHECKS" <<'PY'
 import json, os, sys
 verdict, last_open, out, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed on
@@ -1310,7 +1311,8 @@ if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed o
         + [f for f in v.get('medium', []) if len(f.get('agreed_by') or []) > 1]
     if sys.argv[6]:
         todo.append({'severity': 'high', 'file': '.koji.yaml', 'line': 0, 'category': 'check', 'fingerprint': '.koji.yaml:0:check',
-                     'description': 'A check that gate_checks lists did not pass on the final tree: ' + sys.argv[6]})
+                     # the command may hold private arguments, and reviewers read this
+                     'description': 'A check that gate_checks lists did not pass on the final tree. gate-final-fixes-0-receipts.json in the run folder names it.'})
 elif os.path.exists(sys.argv[5]):   # unattended: the `fix` rulings, and fixes no one verified
     todo = [f for f in json.load(open(last_open)) if f.get('ruling') == 'fix' or f.get('category') == 'unreviewed']
 else:        # the owner sent the last round back: all it did not accept or call covered
@@ -1326,10 +1328,9 @@ print(len(todo))
 PY
 ) || exit 1
 if [ "$TODO" = 0 ]; then
-  rm "$RUN_DIR/gate-$FX-attempt-0.prior.json" 2>/dev/null || :
-  # Record wants this reviewed tree unchanged. Fixes that no one verified leave none.
-  if [ -e "$RUN_DIR/final-fixes-$((N-1)).unreviewed" ]; then rm "$RUN_DIR/$FX.tree" 2>/dev/null || :
-  else cp "$FROM" "$RUN_DIR/$FX.tree" || exit 1; fi
+  rm "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$RUN_DIR/gate-$FX-attempt-0.base" "$RUN_DIR/$FX.from" 2>/dev/null || :
+  # koji-final-bound wants that last reviewed tree unchanged. Fixes that no one verified leave none.
+  [ -e "$RUN_DIR/final-fixes-$((N-1)).unreviewed" ] || echo "$k" > "$RUN_DIR/$FX.from" || exit 1
   echo "Step 3c round $N: nothing to fix — go to 3 (open findings)"
 else
   cp "$FROM" "$RUN_DIR/gate-$FX-attempt-0.base" || exit 1
@@ -1357,7 +1358,8 @@ if [ -f "$RUN_DIR/gate-$FX-attempt-0.base" ]; then
   elif ! ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$RUN_DIR/gate-$FX-attempt-0.tree" ) >/dev/null 2>&1; then
     UNREVIEWED="the tree changed after the review of the fixes"
   elif ! CHECKS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$RUN_DIR/gate-$FX-attempt-0.tree" --optional 2>&1); then
-    UNREVIEWED="a required check has no passed result on the fixed tree (${CHECKS#*— })"
+    echo "$CHECKS"   # not in the finding: a command may hold private arguments, and the arbiter reads it
+    UNREVIEWED="a required check has no passed result on the fixed tree. gate-$FX-receipts.json in the run folder has the results"
   fi
   if [ -n "$UNREVIEWED" ]; then : > "$RUN_DIR/$FX.unreviewed"
   elif [ -e "$RUN_DIR/$FX.unreviewed" ]; then rm "$RUN_DIR/$FX.unreviewed" || exit 1; fi   # verified now: Record checks it again
@@ -1452,7 +1454,7 @@ PY
 
 Unless the block printed *Unattended run*, ask once with `AskUserQuestion`: *"The final review's fix round is done: <K> finding(s) are open. The arbiter's rulings are below. How do you want to finish?"*, with the table above in the body. Put "(Recommended)" on the option the block names. Options:
 
-1. **"Apply the fix rulings and finish"**: apply each `fix` ruling's change with the Edit tool, with no further review, then record.
+1. **"Apply the fix rulings and finish"**: run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final-bound "$RUN_DIR" "$N" before-apply` in the project root and stop if it fails. Then apply each `fix` ruling's change with the Edit tool, with no further review, then record.
 2. **"One more fix round"**: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop next "$RUN_DIR" final`, then go back to 1.
 3. **"Finish as is"**: record.
 
@@ -1460,15 +1462,9 @@ Record (options 1 and 3, or no open finding), with `CHOICE` set to `apply` or `a
 
 ```bash
 N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" final round) || exit 1
-# What was verified must still hold: no later check failed, and only applied `fix` rulings may move the tree.
-FX="final-fixes-$N"; G="$RUN_DIR/gate-$FX-attempt-0"
-if [ -f "$G.base" ]; then T="$G.tree"; AGAIN="from step 3"; else T="$RUN_DIR/$FX.tree"; AGAIN="Step 3b, the final review"; fi   # no fixes: step 1 left the tree
-if { [ -f "$G.base" ] || [ -f "$T" ]; } && [ ! -e "$RUN_DIR/$FX.unreviewed" ]; then
-  : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-  { { [ "$CHOICE" = apply ] && grep -q '"ruling": "fix"' "$RUN_DIR/final-open-$N.json"; } || ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$T" ) >/dev/null 2>&1; } \
-    && { [ ! -f "$G.base" ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$G.tree" --optional >/dev/null 2>&1; } \
-    || { echo "STALE: the reviewed tree or one of its checks changed since. Repeat $AGAIN."; exit 1; }
-fi
+# What was verified must still hold: no later check failed, and only applied `fix` rulings moved the tree.
+: "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
+( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final-bound "$RUN_DIR" "$N" "$CHOICE" ) || exit 1
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$RUN_DIR" "$N" "$CHOICE" <<'PY' || exit 1
 import json, os, sys
 run, n, choice = sys.argv[1], int(sys.argv[2]), sys.argv[3]

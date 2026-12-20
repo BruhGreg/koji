@@ -51,7 +51,7 @@ def rules(path):
                 seen = inside = True
                 if head.group(1).split("#")[0].strip():
                     raise ValueError("line %d: write gate_checks as a list, one rule per line" % number)
-            elif re.match(r"\s+[\"']?gate_checks[\"']?\s*:", line):   # valid YAML when every key is indented
+            elif re.search(r"\bgate_checks[\"']?\s*:", re.split(r"\s#", line)[0]):   # indented, or {gate_checks: …}: valid YAML
                 raise ValueError("line %d: gate_checks must be at the start of its line" % number)
             continue
         if not re.match(r"\s*-\s", line):

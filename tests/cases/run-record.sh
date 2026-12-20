@@ -191,11 +191,13 @@ test_gate_check_knows_a_v019_receipt_and_the_head_it_ran_on() {
   ( cd "$d" && "$SNAP" capture "$run/t" ) >/dev/null
   _gc() { rc=0; OUT=$("$RR" gate-check "$run" "$1" --attempt "$2" --tree "$run/$3" --optional 2>&1) || rc=$?; }
   _rc() { "$RR" receipt "$run" "$1" --attempt "$2" --tree "$run/t" --check "$3" --cmd "$4" --exit "$5" >/dev/null; }
-  _rc g1 0 gate-check "make test" 1; _gc g1 0 t; assert_exit 1 "$rc"
+  _v019() { python3 -c 'import json, sys; p = sys.argv[1]; r = json.load(open(p)); [x.pop("listed") for x in r]; json.dump(r, open(p, "w"))' "$run/gate-$1-receipts.json"; }
+  _rc g1 0 gate-check "make test" 1; _v019 g1; _gc g1 0 t; assert_exit 1 "$rc"
   _gc g1 1 t; assert_contains "make test: missing" "$OUT" "owed under its command"; assert_not_contains "gate-check: missing" "$OUT"
   _rc g1 1 "make test" "make test" 0; _gc g1 1 t; assert_exit 0 "$rc" "$OUT"
-  printf 'gate-check\n' > "$run/gate-g2-attempt-0.checks"; _rc g2 0 gate-check "make a" 1; _rc g2 1 gate-check "make b" 0
-  _gc g2 1 t; assert_exit 0 "$rc" "a name that someone chose stays: $OUT"
+  _rc g1 1 gate-check "make lint" 0; printf 'gate-check\n' > "$run/gate-g1-attempt-1.checks"; _gc g1 1 t; assert_exit 0 "$rc" "$OUT"
+  _rc g2 0 gate-check "make test" 1; _v019 g2; _rc g2 1 gate-check "make lint" 0; _gc g2 1 t
+  assert_exit 1 "$rc" "another command, named gate-check by hand, does not clear it"; assert_contains "make test: missing" "$OUT"
   # The same tree on another commit: the reviewers do not get this result, so it is no pass.
   git -C "$d" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m later
   ( cd "$d" && "$SNAP" capture "$run/t2" ) >/dev/null; _gc g1 1 t2; assert_exit 1 "$rc"; assert_contains "make test: missing" "$OUT"
