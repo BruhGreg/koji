@@ -22,6 +22,7 @@ so literal `{...}` text inside the plan or critiques is preserved verbatim.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -122,8 +123,10 @@ def main():
     if not os.path.isdir(run_dir):
         die("run dir does not exist: %s" % run_dir)
 
-    rc_cli, lead_cli = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "cli"])
-    rc_name, lead_name = run_cmd([os.path.join(KOJI_BIN, "koji-lead"), "name"])
+    # Through bash: a native Windows Python cannot start a shell script itself. which: plain `bash` may be WSL's.
+    lead = [shutil.which("bash") or "bash", os.path.join(KOJI_BIN, "koji-lead").replace("\\", "/")]
+    rc_cli, lead_cli = run_cmd(lead + ["cli"])
+    rc_name, lead_name = run_cmd(lead + ["name"])
     if rc_cli != 0 or not lead_cli or rc_name != 0 or not lead_name:
         die("unknown lead (koji-lead cli/name failed)")
 

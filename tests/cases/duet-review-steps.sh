@@ -153,7 +153,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 1 — Scope the diff"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
 b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-memory", sys.argv[3]).replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
-b = b.replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto").replace("<depth words: +claude, none, or empty>", "")
+b = b.replace("<EFFECTIVE tuple>", "${T_TUPLE:-codex|high|high|inherit|one|auto}").replace("<depth words: +claude, none, or empty>", "")
 open(sys.argv[2], "w").write(b + "\n")
 PY
   RC=0
@@ -165,6 +165,9 @@ test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
   local saved='codex|max|max|opus|both|none'
   _cfg() { env KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" "$@"; }
   _cfg set duet_setup "$saved" >/dev/null
+  T_TUPLE='codex|high|high|inherit|claude|none' _step1 STAGED=1   # the lead is Claude
+  assert_exit 1 "$RC"; assert_file_contains "cannot be an outside voice of this run" "$TMP/out"
+  assert_eq "$saved" "$(_cfg get duet_setup)" "a setup that cannot run replaces nothing"
   _step1 STAGED=1 SETUP_RUN_ONLY=1
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "$saved" "$(_cfg get duet_setup)" "this run only: the saved pick stays"
@@ -317,8 +320,9 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   assert_file_contains "First-pass verdict: REJECT  (cross_review_required=false)" "$TMP/out" "$(cat "$TMP/out")"
   assert_file_contains '"unread_groups": [' "$TMP/run/verdict.json"
   assert_eq "[]" "$(tr -d ' \n' < "$TMP/run/agy-cross-targets.json")" "no cross-review of a review that must run again"
+  echo '[]' > "$TMP/run/agy-angle-2.json"   # a late reply: the verdict did not see it
   _cut "## Step 5 — " 2 "$TMP/s5.sh"; _run "$TMP/s5.sh"; assert_file_contains "File group(s) 2 not read — skipping the apply prompt" "$TMP/out"
-  _run "$TMP/s6.sh"; assert_file_contains "⚠ NOT READ: no reviewer read file group(s) 2 of" "$TMP/out"
+  _run "$TMP/s6.sh"; assert_file_contains "⚠ NOT READ: no reviewer read file group(s) 2 of" "$TMP/out"; rm "$TMP/run/agy-angle-2.json"
   echo 'agy cross' > "$TMP/run/cross-calls"; echo '[]' > "$TMP/run/agy.cross.json"; echo 'agy high — ok' > "$TMP/run/agy.cross.provider"
   _run "$TMP/4c.sh"
   assert_file_contains "Post-cross-review verdict: REJECT" "$TMP/out" "a cross-review cannot clear it"

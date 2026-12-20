@@ -145,6 +145,16 @@ _nested() {   # _nested <entry that was found> — ": <its folder>", nothing for
 
 # A snap that timed out can leave a marker even while this cleanup holds
 # the lock. Check after du, and after the nested checkouts.
+# A run inside $1 that is not finished, or that has a keep file. `finish` takes
+# the runs on its line out of the live list, so the live list cannot tell this.
+_open_run_inside() {
+  local f dir
+  { [ ! -f "$REG" ] || awk -F'\t' '$3 == "run" {print $4}' "$REG"
+    for f in "$KOJI_STATE_DIR/runs"/*; do [ ! -f "$f" ] || cut -f 1 "$f"; done
+  } | while IFS= read -r dir; do
+    case "$dir" in "$1"/*) [ ! -d "$dir" ] || { [ -f "$dir/koji-done" ] && [ ! -f "$dir/keep" ]; } || { printf '%s\n' "${dir##*/}"; break; } ;; esac
+  done
+}
 _tree_hold() {   # _tree_hold <path> [run | own | build]
   local p="$1" found
   [ "${2:-}" = own ] && p="${p%/*}"   # explicit finish verifies its own marker
@@ -156,6 +166,8 @@ _tree_hold() {   # _tree_hold <path> [run | own | build]
   done
   [ -d "$1" ] || return 0
   [ "$(_real_dir "$1")" = "$1" ] || { echo "cannot check for nested runs"; return; }
+  found="$(_open_run_inside "$1")"
+  [ -z "$found" ] || { echo "holds a run that is not finished, or is kept: $found"; return; }
   case "${2:-}" in
     run|own)   # koji's own folder: copies of the project may go with it
       found="$("$KOJI_BIN/koji-nested-copies" "$1" "$REAL_ROOT" 2>/dev/null)" ||
@@ -354,13 +366,10 @@ _live_init() {
     [ -f "$f" ] || continue
     if [ "$f" = "$REG" ]; then
       # A registered parent must not remove a nested recovery folder,
-      # or an unfinished run, even when this checkout never wrote the run index.
+      # even when this checkout never wrote the run index.
       while IFS="$TAB" read -r _ts _id kind dir _rest; do
         [ "$kind" = run ] || continue
-        if _holds_external "$dir"; then LIVE_PATHS="$LIVE_PATHS$dir$NL"
-        elif [ -d "$dir" ] && [ ! -f "$dir/koji-done" ]; then
-          case "$EXCL" in *"$NL$dir$NL"*) ;; *) LIVE_PATHS="$LIVE_PATHS$dir$TAB$REAL_ROOT$NL" ;; esac
-        fi
+        ! _holds_external "$dir" || LIVE_PATHS="$LIVE_PATHS$dir$NL"
       done < "$f"
       continue
     fi
@@ -954,6 +963,7 @@ with it:
       if [ -z "$WAIT" ] && [ "$kind" = run ]; then   # a run that is done, or 7 days old
         if [ -f "$p/keep" ]; then WAIT="has a keep file"
         elif _holds_external "$p"; then WAIT="unfinished run with external baselines"
+        elif [ -f "$p/ahead" ] && { ! found="$("$KOJI_BIN/koji-slices" left "$p" 2>/dev/null)" || [ -n "$found" ]; }; then WAIT="has slices that have not landed"
         elif [ ! -f "$p/koji-done" ] && [ -s "$p/made" ]; then WAIT="unfinished run with marked paths"
         elif [ -f "$p/koji-done" ]; then _process_made "$p"; fi
         if [ -n "$WAIT" ]; then   # named in the line, whoever's it is

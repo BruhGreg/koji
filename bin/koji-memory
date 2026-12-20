@@ -732,7 +732,9 @@ def memory_folders():
     """Every folder koji-memory-path --all prints, run in the current checkout.
     KOJI_MEMORY_EXCLUDE steers reviews only: the commit guard never reads it."""
     env = {k: v for k, v in os.environ.items() if k != "KOJI_MEMORY_EXCLUDE"}
-    r = subprocess.run([os.path.join(os.environ["KM_BIN"], "koji-memory-path"), "--all"],
+    # Through bash: a native Windows Python cannot start a shell script itself.
+    script = os.path.join(os.environ["KM_BIN"], "koji-memory-path").replace("\\", "/")
+    r = subprocess.run([shutil.which("bash") or "bash", script, "--all"],
                        cwd=CUR, capture_output=True, env=env)
     if r.returncode != 0:
         guard_fail("guard-staged: cannot list the memory folders")

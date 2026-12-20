@@ -90,7 +90,7 @@ test_a_deferred_high_gets_its_consult_guidance_but_not_in_step_3c() {
 test_an_embedded_review_never_asks_to_apply() {
   # /duet-review's Step 5 runs in a fresh shell, hours after Step 1 wrote the marker.
   _repo; SKILL="$KOJI/duet-review/SKILL.md" _cut "**Then, and only after that gate has passed" 1 "$TMP/r5.sh"
-  : > "$TMP/run/no-auto-apply"
+  : > "$TMP/run/no-auto-apply"; echo '{}' > "$TMP/run/verdict.json"
   _run "$TMP/r5.sh"
   assert_file_contains "skipping the apply prompt" "$TMP/out"
   rm "$TMP/run/no-auto-apply"
@@ -148,6 +148,45 @@ _final_fixture() {
  "medium": [{"fingerprint":"c.txt:3:perf","severity":"medium","file":"c.txt","line":3,"category":"perf","description":"m1"}], "low": []}
 JSON
   for n in 1 2 3 4; do _cut "### Step 3c — One fix round" "$n" "$TMP/3c-$n.sh"; done
+}
+
+_final_tree() { ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/run/final.tree" >/dev/null ); }
+
+test_final_review_without_fixes_still_binds_the_result_to_its_tree() {
+  _final_fixture; _final_tree
+  printf '{"verdict":"PASS-WITH-NOTES","high_consensus":[],"high_contested":[],"medium":[{"fingerprint":"c.txt:3:perf","severity":"medium","file":"c.txt","line":3,"category":"perf","description":"m1"}],"low":[]}' > "$TMP/run/verdict.json"
+  _run "$TMP/3c-1.sh"; assert_file_contains "nothing to fix" "$TMP/out"; _run "$TMP/3c-2.sh"
+  printf '[{"fingerprint":"c.txt:3:perf","ruling":"accept","reason":"cold path"}]' > "$TMP/run/arbiter-1.json"; _run "$TMP/3c-3.sh"
+  cp "$P/a.txt" "$TMP/a.before"; echo unseen >> "$P/a.txt"
+  CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC"; assert_file_contains "Repeat Step 3b, the final review" "$TMP/out"
+  CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "no fix ruling: nothing may move it"
+  cp "$TMP/a.before" "$P/a.txt"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq PASS "$(cat "$TMP/run/final-result")"
+}
+
+test_final_round_after_accepted_unverified_fixes_can_still_finish() {
+  _final_fixture; _final_tree
+  _run "$TMP/3c-1.sh"; echo fixed >> "$P/a.txt"; _run "$TMP/3c-2.sh"   # its fix review never ran
+  python3 - "$TMP/run" <<'PY'
+import json, sys
+items = json.load(open(sys.argv[1] + "/final-open-1.json"))
+json.dump([{"fingerprint": f["fingerprint"], "ruling": "accept", "reason": "looked at it"} for f in items], open(sys.argv[1] + "/arbiter-1.json", "w"))
+PY
+  _run "$TMP/3c-3.sh"; "$KL" next "$TMP/run" final >/dev/null; _run "$TMP/3c-1.sh"; assert_file_contains "round 2: nothing to fix" "$TMP/out"
+  _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "no reviewed tree to compare with: $(cat "$TMP/out")"
+}
+
+test_final_review_runs_the_listed_checks_for_the_last_segment() {
+  _final_fixture; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"
+  printf '{"verdict":"PASS","high_consensus":[],"high_contested":[],"medium":[],"low":[]}' > "$TMP/run/verdict.json"
+  echo .koji.yaml > "$P/.git/info/exclude"; mkdir "$P/web"; echo x > "$P/web/client.ts"
+  printf 'gate_checks:\n  - "web/* => echo bad && exit 3"\n  - "*.md => exit 9"\n' > "$P/.koji.yaml"
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  _run "$TMP/3c-1.sh"; assert_file_contains "fix 1 finding(s)" "$TMP/out" "a pass by the reviewers does not hide it"
+  assert_file_contains "echo bad && exit 3: failed" "$TMP/run/gate-final-fixes-1-attempt-0.prior.json"; assert_file_not_contains "exit 9" "$TMP/run/gate-final-fixes-1-attempt-0.prior.json"
+  _reviewed 1; echo '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"; _run "$TMP/3c-2.sh"
+  assert_file_contains "echo bad && exit 3: missing" "$TMP/run/final-open-1.json" "the fix round owes it too"
+  printf 'gate_checks:\n  - "web/* => true"\n' > "$P/.koji.yaml"; rm "$TMP/run"/gate-final-fixes-0-*
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; _run "$TMP/3c-1.sh"; assert_file_contains "nothing to fix" "$TMP/out" "$(cat "$TMP/out")"
 }
 
 test_final_round_one_fixes_the_highs_with_one_review() {
@@ -460,7 +499,7 @@ test_final_a_reconfirmed_high_outranks_the_same_medium() {
 }
 
 test_final_clean_run_records_nothing() {
-  _final_fixture
+  _final_fixture; _final_tree
   printf '{"verdict":"PASS","high_consensus":[],"high_contested":[],"medium":[],"low":[]}' > "$TMP/run/verdict.json"
   _run "$TMP/3c-1.sh"; _run "$TMP/3c-2.sh"
   CHOICE=as-is _run "$TMP/3c-4.sh"
@@ -1140,6 +1179,8 @@ test_step_1_takes_over_open_slices_when_it_resumes_at_a_gate() {
 test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
   local cfg="$KOJI/bin/koji-config" saved='codex|max|max|opus|both|none'
   "$cfg" set duet_setup "$saved" >/dev/null
+  T_TUPLE='codex|high|high|inherit|claude|none' _step1 "status: pending"   # the lead is Claude
+  assert_exit 1 "$RC"; assert_eq "$saved" "$("$cfg" get duet_setup)" "a setup that cannot run replaces nothing"
   SETUP_RUN_ONLY=1 _step1 "status: pending"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "$saved" "$("$cfg" get duet_setup)" "this run only: the saved pick stays"

@@ -659,6 +659,13 @@ def load_receipts(run_dir, gate):
     return loaded
 
 
+def receipt_names(receipt):
+    """The names a receipt answers to. v0.19 called every unnamed check `gate-check`;
+    the command is its name now."""
+    name, cmd = receipt.get("check") or receipt.get("cmd"), receipt.get("cmd")
+    return [name, cmd.replace("\n", " ⏎ ")] if name == "gate-check" and cmd else [name]
+
+
 def required_checks(run_dir, gate, attempt):
     """The checks a pass needs: every one this gate froze (2c) or recorded so far,
     and those of the earlier final fix rounds. A pass on an older tree says
@@ -673,14 +680,15 @@ def required_checks(run_dir, gate, attempt):
 
     names, by_hand = [], set()
     final = re.fullmatch(r"final-fixes-(\d+)", gate)
-    for g in ["final-fixes-%d" % k for k in range(1, int(final.group(1)) if final else 1)] + [gate]:
+    for g in ["final-fixes-%d" % k for k in range(int(final.group(1)) if final else 0)] + [gate]:   # 0: Step 3b's
         for a in range(attempt + 1):
             frozen = lines(g, a, "checks") or []
             names += frozen
             if lines(g, a, "idle") is None:
                 by_hand.update(frozen)
         for x in load_receipts(run_dir, g):
-            names.append(x.get("check") or x.get("cmd"))
+            own = receipt_names(x)
+            names.append(own[0] if own[0] in names else own[-1])   # frozen under that name: the name was chosen
             if not x.get("listed"):
                 by_hand.add(names[-1])
     idle = lines(gate, attempt, "idle") or []
@@ -693,13 +701,13 @@ def cmd_gate_check(args):
     needed = list(dict.fromkeys((args.require or []) + required_checks(run_dir, args.gate_id, args.attempt)))
     if args.optional and not needed:
         return
-    tree_sha, _, external = receipt_scope(args)
+    tree_sha, head_sha, external = receipt_scope(args)
 
     matching = [x for x in items if x.get("attempt") == args.attempt and x.get("tree_sha") == tree_sha
-                and x.get("external_sha256") == external]
+                and x.get("head_sha") == head_sha and x.get("external_sha256") == external]
     latest_by_check = {}
     for x in matching:
-        latest_by_check[x.get("check") or x.get("cmd")] = x
+        latest_by_check.update(dict.fromkeys(receipt_names(x), x))
 
     problems = []
     if not needed:

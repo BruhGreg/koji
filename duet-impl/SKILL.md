@@ -151,7 +151,7 @@ fi
 # re-reads $RUN_DIR/duet-setup rather than trusting a variable to survive.
 KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
-[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
+ASKED="$TUPLE"   # saved below, once its reviewers can run
 RUN_FANOUT="<final-review depth words: +claude, none, or empty>"   # this run only, never saved
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
@@ -181,6 +181,7 @@ fi
 # Gate legs for gates 1..N-1 (gate N is the embedded /duet-review, handed the final tuple).
 # Its stderr stays visible: it says why a pair falls back to one voice.
 LEGS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend gate-legs "$RUN_DIR/duet-setup") || exit 1
+[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 # Intent-set vars (see "Intent, not flags" above). Initialized here so the
 # reads below run cleanly under set -u even when no intent was signalled.
 FROM_GATE="${FROM_GATE:-}"           # gate name to resume from (Step 2a)
@@ -277,7 +278,7 @@ Concretely the agent should:
    "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths start "$RUN_DIR/gate-$gate_id" || exit 1
    ```
 3. Make the changes via Edit/Write tools in the lead checkout by default. If the user or plan requests parallel implementation of independent slices, follow [Parallel slices](references/parallel-slices.md) to give each worker a separate worktree. Collect all changes in the lead checkout before Step 4.
-4. List the checks required by the plan. Run the checks for this attempt in 2c after freezing the Git tree and external files. For the last segment without a gate, run them before the final review.
+4. List the checks required by the plan. Run the checks for this attempt in 2c after freezing the Git tree and external files. For the last segment without a gate, run them before the final review; Step 3b itself runs those that `gate_checks` lists.
 5. **Docstrings and comments describe the code, not its history.** Write them to open-source product standard: what the function, class, or module does, what it needs, what it returns, and any constraint a caller must know. Usage examples are welcome where the language's docstring convention supports them (Dart `///` blocks, Python doctests, Rust `///` examples, Go `Example` functions) — they show how to call the thing, not how it was built. Never include dates, version numbers, plan or gate names, reviewer references, "per X", "see plan Y", or why a decision was made. A "why" that explains a non-obvious constraint in the code itself ("must run before X because Y holds the lock") is about the code and stays. Provenance belongs in the commit message and the session log. **Before staging, re-read every docstring and comment this segment added or changed against that rule and fix them on the spot** — this self-check is the enforcement; the gate reviewer only backstops it at `medium`.
 
 **Stage everything** (`git add -A`) after segment work: an untracked new file is invisible to a plain `git diff` until it is in the index, and Step 3's cumulative diff and `/wrap` read the staged state. 2c does not depend on it — it freezes the whole tree, untracked files included, through a temporary index.
@@ -1192,6 +1193,15 @@ else
   # passes — a passing verdict applies no fix, so the tree has no reason to move.
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot capture "$RUN_DIR/final.tree" >/dev/null \
     || { rm "$RUN_DIR/final.tree" 2>/dev/null || :; echo "ERROR: cannot freeze the final-review tree (git's reason is above) — not starting the final review: a passing verdict could not be accepted. Fix it and re-run Step 3b." >&2; exit 1; }
+  # The last segment has no gate: what .koji.yaml's gate_checks lists for the whole diff runs here. Step 3c fixes a failure.
+  : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
+  G="$RUN_DIR/gate-final-fixes-0"; read -r TREE _ < "$RUN_DIR/final.tree"
+  ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$START_SHA" "$TREE" --extra "$G" 0 ) > "$G-attempt-0.checks" || exit 1
+  while IFS= read -r CHK <&3; do
+    CHK_RC=0; ( cd "$PROJECT_ROOT" && sh -c "$CHK" ) < /dev/null 3<&- || CHK_RC=$?
+    "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" \
+      --check "$CHK" --cmd "$CHK" --exit "$CHK_RC" --listed || exit 1
+  done 3< "$G-attempt-0.checks"
   FINAL_SETUP="$RUN_DIR/duet-setup.final"
   [ -f "$FINAL_SETUP" ] || FINAL_SETUP="$RUN_DIR/duet-setup"
   TUPLE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup validate "$(head -n1 "$FINAL_SETUP")") || exit 1   # include any reviewer overrides
@@ -1285,7 +1295,9 @@ while [ "$k" -ge 1 ]; do
     && [ ! -e "$RUN_DIR/final-fixes-$k.unreviewed" ] && { FROM="$RUN_DIR/gate-final-fixes-$k-attempt-0.tree"; break; }
   k=$((k-1))
 done
-TODO=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" "$RUN_DIR/unattended" <<'PY'
+CHECKS=""   # what Step 3b's own checks say about the final tree
+if [ "$N" = 1 ]; then CHECKS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" --optional 2>&1) && CHECKS=""; fi
+TODO=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" "$RUN_DIR/unattended" "${CHECKS#*— }" <<'PY'
 import json, os, sys
 verdict, last_open, out, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed on
@@ -1296,6 +1308,9 @@ if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed o
         sys.exit('NOT READ: no reviewer read file group(s) %s of the diff. Re-run the final review.' % v['unread_groups'])
     todo = v.get('high_consensus', []) + v.get('high_contested', []) \
         + [f for f in v.get('medium', []) if len(f.get('agreed_by') or []) > 1]
+    if sys.argv[6]:
+        todo.append({'severity': 'high', 'file': '.koji.yaml', 'line': 0, 'category': 'check', 'fingerprint': '.koji.yaml:0:check',
+                     'description': 'A check that gate_checks lists did not pass on the final tree: ' + sys.argv[6]})
 elif os.path.exists(sys.argv[5]):   # unattended: the `fix` rulings, and fixes no one verified
     todo = [f for f in json.load(open(last_open)) if f.get('ruling') == 'fix' or f.get('category') == 'unreviewed']
 else:        # the owner sent the last round back: all it did not accept or call covered
@@ -1312,6 +1327,9 @@ PY
 ) || exit 1
 if [ "$TODO" = 0 ]; then
   rm "$RUN_DIR/gate-$FX-attempt-0.prior.json" 2>/dev/null || :
+  # Record wants this reviewed tree unchanged. Fixes that no one verified leave none.
+  if [ -e "$RUN_DIR/final-fixes-$((N-1)).unreviewed" ]; then rm "$RUN_DIR/$FX.tree" 2>/dev/null || :
+  else cp "$FROM" "$RUN_DIR/$FX.tree" || exit 1; fi
   echo "Step 3c round $N: nothing to fix — go to 3 (open findings)"
 else
   cp "$FROM" "$RUN_DIR/gate-$FX-attempt-0.base" || exit 1
@@ -1442,13 +1460,14 @@ Record (options 1 and 3, or no open finding), with `CHOICE` set to `apply` or `a
 
 ```bash
 N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" final round) || exit 1
-# What step 3 verified must still hold: no later check failed, and only applied `fix` rulings may move the tree.
+# What was verified must still hold: no later check failed, and only applied `fix` rulings may move the tree.
 FX="final-fixes-$N"; G="$RUN_DIR/gate-$FX-attempt-0"
-if [ -f "$G.base" ] && [ ! -e "$RUN_DIR/$FX.unreviewed" ]; then
+if [ -f "$G.base" ]; then T="$G.tree"; AGAIN="from step 3"; else T="$RUN_DIR/$FX.tree"; AGAIN="Step 3b, the final review"; fi   # no fixes: step 1 left the tree
+if { [ -f "$G.base" ] || [ -f "$T" ]; } && [ ! -e "$RUN_DIR/$FX.unreviewed" ]; then
   : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-  { { [ "$CHOICE" = apply ] && grep -q '"ruling": "fix"' "$RUN_DIR/final-open-$N.json"; } || ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$G.tree" ) >/dev/null 2>&1; } \
-    && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$G.tree" --optional >/dev/null 2>&1 \
-    || { echo "STALE: the fixed tree or one of its checks changed after step 3. Repeat from step 3."; exit 1; }
+  { { [ "$CHOICE" = apply ] && grep -q '"ruling": "fix"' "$RUN_DIR/final-open-$N.json"; } || ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$T" ) >/dev/null 2>&1; } \
+    && { [ ! -f "$G.base" ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$G.tree" --optional >/dev/null 2>&1; } \
+    || { echo "STALE: the reviewed tree or one of its checks changed since. Repeat $AGAIN."; exit 1; }
 fi
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$RUN_DIR" "$N" "$CHOICE" <<'PY' || exit 1
 import json, os, sys
@@ -1746,7 +1765,7 @@ else "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch finish "$RUN_D
 
 | Symptom | Cause | Mitigation |
 |---|---|---|
-| The outside voice at a gate hangs | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline and the wrapper tries the next provider; a provider that timed out is skipped for the rest of the run. The leg's record (`gate-<gate>-attempt-<n>-<leg>.provider`) says who was tried; each attempt's raw reply and stderr sit next to it as `….provider.<n>.<provider>.out` / `.err`; codex's running transcript is in `….<n>.codex.events` (its JSONL events, written as it works) and its raw stderr in `….<n>.codex.stderr` |
+| The outside voice at a gate hangs | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline, or up to one deadline later while the reviewer still writes. Then the wrapper tries the next provider, and skips the one that timed out for the rest of the run. A pinned leg (both outside voices, or one named provider) has no next provider and is never skipped. The leg's record (`gate-<gate>-attempt-<n>-<leg>.provider`) says who was tried; each attempt's raw reply and stderr sit next to it as `….provider.<n>.<provider>.out` / `.err`; codex's running transcript is in `….<n>.codex.events` (its JSONL events, written as it works) and its raw stderr in `….<n>.codex.stderr` |
 | The outside voice exits 124 at a gate | Gate diff too large, or the effort exceeded the 30-min wall (each provider in the order gets its own) | Pick `high` in the duet setup, a smaller retry budget (`RETRIES=0`, faster fail), smaller gate scopes |
 | Outside-voice quota/rate-limit (or ERROR/TIMEOUT/EMPTY) at gates 1..N-1 | Every provider in `outside_order` hit its limit mid-run, or failed to start / reply | `koji-codex-classify` returns a non-`OK` state (never `[]` for quota); the leg writes `.unavailable`. The families that answered decide (the verdict's `unavailable` names the rest); with none, a record without Claude is re-reviewed at once by a fresh-context Claude (`codex-*-substituted`), and a `claude-then-codex` confirm passes on the Claude verdict (`claude+codex-unavailable`). The next gate tries the outside voice again. Never a silent PASS, never a wait |
 | Deferral reason `reviewer unavailable`, or `reviewer unavailable — merge` | No family answered at one attempt (a substitute failed too), or the synthesizer produced no verdict | Recorded deferral; the walk proceeds; the final `/duet-review` re-examines the code. Inspect the attempt's `-<leg>.raw` / `-$LEAD_CLI.txt` files in the run dir |

@@ -10,8 +10,8 @@
 #       is closed (passed or deferred). Review fixes in the lead are expected: it merges
 #       them. All of it or nothing; then it removes the worktree, unless something would be lost.
 #   left <run-dir>                     each slice of `ahead` that has not landed
-#   carry <run-dir>                    a resumed walk takes over the open slices of this
-#       checkout's earlier runs
+#   carry <run-dir>                    a resumed walk takes over the open slices that this
+#       checkout's earlier runs of the same plan and walk built
 set -euo pipefail
 unset CDPATH
 BIN=$(cd "$(dirname "$0")" && pwd -P)
@@ -96,14 +96,28 @@ gate_closed() {   # gate_closed <run-dir> <gate-id>
   done < <(grep '^## Gate: ' "$1/deferred-findings.md")
   return 1
 }
+add_line() {   # add_line <file> <line>: an edit by hand can drop the last newline
+  [ ! -s "$1" ] || [ -z "$(tail -c 1 "$1")" ] || echo >> "$1"
+  printf '%s\n' "$2" >> "$1"
+}
 open_slices() {   # open_slices <run-dir> — "<gate-id><tab><path>" of each slice that has not landed
   [ -f "$1/ahead" ] || return 0
-  local gate path
-  while IFS=$'\t' read -r gate path || [ -n "$gate" ]; do   # an edit by hand can drop the last newline
+  local gate path self; self=$(cd "$1" && pwd -P)
+  while IFS=$'\t' read -r gate path || [ -n "$gate" ]; do
     [ -n "$gate$path" ] || continue
     [ -n "$path" ] || die "cannot read this line of $1/ahead: $gate"
-    grep -qxF -- "$path" "$1/ahead.landed" 2>/dev/null || printf '%s\t%s\n' "$gate" "$path"
+    ! grep -qxF -- "$path" "$1/ahead.landed" 2>/dev/null || continue
+    # `.run` names the run that has it now: a resumed walk may have taken it over.
+    [ ! -f "${path%/*}/.run" ] || [ "$(cat "${path%/*}/.run")" = "$self" ] || continue
+    printf '%s\t%s\n' "$gate" "$path"
   done < "$1/ahead"
+}
+same_walk() {   # same_walk <run-dir> <run-dir>: both run records name the same plan and walk
+  "$BIN/koji-py" -c '
+import json, sys
+a, b = (json.load(open(d + "/run-record.json", encoding="utf-8")) for d in sys.argv[1:])
+sys.exit(any(a[k] != b[k] for k in ("plan", "walk")))
+' "$1" "$2" 2>/dev/null
 }
 # The slice at $slice, checked: sets base and tree. Run from the lead with group and omit set.
 slice_tree() {
@@ -126,14 +140,15 @@ lead_tree() { "$SNAP" capture /dev/null --omit "$omit"; }
 # fails on a conflict. It has its own index and folder, so the lead does not change.
 merged_tree() {
   local dir="$group/.merge" git_dir
-  git_dir=$(git rev-parse --absolute-git-dir) && rm -rf "$dir" && mkdir "$dir" || return 1
+  git_dir=$(git rev-parse --absolute-git-dir) && rm -rf "$dir" "$group/.merge-index" && mkdir "$dir" || return 1   # a fresh index: Git refuses one with a conflict in it
   ( cd "$dir" && export GIT_DIR="$git_dir" GIT_WORK_TREE="$dir" GIT_INDEX_FILE="$group/.merge-index" &&
     git read-tree -i -m --aggressive "$base" "$now" "$tree" && git merge-index -o git-merge-one-file -a >&2 && git write-tree )
 }
-# After a failed apply: the files of this slice in the lead as they were ($now).
+# After a failed apply: the files of this slice in the lead as they were ($now). A folder can be
+# where git could not write a new file: go on, the last line looks at the whole lead.
 put_back() {
   local path
-  git diff-tree -r --name-only --no-renames --diff-filter=A -z "$now" "$merged" | while IFS= read -r -d '' path; do rm -f -- "$path"; done &&
+  git diff-tree -r --name-only --no-renames --diff-filter=A -z "$now" "$merged" | while IFS= read -r -d '' path; do rm -f -- "$path" 2>/dev/null || :; done &&
     GIT_INDEX_FILE="$group/.merge-index" git read-tree "$now" &&
     git diff-tree -r --name-only --no-renames --diff-filter=DMT -z "$now" "$merged" | GIT_INDEX_FILE="$group/.merge-index" git checkout-index -f -z --stdin &&
     [ "$(lead_tree)" = "$now" ]
@@ -229,7 +244,7 @@ case "${1:-}" in
     verify_lead
     if [ -n "$run" ]; then
       printf '%s\n' "$run" > "$group/.run"; printf '%s\n' "$gate" > "$group/.gate"
-      for name in "$@"; do printf '%s\t%s/%s\n' "$gate" "$group" "$name"; done >> "$run/ahead"
+      for name in "$@"; do add_line "$run/ahead" "$gate"$'\t'"$group/$name"; done
     fi
     for name in "$@"; do printf '%s/%s\n' "$group" "$name"; done
     ;;
@@ -256,7 +271,7 @@ case "${1:-}" in
     tree_diff "$base" "$tree" > "$patch"
     cd "$lead"
     if [ -s "$patch" ]; then
-    now=$(lead_tree)
+      now=$(lead_tree)
       if ! merged=$(merged_tree 2> "$group/.why"); then
         sed 's/^/koji-slices: git: /' "$group/.why" >&2
         echo "koji-slices: changed in both the lead and the slice:" >&2
@@ -277,7 +292,7 @@ case "${1:-}" in
         fi
       fi
     fi
-    printf '%s\n' "$slice" >> "$run/ahead.landed"
+    add_line "$run/ahead.landed" "$slice"
     echo "landed: $slice"
     cd "$slice"; why=$(would_lose) || why="the check failed"; cd "$lead"
     if [ -n "$why" ]; then echo "kept the worktree: $why"; exit 0; fi
@@ -304,15 +319,15 @@ case "${1:-}" in
       prior=$(cat "$group/.run"); gate=$(cat "$group/.gate")
       [ "$prior" != "$run" ] || continue
       if [ ! -d "$prior" ]; then echo "⚠ $group: built ahead in a run that is gone, so nothing tracks it. Look at it by hand"; continue; fi
-      open=$(open_slices "$prior"); taken=""
-      while IFS=$'\t' read -r _ path; do
-        case "$path" in "$group"/*) ;; *) continue ;; esac
-        printf '%s\t%s\n' "$gate" "$path" >> "$run/ahead"; printf '%s\n' "$path" >> "$prior/ahead.landed"
-        taken=1; echo "taken over from $prior: $path (built ahead of gate $gate)"
-      done <<< "$open"
-      [ -n "$taken" ] || continue
+      open=$(open_slices "$prior" | while IFS=$'\t' read -r _ path; do [ "${path%/*}" != "$group" ] || printf '%s\n' "$path"; done)
+      [ -n "$open" ] || continue
+      if ! same_walk "$prior" "$run"; then echo "⚠ $group: built ahead by $prior, which is not known to be a run of this plan and walk. Left to it"; continue; fi
       ! gate_closed "$prior" "$gate" || : > "$group/.closed"   # this run may never walk that gate again
-      printf '%s\n' "$run" > "$group/.run"
+      while IFS= read -r path; do
+        grep -qxF -- "$gate"$'\t'"$path" "$run/ahead" 2>/dev/null || add_line "$run/ahead" "$gate"$'\t'"$path"
+        echo "taken over from $prior: $path (built ahead of gate $gate)"
+      done <<< "$open"
+      printf '%s\n' "$run" > "$group/.run"   # last: from here on they are this run's. Interrupted before it: carry again
     done
     ;;
   *) usage ;;

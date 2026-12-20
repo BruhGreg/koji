@@ -24,6 +24,30 @@ _pp() {
     "$PP" "$@" ) > "$TMP/out" 2>"$TMP/err" || RC=$?
 }
 
+test_native_windows_asks_the_lead_through_bash() {
+  _setup_run
+  "$KOJI/bin/koji-py" - "$PP" "$R" <<'PY'
+import ntpath, runpy, sys
+from types import SimpleNamespace
+from unittest.mock import patch
+pp = runpy.run_path(sys.argv[1])
+ns = pp["main"].__globals__
+ns["KOJI_BIN"] = r"C:\My Tools\koji\bin"
+ns["os"] = SimpleNamespace(path=SimpleNamespace(join=ntpath.join, isdir=ns["os"].path.isdir, abspath=ns["os"].path.abspath), environ={})
+ns["shutil"] = SimpleNamespace(which=lambda name: r"C:\Git\usr\bin\bash.exe")
+calls = []
+def windows(args, **kwargs):
+    calls.append(args)
+    return SimpleNamespace(returncode=1, stdout="", stderr="")
+sys.argv = ["koji-plan-prompt", "main", sys.argv[2], "1"]
+with patch.object(ns["subprocess"], "run", side_effect=windows):
+    try: pp["main"]()
+    except SystemExit: pass
+assert calls[0] == [r"C:\Git\usr\bin\bash.exe", "C:/My Tools/koji/bin/koji-lead", "cli"], calls
+PY
+  assert_exit 0 $? "a native Python cannot start koji-lead itself"
+}
+
 test_main_mode_round1_is_cold_and_round2_follows_backend_matrix() {
   _setup_run
   _pp main "$R" 1 --project-root "$TMP/proj"

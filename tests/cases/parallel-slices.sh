@@ -375,6 +375,8 @@ _ahead() {   # _ahead <dir> [file…] — a lead under review at gate g1, with t
   ( cd "$L" && "$KOJI/bin/koji-loop" start "$R" gate-g1 gate 1 && "$KOJI/bin/koji-tree-snapshot" capture "$R/gate-g1-attempt-0.tree" ) > /dev/null
   A=$(_from "$L" ahead "$R" g1 next 2>"$TMP/err") || return 1
 }
+_walk() { printf '{"plan":"%s","walk":null}' "${2:-plan.md}" > "$1/run-record.json"; }   # _walk <run-dir> [plan]
+_next_run() { R="$TMP/$1"; mkdir "$R"; _walk "$R" "${2:-}"; }
 _close() { echo 0123456789 > "$R/gate-g1-snapshot.txt"; }
 _land() { RC=0; _from "$L" land "$A" > "$TMP/out" 2>&1 || RC=$?; }
 _same_lead() { assert_eq "$1" "$(git -C "$L" status --porcelain; cat "$L/long" "$L/one" 2>/dev/null | cksum)" "$2"; }
@@ -423,6 +425,8 @@ test_land_applies_all_or_nothing() {
   assert_eq "  long" "$(grep '^  ' "$TMP/out")" "it names the file both sides changed"
   _same_lead "$before" "a half would be worse"; [ -d "$A" ]; assert_exit 0 $? "the slice stays"
   assert_contains "$A" "$("$SLICES" left "$R")"
+  sed 's/^20$/fix/' "$A/long" > "$TMP/l"; sed 's/^slice$/fix/' "$TMP/l" > "$A/long"; _land
+  assert_exit 0 "$RC" "the conflict is gone, so it lands: $(cat "$TMP/out")"; assert_eq more "$(cat "$L/added")"
   # A review fix that ignores a file of the slice; then the slice's own rule that does.
   _ahead ignores || { _fail setup; return; }
   echo built > "$A/out.log"; echo '*.log' >> "$L/.gitignore"; _close; before=$(_lead_now); _land
@@ -439,6 +443,11 @@ test_land_merges_and_never_leaves_a_half() {
   _ahead folder || { _fail setup; return; }
   mkdir "$A/VERSION"; echo x > "$A/VERSION/more"; echo two >> "$A/long"; echo 1.0 > "$L/VERSION"; _close; before=$(_lead_now); _land
   assert_exit 1 "$RC" "$(cat "$TMP/out")"; assert_file_contains "nothing applied" "$TMP/out"; _same_lead "$before" "folder"; assert_eq 1.0 "$(cat "$L/VERSION")"
+  # A folder with an ignored file where the slice adds a file: git deletes 'old' first, then fails.
+  _ahead cache || { _fail setup; return; }
+  echo x > "$A/cache"; git -C "$A" rm -q old; mkdir "$L/cache"; echo mine > "$L/cache/ignored"; _close; before=$(_lead_now); _land
+  assert_exit 1 "$RC"; assert_file_contains "taken back, nothing applied" "$TMP/out"; _same_lead "$before" "cache"
+  [ -f "$L/old" ]; assert_exit 0 $? "its deletion is taken back"; assert_eq mine "$(cat "$L/cache/ignored")"
   # Two equal blocks, and both sides changed the first one: the slice's edit must not go to the second.
   _ahead blocks || { _fail setup; return; }
   { seq 1 9; seq 1 9; } > "$TMP/twice"; rm -rf "$(dirname "$A")"; cp "$TMP/twice" "$L/long"; git -C "$L" worktree prune; rm "$R/ahead"
@@ -464,27 +473,32 @@ PY
 test_a_later_slice_cannot_hide_what_landed_before() {
   local B before; _ahead hide || { _fail setup; return; }
   B=$(_from "$L" ahead "$R" g1 other 2>/dev/null); echo data > "$A/example.log"; echo '*.log' >> "$B/.gitignore"; echo mine > "$(dirname "$B")/manual.patch"
-  _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; before=$(_lead_now)
+  _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; echo later >> "$L/long"; before=$(_lead_now)   # work between the two
   A=$B; _land; assert_exit 1 "$RC"; assert_file_contains "the lead would not hold: example.log" "$TMP/out"; _same_lead "$before" "the ignore rule is taken back"
   git -C "$L" add example.log; _land; assert_exit 0 "$RC" "a staged file is not hidden: $(cat "$TMP/out")"
   assert_file_contains "it holds manual.patch" "$TMP/out"; assert_eq mine "$(cat "$(dirname "$B")/manual.patch")" "someone else's file stays"
 }
 
 test_open_slices_survive_a_hand_edit_and_a_new_run() {
-  local R1 group; _ahead carry || { _fail setup; return; }
+  local R1 group B; _ahead carry || { _fail setup; return; }
   printf '%s' "$(cat "$R/ahead")" > "$R/ahead"   # an editor dropped the last newline
   assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"
   printf 'g1 no tab\n' >> "$R/ahead.bad"; mkdir "$TMP/bad"; mv "$R/ahead.bad" "$TMP/bad/ahead"
   "$SLICES" left "$TMP/bad" > "$TMP/out" 2>&1; assert_exit 1 $? "a line it cannot read is not 'none open'"
-  echo "BLOCKED (gate g1)" > "$R/final-result"; R1=$R; R="$TMP/carry-run2"; mkdir "$R"; group=$(dirname "$A")
+  B=$(_from "$L" ahead "$R" g1 more 2>/dev/null); assert_contains "$A (built" "$("$SLICES" left "$R")"; assert_contains "$B (built" "$("$SLICES" left "$R")" "a new line, not the end of the last one"
+  git -C "$L" worktree remove --force "$B"; rm -rf "$(dirname "$B")"; grep -v "$B" "$R/ahead" > "$TMP/l"; cp "$TMP/l" "$R/ahead"
+  echo "BLOCKED (gate g1)" > "$R/final-result"; _walk "$R"; R1=$R; group=$(dirname "$A")
+  _next_run carry-other other.md; _from "$L" carry "$R" > "$TMP/out"; assert_file_contains "not known to be a run of this plan" "$TMP/out"
+  assert_eq "" "$("$SLICES" left "$R")" "another plan's slice would stop this walk for ever"; assert_contains "$A (built" "$("$SLICES" left "$R1")"
+  _next_run carry-run2; printf 'g1\t%s\n' "$A" > "$R/ahead"; assert_eq "" "$("$SLICES" left "$R")" "a carry that stopped half way: still the earlier run's"
   _from "$L" carry "$R" > "$TMP/out"; assert_file_contains "taken over from" "$TMP/out"
-  assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"; assert_eq "" "$("$SLICES" left "$R1")"
+  assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"; assert_eq "" "$("$SLICES" left "$R1")"; assert_eq 1 "$(grep -c . "$R/ahead")"
   _from "$L" carry "$R" > "$TMP/out"; assert_eq "" "$(cat "$TMP/out")" "once"
   echo x > "$A/added"; _land; assert_exit 1 "$RC"; assert_file_contains "still under review" "$TMP/out"
-  _close; R1=$R; R="$TMP/carry-run3"; mkdir "$R"; _from "$L" carry "$R" > /dev/null; _land   # g1 closed in the earlier run; this one skips it
+  _close; R1=$R; _next_run carry-run3; _from "$L" carry "$R" > /dev/null; _land   # g1 closed in the earlier run; this one skips it
   assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ ! -e "$group" ]; assert_exit 0 $?
   _ahead gone || { _fail setup; return; }
-  rm -rf "$R"; R="$TMP/carry-run4"; mkdir "$R"; _from "$L" carry "$R" > "$TMP/out" 2>&1; assert_file_contains "built ahead in a run that is gone" "$TMP/out"
+  rm -rf "$R"; _next_run carry-run4; _from "$L" carry "$R" > "$TMP/out" 2>&1; assert_file_contains "built ahead in a run that is gone" "$TMP/out"
 }
 
 test_land_keeps_a_worktree_that_holds_more() {

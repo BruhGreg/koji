@@ -175,13 +175,15 @@ test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
   python3 -I - "$SKILL" "$TMP/setup.sh" <<'PY'
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
-j = s.index('KDS="${KOJI_SKILLS'); end = 'printf \'%s\\n\' "$TUPLE" > "$RUN_DIR/duet-setup"\n'; k = s.index(end, j) + len(end)
-open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/').replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto"))
+j = s.index('KDS="${KOJI_SKILLS'); end = 'config set duet_setup "$ASKED"'; k = s.index("\n", s.index(end, j)) + 1
+open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/').replace("<EFFECTIVE tuple>", "${T_TUPLE:-codex|high|high|inherit|one|auto}"))
 PY
   _run_dir; local cfg="$KOJI/bin/koji-config" saved='codex|max|max|opus|both|none' sh
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
     "$cfg" set duet_setup "$saved" >/dev/null
+    ( export KOJI RUN_DIR="$TMP/run" T_TUPLE='codex|high|high|inherit|claude|none'; "$sh" "$TMP/setup.sh" ) 2>/dev/null; assert_exit 1 $? "$sh: the lead is Claude"
+    assert_eq "$saved" "$("$cfg" get duet_setup)" "$sh: a setup that cannot run replaces nothing"
     ( export KOJI RUN_DIR="$TMP/run" SETUP_RUN_ONLY=1; "$sh" "$TMP/setup.sh" ); assert_exit 0 $? "$sh"
     assert_eq "$saved" "$("$cfg" get duet_setup)" "$sh: this run only: the saved pick stays"
     assert_eq 'codex|high|high|inherit|one|auto' "$(cat "$TMP/run/duet-setup")" "$sh: the run has its own"

@@ -459,6 +459,18 @@ test_an_unreadable_root_leaves_no_complete_snapshot() {
   out=$(_sc finish "$R"); assert_contains "no complete snapshot" "$out"; [ -d "$d" ]; assert_exit 0 $? "stays"
 }
 
+test_an_old_run_with_open_slices_is_kept() {
+  _proj; local R out; R=$(_run); _sc add "$R" --kind run --run "$(basename "$R")" >/dev/null; _sc snap "$R" >/dev/null
+  printf 'g1\t%s\n' "$TMP/gone/next" > "$R/ahead"
+  python3 - "$TMP/state/scratch" <<'PY'
+import glob, re, sys
+for p in glob.glob(sys.argv[1] + "/*.tsv"):   # eight days ago
+    s = open(p).read(); open(p, "w").write(re.sub(r"(?m)^\d+", lambda m: str(int(m.group()) - 8 * 86400), s))
+PY
+  out=$(_sc clean); assert_contains "has slices that have not landed" "$out"; [ -f "$R/ahead" ]; assert_exit 0 $? "land needs this record: $out"
+  echo "$TMP/gone/next" > "$R/ahead.landed"; out=$(_sc clean); _gone "$R"; assert_exit 0 $? "all landed: $out"
+}
+
 test_a_case_insensitive_respelling_is_still_old() {
   _proj
   mkdir "$TMP/tmp/Output"; [ -e "$TMP/tmp/output" ] || { rmdir "$TMP/tmp/Output"; _ok; return; }

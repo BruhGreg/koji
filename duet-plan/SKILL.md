@@ -102,7 +102,7 @@ if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # koji-loop
 # re-reads $RUN_DIR/duet-setup rather than trusting a variable to survive.
 KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
-[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
+ASKED="$TUPLE"   # saved below, once its reviewers can run
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
 # Both outside voices (field 5 = both): the helper checks the CLIs and the
 # strategy, and writes outside-pair, the record every later block reads.
@@ -112,6 +112,7 @@ if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then "${KOJI_SKILLS:-$HOME/.claude/s
 [ -f "$RUN_DIR/outside-pair" ] || [ "$("$KDS" field "$TUPLE" 5)" != both ] || { TUPLE=$("$KDS" merge "$TUPLE" '||||one|') && printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"; } || exit 1
 # "codex only" with no codex here stops now, before a draft is paid for.
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend outside-legs "$RUN_DIR/duet-setup" > /dev/null || exit 1
+[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 STRATEGY=$("$KDS" field "$TUPLE" 1)        # both | claude-then-codex | codex | claude
 EFFORT=$("$KDS" field "$TUPLE" 2)          # outside-voice effort (codex model_reasoning_effort; agy --effort, clamped)
 CLAUDE_EFFORT=$("$KDS" field "$TUPLE" 3)   # koji-reviewer-<effort> agent; inherit → general-purpose

@@ -92,15 +92,17 @@ QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off
 # Duet setup (see Arguments). The tuple was resolved just before this block —
 # embedded phrase → phrase overlay (a fan-out that names families included) → reuse prompt → dialog →
 # defaults; substitute it here. Validate, save as the last pick (not when
-# embedded — the parent saved it), record for the run: every later block
+# embedded — the parent saved it) once its reviewers can run, record for the run: every later block
 # re-reads $RUN_DIR/duet-setup.
 KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
 EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl with its tuple
-[ "$EMBEDDED" = "1" ] || [ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
+ASKED="$TUPLE"
 RUN_FANOUT="<depth words: +claude, none, or empty>"   # this run only, never saved (Arguments: Fan-out)
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
+WHY=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup" 2>&1 >/dev/null) || { printf '%s\n' "$WHY" >&2; exit 1; }
+[ "$EMBEDDED" = "1" ] || [ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 printf '%s %s\n' "$QUOTA_BACKOFF" "$QUOTA_MAX_WAITS" > "$RUN_DIR/quota"   # the step checks run in fresh shells
 # Step 5 runs in a fresh shell: the skip lives in a file. Embedded: /duet-impl's Step 3c owns every fix.
 if [ "$NO_AUTO_APPLY" = "1" ] || [ "$EMBEDDED" = "1" ]; then : > "$RUN_DIR/no-auto-apply"; fi
@@ -698,7 +700,7 @@ if [ -e "$RUN_DIR/snapshot.stale" ]; then
   echo "Snapshot stale — skipping the apply prompt; this REJECT verdict is reported only."
   SKIP_AUTO_APPLY=1
 fi
-UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR") || UNREAD="unknown"
+UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "import json, sys; print(*(json.load(open(sys.argv[1])).get('unread_groups') or []), sep=',')" "$RUN_DIR/verdict.json") || UNREAD="unknown"   # the verdict's own list: a late reply is not in it
 if [ -n "$UNREAD" ]; then
   echo "File group(s) $UNREAD not read — skipping the apply prompt; re-run the review first."
   SKIP_AUTO_APPLY=1
@@ -757,7 +759,7 @@ Collect what each family did and what the provider records say:
 [ -e "$RUN_DIR/embedded" ] || : > "$RUN_DIR/koji-done"   # standalone (no embedded marker): the session's /wrap removes this run dir
 [ -e "$RUN_DIR/snapshot.stale" ] && echo "⚠ SNAPSHOT STALE: the tree changed while this embedded review ran — the verdict is forced to REJECT"
 cat "$RUN_DIR/shapes"   # each family's shape and effort (Step 2)
-UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR") || UNREAD="unknown"
+UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "import json, sys; print(*(json.load(open(sys.argv[1])).get('unread_groups') or []), sep=',')" "$RUN_DIR/verdict.json") || UNREAD="unknown"   # the verdict's own list: a late reply is not in it
 [ -z "$UNREAD" ] || echo "⚠ NOT READ: no reviewer read file group(s) $UNREAD of $RUN_DIR/diff.groups — the verdict is forced to REJECT; re-run the review"
 # Each call: validated or failed, and line 1 of its outside record (the provider
 # that answered, its effort after agy's clamp), then that call's ⚠ notes.

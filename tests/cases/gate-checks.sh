@@ -52,6 +52,8 @@ test_the_list_is_read_whatever_the_editor_wrote() {
     _repo; echo .koji.yaml > "$P/.git/info/exclude"; printf '%s\n  - "web/* => npm test"\n' "$key" > "$P/.koji.yaml"
     _change web/a.js; _gc; assert_eq "npm test" "$OUT" "$key"
   done
+  printf '  gate_checks:\n    - "web/* => false"\n' > "$P/.koji.yaml"; _gc
+  assert_exit 1 "$RC" "an indented list is never 'no list'"; assert_file_contains "line 1: gate_checks must be at the start" "$TMP/err"
   printf 'gate_checks:\n  - "a => b"\nwrap:\n  x: y\ngate_checks:\n  - "c => d"\n' > "$P/.koji.yaml"
   _gc; assert_exit 1 "$RC" "two lists, with another key between them"; assert_file_contains "line 5: gate_checks is listed twice" "$TMP/err"
 }
