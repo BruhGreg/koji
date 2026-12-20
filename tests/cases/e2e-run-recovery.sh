@@ -164,7 +164,7 @@ test_e2e_receipts_verdicts_and_blocking_gate_lifecycle() {
   : > "$RUN/gate-final-fixes-1-attempt-0.base"; : > "$RUN/final-fixes-1.unreviewed"   # step 3 marks a round whose review did not run
   _cut_block "$KOJI/duet-impl/SKILL.md" "preserved existing BLOCKED status" "$TMP/s3c.sh"
   RC=0
-  ( export KOJI RUN_DIR="$RUN" CHOICE="" ; bash "$TMP/s3c.sh" ) > "$TMP/s3c.out" 2>&1 || RC=$?
+  ( export KOJI RUN_DIR="$RUN" PROJECT_ROOT="$REPO" CHOICE="" ; bash "$TMP/s3c.sh" ) > "$TMP/s3c.out" 2>&1 || RC=$?
   assert_exit 0 "$RC" "$(cat "$TMP/s3c.out")"
   assert_file_contains "preserved existing BLOCKED status" "$TMP/s3c.out"
   assert_eq "BLOCKED (gate core)" "$(cat "$RUN/final-result")" "Step 3c never overwrites BLOCKED"

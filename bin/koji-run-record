@@ -687,6 +687,8 @@ def required_checks(run_dir, gate, attempt):
             if lines(g, a, "idle") is None:
                 by_hand.update(frozen)
         for x in load_receipts(run_dir, g):
+            if g == "final-fixes-0" and x.get("listed"):
+                continue   # each final review lists its own again: its .checks names them
             names.append(receipt_name(x))
             if not x.get("listed"):
                 by_hand.add(names[-1])

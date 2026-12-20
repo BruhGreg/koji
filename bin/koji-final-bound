@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # /duet-impl Step 3c: does the result still belong to the code that was reviewed?
 #
-#   koji-final-bound <run-dir> <round> as-is|before-apply|apply
+#   koji-final-bound <run-dir> as-is|before-apply|apply
 #
 # Run it in the project root. The checkout must be the tree that the last review
 # read (the final review, or the review of a fix round), and that review's checks
@@ -10,17 +10,17 @@
 # apply: after it. Only then may the checkout differ, and only with such a ruling.
 set -u
 BIN=$(cd "$(dirname "$0")" && pwd -P)
-[ "$#" -eq 3 ] && [ -d "$1" ] || { echo "usage: koji-final-bound <run-dir> <round> as-is|before-apply|apply" >&2; exit 2; }
-run="$1"; n="$2"; fx="$run/final-fixes-$n"
+[ "$#" -eq 2 ] && [ -d "$1" ] || { echo "usage: koji-final-bound <run-dir> as-is|before-apply|apply" >&2; exit 2; }
+run="$1"; n=$("$BIN/koji-loop" get "$run" final round) || exit 1; fx="$run/final-fixes-$n"
 [ ! -e "$fx.unreviewed" ] || exit 0   # already an open finding: the owner decides on it
 if [ -f "$run/gate-final-fixes-$n-attempt-0.base" ]; then k="$n"
 elif [ -f "$fx.from" ]; then k=$(cat "$fx.from")   # nothing to fix: step 1 wrote the last reviewed round, 0 for the final review
 else exit 0; fi   # nothing to compare with: the last fixes were never verified
 if [ "$k" = 0 ]; then tree="$run/final.tree"; again="Step 3b, the final review"; else tree="$run/gate-final-fixes-$k-attempt-0.tree"; again="from step 3"; fi
-if [ "$3" != apply ] || [ ! -e "$fx.applying" ] || ! grep -q '"ruling": "fix"' "$run/final-open-$n.json"; then
+if [ "$2" != apply ] || [ ! -e "$fx.applying" ] || ! grep -q '"ruling": "fix"' "$run/final-open-$n.json"; then
   "$BIN/koji-tree-snapshot" same "$tree" >/dev/null 2>&1 ||
     { echo "STALE: the checkout is not the code that was reviewed. Repeat $again."; exit 1; }
 fi
 why=$("$BIN/koji-run-record" gate-check "$run" "final-fixes-$k" --attempt 0 --tree "$tree" --optional 2>&1) ||
   { echo "STALE: $why"; echo "Repeat $again."; exit 1; }
-[ "$3" != before-apply ] || : > "$fx.applying"
+[ "$2" != before-apply ] || : > "$fx.applying"

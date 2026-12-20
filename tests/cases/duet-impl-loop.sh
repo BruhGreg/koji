@@ -164,6 +164,8 @@ test_final_review_without_fixes_still_binds_the_result_to_its_tree() {
   cp "$TMP/a.before" "$P/a.txt"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq PASS "$(cat "$TMP/run/final-result")"
   ( cd "$P" && "$KOJI/bin/koji-run-record" receipt "$TMP/run" final-fixes-0 --attempt 0 --tree "$TMP/run/final.tree" --check unit --cmd unit --exit 1 ) >/dev/null
   CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "a check that failed since"; assert_file_contains "unit: failed" "$TMP/out"
+  _cut '### Step 3b — Final' 1 "$TMP/3b.sh"; _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; _run "$TMP/3c-1.sh"
+  assert_file_contains "unit: failed" "$TMP/out" "no list has it, so the next final review owes it too"; assert_file_contains "fix 1 finding(s)" "$TMP/out"
 }
 
 test_final_round_after_accepted_unverified_fixes_can_still_finish() {
@@ -192,9 +194,12 @@ test_final_review_runs_the_listed_checks_for_the_last_segment() {
   # The command itself was wrong: the final review runs again, and the old command is not owed any more.
   printf 'gate_checks:\n  - "web/* => test -e %s/up"\n' "$TMP" > "$P/.koji.yaml"; echo y >> "$P/web/client.ts"
   _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; _run "$TMP/3c-1.sh"; assert_file_contains "fix 1 finding(s)" "$TMP/out"; assert_file_not_contains "exit 3" "$TMP/out"
+  _run "$TMP/3c-2.sh"; [ -e "$TMP/run/final-fixes-1.unreviewed" ]; assert_exit 0 $? "its fix review never ran"
   # It failed only for a moment: the same tree and verdict, and no fix round that waits for a review.
   : > "$TMP/up"; _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; _run "$TMP/3c-1.sh"; assert_file_contains "nothing to fix" "$TMP/out" "$(cat "$TMP/out")"
-  _run "$TMP/3c-2.sh"; assert_file_contains "0 open finding(s)" "$TMP/out"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  _run "$TMP/3c-2.sh"; assert_file_contains "0 open finding(s)" "$TMP/out"
+  echo unseen >> "$P/a.txt"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "the mark of the earlier round does not switch this off"
+  sed '$d' "$P/a.txt" > "$TMP/a" && cp "$TMP/a" "$P/a.txt"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
 }
 
 test_final_round_one_fixes_the_highs_with_one_review() {
@@ -333,9 +338,9 @@ test_final_a_check_that_fails_after_step_3_stops_the_record() {
   CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "no fix ruling: nothing was applied, so nothing may move it"
   printf '[{"fingerprint":"c.txt:3:perf","ruling":"fix","reason":"cheap","fix":"cache it"}]' > "$TMP/run/arbiter-1.json"; _run "$TMP/3c-3.sh"
   CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "someone else's edit, while the owner was asked"
-  ( cd "$P" && "$FB" "$TMP/run" 1 before-apply ) > "$TMP/out"; assert_exit 1 $? "so nothing is applied on top of it"
+  ( cd "$P" && "$FB" "$TMP/run" before-apply ) > "$TMP/out"; assert_exit 1 $? "so nothing is applied on top of it"
   sed '$d' "$P/a.txt" > "$TMP/a" && cp "$TMP/a" "$P/a.txt"
-  ( cd "$P" && "$FB" "$TMP/run" 1 before-apply ) > "$TMP/out"; assert_exit 0 $? "$(cat "$TMP/out")"; printf 'moved\n' >> "$P/a.txt"
+  ( cd "$P" && "$FB" "$TMP/run" before-apply ) > "$TMP/out"; assert_exit 0 $? "$(cat "$TMP/out")"; printf 'moved\n' >> "$P/a.txt"
   CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "the owner's applied fixes move the tree: $(cat "$TMP/out")"
   # Step 3 again: what moved is an open HIGH, and Record then runs.
   _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"
