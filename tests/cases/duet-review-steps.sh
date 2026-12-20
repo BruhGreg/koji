@@ -154,12 +154,25 @@ s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 1 — Scope the diff"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
 b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-memory", sys.argv[3]).replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 b = b.replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto").replace("<depth words: +claude, none, or empty>", "")
-b = b.replace('"$KOJI"/bin/koji-config set duet_setup "$TUPLE"', ':')
 open(sys.argv[2], "w").write(b + "\n")
 PY
   RC=0
   ( export KOJI TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; [ "$#" = 0 ] || export "$@"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
   RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
+}
+
+test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
+  local saved='codex|max|max|opus|both|none'
+  _cfg() { env KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" "$@"; }
+  _cfg set duet_setup "$saved" >/dev/null
+  _step1 STAGED=1 SETUP_RUN_ONLY=1
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$saved" "$(_cfg get duet_setup)" "this run only: the saved pick stays"
+  assert_file_contains '"source": "run-only"' "$RUN_DIR/run-record.json"
+  _step1 STAGED=1 EMBEDDED=1
+  assert_eq "$saved" "$(_cfg get duet_setup)" "embedded: never saved"
+  _step1 STAGED=1
+  assert_eq 'codex|high|high|inherit|one|auto' "$(_cfg get duet_setup)" "an ordinary run saves it"
 }
 
 test_step_1_snaps_the_run_dir() {

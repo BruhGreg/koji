@@ -477,6 +477,7 @@ test_an_outside_leg_names_its_slot_and_retries_once() {
   _run "$TMP/collect.sh" KOJI="$TMP/fk" attempt=0 LEG=outside
   assert_file_contains "run this leg's dispatch block once more" "$TMP/out"
   [ -e "$(_g outside.retried)" ] && [ ! -e "$(_s agy.json)" ]; assert_exit 0 $? "a marker per leg, no slot"
+  [ ! -e "$(_g outside.exit)" ]; assert_exit 0 $? "the first call's status is gone: an early collect cannot read it"
   printf '[%s]' "$(_f medium 2 perf)" > "$TMP/oe.reply"
   _run "$TMP/leg.sh" KOJI="$TMP/fk" attempt=0 LEG=outside
   assert_file_contains "re-output ONLY the array" "$(_g outside.prompt)" "the retry asks for the array again"
@@ -699,11 +700,15 @@ test_a_codex_lead_confirms_and_keeps_its_own_archive() {
   assert_eq "claude+codex-confirm" "$(head -n1 "$(_g backend.txt)")"
   [ -s "$(_g codex-verdict.json)" ] && [ -s "$(_s codex.json)" ]; assert_exit 0 $? "the lead's verdict is set aside, its slot kept"
   printf '[]' > "$(_s agy.json)"; printf '[]' > "$(_s claude.json)"; printf 'QUOTA\n' > "$(_g agy.unavailable)"; printf 'x\n' > "$(_g codex.retried)"
+  printf '75\n' > "$(_g agy.exit)"; printf '75\n' > "$(_g outside.exit)"; printf '75\n' > "$(_g agy.cross.exit)"; printf '0\n' > "$(_g codex.exit)"; : > "$(_g outside.retried)"
   _run "$TMP/2c.sh" "$L" PATH="$(_clis agy)"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_file_contains "legs = outside" "$TMP/out"
   [ ! -e "$(_s agy.json)" ] && [ ! -e "$(_s claude.json)" ] && [ ! -e "$(_g agy.unavailable)" ]; assert_exit 0 $? "the outside slots are cleared"
   [ -s "$(_s codex.json)" ] && [ -e "$(_g codex.retried)" ]; assert_exit 0 $? "the lead's archive (codex) survives the re-entry"
+  [ ! -e "$(_g agy.exit)" ] && [ ! -e "$(_g outside.exit)" ] && [ ! -e "$(_g agy.cross.exit)" ] && [ -e "$(_g codex.exit)" ]
+  assert_exit 0 $? "no old outside status: a finished call is replayed, never read as the new one"
+  [ -e "$(_g outside.retried)" ]; assert_exit 0 $? "a spent retry stays: its prompt carries the reminder, and a replay must match it"
   printf 'ERROR\n' > "$(_g outside.unavailable)"
   _run "$TMP/merge.sh" "$L" attempt=0
   assert_file_contains "passes on the lead's verdict alone" "$TMP/out"
@@ -938,9 +943,8 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("## Step 1 — Identify checkpoints"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
 b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
-b = b.replace("<resolved-path>", "plan.md").replace("<EFFECTIVE tuple>", "codex|high|high|inherit|one|auto")
+b = b.replace("<resolved-path>", "plan.md").replace("<EFFECTIVE tuple>", "${T_TUPLE:-codex|high|high|inherit|one|auto}")
 b = b.replace("<final-review depth words: +claude, none, or empty>", "")
-b = b.replace('"$KOJI"/bin/koji-config set duet_setup "$TUPLE"', ':')
 b = b.replace("<walk id the phrase names, or empty>", "${T_WALK:-}").replace("<the scope the phrase gives it, or empty>", "${T_SCOPE:-}")
 open(sys.argv[2], "w").write(b + "\n")
 PY
@@ -958,6 +962,25 @@ test_step_1_refuses_a_walked_plan_without_a_listed_walk_name() {
   assert_file_contains "name the walk" "$TMP/out"
   T_WALK='a b' _step1 "walks: [A]"
   assert_exit 1 "$RC" "a bad id"
+}
+
+test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
+  local cfg="$KOJI/bin/koji-config" saved='codex|max|max|opus|both|none'
+  "$cfg" set duet_setup "$saved" >/dev/null
+  SETUP_RUN_ONLY=1 _step1 "status: pending"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$saved" "$("$cfg" get duet_setup)" "this run only: the saved pick stays"
+  assert_eq 'codex|high|high|inherit|one|auto' "$(cat "$RUN1/duet-setup")" "the run has its own"
+  assert_file_contains '"source": "run-only"' "$RUN1/run-record.json"
+  _step1 "status: pending"
+  assert_eq 'codex|high|high|inherit|one|auto' "$("$cfg" get duet_setup)" "an ordinary run saves it"
+}
+
+test_step_1_names_the_arbiter() {
+  _step1 "status: pending"
+  assert_file_contains "| Arbiter: lead high inherit | Gate legs:" "$TMP/out" "the lead has no deadline"
+  T_TUPLE='codex|high|high|inherit|one|auto|agy=gemini-4-carbon:xhigh,arbiter=agy' _step1 "status: pending"
+  assert_file_contains "| Arbiter: agy xhigh gemini-4-carbon 1800s | Gate legs:" "$TMP/out"
 }
 
 test_step_1_records_the_walk_and_its_scope() {

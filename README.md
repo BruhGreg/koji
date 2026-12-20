@@ -106,7 +106,7 @@ Global preferences (`commit_strategy` — `together` | `split` | `amend-if-same-
 
 ## Notable features
 
-**Review and recovery.** Set each provider's model, effort, and angle timeouts in [reviewer options](references/reviewer-backend.md#reviewer-options). Plan [file groups](duet-impl/references/gate-areas.md) or use [separate worktrees](duet-impl/references/parallel-slices.md) for independent tasks. From the original checkout, run `bin/koji-run-record progress "$RUN_DIR"` to see activity. `resume` prints the next verified step and stops if state is stale.
+**Review and recovery.** Set each provider's model, effort, and timeouts (single passes and angles) in [reviewer options](references/reviewer-backend.md#reviewer-options); say "this run only" to keep your saved setup. Plan [file groups](duet-impl/references/gate-areas.md) or use [separate worktrees](duet-impl/references/parallel-slices.md) for independent tasks. From the original checkout, run `bin/koji-run-record progress "$RUN_DIR"` to see activity. `resume` prints the next verified step and stops if state is stale.
 
 **Session choices.** Use `guide.md#setup` to load a section and `<!-- pin -->` to keep a startup entry. Wrap suggests companion tests and links its cleanup report. To compare an existing pre-push check with wrap, run `bin/koji-checks pre-push 'your test command'`. This records timing and preserves the command's exit status. It installs no hooks.
 

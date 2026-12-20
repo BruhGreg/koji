@@ -65,6 +65,10 @@ test_2c_counts_sections_and_previously_loaded_plans_in_fresh_shells() {
     assert_contains 'Counted: ~4 tokens | working docs: ~5 tokens' "$out" "$shell totals"
     assert_file_contains 'load-on-kick-off 16' "$SZ" "$shell section bytes"
     assert_file_contains 'plan:docs/research/note.md 8' "$SZ" "$shell working bytes"
+    # One plan recorded three times, in three spellings: its last size counts, once.
+    printf 'plan:docs/plans/my auto.md 4000\nplan:docs/plans/./my auto.md 400\nplan:%s/docs/plans/my auto.md 40\n' "$TMP/r" > "$SZ"
+    out=$(cd "$TMP/r" && "$shell" "$block" 2>&1)
+    assert_contains 'working docs: ~12 tokens' "$out" "$shell: one size per plan"
     : > "$SZ"
     out=$(cd "$TMP/r" && "$shell" "$TMP/load.sh" 2>&1)
     assert_contains 'Counted: ~0 tokens | working docs: ~0 tokens' "$out" "$shell empty"

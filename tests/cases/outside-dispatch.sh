@@ -913,7 +913,21 @@ test_a_crlf_counts_as_two_characters_at_the_cap() {
   assert_file_contains "REVIEW-THIS-BODY" "$TMP/rec/codex.taskcopy" "one over the cap (CRLFs counted as two) goes by file"
 }
 
-test_a_linked_worktree_keeps_inline_under_the_cap_and_refuses_over_it() {
+_run_in() {   # _run_in <checkout> [VAR=value ...]  →  RC, $TMP/run/x.{raw,err,provider}
+  local co="$1"; shift
+  rm -f "$TMP/rec/codex.taskpath" "$TMP/rec/codex.taskcopy"; RC=0
+  env "$@" PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$co" "$TMP/run/x.provider" --expect findings \
+    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
+}
+_goes_by_file_in() {   # _goes_by_file_in <git dir> <label> — after _run_in: the body went through a file there, now gone
+  assert_exit 0 "$RC" "$2: $(cat "$TMP/run/x.err")"
+  assert_contains "$(cd "$1" && pwd -P)/koji-codex." "$(cat "$TMP/rec/codex.taskpath" 2>/dev/null)" "$2: in its own git directory"
+  assert_file_contains "REVIEW-THIS-BODY" "$TMP/rec/codex.taskcopy" "$2: the whole body"
+  assert_file_contains "You may read that one file even when it is outside the repository folder" "$TMP/rec/codex.stdin" "$2"
+  if [ -e "$(dirname "$(cat "$TMP/rec/codex.taskpath")")" ]; then _fail "$2: the task folder was left behind"; else _ok; fi
+}
+
+test_a_linked_worktree_goes_by_file_over_the_cap() {
   _setup codex
   [ -e "$TMP/wt/.git" ] || git -C "$TMP/repo" worktree add -q "$TMP/wt" 2>/dev/null
   printf 'REVIEW-THIS-BODY\n' > "$TMP/prompt"
@@ -921,12 +935,35 @@ test_a_linked_worktree_keeps_inline_under_the_cap_and_refuses_over_it() {
   env PATH="$PATH_FAKE" "$OUT_EXEC" 30 xhigh "$TMP/wt" "$TMP/run/x.provider" --expect findings \
     < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
   assert_exit 0 "$RC" "under the cap a worktree loses nothing"
-  RC=0
-  env PATH="$PATH_FAKE" KOJI_CODEX_MAX_PROMPT=10 "$OUT_EXEC" 30 xhigh "$TMP/wt" "$TMP/run/x.provider" --expect findings \
-    < "$TMP/prompt" > "$TMP/run/x.raw" 2> "$TMP/run/x.err" || RC=$?
-  assert_exit 75 "$RC" "over the cap with a .git file: no call"
-  assert_file_contains "cannot go by file" "$TMP/run/x.err"
-  assert_file_contains "codex: codex skipped" "$TMP/run/x.provider"
+  local gd; gd=$(git -C "$TMP/wt" rev-parse --absolute-git-dir)
+  _run_in "$TMP/wt" KOJI_CODEX_MAX_PROMPT=10
+  _goes_by_file_in "$gd" "a linked worktree"
+  assert_eq "" "$(git -C "$TMP/wt" status --porcelain)" "git status never sees it"
+  # An inherited GIT_DIR (a git hook sets it) must not send the prompt to another checkout.
+  [ -d "$TMP/other/.git" ] || git init -q "$TMP/other"
+  _run_in "$TMP/wt" KOJI_CODEX_MAX_PROMPT=10 GIT_DIR="$TMP/other/.git"
+  assert_contains "$(cd "$gd" && pwd -P)/koji-codex." "$(cat "$TMP/rec/codex.taskpath" 2>/dev/null)" "GIT_DIR is ignored"
+  # A git directory koji cannot write: no handover, no call.
+  chmod 555 "$gd"
+  if [ -w "$gd" ]; then _ok; else   # root can always write
+    _run_in "$TMP/wt" KOJI_CODEX_MAX_PROMPT=10
+    assert_exit 75 "$RC" "an unwritable git directory: no call"
+    assert_file_contains "cannot go by file" "$TMP/run/x.err"
+    assert_file_contains "codex: codex skipped" "$TMP/run/x.provider"
+  fi
+  chmod 755 "$gd"
+}
+
+test_a_submodule_goes_by_file_over_the_cap() {
+  _setup codex
+  printf 'REVIEW-THIS-BODY\n' > "$TMP/prompt"
+  local g=(git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always)
+  rm -rf "$TMP/lib" "$TMP/super"; git init -q "$TMP/lib"; git init -q "$TMP/super"
+  ( cd "$TMP/lib" && echo a > a && "${g[@]}" add a && "${g[@]}" commit -qm a )
+  ( cd "$TMP/super" && "${g[@]}" submodule add -q "$TMP/lib" sub && "${g[@]}" commit -qm sub ) >/dev/null 2>&1
+  [ -f "$TMP/super/sub/.git" ]; assert_exit 0 $? "the submodule has a .git file"
+  _run_in "$TMP/super/sub" KOJI_CODEX_MAX_PROMPT=10
+  _goes_by_file_in "$TMP/super/.git/modules/sub" "a submodule"
 }
 
 # --- --leg: the review legs (0.13.0) -------------------------------------------------------

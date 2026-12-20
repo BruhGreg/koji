@@ -382,6 +382,34 @@ test_a_read_only_state_dir_still_removes_the_run_dir() {
   assert_not_contains "run dir not removed" "$out"
   chmod 755 "$TMP/state"
 }
+test_a_read_only_state_dir_says_why_a_run_dir_stays() {
+  _proj; local R1 R2 R3 R4 R5 R6 R7 out; R1=$(_run); _sc snap "$R1" >/dev/null; _done "$R1"   # registered while it could write
+  R2=$(_run); R3=$(_run)
+  _ro "$TMP/state/scratch" || { _ok; return; }
+  out=$(_sc finish "$R1"); [ -d "$R1" ]; assert_exit 0 $? "stays"
+  assert_contains "(cannot write $TMP/state/scratch)" "$out"
+  _sc snap "$R2" --allow-unregistered >/dev/null 2>&1; _sc snap "$R3" --allow-unregistered >/dev/null 2>&1
+  mkdir -p "$R2/work"; git init -q "$R2/work/co"; _done "$R2"
+  out=$(_sc finish "$R2"); assert_contains "(holds a git checkout: work/co)" "$out"
+  mv "$R3" "$R3.old"; cp -R "$R3.old" "$R3"; _done "$R3"   # the marker came along, the folder is another one
+  out=$(_sc finish "$R3"); [ -d "$R3" ]; assert_exit 0 $? "a copy stays"
+  assert_contains "replaced since it was registered" "$out"
+  # Replaced while lsof runs: the identity is read last, right before the removal.
+  R4=$(_run); _sc snap "$R4" --allow-unregistered >/dev/null 2>&1; _done "$R4"
+  cp "$TMP/fakebin/lsof" "$TMP/fakebin/lsof.real"
+  printf '#!/bin/sh\n[ -e "%s.old" ] || { mv "%s" "%s.old"; cp -R "%s.old" "%s"; echo new > "%s/mine"; }\nexec "%s" "$@"\n' "$R4" "$R4" "$R4" "$R4" "$R4" "$R4" "$TMP/fakebin/lsof.real" > "$TMP/fakebin/lsof"
+  out=$(_sc finish "$R4"); [ -f "$R4/mine" ]; assert_exit 0 $? "a folder that came during lsof stays: $out"
+  # Another unregistered run of this checkout: its own marker matches its own folder.
+  R5=$(_run); _sc snap "$R5" --allow-unregistered >/dev/null 2>&1; _done "$R5"
+  R6=$(_run); _sc snap "$R6" --allow-unregistered >/dev/null 2>&1; echo new > "$R6/mine"
+  printf '#!/bin/sh\n[ -e "%s.old" ] || { mv "%s" "%s.old"; mv "%s" "%s"; }\nexec "%s" "$@"\n' "$R5" "$R5" "$R5" "$R6" "$R5" "$TMP/fakebin/lsof.real" > "$TMP/fakebin/lsof"
+  out=$(_sc finish "$R5"); [ -f "$R5/mine" ]; assert_exit 0 $? "another run that took the name during lsof stays: $out"
+  # The same inode (Linux reuses them), but a run that is not done.
+  R7=$(_run); _sc snap "$R7" --allow-unregistered >/dev/null 2>&1; _done "$R7"
+  printf '#!/bin/sh\nrm -f "%s/koji-done"\nexec "%s" "$@"\n' "$R7" "$TMP/fakebin/lsof.real" > "$TMP/fakebin/lsof"
+  out=$(_sc finish "$R7"); [ -d "$R7" ]; assert_exit 0 $? "an unfinished run on the same inode stays: $out"
+  chmod 755 "$TMP/state/scratch"
+}
 test_an_unwritable_registry_folder_fails_at_once() {
   _proj; local R0 R out t; R0=$(_run); _sc snap "$R0" >/dev/null   # registered while it can write
   _ro "$TMP/state/scratch" || { _ok; return; }
@@ -397,7 +425,7 @@ test_the_fallback_keeps_a_done_run_dir_outside_the_disposable_places() {
   local R out; R="$TMP/elsewhere/run.1"; mkdir -p "$R"; _done "$R"
   out=$(_sc finish "$R"); assert_exit 0 $? "finish"
   [ -d "$R" ] && _ok || _fail "a run dir outside TMPDIR, /tmp and the checkout was removed"
-  assert_contains "run dir not removed" "$out"
+  assert_contains '(outside $TMPDIR, /tmp and this checkout)' "$out"
   chmod 755 "$TMP/state"
 }
 
@@ -488,7 +516,42 @@ test_finish_keeps_a_run_dir_that_clean_refused_when_the_registry_writes() {
   local R out; R=$(_run); _sc snap "$R" >/dev/null
   mv "$R" "$R.old"; mkdir "$R"; _done "$R"
   out=$(_sc finish "$R"); [ -d "$R" ]; assert_exit 0 $? "stays: $out"
-  assert_contains "run dir not removed" "$out"
+  assert_contains "$(cd "$R" && pwd -P) (replaced since it was registered)" "$out"
+}
+
+test_finish_names_the_nested_checkout_that_keeps_a_run_dir() {
+  _proj
+  local R out; R=$(_run); _sc snap "$R" >/dev/null
+  git init -q "$R/work/review"$'\t'"1"; _done "$R"
+  out=$(_sc finish "$R"); [ -d "$R/work" ]; assert_exit 0 $? "a nested checkout is never deleted"
+  assert_contains "(holds a git checkout: work/review 1)" "$out" "named, and the tab is a space"
+  assert_eq 8 "$(awk -F'\t' '/holds a git checkout/ { print NF; exit }' "$TMP/state/scratch/"*.log)" "the log keeps its columns"
+  out=$(_sc clean); assert_contains "holds a git checkout: work/review 1" "$out" "clean says it too"
+}
+
+test_finish_gives_each_run_its_own_reason_when_two_share_a_name() {
+  _proj
+  local A B out; A="$TMP/tmp/dup"; B="$TMP/tmp/sub/dup"; mkdir -p "$A" "$B"
+  _sc snap "$A" >/dev/null; _sc snap "$B" >/dev/null
+  mv "$B" "$B.old"; mkdir "$B"; _done "$B"
+  git init -q "$A/work/co"; _done "$A"
+  out=$(_sc finish "$A" "$B"); A=$(cd "$A" && pwd -P); B=$(cd "$B" && pwd -P)
+  assert_contains "$A (holds a git checkout: work/co)" "$out"
+  assert_contains "$B (replaced since it was registered)" "$out"
+  assert_eq "" "$(find "$TMP/state/scratch" -name '.why.*')" "its private file is gone"
+}
+
+test_a_git_file_itself_is_never_disposable() {
+  _proj; git -C "$P" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m x 2>/dev/null
+  git -C "$P" worktree add -q --detach "$TMP/tmp/wt" || { _fail "worktree"; return; }
+  local out rc=0; out=$(_sc add "$TMP/tmp/wt/.git" 2>&1) || rc=$?
+  assert_exit 2 "$rc" "refused"; assert_contains "a .git path" "$out"
+  # Nothing inside one either, whichever checkout it belongs to.
+  git init -q "$TMP/tmp/other"
+  for rc in .git/HEAD .git/objects; do
+    out=$(_sc add "$TMP/tmp/other/$rc" 2>&1) && _fail "$rc was registered" || assert_contains "a .git path" "$out"
+  done
+  out=$(_sc add "$TMP/tmp/wt" 2>&1) && _fail "a checkout was registered" || _ok
 }
 
 test_a_stale_lock_in_a_read_only_registry_does_not_hang() {

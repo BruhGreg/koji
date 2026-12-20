@@ -106,7 +106,7 @@ wrap:
 
 ## 重要功能
 
-**審查與復原。** 在[審查選項](references/reviewer-backend.md#reviewer-options)中，分別設定各提供者的模型、推理強度與各角度的逾時秒數。可先規劃[檔案分組](duet-impl/references/gate-areas.md)，或讓獨立任務各用[一個工作樹](duet-impl/references/parallel-slices.md)。在原工作樹執行 `bin/koji-run-record progress "$RUN_DIR"` 可查看進度。`resume` 會顯示已驗證的下一步，若狀態過期則停止。
+**審查與復原。** 在[審查選項](references/reviewer-backend.md#reviewer-options)中，分別設定各提供者的模型、推理強度與逾時秒數（單次審查與各角度）；說「只用這一次」就不會改動已儲存的設定。可先規劃[檔案分組](duet-impl/references/gate-areas.md)，或讓獨立任務各用[一個工作樹](duet-impl/references/parallel-slices.md)。在原工作樹執行 `bin/koji-run-record progress "$RUN_DIR"` 可查看進度。`resume` 會顯示已驗證的下一步，若狀態過期則停止。
 
 **工作階段選項。** 用 `guide.md#setup` 載入指定章節，加上 `<!-- pin -->` 保留啟動項目。`/wrap` 會建議相關測試，並附上清理報告連結。可用 `bin/koji-checks pre-push '測試指令'` 比對推送前與 `/wrap` 的檢查。它會記錄耗時，保留原指令的結束狀態，不會安裝 Git 掛鉤。
 

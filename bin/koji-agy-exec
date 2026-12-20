@@ -105,11 +105,11 @@ open(sys.argv[4], "w", encoding="utf-8").write(t)' \
 # Measured on agy 1.5.18: a 376 KB prompt reached the model as its first ~190 KB
 # plus `<truncated N bytes>`. So above the cap the whole task goes into a file
 # and agy gets a short prompt that points at it (the agy fan-out experiment read
-# a 441 KB diff this way). The file lives in the repository's .git directory:
-# inside agy's reading boundary (the repo; allowNonWorkspaceAccess is off) and
-# invisible to git status, the tree fingerprint and the snapshot. A linked
-# worktree or a submodule has a .git FILE: there agy is skipped as before and
-# the next provider answers. Size = UTF-8 bytes of the composed text, NOT the
+# a 441 KB diff this way). The file lives in the repository's git directory,
+# invisible to git status, the tree fingerprint and the snapshot. In a linked
+# worktree or a submodule that directory is outside the workspace: the allow rule
+# below names the file, and agy 1.6.1 then reads it (live, bypass on and off).
+# Size = UTF-8 bytes of the composed text, NOT the
 # JSON line: json.dumps escapes every non-ASCII char to \uXXXX, which would push
 # a ~90 KB CJK prompt over the cap.
 MAX_PROMPT="${KOJI_AGY_MAX_PROMPT:-160000}"
@@ -122,10 +122,6 @@ if [ "$PROMPT_BYTES" -gt "$MAX_PROMPT" ]; then
   # count such as 164290 must never look like an HTTP 429. Sizes go in notes.
   if TASK_DIR=$(koji_handover_dir agy "$PROJECT_ROOT" "$WORK/body"); then
     note "agy reads this $((PROMPT_BYTES / 1024)) KB prompt from a file — over the ~190 KB it accepts inline (koji's cap: KOJI_AGY_MAX_PROMPT)"
-    if [ "${KOJI_AGY_AUTO_DEADLINE:-0}" = 1 ] && [ "$EFFORT" = high ] && [ "$TIMEOUT" = 900 ]; then
-      TIMEOUT=1800
-      note "file handover extends the default deadline from 900s to 1800s"
-    fi
     koji_handover_pointer "$TASK_DIR/task.md" > "$WORK/pointer" \
       || { echo "koji-agy-exec: cannot compose the file-handover prompt — no call made" >&2; exit 125; }
     python3 -c 'import sys
@@ -135,7 +131,7 @@ open(sys.argv[4], "w", encoding="utf-8").write(r(sys.argv[1]) + r(sys.argv[2]) +
       || { echo "koji-agy-exec: cannot compose the file-handover prompt — no call made" >&2; exit 125; }
   else
     TASK_DIR=""
-    note "agy skipped — the prompt is $((PROMPT_BYTES / 1024)) KB, over koji's cap for agy, and $PROJECT_ROOT has no .git directory to hand it over in (a linked worktree or submodule?)"
+    note "agy skipped — the prompt is $((PROMPT_BYTES / 1024)) KB, over koji's cap for agy, and koji cannot write it into a git directory of $PROJECT_ROOT"
     echo "koji-agy-exec: the prompt is over koji's size cap for agy and cannot go by file — no call made" >&2
     exit 75
   fi
@@ -533,6 +529,7 @@ _lead_still() {   # the lead's family checked above must hold at every launch: a
 
 _agy_call() {   # _agy_call <deadline> — one call; sets RC, STATUS, DENIED, AGY_ERROR, PERM_MODE, WRITE_TOOLS
   _lead_still
+  CALL_END=$(( $(date +%s) + 10#$1 ))
   ( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$1" \
       agy --input-format stream-json --output-format stream-json \
           --model "$BASE" ${EFF_ARGS[@]+"${EFF_ARGS[@]}"} \
@@ -576,9 +573,23 @@ open(sys.argv[3], "w", encoding="utf-8").write("%s\n%s\n%s\n%s\n%s\n" % (
   PERM_MODE=$(sed -n 4p "$WORK/meta"); WRITE_TOOLS=$(sed -n 5p "$WORK/meta")
 }
 
+# Slow or stuck? agy's events carry no time, so the file's last change stands in
+# for the last event. A note, never plain stderr: the classifier reads numbers there.
+_timeout_note() {
+  python3 -c 'import os, sys
+n = 0
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    n += line.startswith("{")
+if n:
+    left = max(0, int(sys.argv[2]) - int(os.path.getmtime(sys.argv[1])))
+    print("koji-note: agy was cut off after %d events; its output last changed %ds before the deadline" % (n, left))
+else:
+    print("koji-note: agy gave no output before the deadline")' "$EVENTS" "$CALL_END" >&2 2>/dev/null || true
+}
+
 _agy_settle() {   # exits on a deadline, a discarded reply or a usable reply; returns when agy gave no usable reply
   case "$RC" in
-    124) echo "koji-agy-exec: agy timed out after ${TIMEOUT}s" >&2; tail -n 20 "$RAWERR" >&2; exit 124 ;;
+    124) _timeout_note; echo "koji-agy-exec: agy timed out after ${TIMEOUT}s" >&2; tail -n 20 "$RAWERR" >&2; exit 124 ;;
     125) echo "koji-agy-exec: the deadline supervisor could not start agy" >&2; tail -n 20 "$RAWERR" >&2; exit 125 ;;
   esac
   # Without bypass the reply is used only if agy really stayed read-only. The

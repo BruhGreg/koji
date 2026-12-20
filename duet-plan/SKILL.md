@@ -102,7 +102,7 @@ if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # koji-loop
 # re-reads $RUN_DIR/duet-setup rather than trusting a variable to survive.
 KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"
+[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
 # Both outside voices (field 5 = both): the helper checks the CLIs and the
 # strategy, and writes outside-pair, the record every later block reads.
@@ -247,7 +247,7 @@ Every dispatch of the codex leg below — an ordinary round, a `both` round, the
    CE=$?; echo "$CE" > "$S2.exit"
    ```
 
-3. **On its notification:** `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair collect "$RUN_DIR" "$ROUND"`. Exit 78 or 79 stops the run, exactly as the main slot's do; anything else is recorded (`ok`, or `skipped — …`). **Never substitute** for the second slot: a skipped second critic is not an error.
+3. **On its notification:** `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair collect "$RUN_DIR" "$ROUND"`. Exit 2 (`PENDING`) → wait for its notification. Exit 78 or 79 stops the run, exactly as the main slot's do; anything else is recorded (`ok`, or `skipped — …`). **Never substitute** for the second slot: a skipped second critic is not an error.
 4. **The pair barrier.** Before 2c, before a lock-gate retry, before advancing the round (including after a main-slot `ERROR`/`TIMEOUT` at the gate), before the deadlock prompt, and before Step 3, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair verdict "$RUN_DIR" "$ROUND"`. `PENDING` (exit 2) → return control and wait for the second slot's notification. `MISSING` (exit 3: the main slot ran this round, the second never did) → `koji-plan-pair begin "$RUN_DIR" "$ROUND" --second-only`: exit 0 → launch the second block; exit 1 → launch nothing, and run `verdict` again. Only then go on.
 
 ##### 2b — codex leg: the outside voice (`ROUND_BACKEND=codex`)
@@ -263,6 +263,7 @@ Every dispatch of the codex leg below — an ordinary round, a `both` round, the
 LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$RUN_DIR/round-${ROUND}-critique.md.exit" 79 "the lead is unknown"
 LEAD_FILE="$RUN_DIR/round-${ROUND}-${LEAD_CLI}.md"
 CRITIQUE_FILE="$RUN_DIR/round-${ROUND}-critique.md"
+rm "$CRITIQUE_FILE.exit" 2>/dev/null || :   # an early collect must not read an older call's status
 [ -s "$LEAD_FILE" ] || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "plan draft missing or empty — not dispatching a critique of nothing"
 # Prompt goes to a file via koji-plan-prompt and the outside voice reads it from
 # stdin: avoids ARG_MAX / E2BIG and hand-assembled template drift (cold at lock gate).
@@ -276,6 +277,7 @@ EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "
   || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$CRITIQUE_FILE.exit" 79 "cannot read the run's duet setup — effort unresolved"
 case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac   # derived, not re-defaulted: an unexported TIMEOUT=900 does not cross a shell boundary
 
+[ -z "${WAIT:-}" ] || sleep "$WAIT"   # a lock-gate quota retry sets WAIT="${QUOTA_BACKOFF:-900}"
 # The wrapper walks the outside-voice order (outside_order) and writes who
 # answered to the .provider record; collection prints it, Step 3 saves it.
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CRITIQUE_FILE.provider" --expect verdict --setup "$RUN_DIR/duet-setup" \
@@ -303,7 +305,8 @@ When the notification arrives, **classify in prose mode** — `--prose` is manda
 # before recording anything, and koji-codex-classify defaults a missing file to
 # 1 — which is the substitution path. No status means no review happened.
 CRITIQUE_FILE="$RUN_DIR/round-${ROUND:?ROUND unset — re-substitute it in this block}-critique.md"   # fresh shell: the slot 2b filled
-[ -f "$CRITIQUE_FILE.exit" ] || { echo "FATAL: the dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
+if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record running "$CRITIQUE_FILE.provider"; then exit 2; fi   # PENDING: still running
+[ -f "$CRITIQUE_FILE.exit" ] || { echo "FATAL: the dispatch block never recorded a status. If its background task is still open, wait for the notification. Only when that task has ended, run the same block again; do not substitute." >&2; exit 79; }
 case "$(cat "$CRITIQUE_FILE.exit" 2>/dev/null)" in
   78) echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the dispatch block was malformed (bad timeout/effort/root/record/prompt) — no call was made. Fix the block; do not substitute." >&2; exit 79 ;;
@@ -331,7 +334,7 @@ esac
 On `QUOTA` / `ERROR` / `TIMEOUT`:
 
 - **Ordinary round (`LOCK_GATE=0`, record `codex` — never a `both*` record, see the `both` bullet)** — this review is not final, so **do not wait**: print `⚠ outside voice $CRITIQUE_STATE — round $ROUND reviewed by a fresh-context $LEAD_CLI reviewer`, overwrite the backend record (`printf 'codex-quota-substituted\n'` for `QUOTA`, `printf 'codex-error-substituted\n'` otherwise) into `$RUN_DIR/round-${ROUND}-backend.txt`, and run the **Claude leg below** for this same round with the same filled prompt. The next round tries the whole order again — substitution is per-review, not a mode switch. If the substituted round then reaches AGREE+AGREE, 2c's lock gate fires (the record is not `codex`), so `reviewer: codex` plus a quota hit can never lock on a Claude-only verdict.
-- **Lock gate (`LOCK_GATE=1`)** — this review IS final; **never substitute**. `QUOTA` → if `LOCK_WAITS < QUOTA_MAX_WAITS`: tell the user *"lock gate: outside-voice quota — backing off ${QUOTA_BACKOFF}s, retry $((LOCK_WAITS+1))/${QUOTA_MAX_WAITS}"*, dispatch a backgrounded `sleep "$QUOTA_BACKOFF"; <the koji-outside-exec block above>` reading the same `$PROMPT_TXT` (an identical retry that walks the whole order again; keepawake is already held), increment `LOCK_WAITS`, return control, re-classify on notification. Cap reached → go to **Deadlock at round limit** with the reason *"outside voice unavailable at the lock gate"* (its option 4 waits and retries). `ERROR` / `TIMEOUT` → `echo "VERDICT: DISAGREE: outside voice $CRITIQUE_STATE at the lock gate" > "$CRITIQUE_FILE"`: no lock this round; advance the round (2d-0) and the next round re-resolves its backend. **Pair mode:** run the pair barrier first; when `koji-loop lockable "$RUN_DIR" plan "$(koji-plan-pair verdict …)"` fails — the second critic counted and blocks, so this draft cannot lock — a `QUOTA` does not wait either: `echo "VERDICT: DISAGREE: the second outside critic disagrees — not waiting out the main slot's quota" > "$CRITIQUE_FILE"`, then advance the round (2d-0).
+- **Lock gate (`LOCK_GATE=1`)** — this review IS final; **never substitute**. `QUOTA` → if `LOCK_WAITS < QUOTA_MAX_WAITS`: tell the user *"lock gate: outside-voice quota — backing off ${QUOTA_BACKOFF}s, retry $((LOCK_WAITS+1))/${QUOTA_MAX_WAITS}"*, dispatch the block above again with `WAIT="${QUOTA_BACKOFF:-900}"` (it clears the old status, sleeps, then makes an identical retry that walks the whole order again; keepawake is already held), increment `LOCK_WAITS`, return control, re-classify on notification. Cap reached → go to **Deadlock at round limit** with the reason *"outside voice unavailable at the lock gate"* (its option 4 waits and retries). `ERROR` / `TIMEOUT` → `echo "VERDICT: DISAGREE: outside voice $CRITIQUE_STATE at the lock gate" > "$CRITIQUE_FILE"`: no lock this round; advance the round (2d-0) and the next round re-resolves its backend. **Pair mode:** run the pair barrier first; when `koji-loop lockable "$RUN_DIR" plan "$(koji-plan-pair verdict …)"` fails — the second critic counted and blocks, so this draft cannot lock — a `QUOTA` does not wait either: `echo "VERDICT: DISAGREE: the second outside critic disagrees — not waiting out the main slot's quota" > "$CRITIQUE_FILE"`, then advance the round (2d-0).
 
 - **`both` round (record `both` or `both:claude-unavailable`)** — the Claude critic is already running, in, or terminally failed; **never dispatch a second Claude**. `QUOTA` / `ERROR` / `TIMEOUT`, and `EMPTY` (no VERDICT) too. If the record already reads `both:claude-unavailable` (the Claude critic failed first), both families are gone: `printf 'both:unavailable\n' > "$RUN_DIR/round-${ROUND}-backend.txt"` and the DISAGREE terminal below. Otherwise, once the Claude critique is in with a VERDICT line, **first** `printf 'both:codex-unavailable\n' > "$RUN_DIR/round-${ROUND}-backend.txt"`, **then** `cp "$RUN_DIR/round-${ROUND}-${LEAD_CLI}-critique.md" "$CRITIQUE_FILE"` so the slot carries a critique. Record before slot: an interruption between the two leaves an empty slot under a terminal record (no consensus possible), never a Claude `AGREE` in the slot under a record that still says `both` (which 2c would read as two-family consensus). If that round then reaches AGREE+AGREE, 2c's lock gate fires (record ≠ codex), so the lock still carries a codex verdict. If the Claude critic is *also* unavailable (below), record `both:unavailable` and use the DISAGREE terminal.
 
@@ -496,6 +499,7 @@ When ROUND exceeds ROUND_LIMIT without consensus — or the reviewer is unavaila
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop sizes "$RUN_DIR"
+echo "Round limit: $("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" plan limit)"
 if [ -f "$RUN_DIR/unattended" ]; then
   : > "$RUN_DIR/no-consensus"   # Step 3 writes it into the plan's duet-note
   echo "Unattended run: do not ask — take option 1"
@@ -505,7 +509,7 @@ fi
 Unless it printed *Unattended run*, surface to the user via `AskUserQuestion`. This is the autonomy-doc "deadlocked planning consensus" case.
 
 ```
-Question: "Planning consensus not reached after $ROUND_LIMIT rounds. How to proceed?"
+Question: "Planning consensus not reached after <the printed round limit> rounds. How to proceed?"
       (or: "The reviewer is unavailable — outside-voice quota at the lock gate after $QUOTA_MAX_WAITS back-offs. How to proceed?")
 Body: include the last 2 rounds' verdicts, the `Plan size:` line and a 1-paragraph summary of the disagreement
 Options:
@@ -514,7 +518,11 @@ Options:
   3. "Abort and discard"
   4. "Wait and retry the outside-voice lock gate"   ← offered only when the deadlock came from the lock gate:
      resets LOCK_WAITS=0 and re-dispatches the lock gate's codex leg (same $PROMPT_TXT); back-off resumes
+     "One more round"                                  ← offered only when 2d-0 printed LIMIT: any other route
+     did not advance the round, and the new draft would overwrite this one
 ```
+
+**"One more round"** → `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop grant "$RUN_DIR" plan`, read `ROUND` and the mode with `koji-loop get "$RUN_DIR" plan round` and `… mode`, then go on as Checkpoint option 2: 2d-1 first when the mode is `step-back`, then 2d.
 
 To resolve open notes before implementation, use the [judge command and decision ledger](references/judge.md). Step 3 records unresolved notes as a dated erratum on unattended runs.
 
@@ -792,7 +800,7 @@ If the user wants to immediately continue with `/duet-impl`, mention the locked 
 | `⚠ the plan changed during this run` | The saved plan was edited while the run was going | Expected: the plan is untouched, and the agreed version is beside it (`<name>.duet.md`, or `-2`, `-3` — never overwritten). Merge by hand. |
 | `SAVE FAILED: …` | The plan's directory is not writable, or the last draft held only a `VERDICT` line | Nothing was written. The run dir is kept with every round's draft (and, on a seeded run, `seed-original.md`); save from there. |
 | `⚠ both outside voices asked — …; one outside voice`, or `both outside voices are saved, but strategy claude has no outside voice — no second critic this run` | The setup has `VOICES=both`, but the second CLI is not installed, or the strategy is `claude` | The run goes on without the second critic, and its labels say one voice; the saved setup keeps the pair. Install the other CLI for it. |
-| Lock header shows `(+codex skipped — …)` or `(+agy skipped — …)` | The second critic failed, or timed out earlier in the run | Expected: the second critic is best-effort, and that round went on as without pair mode. A duplicate (the main walk fell back to the same CLI) is not skipped: its verdict counts, with a `⚠` note. |
+| Lock header shows `(+codex skipped — …)` or `(+agy skipped — …)` | The second critic failed, or timed out earlier in the run | Expected: the second critic is best-effort, and that round went on as without pair mode. After a first timeout, a later round tries it once more. A duplicate (the main walk fell back to the same CLI) is not skipped: its verdict counts, with a `⚠` note. |
 | `koji-plan-pair collect` exits 78 / 79, or `never recorded a status` | The second slot's block was malformed, or the session runs inside codex or agy | Stops the run, exactly like the main slot. Fix the block; never substitute. |
 | `2c not ready: the second outside critic is PENDING` / `MISSING` | The pair barrier was skipped | Run it (2b, pair mode, step 4): wait for the notification, or start the second slot with `begin --second-only`. |
 | `$DOCS_PATH` not set | `/koji-init` never run | Same failure mode as `/wrap` — surface and direct user to `/koji-init`. |

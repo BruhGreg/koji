@@ -226,8 +226,16 @@ test_no_result_event_is_75() {
 
 test_a_hang_is_a_timeout() {
   _setup
-  TIMEOUT_S=1 _run xhigh FAKE_AGY_MODE=hang
+  TIMEOUT_S=2 _run xhigh FAKE_AGY_MODE=hang
   assert_exit 124 "$RC" "koji-timeout bounds agy"
+  # Slow or stuck? The note says when the output last changed, and only a note carries numbers.
+  grep -Eq '^koji-note: agy was cut off after 1 events; its output last changed [0-2]s before the deadline$' "$TMP/err" && _ok \
+    || _fail "no timeout note: $(cat "$TMP/err")"
+  assert_ne QUOTA "$(_classify --json-out "$TMP/j")" "a timeout note is never a quota"
+  _setup
+  TIMEOUT_S=1 _run xhigh FAKE_AGY_MODE=silent
+  assert_exit 124 "$RC"
+  assert_file_contains "koji-note: agy gave no output before the deadline" "$TMP/err"
 }
 
 test_notes_never_mention_quota_without_a_quota() {
@@ -533,10 +541,32 @@ test_bypass_needs_no_allow_rule_for_the_task_file() {
     "bypass approves every tool: no allow list"
 }
 
+test_a_linked_worktree_hands_over_through_its_own_git_directory() {
+  # Its .git is a FILE: the task file goes outside the workspace, so without
+  # bypass the allow rule must name exactly that file.
+  local bypass gd
+  for bypass in off on; do
+    _setup; [ "$bypass" = off ] || _bypass_on
+    rm -rf "$TMP/wt"; git -C "$TMP/repo" worktree add -q "$TMP/wt" 2>/dev/null
+    gd=$(git -C "$TMP/wt" rev-parse --absolute-git-dir); gd=$(cd "$gd" && pwd -P)
+    python3 -c 'print("HEAD\n" + "x" * 5000)' > "$TMP/prompt"
+    RC=0
+    env KOJI_AGY_MAX_PROMPT=2000 FAKE_AGY_REPLY='[]' PATH="$PATH_FAKE" "$AGY_EXEC" 30 xhigh "$TMP/wt" \
+      < "$TMP/prompt" > "$TMP/out" 2> "$TMP/err" || RC=$?
+    assert_exit 0 "$RC" "bypass $bypass: $(cat "$TMP/err")"
+    case "$(cat "$TMP/rec/task.path" 2>/dev/null)" in "$gd/koji-agy."*/task.md) _ok ;; *) _fail "bypass $bypass: not in the worktree's git directory: $(cat "$TMP/rec/task.path")" ;; esac
+    cmp -s "$TMP/prompt" "$TMP/rec/task.copy" && _ok || _fail "bypass $bypass: the whole prompt is in the file"
+    [ -z "$(find "$gd" -maxdepth 1 -name 'koji-agy.*')" ] && _ok || _fail "bypass $bypass: the task folder was not removed"
+    if [ "$bypass" = off ]; then
+      assert_eq "['read_file($(cat "$TMP/rec/task.path"))']" \
+        "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["permissions"].get("allow"))' "$(_settings)")" "one allow rule, for that file"
+    fi
+  done
+}
+
 test_no_git_directory_means_no_file_handover() {
-  # A linked worktree or a submodule has a .git FILE: agy is skipped, the next
-  # provider answers. The plain line carries no number (a size like 164290 must
-  # never read as an HTTP 429).
+  # No .git at all: agy is skipped, the next provider answers. The plain line
+  # carries no number (a size like 164290 must never read as an HTTP 429).
   _setup
   rm -rf "$TMP/plain"; mkdir -p "$TMP/plain"
   python3 -c 'print("HEAD\n" + "x" * 5000)' > "$TMP/prompt"
@@ -544,7 +574,7 @@ test_no_git_directory_means_no_file_handover() {
   env KOJI_AGY_MAX_PROMPT=2000 PATH="$PATH_FAKE" "$AGY_EXEC" 30 xhigh "$TMP/plain" \
     < "$TMP/prompt" > "$TMP/out" 2> "$TMP/err" || RC=$?
   assert_exit 75 "$RC" "no .git directory"
-  assert_file_contains "has no .git directory to hand it over in" "$TMP/err"
+  assert_file_contains "koji cannot write it into a git directory" "$TMP/err"
   if [ -f "$TMP/rec/stream.argv" ]; then _fail "agy was called"; else _ok; fi
   grep -v '^koji-note:' "$TMP/err" | grep -q '[0-9]' && _fail "a plain stderr line carries a number" || _ok
   assert_ne QUOTA "$(_classify --json-out "$TMP/j")" "the skip is never a quota"

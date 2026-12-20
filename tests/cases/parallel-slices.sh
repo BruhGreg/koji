@@ -319,6 +319,24 @@ test_deleted_marker_at_committed_dotted_path_still_protects_untracked_notes() {
   assert_eq handbook/memory "$paths"
 }
 
+test_private_paths_that_git_ignores_do_not_stop_a_start() {
+  # Claude Code adds its local settings to the user's global ignore file, and
+  # `git add` fails on an excluded path that is also ignored.
+  local lead="$TMP/ignored/lead" list api
+  _slice_repo "$lead" || { _fail setup; return; }
+  mkdir -p "$lead/.claude" "$lead/docs/memory"
+  echo '{}' > "$lead/.claude/settings.local.json"
+  echo tracked > "$lead/docs/memory/MEMORY.md"
+  git -C "$lead" add -f docs/memory/MEMORY.md && _commit "$lead"
+  echo new > "$lead/docs/memory/new"; echo product > "$lead/docs/code"
+  printf '**/.claude/settings.local.json\ndocs/memory/\n' > "$lead/.git/info/exclude"
+  list=$(_from "$lead" start api ui) || { _fail "start with ignored private paths"; return; }
+  api=$(printf '%s\n' "$list" | head -1)
+  assert_eq product "$(cat "$api/docs/code")"
+  [ ! -e "$api/docs/memory" ] && [ ! -e "$api/.claude/settings.local.json" ]
+  assert_exit 0 $? "still private: tracked or not, ignored or not"
+}
+
 test_private_folders_follow_checkout_case_sensitivity() {
   local lead="$TMP/case/lead" list api
   _slice_repo "$lead" || { _fail setup; return; }

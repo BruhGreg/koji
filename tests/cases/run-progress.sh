@@ -452,3 +452,39 @@ assert [r["gate_id"] for r in record["replaced_receipts"]] == ["final-fixes-1"]
 PY
   assert_exit 0 $? 'do not require a stale receipt in a replacement round'
 }
+
+test_running_knows_a_live_call_from_a_dead_one() {
+  local d="$TMP/running" r out rc; r="$d/x.provider"; mkdir -p "$d/nops"
+  _running() { rc=0; out=$(env PATH="${1:-$PATH}" "$RR" running "$r" 2>&1) || rc=$?; }
+  _running; assert_exit 1 "$rc" "no journal yet"; assert_eq "" "$out"
+  _live "$r" || { _ok; return; }
+  _running; assert_exit 0 "$rc"; assert_contains "PENDING — this call is still running (" "$out"
+  assert_contains "Do not dispatch it again." "$out"; assert_eq 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "one line"
+  # macOS's TMPDIR ends in "/": a path with "//" is the same record.
+  rc=0; "$RR" running "$d//x.provider" >/dev/null || rc=$?; assert_exit 0 "$rc" "a doubled slash in the argument"
+  _dead; rc=0; ( cd "$d" && _live "./y.provider" && "$RR" running "./y.provider" >/dev/null; s=$?; _dead; exit "$s" ) || rc=$?
+  assert_exit 0 "$rc" "a relative record, spelled as the call spelled it"
+  _live "$d//x.provider"; _running; assert_exit 0 "$rc" "a doubled slash on the call's own command line"; _dead
+  _live "$r"
+  printf '#!/bin/sh\nexit 126\n' > "$d/nops/ps"; chmod +x "$d/nops/ps"
+  _running "$d/nops:$PATH"; assert_exit 0 "$rc" "ps blocked, as in a Codex sandbox: the process still exists"
+  rmdir "$r.1.active"; _running; assert_exit 1 "$rc" "no reservation: the walk ended"; mkdir "$r.1.active"
+  printf '{"walk_done": true, "dispatch_id": "%s-1-1"}' "$LIVE_PID" > "$r.dispatch.json"
+  _running; assert_exit 1 "$rc" "a finished walk"
+  printf '{"walk_done": false, "dispatch_id": "%s-1-1"}' "$$" > "$r.dispatch.json"
+  _running; assert_exit 1 "$rc" "a reused process id: alive, but another program"
+  printf '{"walk_done": false, "dispatch_id": "%s-1-1"}' "$LIVE_PID" > "$r.dispatch.json"
+  _running; assert_exit 0 "$rc" "ps shows the call itself: its age does not matter"
+  _running "$d/nops:$PATH"; assert_exit 1 "$rc" "ps blocked, and older than any walk: the pid may be another program's"
+  printf '{"walk_done": false, "dispatch_id": "%s-%s-1"}' "$LIVE_PID" "$(date +%s)" > "$r.dispatch.json"
+  _dead
+  _running; assert_exit 1 "$rc" "dead"
+  _running "$d/nops:$PATH"; assert_exit 1 "$rc" "dead, and ps blocked"
+  # A live process of another user answers "not permitted", and that is not "gone".
+  if [ "$(id -u)" != 0 ] && ! kill -0 1 2>/dev/null; then
+    printf '{"walk_done": false, "dispatch_id": "1-%s-1"}' "$(date +%s)" > "$r.dispatch.json"
+    _running "$d/nops:$PATH"; assert_exit 0 "$rc" "not permitted means alive when ps is blocked"
+    _running; assert_exit 1 "$rc" "with ps, process 1 is another program"
+  fi
+  printf 'not json' > "$r.dispatch.json"; _running; assert_exit 1 "$rc" "a broken journal"; assert_eq "" "$out" "quiet"
+}

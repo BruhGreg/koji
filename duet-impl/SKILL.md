@@ -151,7 +151,7 @@ fi
 # re-reads $RUN_DIR/duet-setup rather than trusting a variable to survive.
 KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"
+[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 RUN_FANOUT="<final-review depth words: +claude, none, or empty>"   # this run only, never saved
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
@@ -172,7 +172,7 @@ if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # Steps 3c 
 # koji-memory failing, or absent, leaves an empty file: the prompts then add nothing.
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-memory rules "$START_SHA" > "$RUN_DIR/rules.md" 2>/dev/null || : > "$RUN_DIR/rules.md"
 # Record run identity + prior authoring-family exclusions ($RUN_DIR/exclude-families) before resolving gate legs.
-SETUP_SOURCE="${SETUP_SOURCE:-saved}"
+SETUP_SOURCE="${SETUP_SOURCE:-saved}"; [ "${SETUP_RUN_ONLY:-}" != 1 ] || SETUP_SOURCE=run-only
 if [ -f "$RUN_DIR/duet-setup.final" ]; then
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record start "$RUN_DIR" --skill duet-impl --plan "$PLAN_FILE" --walk "$WALK" --base "$START_SHA" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --final-setup "$RUN_DIR/duet-setup.final" --final-source override || true
 else
@@ -192,7 +192,9 @@ NO_FINAL_REVIEW="${NO_FINAL_REVIEW:-}"      # skip end-of-run /duet-review (Step
 NO_PROMISE_AUDIT="${NO_PROMISE_AUDIT:-}"    # skip the promise audit (Step 3a)
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"        # outside-voice quota back-off interval (s) — final gate (/duet-review) only
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"     # cap on quota back-off retries — final gate only (~5h)
-echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$RUN_DIR/duet-setup")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended") | Gate legs: $(printf '%s\n' "$LEGS" | tr '\n' ' ')| Plan gate markers: $(grep -c '<!-- gate:' "$PLAN_FILE")"
+ARBITER=$("$KDS" resolve "$TUPLE" arbiter) || exit 1   # CLI effort model seconds; the lead has no deadline
+case "$ARBITER" in "lead "*) ARBITER="${ARBITER% *}" ;; *) ARBITER="${ARBITER}s" ;; esac
+echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$RUN_DIR/duet-setup")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended") | Arbiter: $ARBITER | Gate legs: $(printf '%s\n' "$LEGS" | tr '\n' ' ')| Plan gate markers: $(grep -c '<!-- gate:' "$PLAN_FILE")"
 ```
 
 **Known issues.** If the plan or the user names issues as already known and accepted, write them now to `$RUN_DIR/known-issues.md` with the Write tool, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Every gate prompt, the consult and the final review read that one file; deferred gate findings never go in it.
@@ -305,7 +307,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     for F in claude claude-b agy agy-b codex codex-b; do
       rm "$G-consult-ask-$F.json" "$G-consult-$F.json" "$G-consult-$F.failed" "$G-consult-$F.exit" 2>/dev/null || :
     done
-    for F in outside agy codex claude; do [ "$F" = "$LEAD_CLI" ] || rm "$S-$F.json" "$G-$F.retried" "$G-$F.unavailable" 2>/dev/null || :; done
+    for F in outside agy codex claude; do [ "$F" = "$LEAD_CLI" ] || rm "$S-$F.json" "$G-$F.unavailable" "$G-$F.exit" "$G-$F.cross.exit" 2>/dev/null || :; done   # .retried stays: a replay needs the same prompt
     printf 'claude+codex-confirm\n%s\n' "$LEGS" > "$REC" ;;   # the token, then the legs the merge reads
   *)
     # A fresh attempt: clear all derived slots, verdicts, legs, .unavailable and .retried so
@@ -434,6 +436,7 @@ Run this Bash block with **`run_in_background: true`**, once per outside leg. Te
 # Fresh shell: re-substitute RUN_DIR, PROJECT_ROOT, gate_id, gate_name, attempt and LEG.
 [ -n "${PROJECT_ROOT:-}" ] || source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect 2>/dev/null || true
 X="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-${LEG}"
+if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record running "$X.provider"; then exit 2; fi   # PENDING: still running
 rm "$X.tmp" 2>/dev/null || :
 # 78 is a refusal, not a reviewer state. It must be caught BEFORE the
 # classifier, which would call it ERROR and route it into the lead's substitution —
@@ -452,7 +455,7 @@ if [ ! -f "$X.exit" ] && [ -f "$X.provider.dispatch.json" ] && [ -s "$X.prompt" 
     if [ "$RCE" != "80" ] && [ "$RCE" != "81" ]; then echo "$RCE" > "$X.exit"; fi
   fi
 fi
-[ -f "$X.exit" ] || { echo "FATAL: the dispatch block never recorded a status — it did not run to completion (replay unavailable). Re-run the dispatch block; do not substitute." >&2; exit 79; }
+[ -f "$X.exit" ] || { echo "FATAL: the dispatch block never recorded a status (replay unavailable). If its background task is still open, wait for the notification. Only when that task has ended, run the same block again; do not substitute." >&2; exit 79; }
 case "$(cat "$X.exit" 2>/dev/null)" in
   78) echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the dispatch block was malformed (bad timeout/effort/root/record/prompt) — no call was made. Fix the block; do not substitute." >&2; exit 79 ;;
@@ -466,7 +469,7 @@ case "$STATE" in
   *)  rm "$X.tmp" 2>/dev/null || : ;;   # a codex reply that is not a findings array is not a review
 esac
 if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then
-  : > "$X.retried"; STATE="MALFORMED — run this leg's dispatch block once more: it asks for the array again"
+  mv "$X.exit" "$X.retried"; STATE="MALFORMED — run this leg's dispatch block once more: it asks for the array again"
 elif [ "$STATE" != OK ]; then
   printf '%s\n' "$STATE" > "$X.unavailable"; STATE="$STATE — unavailable"
 fi
@@ -683,6 +686,7 @@ On its notification, collect it with the first pass's terminal guards — 78 and
 # Fresh shell: re-substitute RUN_DIR, PROJECT_ROOT, gate_id, gate_name, attempt and FAM.
 [ -n "${PROJECT_ROOT:-}" ] || source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect 2>/dev/null || true
 XC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-${FAM}.cross"
+if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record running "$XC.provider"; then exit 2; fi   # PENDING: still running
 rm "$XC.json.tmp" 2>/dev/null || :
 if [ ! -f "$XC.exit" ] && [ -f "$XC.provider.dispatch.json" ] && [ -s "$XC.prompt" ] && [ -n "${PROJECT_ROOT:-}" ] && [ -f "$RUN_DIR/duet-setup" ]; then
   EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2 2>/dev/null || true)
@@ -695,7 +699,7 @@ if [ ! -f "$XC.exit" ] && [ -f "$XC.provider.dispatch.json" ] && [ -s "$XC.promp
     if [ "$RCE" != "80" ] && [ "$RCE" != "81" ]; then echo "$RCE" > "$XC.exit"; fi
   fi
 fi
-[ -f "$XC.exit" ] || { echo "FATAL: the cross dispatch block never recorded a status — it did not run to completion (replay unavailable). Re-run the cross dispatch block; do not degrade to []." >&2; exit 79; }
+[ -f "$XC.exit" ] || { echo "FATAL: the cross dispatch block never recorded a status (replay unavailable). If its background task is still open, wait for the notification. Only when that task has ended, run the same block again; do not degrade to []." >&2; exit 79; }
 case "$(cat "$XC.exit" 2>/dev/null)" in
   78) echo "FATAL: dispatch refused (exit 78, reason above) — no cross-review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the cross dispatch block was malformed — no call was made. Fix the block; do not degrade to []." >&2; exit 79 ;;
@@ -1023,6 +1027,7 @@ On its notification, collect it with the same terminal guards:
 # Fresh shell: re-substitute RUN_DIR, PROJECT_ROOT, gate_id, gate_name, attempt and FAM.
 [ -n "${PROJECT_ROOT:-}" ] || source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect 2>/dev/null || true
 XK="$RUN_DIR/gate-${gate_id}-attempt-${attempt}-consult-${FAM}"
+if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record running "$XK.provider"; then exit 2; fi   # PENDING: still running
 rm "$XK.json.tmp" 2>/dev/null || :
 if [ ! -f "$XK.exit" ] && [ -f "$XK.provider.dispatch.json" ] && [ -s "$XK.prompt" ] && [ -n "${PROJECT_ROOT:-}" ] && [ -f "$RUN_DIR/duet-setup" ]; then
   EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2 2>/dev/null || true)
@@ -1034,7 +1039,7 @@ if [ ! -f "$XK.exit" ] && [ -f "$XK.provider.dispatch.json" ] && [ -s "$XK.promp
     if [ "$RCE" != "80" ] && [ "$RCE" != "81" ]; then echo "$RCE" > "$XK.exit"; fi
   fi
 fi
-[ -f "$XK.exit" ] || { echo "FATAL: the consult dispatch block never recorded a status — it did not run to completion (replay unavailable). Re-run the consult dispatch block." >&2; exit 79; }
+[ -f "$XK.exit" ] || { echo "FATAL: the consult dispatch block never recorded a status (replay unavailable). If its background task is still open, wait for the notification. Only when that task has ended, run the same block again." >&2; exit 79; }
 case "$(cat "$XK.exit" 2>/dev/null)" in
   78) echo "FATAL: dispatch refused (exit 78, reason above) — no consult happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the consult dispatch block was malformed — no call was made. Fix the block." >&2; exit 79 ;;
@@ -1684,7 +1689,7 @@ else "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch finish "$RUN_D
 
 | Symptom | Cause | Mitigation |
 |---|---|---|
-| The outside voice at a gate hangs | A provider CLI stalled | `koji-timeout` ends each attempt at `$TIMEOUT` and the wrapper tries the next provider; a provider that timed out is tried last for the rest of the run. The leg's record (`gate-<gate>-attempt-<n>-<leg>.provider`) says who was tried; each attempt's raw reply and stderr sit next to it as `….provider.<n>.<provider>.out` / `.err`; codex's running transcript is in `….<n>.codex.events` (its JSONL events, written as it works) and its raw stderr in `….<n>.codex.stderr` |
+| The outside voice at a gate hangs | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline and the wrapper tries the next provider; a provider that timed out is skipped for the rest of the run. The leg's record (`gate-<gate>-attempt-<n>-<leg>.provider`) says who was tried; each attempt's raw reply and stderr sit next to it as `….provider.<n>.<provider>.out` / `.err`; codex's running transcript is in `….<n>.codex.events` (its JSONL events, written as it works) and its raw stderr in `….<n>.codex.stderr` |
 | The outside voice exits 124 at a gate | Gate diff too large, or the effort exceeded the 30-min wall (each provider in the order gets its own) | Pick `high` in the duet setup, a smaller retry budget (`RETRIES=0`, faster fail), smaller gate scopes |
 | Outside-voice quota/rate-limit (or ERROR/TIMEOUT/EMPTY) at gates 1..N-1 | Every provider in `outside_order` hit its limit mid-run, or failed to start / reply | `koji-codex-classify` returns a non-`OK` state (never `[]` for quota); the leg writes `.unavailable`. The families that answered decide (the verdict's `unavailable` names the rest); with none, a record without Claude is re-reviewed at once by a fresh-context Claude (`codex-*-substituted`), and a `claude-then-codex` confirm passes on the Claude verdict (`claude+codex-unavailable`). The next gate tries the outside voice again. Never a silent PASS, never a wait |
 | Deferral reason `reviewer unavailable`, or `reviewer unavailable — merge` | No family answered at one attempt (a substitute failed too), or the synthesizer produced no verdict | Recorded deferral; the walk proceeds; the final `/duet-review` re-examines the code. Inspect the attempt's `-<leg>.raw` / `-$LEAD_CLI.txt` files in the run dir |

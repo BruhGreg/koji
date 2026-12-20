@@ -216,7 +216,7 @@ case "$CONTEXT" in
           case "$ENTRY" in
             *:*) printf '%s\n' "${ENTRY#*:}" ;;
             *) if [ "$FAM" = "$LEAD_CLI" ]; then "$KOJI_BIN/koji-duet-setup" field "$TUPLE" 3   # max|xhigh|high|inherit
-               else "$KOJI_BIN/koji-duet-setup" resolve "$TUPLE" "$FAM" | cut -d' ' -f2; fi ;;
+               else "$KOJI_BIN/koji-duet-setup" resolve "$TUPLE" "$FAM" base | cut -d' ' -f2; fi ;;
           esac
         fi ;;
     esac

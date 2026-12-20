@@ -333,12 +333,13 @@ OUTSIDE_FILE="$RUN_DIR/round-${ROUND}-${LEG}.md"   # fresh shell: re-substitute 
 if [ "$(cat "$OUTSIDE_FILE.provider" 2>/dev/null)" = "none - — skipped (NO_CODEX=1)" ] && [ -s "$OUTSIDE_FILE" ]; then
   sed 's/^/outside voice: /' "$OUTSIDE_FILE.provider"; exit 0
 fi
+if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record running "$OUTSIDE_FILE.provider"; then exit 2; fi   # PENDING: still running
 # 2>/dev/null plus an explicit empty branch: a dispatch block that died before
 # writing .exit would otherwise fall through to the "outside voice failed to
 # respond" placeholder and let Step 3 synthesize a one-voice debate.
 OUTSIDE_EXIT=$(cat "$OUTSIDE_FILE.exit" 2>/dev/null)
 if [ -z "$OUTSIDE_EXIT" ]; then
-  echo "FATAL: the outside-voice dispatch block never ran to completion — no status recorded. Fix the block; do not synthesize." >&2
+  echo "FATAL: the outside-voice dispatch block never recorded a status. If its background task is still open, wait for the notification. Only when that task has ended, run the same block again; do not synthesize." >&2
   exit 79
 fi
 if [ "$OUTSIDE_EXIT" = "79" ]; then

@@ -5,7 +5,7 @@
 #
 # Env:
 #   FAKE_AGY_DIR          where to record what it received (required)
-#   FAKE_AGY_MODE         success|prose|verdict|empty|quota|quota-stderr|trace|error|noresult|banner|hang|write|commit|toolstep|readstep|needtools|neterr|neterr-once
+#   FAKE_AGY_MODE         success|prose|verdict|empty|quota|quota-stderr|trace|error|noresult|banner|hang|silent|write|commit|toolstep|readstep|needtools|neterr|neterr-once
 #                         neterr: a network error, agy exit 3; neterr-once: the first
 #                         stream call is neterr, the next ones are success
 #   FAKE_AGY_PERMISSION_MODE  the init event's permission_mode (default: always-proceed
@@ -107,6 +107,7 @@ MODE="${FAKE_AGY_MODE:-success}"
 if [ "$MODE" = neterr-once ]; then
   if [ "$(grep -c . "$D/stream.calls")" = 1 ]; then MODE=neterr; else MODE=success; fi
 fi
+[ "$MODE" = silent ] && sleep 30   # hangs before its first event
 [ "$MODE" = banner ] && echo "A new version of agy is available (1.6.0) — restart to update"
 PM=request-review
 case " $ARGS " in *" --dangerously-skip-permissions "*) PM=always-proceed ;; esac

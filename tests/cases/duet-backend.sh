@@ -261,6 +261,7 @@ _fan() { printf '%s\n' "$1" > "$TMP/duet-setup"; "$BE" fanout "$TMP/duet-setup" 
 test_cli_fanout_is_separate_from_the_lead() {
   local t='both|max|xhigh|inherit|both|agy+claude-cli:high|agy=gemini-4-neon:xhigh'
   assert_eq xhigh "$(_fan "$t" agy)" "bare entry uses this CLI's setting"
+  assert_eq xhigh "$(_fan "$t,agy.single=high:900" agy)" "a single-pass option never changes the fan-out"
   assert_eq single "$(_fan "$t" claude)" "Claude Code lead has no fan-out"
   assert_eq high "$(CODEX_THREAD_ID=x _fan "$t" claude)" "a Codex lead can fan out the Claude CLI"
   assert_eq single "$(CODEX_THREAD_ID=x _fan "$t" codex)" "claude-cli does not change the lead's shape"

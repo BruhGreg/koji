@@ -41,9 +41,13 @@
 #          a retry and deadlock option 4 reuse it) and is never cleared. Normal
 #          mode always clears the main slot's .exit: it authorizes a main dispatch,
 #          and a stale .exit must not read as this attempt's.
+#          A provider that timed out gets one more try per run: the first normal
+#          begin of a later round clears its breaker marks in both directories and
+#          leaves .outside-retried-<p>. A timeout after that is final for both slots.
 # pin      Inside the second slot's block: the validated provider, or exit 79.
-# collect  After the second slot's notification: its fatal guards (no .exit → 79,
-#          78, 79, as for the main slot), then OK → ok, else skipped.
+# collect  After the second slot's notification: PENDING (exit 2) while its call
+#          still runs, then its fatal guards (no .exit → 79, 78, 79, as for the
+#          main slot), then OK → ok, else skipped.
 # verdict  The barrier and the vote, idempotent. Prints AGREE (pair off, nothing
 #          launched, skipped), the counted critique's verdict, or
 #          PENDING (exit 2) / MISSING (exit 3: the main slot ran this round and the
@@ -138,6 +142,22 @@ case "$CMD" in
         # 3. A counted critique of this draft is final.
         case "$STATE" in counted*) echo "$STATE — kept for this draft"; exit 1 ;; esac
         # 4. The breaker: the main walk's markers, and the second slot's own.
+        #    One retry per provider and run, in a later round only (no pair record
+        #    yet). Once it is used, a mark in either directory holds for both, in
+        #    the same round too (a lock gate): the main walk reads only its own and
+        #    could still fall back to this provider.
+        if [ "$MODE" != "--second-only" ]; then
+          for p in agy codex claude; do
+            T1="$RUN/.outside-timeout-$p"; T2="$RUN/outside2/.outside-timeout-$p"
+            [ -e "$T1" ] || [ -e "$T2" ] || continue
+            if [ -e "$RUN/.outside-retried-$p" ]; then
+              mkdir -p "$RUN/outside2" && : > "$T1" && : > "$T2" || die "cannot write the timeout marks in $RUN"
+            elif [ -z "$STATE" ]; then
+              : > "$RUN/.outside-retried-$p" && rm -f "$T1" "$T2" || die "cannot write $RUN/.outside-retried-$p"
+              echo "⚠ $p timed out in an earlier round — it gets one more try" >&2
+            fi
+          done
+        fi
         if [ -e "$RUN/.outside-timeout-$P2" ] || [ -e "$RUN/outside2/.outside-timeout-$P2" ]; then
           printf 'skipped — %s timed out earlier in this run\n' "$P2" > "$REC"
           echo "⚠ the second outside critic ($P2) is skipped this round — it timed out earlier in this run" >&2
@@ -153,7 +173,8 @@ case "$CMD" in
       collect)
         P2=$(p2) || die "pair mode is off for this run ($PAIR missing or invalid)"
         case "$STATE" in counted*|skipped*) echo "$STATE"; exit 0 ;; esac
-        [ -e "$S2.exit" ] || { echo "FATAL: the second slot's dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
+        if "$KOJI_BIN/koji-run-record" running "$S2.provider"; then exit 2; fi
+        [ -e "$S2.exit" ] || { echo "FATAL: the second slot's dispatch block never recorded a status. If its background task is still open, wait for the notification. Only when that task has ended, run the same block again, without another begin; do not substitute." >&2; exit 79; }
         case "$(cat "$S2.exit" 2>/dev/null)" in
           78) echo "FATAL: the second slot's dispatch was refused (exit 78, reason in its .err) — no outside review happened. Stop the run." >&2; exit 78 ;;
           79) echo "FATAL: the second slot's dispatch block was malformed — no call was made. Fix the block." >&2; exit 79 ;;

@@ -619,7 +619,13 @@ printf 'load-on-kick-off %s\n' "$TOTAL_CHARS" >> "$SESSION_DIR/context-sizes"
 for wd in "${working_doc_paths[@]}"; do
   printf 'plan:%s %s\n' "${wd#"$PROJECT_ROOT"/}" "$("$KOJI_SKILLS/bin/koji-doc-status" --loko-bytes "$wd")" >> "$SESSION_DIR/context-sizes"
 done
-WORK_CHARS=$(awk '/^plan:/ {sum+=$NF} END {print sum+0}' "$SESSION_DIR/context-sizes")
+WORK_CHARS=$("$KOJI_SKILLS/bin/koji-py" -c 'import os, sys
+t = {}
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    k, _, n = line.rpartition(" ")
+    if k.startswith("plan:") and n.strip().isdigit():
+        t[os.path.normpath(os.path.join(sys.argv[2], k[5:]))] = int(n)   # one size per plan: the last line wins
+print(sum(t.values()))' "$SESSION_DIR/context-sizes" "$PROJECT_ROOT")
 echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS / 4)) tokens, not counted"
 ```
 

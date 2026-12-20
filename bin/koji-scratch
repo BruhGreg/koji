@@ -33,7 +33,7 @@
 #   - its real path is inside $TMPDIR or /tmp (any spelling: /private/…), or
 #     inside this checkout, ignored by git and holding no tracked file;
 #   - it is not $HOME, /, the checkout or a folder holding it, a git checkout,
-#     inside .git, or inside the project's koji docs ($DOCS_PATH: kept run
+#     a .git or inside one (any checkout's), or inside the project's koji docs ($DOCS_PATH: kept run
 #     records live there).
 # Nothing is ever inferred from a name prefix or a process: only registered
 # paths go.
@@ -136,6 +136,12 @@ _norm() {
   printf '%s\n' "$p"
 }
 
+_nested() {   # _nested <entry that was found> — ": <its folder>", nothing for the path itself
+  local f="${1#./}"
+  # One line, no tabs: the reason goes into a tab-separated log.
+  case "$f" in */*) f="${f%/*}"; f="${f//"$TAB"/ }"; printf ': %s' "${f//"$NL"/ }" ;; esac
+}
+
 # A snap that timed out can leave a marker even while this cleanup holds
 # the lock. Check after du, in the same walk that guards nested checkouts.
 _tree_hold() {
@@ -152,14 +158,14 @@ _tree_hold() {
     find . \( -iname .git -o -name .koji-unregistered ! -path './.koji-unregistered' \) -print -quit 2>/dev/null)" ||
     { echo "cannot check for nested runs"; return; }
   case "$found" in
-    */.koji-unregistered) echo "holds an unregistered run" ;;
-    ?*) echo "holds a git checkout" ;;
+    */.koji-unregistered) echo "holds an unregistered run$(_nested "$found")" ;;
+    ?*) echo "holds a git checkout$(_nested "$found")" ;;
   esac
 }
 
 # _why_not <path> [remove] — empty when the path is disposable, else the reason.
 _why_not() {
-  local p rp t rest hold
+  local p rp t rest hold found
   p="$(_norm "$1")"
   [ -e "$p" ] || [ -L "$p" ] || { echo "gone"; return; }
   [ -L "$p" ] && { echo "a symlink"; return; }
@@ -167,6 +173,7 @@ _why_not() {
   [ -n "$rp" ] || { echo "unreadable path"; return; }
   case "$rp" in /|"$REAL_HOME"|"$REAL_ROOT") echo "a protected folder"; return ;; esac
   case "$rp/" in "$REAL_ROOT/.git/"*) echo "inside .git"; return ;; esac
+  _ci_like "$rp/" '*/.git/*' && { echo "a .git path"; return; }   # any checkout's, or inside it; a linked worktree's is a file
   if [ -n "$REAL_DOCS" ]; then
     case "$rp/" in "$REAL_DOCS/"*) echo "inside the koji docs ($DOCS_PATH)"; return ;; esac
     case "$REAL_DOCS/" in "$rp/"*) echo "holds the koji docs ($DOCS_PATH)"; return ;; esac
@@ -176,8 +183,9 @@ _why_not() {
     if [ "$DRY" = 1 ]; then
       hold="$(_tree_hold "$rp")"; [ -z "$hold" ] || { echo "$hold"; return; }
     fi
-  elif [ -d "$rp" ] && [ -n "$(find "$rp" -iname .git -print 2>/dev/null | head -n 1)" ]; then
-    echo "holds a git checkout"; return
+  elif [ -d "$rp" ]; then
+    found="$(find "$rp" -iname .git -print -quit 2>/dev/null)"
+    [ -z "$found" ] || { echo "holds a git checkout$(_nested "${found#"$rp"/}")"; return; }
   fi
   # Inside this checkout first, even when the checkout itself sits in a temp root.
   case "$rp" in
@@ -232,6 +240,7 @@ _lock() {   # _lock <seconds to wait> — 0 held, 1 another holds it, 2 cannot w
 
 _record() {   # action KB path reason run purpose
   [ "${DRY:-0}" = 0 ] && [ "$LR" = 0 ] || return 0
+  [ -z "$WHYS" ] || printf '%s\t%s\n' "$3" "$4" >> "$WHYS"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$NOW" "$1" "$2" "$3" "$4" "$5" "$REAL_ROOT" "$6" >> "$LOG" || LOG_FAILED=1
 }
 _summary() {
@@ -386,7 +395,7 @@ _other_owner() {
 # _verdict <dev> <inode> <real path> <run dir> [birth time] — empty when the path may be removed;
 # else the reason it is kept ("gone" when it is not there).
 _verdict() {
-  local dev="$1" ino="$2" rp="$3" rd="$4" why par inroot=0 snap_ino="" b started prot=0
+  local dev="$1" ino="$2" rp="$3" rd="$4" found why par inroot=0 snap_ino="" b started prot=0
   [ -f "$rd/snapshot" ] && [ "$(tail -n 1 "$rd/snapshot")" = "# end" ] || { echo "no complete snapshot"; return; }
   [ -e "$rp" ] || [ -L "$rp" ] || { echo gone; return; }
   why="$(_why_not "$rp" remove)"
@@ -407,8 +416,10 @@ _verdict() {
   # Any spelling: a case-insensitive volume has App.XCARCHIVE and xcode/archives too.
   { _ci_like "$rp/" '*/.git/*' || _ci_like "$rp/" '*.xcarchive/*' || _ci_like "$rp/" '*/Xcode/Archives/*'; } && prot=1
   [ "$prot" = 0 ] || { echo "an archive, .git or Xcode/Archives path"; return; }
-  if [ -d "$rp" ] && [ -n "$(find "$rp" \( -iname '*.xcarchive' -o -iname .git -o -ipath '*/Xcode/Archives' \) -print 2>/dev/null | head -n 1)" ]; then
-    echo "holds an .xcarchive, a .git or Xcode/Archives"; return
+  if [ -d "$rp" ]; then
+    found="$(find "$rp" \( -iname '*.xcarchive' -o -iname .git -o -ipath '*/Xcode/Archives' \) -print -quit 2>/dev/null)"
+    # "/." keeps the entry's own name: an archive is named, not only its folder.
+    [ -z "$found" ] || { echo "holds an .xcarchive, a .git or Xcode/Archives$(_nested "${found#"$rp"/}/.")"; return; }
   fi
   { [ "$(_dev "$rp")" = "$dev" ] && [ "$(_inode "$rp")" = "$ino" ]; } || { echo "replaced since it was marked"; return; }
   # New: absent from the snapshot (a depth-1 child of a root, matched by inode: a
@@ -838,17 +849,33 @@ with it:
       fi
     done
     NEW="$(_new_entries "${RDARR[@]}")"   # before the run dirs go: it reads their snapshots
+    # Each clean below tells this file why it kept or dropped a path. Not the log:
+    # two runs can share a folder name, and another session writes there too.
+    if [ "$LR" = 0 ] && WHYS="$(mktemp "$REG_DIR/.why.XXXXXX" 2>/dev/null)"; then trap 'rm -f "$WHYS"' EXIT; fi
     for D in "${RDARR[@]}"; do
       [ -f "$D/koji-done" ] || continue
+      WHY=""
       if [ "$LR" = 0 ]; then
         ( _scratch clean --run "$(basename "$D")" ) >/dev/null </dev/null
-      elif [ -f "$D/.koji-unregistered" ] && [ ! -L "$D/.koji-unregistered" ] && [ -z "$(_why_not "$D" remove)" ]; then
+        [ ! -e "$D" ] || [ -z "$WHYS" ] || WHY="$(P="$D" awk -F'\t' '$1 == ENVIRON["P"] { w = $2 } END { print w }' "$WHYS")"
+      else
         # With read-only state only the exact run handed to finish may go.
-        _live_init; _lsof_init
-        if [ -z "$(_busy "$D")" ] && origin="$(_origin "$D")" && [ -n "$origin" ] &&
-           [ "$(head -n 1 "$D/.koji-unregistered")" = "$origin" ] && [ -z "$(_tree_hold "$D" own)" ]; then rm -rf -- "$D" 2>/dev/null; fi
+        WHY="$(_why_not "$D" remove)"
+        if [ -z "$WHY" ]; then
+          origin="$(_origin "$D")" || origin=""
+          if [ ! -f "$D/.koji-unregistered" ] || [ -L "$D/.koji-unregistered" ]; then WHY="cannot write $REG_DIR"
+          else _live_init; _lsof_init; WHY="$(_busy "$D")"; fi
+        fi
+        [ -n "$WHY" ] || WHY="$(_tree_hold "$D" own)"
+        # Last, right before the removal: lsof can take long, and the folder may be another one by
+        # now. The marks too: Linux can give a new folder the old one's inode.
+        if [ -z "$WHY" ]; then
+          if [ -f "$D/koji-done" ] && [ ! -e "$D/keep" ] && [ -n "$origin" ] && [ "$(_origin "$D")" = "$origin" ] && [ "$(head -n 1 "$D/.koji-unregistered")" = "$origin" ]; then
+            rm -rf -- "$D" 2>/dev/null || WHY="could not remove"
+          else WHY="another session's, or replaced since it was registered"; fi
+        fi
       fi
-      if [ -e "$D" ]; then KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$D (run dir not removed)"; fi
+      if [ -e "$D" ]; then KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$D (${WHY:-run dir not removed})"; fi
     done
     [ "$LR" = 0 ] && _prune_index
     OUT="koji cleanup: removed $REMOVED ($(_human "$REMOVED_KB"))"
@@ -995,7 +1022,7 @@ with it:
 esac
 }
 
-NOW="$(date +%s)"; LR=0; DRY=0; LOG_FAILED=0
+NOW="$(date +%s)"; LR=0; DRY=0; LOG_FAILED=0; WHYS=""
 # A skipped or interrupted wrap must never clear its watch using the last
 # wrap's scan. Revoke only that permission before waiting for the lock.
 case " $* " in

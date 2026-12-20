@@ -308,6 +308,21 @@ test_grant_extends_gate_limit_and_records_grants() {
   assert_exit 1 "$rc" "exhausted again at cap 2"
 }
 
+test_grant_gives_a_plan_loop_one_more_round() {
+  # /duet-plan's "One more round": at the limit, next has already advanced the round.
+  local r="$TMP/gp" rc=0; mkdir -p "$r"
+  "$KL" start "$r" plan plan 3
+  "$KL" next "$r" plan >/dev/null; "$KL" next "$r" plan >/dev/null
+  "$KL" next "$r" plan >/dev/null || rc=$?
+  assert_exit 1 "$rc" "round 3 was the last"
+  assert_eq 4 "$("$KL" grant "$r" plan)"
+  assert_eq "4 step-back 4" "$("$KL" get "$r" plan round) $("$KL" get "$r" plan mode) $("$KL" get "$r" plan limit)" "the round to run, its mode, the new limit"
+  rc=0; "$KL" next "$r" plan >/dev/null || rc=$?
+  assert_exit 1 "$rc" "one round, not two"
+  rc=0; "$KL" bogus "$r" plan 2> "$TMP/usage" || rc=$?
+  assert_file_contains "grant <run-dir> <name>" "$TMP/usage"
+}
+
 test_unattended_open_notes_are_dated_before_cleanup() {
   _notes_run erratum
   touch "$N/unattended"

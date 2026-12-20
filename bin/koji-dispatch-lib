@@ -270,17 +270,23 @@ koji_outside_order_note() {
 # A prompt over a CLI's inline cap goes into the repository's .git directory:
 # inside the reviewer's reading boundary (the repo) and invisible to git status,
 # the tree fingerprint and the snapshot. A linked worktree or a submodule has a
-# .git FILE: there is no handover there, and the adapter decides what that means.
+# .git FILE: the prompt goes into the git directory it names, outside the repo
+# folder, so the pointer allows that one file. An inherited GIT_DIR must never
+# send the prompt to another checkout. No .git at all, or a git directory this
+# process cannot write: no handover, and the adapter decides what that means.
 # The adapter's EXIT trap removes the directory.
 koji_handover_dir() {   # koji_handover_dir <who> <root> <body-file> — prints the task dir; 1 when none
-  local who="$1" root="$2" body="$3" dir
-  [ -d "$root/.git" ] || return 1
-  dir=$(mktemp -d "$root/.git/koji-$who.XXXXXX" 2>/dev/null) || return 1
+  local who="$1" root="$2" body="$3" dir gd="$2/.git"
+  if [ -f "$gd" ]; then
+    gd=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$root" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+  fi
+  [ -d "$gd" ] || return 1
+  dir=$(mktemp -d "$gd/koji-$who.XXXXXX" 2>/dev/null) || return 1
   cp "$body" "$dir/task.md" 2>/dev/null || { rm -rf "$dir"; return 1; }
   printf '%s\n' "$dir"
 }
 koji_handover_pointer() {   # koji_handover_pointer <task-file> — the short prompt that points at it
-  printf '%s' "Your task is too long to send inline. It is in the file $1 . Read the whole file with your file-reading tool, in parts if it is long, then do exactly what it asks and reply with only the output it asks for."
+  printf '%s' "Your task is too long to send inline. It is in the file $1 . You may read that one file even when it is outside the repository folder. Read the whole file with your file-reading tool, in parts if it is long, then do exactly what it asks and reply with only the output it asks for."
 }
 
 koji_boundary() {   # koji_boundary <root>

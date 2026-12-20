@@ -78,10 +78,16 @@ _now() {   # "<tree> <head>" of the everything-staged state; 1 when git fails
     while IFS= read -r path; do
       [ -n "$path" ] || continue
       drop+=(":($magic)$path")
-      add+=(":($magic,exclude)$path")
     done <<< "$OMIT"
-    [ "${#add[@]}" -gt 1 ] || { rm -rf "$d"; return 1; }
+    [ "${#drop[@]}" -gt 0 ] || { rm -rf "$d"; return 1; }
     GIT_INDEX_FILE="$idx" git -c core.splitIndex=false rm -rqf --cached --ignore-unmatch -- "${drop[@]}" 2>"$d/git.err" || { _git_err "$d"; rm -rf "$d"; return 1; }
+    # `git add` fails when an excluded path is also ignored (Claude Code adds its
+    # local settings to the user's global ignore file). Once it is out of the
+    # temporary index, add -A never stages an ignored path: no exclusion needed.
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      GIT_INDEX_FILE="$idx" git -C "$top" check-ignore -q -- "./$path" 2>/dev/null || add+=(":($magic,exclude)$path")
+    done <<< "$OMIT"
   fi
   # Split index off: the temporary index must not write or prune .git/sharedindex.*.
   GIT_INDEX_FILE="$idx" git -c core.splitIndex=false add "${add[@]}" >/dev/null 2>"$d/git.err" || { _git_err "$d"; rm -rf "$d"; return 1; }

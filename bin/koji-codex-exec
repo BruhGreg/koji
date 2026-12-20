@@ -132,7 +132,7 @@ if [ "$PROMPT_CHARS" -gt "$MAX_PROMPT" ]; then
       || { echo "koji-codex-exec: cannot compose the file-handover prompt — no call made" >&2; exit 125; }
   else
     TASK_DIR=""
-    note "codex skipped — the prompt is $PROMPT_CHARS characters, over codex's limit, and $PROJECT_ROOT has no .git directory to hand it over in (a linked worktree or submodule?)"
+    note "codex skipped — the prompt is $PROMPT_CHARS characters, over codex's limit, and koji cannot write it into a git directory of $PROJECT_ROOT"
     echo "koji-codex-exec: the prompt is over codex's size limit and cannot go by file — no call made" >&2
     exit 75
   fi

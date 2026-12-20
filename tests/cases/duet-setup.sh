@@ -13,9 +13,9 @@ test_outside_choices_per_gate_and_final() {
   local gate='codex|max|max|opus|both|none|agy=gemini-4-carbon:high,arbiter=agy:gemini-4-carbon:high'
   local final='codex|xhigh|max|opus|both|agy:xhigh+codex:xhigh|agy=gemini-4-neon:xhigh,agy.all=high:600,agy.2=max:2400'
   assert_eq "$gate" "$(_ds validate "$gate")"
-  assert_eq 'agy high gemini-4-carbon 900' "$(_ds resolve "$gate" agy)"
+  assert_eq 'agy high gemini-4-carbon 1800' "$(_ds resolve "$gate" agy)"
   assert_eq 'codex max inherit 1800' "$(_ds resolve "$gate" codex)"
-  assert_eq 'agy high gemini-4-carbon 900' "$(_ds resolve "$gate" arbiter)"
+  assert_eq 'agy high gemini-4-carbon 1800' "$(_ds resolve "$gate" arbiter)"
   assert_eq 'lead max opus 1800' "$(_ds resolve "$final" arbiter)"
   assert_eq 'agy xhigh gemini-4-neon 1800' "$(_ds resolve "$final" agy single)"
   assert_eq 'agy high gemini-4-neon 600' "$(_ds resolve "$final" agy 1)"
@@ -31,16 +31,44 @@ test_override_merge_and_clear() {
   local t='both|max|xhigh|inherit|both|codex|agy=gemini-4-neon:xhigh,arbiter=agy'
   assert_eq "$t" "$(_ds merge "$t" '|||')" "a legacy overlay keeps the saved reviewer choices"
   assert_eq 'agy xhigh gemini-4-neon 1800' "$(_ds resolve "$t" arbiter)"
-  assert_eq 'agy high gemini-4-carbon 900' "$(_ds resolve "$(_ds merge "$t" '||||||agy=gemini-4-carbon:high')" arbiter)"
+  assert_eq 'agy high gemini-4-carbon 1800' "$(_ds resolve "$(_ds merge "$t" '||||||agy=gemini-4-carbon:high')" arbiter)"
   assert_eq 'both|max|xhigh|inherit|both|claude+codex|agy=gemini-4-neon:xhigh,arbiter=agy' "$(_ds merge "$t" '|||||+claude')"
   assert_eq 'both|max|xhigh|inherit|both|codex' "$(_ds merge "$t" '||||||clear')"
+}
+
+test_single_pass_options() {
+  local t='codex|xhigh|max|opus|both|agy+codex:high|agy=gemini-4-neon:xhigh,agy.single=high:3600,codex.all=max:2400'
+  assert_eq "$t" "$(_ds validate "$t")"
+  assert_eq 'agy high gemini-4-neon 3600' "$(_ds resolve "$t" agy)" "the provider's model, the pass's effort and seconds"
+  assert_eq 'agy xhigh gemini-4-neon 1800' "$(_ds resolve "$t" agy 1)" "never an angle"
+  assert_eq 'agy xhigh gemini-4-neon 1800' "$(_ds resolve "$t" agy base)" "base: the provider's own effort"
+  assert_eq 'codex xhigh inherit 1800' "$(_ds resolve "$t" codex)" "angle options never reach a single pass"
+  assert_eq 'codex max inherit 2400' "$(_ds resolve "$t" codex 1)"
+  assert_eq 'agy high gemini-4-neon 3600' "$(_ds resolve "$t,arbiter=agy" arbiter)" "an arbiter without a pin is a single pass"
+  assert_eq 'agy xhigh gemini-4-carbon 1800' "$(_ds resolve "$t,arbiter=agy:gemini-4-carbon:xhigh" arbiter)" "its own pin wins"
+  assert_eq 'lead max opus 1800' "$(_ds resolve "$t,claude.single=high:60" arbiter)" "the native lead is not the Claude CLI"
+  assert_eq 'codex high inherit 600' "$(_ds resolve "$(_ds merge "$t" '||||||codex.single=high:600')" codex)" "merged by key"
+}
+
+test_agy_with_another_family_names_the_right_choice() {
+  local t='codex|xhigh|max|opus|one|none' rc=0
+  _ds validate "$t|agy=gpt-6:high" >/dev/null || rc=$?
+  assert_exit 1 "$rc"; assert_file_contains "agy reviews with Gemini models only, not 'gpt-6' — use codex=MODEL:EFFORT" "$TMP/ds.err"
+  _ds merge "$t" '||||||agy=claude-opus-5:high' >/dev/null
+  assert_file_contains "use strategy 'both' (a fresh reviewer of the lead's own family)" "$TMP/ds.err" "a Claude lead, a Claude model"
+  CODEX_THREAD_ID=x _ds validate "$t|agy=opus:high" >/dev/null
+  assert_file_contains "use claude=MODEL:EFFORT" "$TMP/ds.err" "a Codex lead"
+  CODEX_THREAD_ID=x _ds validate "$t|arbiter=agy:gpt-6:high" >/dev/null
+  assert_file_contains "use strategy 'both'" "$TMP/ds.err" "a Codex lead, a GPT arbiter"
+  _ds validate "$t|agy=gemini:high" >/dev/null
+  assert_file_not_contains "Gemini models only" "$TMP/ds.err" "a bare Gemini word is only malformed"
 }
 
 test_refuse_invalid_overrides_and_deadlines() {
   local opt t='both|max|xhigh|inherit|both|agy' rc
   for opt in 'unknown=inherit:high' 'agy=gemini-4-neon:low' 'agy=claude-opus-5:high' 'codex=gemini-4-neon:max' \
     'agy=--model:high' 'codex=gpt-5;bad:max' 'arbiter=foo' 'arbiter=agy:gpt-5:high' 'arbiter=lead,arbiter=codex' \
-    'agy=inherit:high,agy=inherit:high' 'agy=inherit:high,' 'agy.0=max:900' 'agy.6=max:900' 'agy.all=xhigh:0' \
+    'agy=inherit:high,agy=inherit:high' 'agy=inherit:high,' 'agy.0=max:900' 'agy.6=max:900' 'agy.single=high' 'agy.single=low:900' 'agy.base=high:900' 'agy.all=xhigh:0' \
     'codex.3=high:-1' 'claude.4=high:1000000000' 'claude.4=high:1.5' 'agy.1=high:9:1'; do
     rc=0; _ds validate "$t|$opt" >/dev/null || rc=$?
     assert_exit 1 "$rc" "invalid setting [$opt]"

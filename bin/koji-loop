@@ -49,7 +49,7 @@
 set -uo pipefail
 
 die() { echo "koji-loop: $*" >&2; exit 79; }
-usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] | get <run-dir> <name> round|mode|limit | next <run-dir> <name> | lockable <run-dir> <name> <verdict> | split <run-dir> <round> | sizes <run-dir> | notes <run-dir> <round> <body-file>"; }
+usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] | get <run-dir> <name> round|mode|limit | next <run-dir> <name> | grant <run-dir> <name> | lockable <run-dir> <name> <verdict> | split <run-dir> <round> | sizes <run-dir> | notes <run-dir> <round> <body-file>"; }
 
 [ $# -ge 2 ] || usage
 CMD="$1"; RUN="$2"

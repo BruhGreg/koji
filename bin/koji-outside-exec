@@ -741,11 +741,7 @@ except Exception:
     FP_BEFORE=""; if [ "$TREE_CHECK" = 1 ]; then if [ -z "$TRIED" ] && [ -n "$PRE_TREE_FP" ]; then FP_BEFORE="$PRE_TREE_FP"; else FP_BEFORE=$(_fp); fi; fi
     [ "$TREE_CHECK" = 1 ] && _mf "$d/manifest.before"
     _candidate "$p" || exit 79
-    # Only unnumbered, setup-derived calls use the automatic deadline.
-    # A direct caller or an angle may deliberately set the same 900s value.
-    AUTO_DEADLINE=0
-    if [ "$p" = agy ] && [ -n "$SETUP" ] && [ "$ANGLE" = single ]; then AUTO_DEADLINE=1; fi
-    KOJI_AGY_AUTO_DEADLINE="$AUTO_DEADLINE" KOJI_ROLE=outside KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
+    KOJI_ROLE=outside KOJI_ATTEMPT_EVENTS="$EVF" "$KOJI_BIN/koji-$p-exec" "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" < "$WORK/prompt" > "$OUTF" 2> "$ERRF"
     rc=$?
     MOVED=0; [ "$TREE_CHECK" = 1 ] && [ "$FP_BEFORE" != "$(_fp)" ] && MOVED=1
     printf '%s\n' "$rc" > "$d/exit"

@@ -21,6 +21,10 @@ Subcommands:
   consult-scope <run_dir> <gate_id> <attempt>  verify and print the external snapshot digest
   progress <run_dir>     observed checks, next action and liveness evidence
   resume <run_dir>       same, but exit 1 without a verified handoff
+  running <record>       exit 0 and one PENDING line while the koji-outside-exec
+                         call that writes <record> is alive; else exit 1 (on
+                         Windows always 1: ps there shows no command lines).
+                         Spell <record> as the call did
   receipt <run_dir> <gate_id> --attempt <n> --tree <tree_file> --cmd <cmd> --exit <rc>
         [--check <name>] [--expected-tests] [--tests <n>] [--skips <n>]
         [--required-skip <name>...] [--target <t>] [--selector <s>]
@@ -1395,6 +1399,50 @@ def next_check(d, rec):
     return gate + step, done, wake
 
 
+def live_dispatch(journal):
+    """(pid, start epoch, record) of the live call behind a dispatch journal, else None.
+
+    ps must show koji-outside-exec and this record, so a reused pid never counts.
+    Where ps cannot run at all (a Codex sandbox blocks it), only "no such process"
+    means dead: a live process outside the sandbox answers "not permitted". A
+    reused pid would then count for ever, so a call older than 6 hours does not.
+    """
+    doc = json.loads(read(Path(journal)))
+    pid, start, n = doc["dispatch_id"].split("-")
+    if doc["walk_done"] is not False or not (pid.isdecimal() and start.isdecimal() and n.isdecimal()):
+        return None
+    record = str(journal)[:-len(".dispatch.json")]
+    if not os.path.isdir(record + "." + n + ".active"):
+        return None
+    rc, cmd, _ = run_cmd(["ps", "-ww", "-p", pid, "-o", "command="], timeout=2)
+    if rc == 0:
+        # A run dir under macOS's TMPDIR can hold "//", which a normalized path does not.
+        cmd, want = (re.sub("/{2,}", "/", x) + " " for x in (cmd, record))
+        return (pid, int(start), record) if "koji-outside-exec " in cmd and want in cmd else None
+    if run_cmd(["ps", "-ww", "-p", str(os.getpid()), "-o", "command="], timeout=2)[0] == 0 or os.name == "nt":
+        return None   # ps works, so the process is gone
+    if time.time() - int(start) > 6 * 3600:
+        return None
+    try:
+        os.kill(int(pid), 0)
+    except PermissionError:
+        pass
+    except OSError:
+        return None
+    return pid, int(start), record
+
+
+def cmd_running(args):
+    try:
+        live = live_dispatch(args.record + ".dispatch.json")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        live = None
+    if not live:
+        sys.exit(1)
+    print("PENDING — this call is still running (%ds so far). Wait for its notification, then collect again. Do not dispatch it again."
+          % max(0, time.time() - live[1]))
+
+
 def activity(d):
     active, recent = [], []
     for p in d.iterdir():
@@ -1404,16 +1452,9 @@ def activity(d):
                 recent.append((p.stat().st_mtime, p.name))
             if not p.name.endswith(".provider.dispatch.json"):
                 continue
-            doc = json.loads(read(p))
-            pid, _, n = doc["dispatch_id"].split("-")
-            if doc["walk_done"] is not False or not pid.isdecimal() or not n.isdecimal():
-                continue
-            record = str(p)[:-len(".dispatch.json")]
-            if not os.path.isdir(record + "." + n + ".active"):
-                continue
-            rc, cmd, _ = run_cmd(["ps", "-ww", "-p", pid, "-o", "command="], timeout=2)
-            if rc == 0 and "koji-outside-exec " in cmd and record + " " in cmd + " ":
-                active.append("pid %s (%s)" % (pid, os.path.basename(record)))
+            live = live_dispatch(p)
+            if live:
+                active.append("pid %s (%s)" % (live[0], os.path.basename(live[2])))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return active, sorted(recent, reverse=True)[:3]
@@ -1491,6 +1532,7 @@ def main():
     pc.add_argument("result")
     for name in ("resume", "progress"):
         sub.add_parser(name).add_argument("run_dir")
+    sub.add_parser("running").add_argument("record")
 
     pr = sub.add_parser("receipt")
     pr.add_argument("run_dir")
@@ -1574,6 +1616,7 @@ def main():
         "consult": cmd_consult,
         "final-scope": cmd_final_scope,
         "finish": cmd_finish,
+        "running": cmd_running,
         "summary": cmd_summary,
         "receipt": cmd_receipt,
         "gate-check": cmd_gate_check,

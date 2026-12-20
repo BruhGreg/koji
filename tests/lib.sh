@@ -41,3 +41,19 @@ _clean_sys_path() {
   fi
   printf '%s' "/usr/bin:/bin:/usr/sbin:/sbin:$d"
 }
+
+# _live <record> — a dispatch that still runs, as koji-run-record sees one: a process
+# named koji-outside-exec with the record on its command line, its journal and its
+# reservation. 1 when this machine's ps cannot show a command line. _dead ends the
+# process and keeps the files.
+_live() {
+  local n=0; mkdir -p "$TMP/live"; rm -f "$TMP/live/koji-outside-exec.stop"
+  printf '#!/usr/bin/env bash\nwhile [ ! -e "$0.stop" ] && [ "$SECONDS" -lt 60 ]; do sleep .1; done\n' > "$TMP/live/koji-outside-exec"
+  bash "$TMP/live/koji-outside-exec" 900 high /repo "$1" > /dev/null 2>&1 & LIVE_PID=$!
+  printf '{"walk_done": false, "dispatch_id": "%s-%s-1"}\n' "$LIVE_PID" "$(date +%s)" > "$1.dispatch.json"
+  mkdir -p "$1.1.active"
+  until ps -ww -p "$LIVE_PID" -o command= 2>/dev/null | grep -q koji-outside-exec; do
+    n=$((n + 1)); [ "$n" -lt 30 ] || { _dead; return 1; }; sleep .1
+  done
+}
+_dead() { : > "$TMP/live/koji-outside-exec.stop"; wait "$LIVE_PID" 2>/dev/null || :; }

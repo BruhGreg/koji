@@ -77,7 +77,7 @@ PY
   assert_file_contains 'timed out after 1s' "$RUN_DIR/agy-angle-3.err"
 }
 
-test_agy_file_gate_gets_long_budget_without_changing_explicit_deadlines() {
+test_agy_gates_get_the_long_budget_without_changing_explicit_deadlines() {
   _fixture
   git -C "$PROJECT_ROOT" init -q
   printf 'codex|high|high|inherit|both|agy:high|agy.3=high:900\n' > "$RUN_DIR/duet-setup"
@@ -101,6 +101,5 @@ SH
       < "$TMP/input" > "$TMP/out" 2> "$TMP/err"
     assert_exit 0 $? "$kind: $(head -c 150 "$TMP/err")"
   done
-  assert_eq $'900\n1800\n900\n900' "$(cat "$FAKE_AGY_DIR/deadlines")" 'inline, file, angle, manual'
-  assert_file_contains '1800s' "$RUN_DIR/file.provider" "record the longer deadline"
+  assert_eq $'1800\n1800\n900\n900' "$(cat "$FAKE_AGY_DIR/deadlines")" 'inline, file, angle, manual'
 }

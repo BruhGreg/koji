@@ -97,7 +97,7 @@ QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off
 KDS="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup
 TUPLE=$("$KDS" validate "<EFFECTIVE tuple>") || exit 1
 EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl with its tuple
-[ "$EMBEDDED" = "1" ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"
+[ "$EMBEDDED" = "1" ] || [ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 RUN_FANOUT="<depth words: +claude, none, or empty>"   # this run only, never saved (Arguments: Fan-out)
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
@@ -196,7 +196,7 @@ fi
 
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-evidence "$RUN_DIR" > "$RUN_DIR/review.evidence" || exit 1
 DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
-SETUP_SOURCE="${SETUP_SOURCE:-saved}"
+SETUP_SOURCE="${SETUP_SOURCE:-saved}"; [ "${SETUP_RUN_ONLY:-}" != 1 ] || SETUP_SOURCE=run-only
 [ "$EMBEDDED" = "1" ] && SETUP_SOURCE="embedded"
 RECORD_BASE="${BASE:-HEAD}"
 [ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
@@ -344,11 +344,12 @@ After **every** call is launched, tell the user something like *"duet-review run
 LEG="<leg, or a cross leg's checker family>"; N="<single | 1-5 | cross>"   # its line in calls or cross-calls
 CROSS=""
 case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross"; CROSS=1 ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
+if "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record running "$X.provider"; then exit 2; fi   # PENDING: still running
 rm "$X.json.tmp" 2>/dev/null || :
 # 78 and 79 are caught BEFORE the classifier, which would call them ERROR: a
 # a refusal and a broken block are not reviewer states, and neither is
 # substituted. A MISSING status file is terminal too: the block died first.
-[ -f "$X.exit" ] || { echo "FATAL: the dispatch block never recorded a status — it did not run to completion. Fix the block; do not substitute." >&2; exit 79; }
+[ -f "$X.exit" ] || { echo "FATAL: the dispatch block never recorded a status. If its background task is still open, wait for the notification. Only when that task has ended, run the same block again; do not substitute." >&2; exit 79; }
 case "$(cat "$X.exit" 2>/dev/null)" in
   78) echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) echo "FATAL: the dispatch block was malformed (bad timeout/effort/root/record/--expect/--leg/prompt) — no call was made. Fix the block; do not substitute." >&2; exit 79 ;;
@@ -800,10 +801,10 @@ Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
 
 | Symptom | Likely cause | Mitigation |
 |---|---|---|
-| An outside call hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline (angle override, else 900 s at `high` and 1800 s at `xhigh`/`max`); a one-voice call then tries the next provider. `$X.provider` (`outside.provider`, `agy-angle-3.provider`, `codex.cross.provider`, …) says who was tried and why each failed; each attempt's reply and stderr are in `$X.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them; codex's running transcript is in `….<n>.codex.events` and its raw stderr in `….<n>.codex.stderr`. Later one-voice calls skip a provider that timed out; a pinned call still runs it. |
-| `agy reads this N KB prompt from a file` in the provider record | The prompt is over agy's ~190 KB inline limit (koji's cap: `KOJI_AGY_MAX_PROMPT`, 160000 bytes) | Expected: agy reads the whole prompt from a file in the repository's `.git` directory, removed afterwards. |
-| `codex reads this N-character prompt from a file` in the provider record | The prompt is over the 1,048,576 characters codex accepts inline (koji's cap: `KOJI_CODEX_MAX_PROMPT`) | Expected: codex reads the whole prompt from a file in the repository's `.git` directory, removed afterwards. In a linked worktree or submodule (a `.git` file) there is no handover: `codex skipped`, exit 75. |
-| `agy skipped — … no .git directory to hand it over in` | A big prompt in a linked worktree or submodule, where `.git` is a file | One voice: codex answers. Both outside voices: that agy call fails. Run the review from the main checkout to bring agy back. |
+| An outside call hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline (its override, else 900 s at `high` and 1800 s at `xhigh`/`max`; agy always 1800 s); a one-voice call then tries the next provider. `$X.provider` (`outside.provider`, `agy-angle-3.provider`, `codex.cross.provider`, …) says who was tried and why each failed; each attempt's reply and stderr are in `$X.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them; codex's running transcript is in `….<n>.codex.events` and its raw stderr in `….<n>.codex.stderr`. Later one-voice calls skip a provider that timed out; a pinned call still runs it. |
+| `agy reads this N KB prompt from a file` in the provider record | The prompt is over agy's ~190 KB inline limit (koji's cap: `KOJI_AGY_MAX_PROMPT`, 160000 bytes) | Expected: agy reads the whole prompt from a file in the checkout's git directory, removed afterwards. Linked worktrees and submodules too. |
+| `codex reads this N-character prompt from a file` in the provider record | The prompt is over the 1,048,576 characters codex accepts inline (koji's cap: `KOJI_CODEX_MAX_PROMPT`) | Expected: codex reads the whole prompt from a file in the checkout's git directory, removed afterwards. |
+| `agy skipped — … koji cannot write it into a git directory` | A big prompt, and the checkout's git directory is missing or not writable here | One voice: the next provider answers. Both outside voices: that agy call fails. Make the git directory writable for this session. |
 | `both outside voices asked, but … not on PATH` | `VOICES=both` with one CLI missing | `review-legs` fell back to one voice, and the line says which CLI is missing. Install it for the pair. |
 | `⚠ SNAPSHOT STALE`, verdict REJECT with `snapshot_stale: true` | An embedded (`/duet-impl`) review: the tree changed between Step 1's capture and a synthesizer call — a reviewer with shell access, or concurrent work | The verdict fails closed and Step 5 applies nothing. Re-run the final review on the tree as it is now. |
 | An outside call exits 124 | The last provider tried hit the timeout. xhigh's 30-min wall per attempt isn't enough for very large diffs. | Re-run with smaller scope (name a closer `BASE`), or ask for verdict-only (`NO_AUTO_APPLY`) to at least get the report. |

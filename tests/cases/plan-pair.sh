@@ -153,9 +153,76 @@ test_begin_second_only_keeps_the_main_slot() {
   assert_exit 1 "$RC" "counted: launch nothing"
 }
 
+test_a_timed_out_provider_gets_one_more_try_in_a_later_round() {
+  local R="$TMP/run"
+  _run_dir; mkdir -p "$R/outside2"
+  printf 'skipped — codex TIMEOUT\n' > "$R/round-1-pair.txt"; _main_done 1 agy
+  : > "$R/outside2/.outside-timeout-codex"; : > "$R/.outside-timeout-agy"
+  # The same round, and --second-only, never reset anything.
+  _call begin "$R" 1
+  assert_exit 1 "$RC" "a repeat begin in the round of the timeout"
+  _main_done 1 agy; _call begin "$R" 1 --second-only
+  assert_exit 1 "$RC"
+  _call begin "$R" 2 --second-only
+  assert_exit 1 "$RC" "--second-only in a new round"
+  [ -e "$R/outside2/.outside-timeout-codex" ] && [ ! -e "$R/.outside-retried-codex" ]; assert_exit 0 $? "no retry was used"
+  rm "$R/round-2-pair.txt"
+  _call begin "$R" 2
+  assert_exit 0 "$RC" "$OUT"; assert_eq pending "$(_rec 2)" "the next round tries codex again"
+  assert_file_contains "codex timed out in an earlier round — it gets one more try" "$TMP/err"
+  assert_file_contains "agy timed out in an earlier round — it gets one more try" "$TMP/err" "the main walk's provider too"
+  [ -e "$R/.outside-timeout-agy" ] || [ -e "$R/outside2/.outside-timeout-codex" ]; assert_exit 1 $? "both marks are gone"
+  # A second timeout is final, whichever slot it came from: the main walk must not call codex as its fallback.
+  : > "$R/outside2/.outside-timeout-codex"; printf 'skipped — codex TIMEOUT\n' > "$R/round-2-pair.txt"; _main_done 2 agy
+  _call begin "$R" 3
+  assert_exit 1 "$RC" "no third try"; assert_contains "timed out earlier" "$(_rec 3)"
+  [ -e "$R/.outside-timeout-codex" ] && _ok || _fail "the main walk could still call codex"
+  _main_done 3 agy; _call begin "$R" 4
+  assert_exit 1 "$RC" "and none later"
+  # A lock gate begins the same round again: the spent retry holds there too.
+  _run_dir; mkdir -p "$R/outside2"; _main_done 2 agy; printf 'skipped — codex TIMEOUT\n' > "$R/round-2-pair.txt"
+  : > "$R/.outside-retried-codex"; : > "$R/outside2/.outside-timeout-codex"
+  _call begin "$R" 2
+  [ -e "$R/.outside-timeout-codex" ]; assert_exit 0 $? "same round: the gate's main walk may not call codex again"
+  # The other way round: the main slot's second timeout ends the second slot's provider too.
+  _run_dir; : > "$R/.outside-retried-codex"; : > "$R/.outside-timeout-codex"
+  _call begin "$R" 3
+  assert_exit 1 "$RC"; [ -e "$R/outside2/.outside-timeout-codex" ]; assert_exit 0 $? "copied to the second slot"
+}
+
+test_the_retry_limit_counts_real_calls() {
+  # Three rounds with a codex that always hangs: one first try and one retry, in either slot.
+  local R="$TMP/run" n slot
+  _run_dir; mkdir -p "$R/outside2" "$TMP/repo"; git -C "$TMP/repo" init -q
+  rm -rf "$TMP/hang"; mkdir -p "$TMP/hang"; : > "$TMP/hang/calls"
+  printf '#!/usr/bin/env bash\necho call >> "%s"\nsleep 30\n' "$TMP/hang/calls" > "$TMP/hang/codex"; chmod +x "$TMP/hang/codex"
+  for n in 1 2 3; do
+    if _call begin "$R" "$n" && [ "$RC" = 0 ]; then
+      printf 'review\n' | env PATH="$TMP/hang:$(_clean_sys_path)" "$KOJI/bin/koji-outside-exec" 1 high "$TMP/repo" \
+        "$R/outside2/round-$n.md.provider" --expect verdict --only codex > "$R/outside2/round-$n.md.raw" 2> "$R/outside2/round-$n.md.err"
+      echo $? > "$R/outside2/round-$n.md.exit"; _main_done "$n" agy; _call collect "$R" "$n"
+    fi
+    # The main walk, with only codex left in its order.
+    printf 'review\n' | env PATH="$TMP/hang:$(_clean_sys_path)" "$KOJI/bin/koji-outside-exec" 1 high "$TMP/repo" \
+      "$R/round-$n-critique.md.provider" --expect verdict >/dev/null 2>&1 || true
+  done
+  # Round 1: both slots. Round 2: the retry, both slots. Round 3: none.
+  assert_eq 4 "$(grep -c call "$TMP/hang/calls")" "no codex call after its second timeout"
+}
+
+test_collect_says_pending_while_the_second_call_still_runs() {
+  _run_dir; mkdir -p "$TMP/run/outside2"; printf 'pending\n' > "$TMP/run/round-1-pair.txt"
+  _live "$TMP/run/outside2/round-1.md.provider" || { _ok; return; }
+  _call collect "$TMP/run" 1
+  assert_exit 2 "$RC" "$(cat "$TMP/err")"; assert_contains "PENDING" "$OUT"; assert_eq pending "$(_rec 1)" "nothing is decided"
+  _dead
+  _call collect "$TMP/run" 1
+  assert_exit 79 "$RC" "ended with no status"; assert_file_contains "wait for the notification" "$TMP/err"
+}
+
 test_a_breaker_in_either_directory_skips_the_second_slot() {
   _run_dir
-  : > "$TMP/run/.outside-timeout-codex"
+  : > "$TMP/run/.outside-timeout-codex"; : > "$TMP/run/.outside-retried-codex"
   _call begin "$TMP/run" 1
   assert_exit 1 "$RC" "the main walk's marker"
   assert_file_contains "⚠ the second outside critic (codex) is skipped this round" "$TMP/err"

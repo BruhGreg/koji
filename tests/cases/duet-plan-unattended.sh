@@ -24,19 +24,20 @@ _dir() { R="$TMP/$1"; rm -rf "$R"; mkdir -p "$R"; }
 
 test_deadlock_unattended_takes_option_one_without_a_question() {
   _cut "### Deadlock at round limit" "$TMP/deadlock.sh"
-  _dir d1; : > "$R/unattended"
+  _dir d1; "$KOJI/bin/koji-loop" start "$R" plan plan 4; "$KOJI/bin/koji-loop" grant "$R" plan >/dev/null; : > "$R/unattended"
   head -c 2048 /dev/zero | tr '\0' 'a' > "$R/round-1-claude.md"
   head -c 4096 /dev/zero | tr '\0' 'a' > "$R/round-2-claude.md"
   _run "$TMP/deadlock.sh"
   assert_exit 0 "$RC" "$OUT"
   assert_contains "Unattended run: do not ask — take option 1" "$OUT"
+  assert_contains "Round limit: 5" "$OUT" "the limit after a grant, not the one the run started with"
   assert_contains "Plan size: r1 2 KB, r2 4 KB (2.0x round 1)" "$OUT" "two deadlock routes skip 2d-0"
   [ -f "$R/no-consensus" ]; assert_exit 0 $? "Step 3 reads this for the plan's duet-note"
 }
 
 test_deadlock_attended_still_asks() {
   _cut "### Deadlock at round limit" "$TMP/deadlock.sh"
-  _dir d2
+  _dir d2; "$KOJI/bin/koji-loop" start "$R" plan plan 5
   _run "$TMP/deadlock.sh"
   assert_exit 0 "$RC" "$OUT"
   assert_not_contains "Unattended run" "$OUT"

@@ -18,7 +18,8 @@
 #                   auto: Claude fans out at max (inherit: at the session's /effort max).
 #                   An outside entry acts only under VOICES=both; it stays saved otherwise.
 #   OVERRIDES       Comma-separated CLI options, e.g. agy=gemini-4-carbon:high,agy.2=xhigh:900,arbiter=agy
-#                   CLI=MODEL:EFFORT, CLI.1..5 or CLI.all=EFFORT:SECONDS, arbiter=lead|CLI[:MODEL:EFFORT]
+#                   CLI=MODEL:EFFORT, CLI.1..5 or CLI.all=EFFORT:SECONDS (angles), CLI.single=EFFORT:SECONDS
+#                   (every single pass), arbiter=lead|CLI[:MODEL:EFFORT]
 #                   MODEL inherit leaves the CLI's normal choice in place.
 #
 # Usage:
@@ -29,7 +30,7 @@
 #                                           OVERRIDES merge by key. Use clear in that field to remove all.
 #   koji-duet-setup summary <tuple|file>    one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"
 #   koji-duet-setup field <tuple> <1-6>     one field
-#   koji-duet-setup resolve <tuple> <agy|codex|claude|arbiter> [single|1-5]  → CLI effort model seconds
+#   koji-duet-setup resolve <tuple> <agy|codex|claude|arbiter> [single|base|1-5]  → CLI effort model seconds
 #
 # This is the only place tuple syntax is known. Every consumer (saved pick,
 # embedded phrase, user phrase, dialog answer) runs `validate` before writing
@@ -123,11 +124,18 @@ _fanout_add() {
 
 # Keep untrusted setup text as data. No shell assignments or eval.
 _reviewer() {   # <provider> <model>:<effort>
-  local m="${2%:*}" family
+  local m="${2%:*}" family use
   case "$2" in *:high|*:xhigh|*:max) ;; *) return 1 ;; esac
-  case "$m" in inherit) return 0 ;; ''|gpt|claude|gemini|*[!a-z0-9._-]*) return 1 ;; esac
-  case "$1:$m" in claude:opus|claude:sonnet|claude:fable) return 0 ;; esac
+  case "$m" in inherit) return 0 ;; ''|*[!a-z0-9._-]*) return 1 ;; esac
   family=$("$KB/koji-lead" family-of "$m") || return 1
+  case "$m" in opus|sonnet|fable) family=claude ;; esac
+  case "$1:$family" in agy:claude|agy:gpt)
+    case "$family" in gpt) use="codex=MODEL:EFFORT" ;; *) use="claude=MODEL:EFFORT" ;; esac
+    [ "$family" != "$("$KB/koji-lead" family)" ] || use="strategy 'both' (a fresh reviewer of the lead's own family)"
+    echo "koji-duet-setup: agy reviews with Gemini models only, not '$m' — use $use" >&2; return 1 ;;
+  esac
+  case "$m" in gpt|claude|gemini) return 1 ;; esac
+  case "$1:$m" in claude:opus|claude:sonnet|claude:fable) return 0 ;; esac
   case "$1:$family" in agy:gemini|codex:gpt|claude:claude) return 0 ;; esac
   return 1
 }
@@ -149,7 +157,7 @@ _options() {   # validate an overlay before replacing matching keys from its bas
           agy:*|claude:*|codex:*) _reviewer "${val%%:*}" "${val#*:}" || return 1 ;;
           *) return 1 ;;
         esac ;;
-      agy.[1-5]|codex.[1-5]|claude.[1-5]|agy.all|codex.all|claude.all)
+      agy.[1-5]|codex.[1-5]|claude.[1-5]|agy.all|codex.all|claude.all|agy.single|codex.single|claude.single)
         [[ $val =~ ^(high|xhigh|max):[1-9][0-9]{0,8}$ ]] || return 1 ;;
       *) return 1 ;;
     esac
@@ -170,6 +178,7 @@ _option() {   # one key in the validated tuple, else empty
 }
 
 _resolve() {   # one outside candidate. An arbiter may select the lead instead.
+  # n: single (one pass), 1-5 (an angle), base (the provider's own effort, no per-pass option)
   local p="$1" n="$2" arb="" opt m=inherit e="$F2" t="" fam item
   if [ "$p" = arbiter ]; then
     [ "$n" = single ] || return 2
@@ -180,13 +189,19 @@ _resolve() {   # one outside candidate. An arbiter may select the lead instead.
   opt=$(_option "$p")
   case "$arb" in *:*) opt="${arb#*:}" ;; esac
   if [ -n "$opt" ]; then m="${opt%:*}"; e="${opt##*:}"; fi
-  if [ "$n" != single ]; then
+  if [ "$n" = single ]; then
+    case "$arb" in
+      *:*) ;;   # an arbiter with its own pin
+      *) opt=$(_option "$p.single"); if [ -n "$opt" ]; then e="${opt%:*}"; t="${opt##*:}"; fi ;;
+    esac
+  elif [ "$n" != base ]; then
     fam="$p"; [ "$p" != claude ] || fam=claude-cli
     case "+$F6+" in *"+$fam:"*) item="${F6#*"$fam:"}"; e="${item%%+*}" ;; esac
     opt=$(_option "$p.$n"); [ -n "$opt" ] || opt=$(_option "$p.all")
     if [ -n "$opt" ]; then e="${opt%:*}"; t="${opt##*:}"; fi
   fi
-  if [ -z "$t" ]; then case "$e" in high) t=900 ;; *) t=1800 ;; esac; fi
+  # agy can work for longer than 900 s without being stuck (two xhigh reviews: 17 and 20 minutes).
+  if [ -z "$t" ]; then case "$p:$e" in agy:high) t=1800 ;; *:high) t=900 ;; *) t=1800 ;; esac; fi
   printf '%s %s %s %s\n' "$p" "$e" "$m" "$t"
 }
 
@@ -245,7 +260,7 @@ case "${1:-}" in
   resolve)
     [ $# -eq 3 ] || [ $# -eq 4 ] || _usage
     case "$3" in agy|codex|claude|arbiter) ;; *) _usage ;; esac
-    case "${4-single}" in single|[1-5]) ;; *) _usage ;; esac
+    case "${4-single}" in single|base|[1-5]) ;; *) _usage ;; esac
     T="$(_validate "$2")" || exit 1
     _split "$T"; _resolve "$3" "${4-single}"
     ;;
