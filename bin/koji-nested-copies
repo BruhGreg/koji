@@ -1,0 +1,95 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""koji-nested-copies <run-dir> <project-root>: may a run folder go with the git
+checkouts inside it?
+
+Reviewers sometimes copy the project into their run folder. Such a copy blocks
+the cleanup only when its removal could lose something. This prints nothing and
+exits 0 when git proves, for every checkout at any depth, that the project's own
+repository has it all. Otherwise it prints the first reason and exits 1; any
+doubt or error is a reason. Files that git ignores are build output and do not
+count. koji-scratch asks this for its own run folders only.
+"""
+
+import os
+import subprocess
+import sys
+
+UNFINISHED = ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "MERGE_AUTOSTASH",
+              "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
+
+
+class Keep(Exception):
+    pass
+
+
+def git(where, *args, **kw):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", LC_ALL="C")
+    run = subprocess.run(["git", "-C", where, "-c", "core.fsmonitor=false"] + list(args), env=env, timeout=120,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kw)
+    if run.returncode:
+        raise Keep("git %s failed" % args[0])
+    return run.stdout
+
+
+def same(a, b):
+    return os.path.realpath(os.fsdecode(a).rstrip("\r\n")) == os.path.realpath(b)
+
+
+def check(copy, name, project):
+    gitdir = os.path.join(copy, name)
+    if os.path.islink(gitdir) or not os.path.isdir(gitdir):
+        raise Keep("its .git is a file or a link")   # its data is elsewhere, and so may others' be
+    # A copied core.worktree or a shared git dir can point at another checkout.
+    if not (same(git(copy, "rev-parse", "--show-toplevel"), copy) and same(git(copy, "rev-parse", "--absolute-git-dir"), gitdir)):
+        raise Keep("git resolves it to another folder")
+    for entry in ("worktrees", "modules"):
+        path = os.path.join(gitdir, entry)
+        if os.path.isdir(path) and os.listdir(path):
+            raise Keep("it has linked worktrees or submodules")
+    for entry in UNFINISHED:
+        if os.path.lexists(os.path.join(gitdir, entry)):
+            raise Keep("an unfinished rebase, merge, pick or bisect")
+    for line in git(copy, "ls-files", "-v", "-s", "-z").split(b"\0"):
+        if line and (line[:1].islower() or line[:1] == b"S"):
+            raise Keep("its index hides files")
+        if line[2:8] == b"160000":
+            raise Keep("it has linked worktrees or submodules")
+    if git(copy, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"):
+        raise Keep("uncommitted changes")
+    # Commits of every ref, stash and reflog, and what each ref names (a tag has its own object).
+    objects = git(copy, "rev-list", "--all", "--reflog", "HEAD") + git(copy, "for-each-ref", "--format=%(objectname)")
+    if b" missing\n" in git(project, "cat-file", "--batch-check", input=objects):
+        raise Keep("commits or tags that the project does not have")
+
+
+def fail(error):
+    raise error
+
+
+def main(run, project):
+    for folder, dirs, files in os.walk(run, onerror=fail):
+        for name in dirs + files:
+            path = os.path.join(folder, name)
+            where = " ".join(os.path.relpath(folder, run).split())
+            if name.lower().endswith(".xcarchive") or path.lower().endswith(os.path.join("xcode", "archives")):
+                return "holds an archive: " + " ".join(os.path.relpath(path, run).split())
+            if name.lower() == ".git":
+                try:
+                    check(folder, name, project)
+                except Keep as reason:
+                    return "holds a git checkout: %s (%s)" % (where, reason)
+    return ""
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: koji-nested-copies <run-dir> <project-root>")
+    try:
+        why = main(sys.argv[1], sys.argv[2])
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        why = "cannot check the git checkouts inside (%s)" % type(error).__name__
+    if why:
+        print(why)
+        sys.exit(1)

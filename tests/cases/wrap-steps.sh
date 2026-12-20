@@ -204,6 +204,19 @@ test_wrap_commit_gate_timeout_config_and_prune_list_only() {
   assert_file_not_contains 'koji-run-keep prune --apply' "$KOJI/wrap/SKILL.md" "wrap never auto-deletes kept runs"
 }
 
+test_a_gate_that_times_out_names_the_worktrees_inside_the_project() {
+  _setup
+  ( cd "$M" && G worktree add -q "$M/.wt/in side" -b inside )   # $W is next to the project, not in it
+  _cut 'TREE_BEFORE=$(' 1 "$TMP/gate.sh"
+  printf 'wrap:\n  commit_gate: sleep 20\n  commit_gate_timeout: 1\n' > "$M/.koji.yaml"
+  out=$(_run "$M" "$TMP/gate.sh")
+  assert_contains "Commit gate TIMED OUT after 1s" "$out"
+  assert_contains "inside the project, so the gate may scan it too: $M/.wt/in side" "$out"
+  assert_not_contains "scan it too: $W" "$out"; assert_not_contains "scan it too: $M"$'\n' "$out"
+  printf 'wrap:\n  commit_gate: exit 1\n' > "$M/.koji.yaml"
+  assert_not_contains "scan it too" "$(_run "$M" "$TMP/gate.sh")" "only for a timeout"
+}
+
 test_failed_wrap_preserves_the_watch_until_session_cleanup() {
   _setup
   _cut 'koji-scratch clean' 1 "$TMP/sweep.sh"

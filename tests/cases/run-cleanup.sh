@@ -390,7 +390,7 @@ test_a_read_only_state_dir_says_why_a_run_dir_stays() {
   assert_contains "(cannot write $TMP/state/scratch)" "$out"
   _sc snap "$R2" --allow-unregistered >/dev/null 2>&1; _sc snap "$R3" --allow-unregistered >/dev/null 2>&1
   mkdir -p "$R2/work"; git init -q "$R2/work/co"; _done "$R2"
-  out=$(_sc finish "$R2"); assert_contains "(holds a git checkout: work/co)" "$out"
+  out=$(_sc finish "$R2"); assert_contains "(holds a git checkout: work/co (" "$out"
   mv "$R3" "$R3.old"; cp -R "$R3.old" "$R3"; _done "$R3"   # the marker came along, the folder is another one
   out=$(_sc finish "$R3"); [ -d "$R3" ]; assert_exit 0 $? "a copy stays"
   assert_contains "replaced since it was registered" "$out"
@@ -524,9 +524,60 @@ test_finish_names_the_nested_checkout_that_keeps_a_run_dir() {
   local R out; R=$(_run); _sc snap "$R" >/dev/null
   git init -q "$R/work/review"$'\t'"1"; _done "$R"
   out=$(_sc finish "$R"); [ -d "$R/work" ]; assert_exit 0 $? "a nested checkout is never deleted"
-  assert_contains "(holds a git checkout: work/review 1)" "$out" "named, and the tab is a space"
+  assert_contains "(holds a git checkout: work/review 1 (" "$out" "named, and the tab is a space"
   assert_eq 8 "$(awk -F'\t' '/holds a git checkout/ { print NF; exit }' "$TMP/state/scratch/"*.log)" "the log keeps its columns"
   out=$(_sc clean); assert_contains "holds a git checkout: work/review 1" "$out" "clean says it too"
+}
+
+_g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -C "$@"; }
+_copy_run() {   # a finished run with a clean copy of the project at work/co; sets R and C
+  R=$(_run); _sc snap "$R" >/dev/null; C="$R/work/co"; mkdir -p "$R/work"
+  git clone -q "$P" "$C"; _g "$C" remote remove origin; _done "$R"
+}
+
+test_a_run_dir_goes_with_the_clean_copies_of_the_project_inside_it() {
+  _proj; local out
+  _g "$P" tag -a v1 -m one
+  _copy_run; mkdir "$C/build"; echo o > "$C/build/out"   # ignored build output is not a loss
+  cp -R "$C" "$R/second"; _g "$R/second" checkout -q --detach
+  out=$(_sc finish --list "$R"); assert_not_contains "holds a git" "$out" "the list says the same"
+  out=$(_sc finish "$R"); _gone "$R" && _ok || _fail "kept: $out"
+  _copy_run; assert_not_contains "holds a git" "$(_sc clean --dry-run)" "nor does a dry run"
+  out=$(_sc clean); _gone "$R" && _ok || _fail "clean kept it: $out"
+  # A build path is not koji's own run folder: a checkout there always stays.
+  local b; b="$TMP/tmp/marked"; R=$(_run); _sc snap "$R" >/dev/null; mkdir "$b"; _sc mark "$R" "$b"; git clone -q "$P" "$b/co"; _done "$R"
+  out=$(_sc finish "$R"); [ -d "$b/co" ]; assert_exit 0 $? "marked build path: $out"
+  b="$TMP/tmp/added"; mkdir "$b"; _sc add "$b"; git clone -q "$P" "$b/co"
+  out=$(_sc clean); [ -d "$b/co" ]; assert_exit 0 $? "registered build path: $out"; assert_contains "holds a git checkout: co" "$out"
+}
+
+test_a_copy_that_holds_more_than_the_project_keeps_the_run_dir() {
+  _proj; local c out n
+  for c in "commit:commits or tags" "reflog:commits or tags" "detached:commits or tags" "stash:commits or tags" "tag:commits or tags" \
+           "untracked:uncommitted" "staged:uncommitted" "hidden:index hides" "second:uncommitted" "below-ignored:uncommitted" \
+           "gitfile:a file or a link" "worktree:another folder" "rebase:unfinished" "linked:linked worktrees" "archive:an archive" "marker:unregistered run"; do
+    n="${c%%:*}"; _copy_run
+    case "$n" in
+      commit)    _g "$C" commit -q --allow-empty -m mine ;;
+      reflog)    _g "$C" commit -q --allow-empty -m mine; _g "$C" reset -q --hard HEAD~1 ;;
+      detached)  _g "$C" checkout -q --detach; _g "$C" commit -q --allow-empty -m mine ;;
+      stash)     echo more >> "$C/src/a"; _g "$C" stash -q ;;
+      tag)       _g "$C" tag -a mine -m "only here" ;;
+      untracked) echo x > "$C/new" ;;
+      staged)    echo x >> "$C/src/a"; _g "$C" add src/a ;;
+      hidden)    _g "$C" update-index --assume-unchanged src/a; echo x >> "$C/src/a" ;;
+      second)    cp -R "$C" "$R/zz"; echo x > "$R/zz/new" ;;
+      below-ignored) mkdir "$C/build"; git clone -q "$P" "$C/build/inner"; echo x > "$C/build/inner/new" ;;
+      gitfile)   mv "$C/.git" "$TMP/moved-$n"; printf 'gitdir: %s\n' "$TMP/moved-$n" > "$C/.git" ;;
+      worktree)  _g "$C" config core.worktree "$P" ;;
+      rebase)    mkdir "$C/.git/rebase-merge" ;;
+      linked)    _g "$C" worktree add -q --detach "$TMP/tmp/linked-$$" ;;
+      archive)   mkdir -p "$C/build/App.XCARCHIVE" ;;
+      marker)    mkdir -p "$C/build/run"; echo x > "$C/build/run/.koji-unregistered" ;;
+    esac
+    out=$(_sc finish "$R"); [ -d "$R" ]; assert_exit 0 $? "$n stays: $out"
+    assert_contains "${c#*:}" "$out" "$n says why"
+  done
 }
 
 test_finish_gives_each_run_its_own_reason_when_two_share_a_name() {
@@ -536,7 +587,7 @@ test_finish_gives_each_run_its_own_reason_when_two_share_a_name() {
   mv "$B" "$B.old"; mkdir "$B"; _done "$B"
   git init -q "$A/work/co"; _done "$A"
   out=$(_sc finish "$A" "$B"); A=$(cd "$A" && pwd -P); B=$(cd "$B" && pwd -P)
-  assert_contains "$A (holds a git checkout: work/co)" "$out"
+  assert_contains "$A (holds a git checkout: work/co (" "$out"
   assert_contains "$B (replaced since it was registered)" "$out"
   assert_eq "" "$(find "$TMP/state/scratch" -name '.why.*')" "its private file is gone"
 }

@@ -34,7 +34,8 @@
 #     inside this checkout, ignored by git and holding no tracked file;
 #   - it is not $HOME, /, the checkout or a folder holding it, a git checkout,
 #     a .git or inside one (any checkout's), or inside the project's koji docs ($DOCS_PATH: kept run
-#     records live there).
+#     records live there). One exception: a run dir may go with the copies of the project inside
+#     it when git proves that the project has all they hold (koji-nested-copies).
 # Nothing is ever inferred from a name prefix or a process: only registered
 # paths go.
 #
@@ -143,8 +144,8 @@ _nested() {   # _nested <entry that was found> — ": <its folder>", nothing for
 }
 
 # A snap that timed out can leave a marker even while this cleanup holds
-# the lock. Check after du, in the same walk that guards nested checkouts.
-_tree_hold() {
+# the lock. Check after du, and after the nested checkouts.
+_tree_hold() {   # _tree_hold <path> [run | own | build]
   local p="$1" found
   [ "${2:-}" = own ] && p="${p%/*}"   # explicit finish verifies its own marker
   while [[ $p == */* ]]; do
@@ -154,16 +155,21 @@ _tree_hold() {
     p="${p%/*}"
   done
   [ -d "$1" ] || return 0
-  found="$(cd "$1" 2>/dev/null && [ "$(pwd -P)" = "$1" ] &&
-    find . \( -iname .git -o -name .koji-unregistered ! -path './.koji-unregistered' \) -print -quit 2>/dev/null)" ||
-    { echo "cannot check for nested runs"; return; }
-  case "$found" in
-    */.koji-unregistered) echo "holds an unregistered run$(_nested "$found")" ;;
-    ?*) echo "holds a git checkout$(_nested "$found")" ;;
+  [ "$(_real_dir "$1")" = "$1" ] || { echo "cannot check for nested runs"; return; }
+  case "${2:-}" in
+    run|own)   # koji's own folder: copies of the project may go with it
+      found="$("$KOJI_BIN/koji-nested-copies" "$1" "$REAL_ROOT" 2>/dev/null)" ||
+        { echo "${found:-cannot check the git checkouts inside}"; return; } ;;
+    *)
+      found="$(cd "$1" && find . -iname .git -print -quit 2>/dev/null)" || { echo "cannot check for nested runs"; return; }
+      [ -z "$found" ] || { echo "holds a git checkout$(_nested "$found")"; return; } ;;
   esac
+  found="$(cd "$1" && find . -name .koji-unregistered ! -path './.koji-unregistered' -print -quit 2>/dev/null)" ||
+    { echo "cannot check for nested runs"; return; }
+  [ -z "$found" ] || echo "holds an unregistered run$(_nested "$found")"
 }
 
-# _why_not <path> [remove] — empty when the path is disposable, else the reason.
+# _why_not <path> [remove [kind]] — empty when the path is disposable, else the reason.
 _why_not() {
   local p rp t rest hold found
   p="$(_norm "$1")"
@@ -181,7 +187,7 @@ _why_not() {
   case "$REAL_ROOT/" in "$rp/"*) echo "holds the checkout"; return ;; esac
   if [ "${2:-}" = remove ]; then
     if [ "$DRY" = 1 ]; then
-      hold="$(_tree_hold "$rp")"; [ -z "$hold" ] || { echo "$hold"; return; }
+      hold="$(_tree_hold "$rp" "${3:-}")"; [ -z "$hold" ] || { echo "$hold"; return; }
     fi
   elif [ -d "$rp" ]; then
     found="$(find "$rp" -iname .git -print -quit 2>/dev/null)"
@@ -860,7 +866,7 @@ with it:
         [ ! -e "$D" ] || [ -z "$WHYS" ] || WHY="$(P="$D" awk -F'\t' '$1 == ENVIRON["P"] { w = $2 } END { print w }' "$WHYS")"
       else
         # With read-only state only the exact run handed to finish may go.
-        WHY="$(_why_not "$D" remove)"
+        WHY="$(_why_not "$D" remove own)"
         if [ -z "$WHY" ]; then
           origin="$(_origin "$D")" || origin=""
           if [ ! -f "$D/.koji-unregistered" ] || [ -L "$D/.koji-unregistered" ]; then WHY="cannot write $REG_DIR"
@@ -957,7 +963,7 @@ with it:
         if [ "$sess" = "$SID" ] && [ "$SID" != - ]; then KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p ($WAIT)"; fi
         continue
       fi
-      WHY="$(_why_not "$p" remove)"
+      WHY="$(_why_not "$p" remove "$kind")"
       if [ "$WHY" = gone ]; then GONE=$((GONE + 1)); _record gone - "$p" "already gone" "$run" "$purpose"; continue; fi
       if [ -z "$WHY" ]; then
         if ! _same_path "$p" "$ino" "$birth"; then
@@ -986,7 +992,7 @@ with it:
       if [ "$DRY" = 1 ]; then
         REMOVED=$((REMOVED + 1)); REMOVED_KB=$((REMOVED_KB + kb)); printf '%s\n' "$line" >> "$KEEP"; continue
       fi
-      WHY="$(_tree_hold "$p")"
+      WHY="$(_tree_hold "$p" "$kind")"
       if ! _same_path "$p" "$ino" "$birth"; then WHY="replaced while measured"; fi
       if [ -n "$WHY" ]; then
         KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p ($WHY)"

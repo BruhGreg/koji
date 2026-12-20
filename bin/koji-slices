@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # Start detached worktrees from one reviewable tree. Export the changes in
-# each as a patch. Both commands run from anywhere in the lead checkout.
+# each as a patch. The commands run from anywhere in the lead checkout.
+#
+#   start <name> <name>...             worktrees for work inside one gate
+#   patch|verify <slice>               its changes; the lead must not have moved
+#   ahead <run-dir> <gate-id> <name>...  worktrees for the next segment while that
+#       gate is under review; the lead must still be the tree under review
+#   land <slice>                       bring such a slice into the lead once its gate
+#       is closed (passed or deferred). Review fixes in the lead are expected. All of
+#       it or nothing; then it removes the worktree, unless something would be lost.
+#   left <run-dir>                     each slice of `ahead` that has not landed
 set -euo pipefail
 unset CDPATH
 BIN=$(cd "$(dirname "$0")" && pwd -P)
 SNAP="$BIN/koji-tree-snapshot"
 die() { echo "koji-slices: $*" >&2; exit 1; }
-usage() { echo "usage: koji-slices start <name> <name> ... | patch|verify <slice-path>" >&2; exit 2; }
+usage() { echo "usage: koji-slices start <name> <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land <slice-path> | left <run-dir>" >&2; exit 2; }
 
 # A worker may lack the local settings that identify the lead's private notes.
 # Always carry the lead exclusions forward, including on a later patch export.
@@ -30,10 +39,13 @@ worker_tree() {
   done <<< "$paths"
   "$SNAP" capture /dev/null --omit "$omit"
 }
-verify_lead() {
+verify_private() {
   local current
   current=$(exclusions) || die "cannot resolve private paths"
   [ "$current" = "$omit" ] || die "lead memory settings changed"
+}
+verify_lead() {
+  verify_private
   "$SNAP" same "$group/.source-tree" --omit "$omit" || die "lead changed, reconcile the slices manually"
 }
 
@@ -69,15 +81,94 @@ for entry in sys.stdin.buffer.read().split(b"\0"):
 '
 }
 
+# A gate is closed when 2d wrote its snapshot, or deferred it (2b's rule for the id).
+gate_closed() {   # gate_closed <run-dir> <gate-id>
+  local name id
+  [ ! -s "$1/gate-$2-snapshot.txt" ] || return 0
+  [ -f "$1/deferred-findings.md" ] || return 1
+  while IFS= read -r name; do
+    name="${name#\#\# Gate: }"; name="${name%$'\r'}"
+    id="$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-')-$(printf '%s' "$name" | cksum | cut -d' ' -f1)"
+    case "$id" in -*|final-fixes-*) id="segment-$id" ;; esac
+    [ "$id" != "$2" ] || return 0
+  done < <(grep '^## Gate: ' "$1/deferred-findings.md")
+  return 1
+}
+open_slices() {   # open_slices <run-dir> — "<gate-id><tab><path>" of each slice that has not landed
+  [ -f "$1/ahead" ] || return 0
+  local gate path
+  while IFS=$'\t' read -r gate path; do
+    [ -n "$path" ] || continue
+    grep -qxF -- "$path" "$1/ahead.landed" 2>/dev/null || printf '%s\t%s\n' "$gate" "$path"
+  done < "$1/ahead"
+}
+# The slice at $slice, checked: sets base and tree. Run from the lead with group and omit set.
+slice_tree() {
+  base=$(cat "$group/.base")
+  cd "$slice"
+  [ "$(git rev-parse --verify HEAD)" = "$base" ] && ! git symbolic-ref -q HEAD >/dev/null ||
+    die "slice HEAD changed, keep the worktree and reconcile manually"
+  check_index
+  tree=$(worker_tree)
+  check_tree "$tree"
+  # Two individually local links can form an escaping chain when combined.
+  # Keep the complete link graph fixed until the lead integrates the patches.
+  git diff-tree -r --raw --no-renames "$base" "$tree" -- |
+    awk '$1 == ":120000" || $2 == "120000" {bad=1} END{exit bad}' ||
+    die "keep symlink changes in the lead checkout"
+}
+slice_patch() { git diff --no-color --no-ext-diff --no-textconv --binary --full-index --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" --; }
+find_group() {   # find_group <slice path> — sets slice, group and omit
+  slice=$(git -C "$1" rev-parse --show-toplevel)
+  cd "$lead"
+  group=$(dirname "$slice")
+  [ -f "$group/.lead" ] && [ "$(cat "$group/.lead")" = "$lead" ] ||
+    die "run from the original lead checkout and supply a slice path"
+  check_index
+  omit=$(cat "$group/.omit")
+}
+# Why a landed worktree must stay: the first thing its removal would lose.
+would_lose() {
+  local path now
+  [ "$(git rev-parse --verify HEAD)" = "$base" ] || { echo "its HEAD moved"; return; }
+  now=$(git log -g --format=%H HEAD 2>/dev/null | sort -u)
+  case "$now" in ""|"$base") ;; *) echo "it made commits"; return ;; esac
+  now=$(worker_tree) && [ "$now" = "$tree" ] || { echo "it changed after the patch was made"; return; }
+  now=$(git write-tree) || { echo "its index cannot be read"; return; }
+  [ -z "$(LC_ALL=C comm -23 <(git diff-tree -r --raw --no-renames "$base" "$now" | LC_ALL=C sort) <(git diff-tree -r --raw --no-renames "$base" "$tree" | LC_ALL=C sort))" ] ||
+    { echo "its index holds other staged changes"; return; }
+  now=$(git ls-files -o -i --exclude-standard --directory | head -n 3 | tr '\n' ' ')
+  [ -z "$now" ] || { echo "it holds files that Git ignores: $now"; return; }
+  while IFS= read -r path; do
+    [ -z "$path" ] || [ ! -e "$path" ] || { echo "it holds a private path: $path"; return; }
+  done <<< "$omit"
+}
+
+case "${1:-}" in left)
+  [ "$#" -eq 2 ] && [ -d "$2" ] || usage
+  open_slices "$2" | while IFS=$'\t' read -r gate path; do printf '%s (built ahead of gate %s)\n' "$path" "$gate"; done
+  exit 0 ;;
+esac
 [ -z "${GIT_INDEX_FILE:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_COMMON_DIR:-}" ] ||
   die "run from a checkout without Git directory or index overrides"
 lead=$(git rev-parse --show-toplevel) || die "run from the lead checkout"
 case "$lead" in *$'\n'*) die "checkout path contains a newline" ;; esac
 
 case "${1:-}" in
-  start)
-    shift
-    [ "$#" -ge 2 ] || usage
+  start|ahead)
+    run=""
+    if [ "$1" = ahead ]; then
+      [ "$#" -ge 4 ] && [ -d "$2" ] || usage
+      run=$(cd "$2" && pwd -P); gate="$3"
+      case "$gate" in *[!A-Za-z0-9._-]*) die "invalid gate id: $gate" ;; esac
+      ! gate_closed "$run" "$gate" || die "gate $gate is closed: build the next segment in the lead checkout"
+      record="$run/gate-$gate-attempt-$("$BIN/koji-loop" get "$run" "gate-$gate" round).tree" || die "gate $gate has not started"
+      (cd "$lead" && "$SNAP" same "$record") || die "the lead is not the tree under review at gate $gate"
+      shift 3
+    else
+      shift
+      [ "$#" -ge 2 ] || usage
+    fi
     seen=" "
     for name in "$@"; do
       [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "invalid slice name: $name"
@@ -116,32 +207,66 @@ case "${1:-}" in
         die "checkout differs from the base in $group/$name"
     done
     verify_lead
+    if [ -n "$run" ]; then
+      printf '%s\n' "$run" > "$group/.run"; printf '%s\n' "$gate" > "$group/.gate"
+      for name in "$@"; do printf '%s\t%s/%s\n' "$gate" "$group" "$name"; done >> "$run/ahead"
+    fi
     for name in "$@"; do printf '%s/%s\n' "$group" "$name"; done
     ;;
   patch|verify)
     [ "$#" -eq 2 ] || usage
-    slice=$(git -C "$2" rev-parse --show-toplevel)
-    cd "$lead"
-    group=$(dirname "$slice")
-    [ -f "$group/.lead" ] && [ "$(cat "$group/.lead")" = "$lead" ] ||
-      die "run from the original lead checkout and supply a slice path"
-    check_index
-    omit=$(cat "$group/.omit")
+    find_group "$2"
     verify_lead
     [ "$1" != verify ] || exit 0
-    base=$(cat "$group/.base")
-    cd "$slice"
-    [ "$(git rev-parse --verify HEAD)" = "$base" ] && ! git symbolic-ref -q HEAD >/dev/null ||
-      die "slice HEAD changed, keep the worktree and reconcile manually"
-    check_index
-    tree=$(worker_tree)
-    check_tree "$tree"
-    # Two individually local links can form an escaping chain when combined.
-    # Keep the complete link graph fixed until the lead integrates the patches.
-    git diff-tree -r --raw --no-renames "$base" "$tree" -- |
-      awk '$1 == ":120000" || $2 == "120000" {bad=1} END{exit bad}' ||
-      die "keep symlink changes in the lead checkout"
-    git diff --no-color --no-ext-diff --no-textconv --binary --full-index --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" --
+    slice_tree
+    slice_patch
+    ;;
+  land)
+    [ "$#" -eq 2 ] || usage
+    find_group "$2"
+    [ -f "$group/.run" ] || die "this slice was not started with ahead: use patch"
+    run=$(cat "$group/.run"); gate=$(cat "$group/.gate")
+    [ -d "$run" ] || die "the run folder is gone: $run"
+    open_slices "$run" | cut -f 2- | grep -qxF -- "$slice" || die "this slice has landed already"
+    case "$(head -n 1 "$run/final-result" 2>/dev/null)" in BLOCKED*) die "the run is blocked: $(head -n 1 "$run/final-result")" ;; esac
+    gate_closed "$run" "$gate" || die "gate $gate is still under review"
+    verify_private
+    slice_tree
+    patch="$group/$(basename "$slice").patch"
+    slice_patch > "$patch"
+    cd "$lead"
+    if [ -s "$patch" ]; then
+      added=$(git diff-tree -r --name-only --no-renames --diff-filter=A -z "$base" "$tree" | git check-ignore --stdin -z | tr '\0' ' ') || [ -z "$added" ]
+      [ -z "$added" ] || die "the lead now ignores files this slice adds: ${added}— nothing applied"
+      if ! git apply --check "$patch" 2> "$group/.why"; then
+        sed 's/^/koji-slices: git: /' "$group/.why" >&2
+        now=$("$SNAP" capture /dev/null --omit "$omit")
+        echo "koji-slices: changed in both the lead and the slice:" >&2
+        LC_ALL=C comm -12 <(git diff-tree -r --name-only --no-renames "$(cut -d' ' -f1 "$group/.source-tree")" "$now" | LC_ALL=C sort) \
+          <(git diff-tree -r --name-only --no-renames "$base" "$tree" | LC_ALL=C sort) | sed 's/^/  /' >&2
+        die "the patch does not fit: nothing applied. Bring $patch in by hand, or redo the slice"
+      fi
+      git apply --whitespace=nowarn "$patch"
+      now=$("$SNAP" capture /dev/null --omit "$omit") || now=""
+      lost=$(LC_ALL=C comm -23 <(git diff-tree -r --name-only --no-renames --diff-filter=AMT "$base" "$tree" | LC_ALL=C sort) \
+        <(git ls-tree -r --full-tree --name-only "${now:-none}" 2>/dev/null | LC_ALL=C sort) | tr '\n' ' ')
+      if [ -z "$now" ] || [ -n "$lost" ]; then
+        git apply -R --whitespace=nowarn "$patch" || die "cannot take the patch back: $patch"
+        die "the lead would not hold: ${lost}— taken back, nothing applied"
+      fi
+    fi
+    printf '%s\n' "$slice" >> "$run/ahead.landed"
+    echo "landed: $slice"
+    cd "$slice"; why=$(would_lose) || why="the check failed"; cd "$lead"
+    if [ -n "$why" ]; then echo "kept the worktree: $why"; exit 0; fi
+    git worktree remove --force "$slice"
+    echo "removed the worktree: everything in it has landed"
+    # The records go with the last slice; rmdir refuses when anything else is left.
+    if [ -z "$(find "$group" -mindepth 1 -maxdepth 1 -type d | head -n 1)" ]; then
+      rm "$group"/.lead "$group"/.omit "$group"/.base "$group"/.source-tree "$group"/.run "$group"/.gate "$group"/*.patch
+      rm "$group/.why" 2>/dev/null || :
+      rmdir "$group" 2>/dev/null || echo "kept $group: it holds other files"
+    fi
     ;;
   *) usage ;;
 esac

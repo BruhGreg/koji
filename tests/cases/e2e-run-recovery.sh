@@ -161,7 +161,7 @@ test_e2e_receipts_verdicts_and_blocking_gate_lifecycle() {
   printf 'BLOCKED (gate core)\n' > "$RUN/final-result"
   "$KOJI/bin/koji-loop" start "$RUN" final final 1 >/dev/null
   printf '[]\n' > "$RUN/final-open-1.json"
-  : > "$RUN/gate-final-fixes-1-attempt-0.base"
+  : > "$RUN/gate-final-fixes-1-attempt-0.base"; : > "$RUN/final-fixes-1.unreviewed"   # step 3 marks a round whose review did not run
   _cut_block "$KOJI/duet-impl/SKILL.md" "preserved existing BLOCKED status" "$TMP/s3c.sh"
   RC=0
   ( export KOJI RUN_DIR="$RUN" CHOICE="" ; bash "$TMP/s3c.sh" ) > "$TMP/s3c.out" 2>&1 || RC=$?

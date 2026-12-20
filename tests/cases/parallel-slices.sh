@@ -364,3 +364,92 @@ test_private_folders_follow_checkout_case_sensitivity() {
     assert_eq changed "$(cat "$lead/docs/Memory/code")"
   fi
 }
+
+# --- build ahead: a slice of the next segment while a gate is under review ------------
+_ahead() {   # _ahead <dir> [file…] — a lead under review at gate g1, with those extra committed files; sets L R A (its slice)
+  local f; L="$TMP/$1/app"; R="$TMP/$1-run"; mkdir -p "$TMP/$1" "$R"; shift
+  _slice_repo "$L" && git -C "$L" config core.excludesFile /dev/null || return 1   # not the developer's own ignore rules
+  seq 1 40 > "$L/long"; for f in "$@"; do echo "$f" > "$L/$f"; done
+  git -C "$L" add -A && _commit "$L"; L=$(git -C "$L" rev-parse --show-toplevel)
+  echo segment > "$L/one"   # the segment under review is not committed
+  ( cd "$L" && "$KOJI/bin/koji-loop" start "$R" gate-g1 gate 1 && "$KOJI/bin/koji-tree-snapshot" capture "$R/gate-g1-attempt-0.tree" ) > /dev/null
+  A=$(_from "$L" ahead "$R" g1 next 2>"$TMP/err") || return 1
+}
+_close() { echo 0123456789 > "$R/gate-g1-snapshot.txt"; }
+_land() { RC=0; _from "$L" land "$A" > "$TMP/out" 2>&1 || RC=$?; }
+_same_lead() { assert_eq "$1" "$(git -C "$L" status --porcelain; cat "$L/long" "$L/one" 2>/dev/null | cksum)" "$2"; }
+_lead_now() { git -C "$L" status --porcelain; cat "$L/long" "$L/one" 2>/dev/null | cksum; }
+
+test_ahead_lands_after_the_gate_on_top_of_its_fixes() {
+  local before; _ahead lands || { _fail "setup: $(cat "$TMP/err")"; return; }
+  assert_eq segment "$(cat "$A/one")" "the slice starts from the tree under review"
+  assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"
+  git -C "$A" rm -q old; sed 's/^40$/forty/' "$L/long" > "$A/long"; echo new > "$A/added file"; git -C "$A" add "added file"
+  before=$(_lead_now); _land
+  assert_exit 1 "$RC"; assert_file_contains "gate g1 is still under review" "$TMP/out"; _same_lead "$before" "nothing applied"
+  sed 's/^1$/uno/' "$L/long" > "$TMP/l" && cp "$TMP/l" "$L/long"; git -C "$L" add long   # a review fix in the same file
+  _close; before=$(git -C "$L" ls-files --stage | cksum); _land
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "uno forty" "$(sed -n '1p;40p' "$L/long" | tr '\n' ' ' | sed 's/ $//')" "the fix and the slice"
+  assert_eq new "$(cat "$L/added file")"; [ ! -e "$L/old" ]; assert_exit 0 $? "its deletion too"
+  assert_eq "$before" "$(git -C "$L" ls-files --stage | cksum)" "the owner's index is untouched"
+  assert_eq "" "$("$SLICES" left "$R")"
+  [ ! -e "$(dirname "$A")" ]; assert_exit 0 $? "nothing would be lost: the worktree and its records are gone"
+  assert_eq 1 "$(git -C "$L" worktree list | wc -l | tr -d ' ')"
+}
+
+test_ahead_needs_the_tree_under_review_and_land_a_closed_unblocked_gate() {
+  local before; _ahead gates || { _fail "setup: $(cat "$TMP/err")"; return; }
+  echo moved >> "$L/one"; _from "$L" ahead "$R" g1 more > "$TMP/out" 2>&1; assert_exit 1 $? "the lead moved"
+  assert_file_contains "not the tree under review" "$TMP/out"
+  _from "$L" ahead "$R" g2 more > "$TMP/out" 2>&1; assert_exit 1 $? "a gate that has not started"
+  echo x > "$A/added"; echo "BLOCKED (gate g1: 1 unresolved HIGH)" > "$R/final-result"
+  _close; _land; assert_exit 1 "$RC"; assert_file_contains "the run is blocked: BLOCKED (gate g1" "$TMP/out"
+  _from "$L" ahead "$R" g1 more > "$TMP/out" 2>&1; assert_exit 1 $? "a closed gate"; assert_file_contains "is closed" "$TMP/out"
+  rm "$R/final-result" "$R/gate-g1-snapshot.txt"
+  printf '# Deferred findings\n## Gate: g9\n' > "$R/deferred-findings.md"; _land; assert_exit 1 "$RC" "another gate's deferral"
+  # 2b's id of a gate named "API / UI" ends in a checksum of the name.
+  local id; id="API---UI-$(printf 'API / UI' | cksum | cut -d' ' -f1)"; echo "$id" > "$(dirname "$A")/.gate"
+  printf '## Gate: API / UI\n- Why deferred: reviewer unavailable\n' >> "$R/deferred-findings.md"; _land
+  assert_exit 0 "$RC" "a deferred gate is closed: $(cat "$TMP/out")"; assert_eq x "$(cat "$L/added")"
+}
+
+test_land_applies_all_or_nothing() {
+  local before; _ahead conflict || { _fail "setup: $(cat "$TMP/err")"; return; }
+  sed 's/^20$/slice/' "$L/long" > "$A/long"; echo more > "$A/added"
+  sed 's/^20$/fix/' "$L/long" > "$TMP/l" && cp "$TMP/l" "$L/long"; _close; before=$(_lead_now); _land
+  assert_exit 1 "$RC"; assert_file_contains "the patch does not fit: nothing applied" "$TMP/out"
+  assert_eq "  long" "$(grep '^  ' "$TMP/out")" "it names the file both sides changed"
+  _same_lead "$before" "a half would be worse"; [ -d "$A" ]; assert_exit 0 $? "the slice stays"
+  assert_contains "$A" "$("$SLICES" left "$R")"
+  # A review fix that ignores a file of the slice; then the slice's own rule that does.
+  _ahead ignores || { _fail setup; return; }
+  echo built > "$A/out.log"; echo '*.log' >> "$L/.gitignore"; _close; before=$(_lead_now); _land
+  assert_exit 1 "$RC"; assert_file_contains "now ignores files this slice adds: out.log" "$TMP/out"; _same_lead "$before" "nothing applied"
+  _ahead own-rule || { _fail setup; return; }
+  echo built > "$A/out.log"; git -C "$A" add out.log; echo '*.log' >> "$A/.gitignore"; _close; before=$(_lead_now); _land
+  assert_exit 1 "$RC"; assert_file_contains "the lead would not hold: out.log" "$TMP/out"; _same_lead "$before" "taken back"
+  [ ! -e "$L/out.log" ]; assert_exit 0 $?
+}
+
+test_land_keeps_a_worktree_that_holds_more() {
+  local c
+  local why
+  for c in "ignored:files that Git ignores: ignored" "staged:other staged changes" "commits:it made commits" "private:a private path: .claude/settings.local.json"; do
+    why="${c#*:}"; c="${c%%:*}"; _ahead "more-$c" || { _fail "setup $c"; return; }
+    echo x > "$A/added"
+    case "$c" in
+      ignored) echo secret > "$A/ignored" ;;
+      staged)  echo first > "$A/nested/file"; git -C "$A" add nested/file; echo second > "$A/nested/file" ;;
+      commits) echo c > "$A/c"; git -C "$A" add c; _commit "$A"; git -C "$A" reset -q --hard HEAD~1; echo x > "$A/added" ;;
+      private) mkdir -p "$A/.claude"; echo '{}' > "$A/.claude/settings.local.json" ;;
+    esac
+    _close; _land
+    assert_exit 0 "$RC" "$c: $(cat "$TMP/out")"; assert_eq x "$(cat "$L/added")" "$c: it landed"
+    assert_file_contains "kept the worktree: " "$TMP/out" "$c"; assert_file_contains "$why" "$TMP/out" "$c"; [ -d "$A" ]; assert_exit 0 $? "$c"
+    assert_eq "" "$("$SLICES" left "$R")" "$c: it is not open any more"
+    _land; assert_exit 1 "$RC" "$c: never twice"; assert_file_contains "has landed already" "$TMP/out"
+  done
+  _ahead nothing || { _fail setup; return; }
+  _close; _land; assert_exit 0 "$RC" "a slice without changes: $(cat "$TMP/out")"; [ ! -d "$A" ]; assert_exit 0 $?
+}

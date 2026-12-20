@@ -32,3 +32,23 @@ git apply "$PATCHES/api.patch" "$PATCHES/ui.patch" || exit 1
 ```
 
 Run the gate's tests and review on the combined lead checkout. Report the group path to the owner. Keep it outside scratch cleanup, including after failures. The helper never removes worktrees. Before any authorized removal, verify the integrated changes and preserve any remaining local or ignored files. Never force removal.
+
+## Build ahead
+
+Use this to build the next segment while the reviewers of a gate still work. The lead checkout must stay the tree under review, so the next segment gets its own worktree. Do it only when the next segment does not depend on what the review may change.
+
+After 2c has started the legs, run this from the lead checkout. One name is enough. It prints one absolute path per name and records them in the run folder.
+
+```bash
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices ahead "$RUN_DIR" "$gate_id" <name>
+```
+
+The rules above for workers also hold here: edit and test only in that path, and leave the edits uncommitted. When the gate has passed or is deferred, its fixes are in the lead checkout. Start the next segment's 2b as usual, then land each slice from the lead checkout:
+
+```bash
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices land "<slice path>"
+```
+
+`land` refuses while the gate is open or the run is blocked. It applies the whole slice or nothing, and names the files that both sides changed when the patch does not fit. Then it removes the worktree, unless that would lose something; it says what. Review the landed code with that segment's gate, as if you had written it in the lead checkout.
+
+Step 3 stops while a slice is open, and Step 6 keeps the run folder. Only the owner may give a slice up: delete its line from `$RUN_DIR/ahead`. The worktree stays.

@@ -385,6 +385,8 @@ For a large patch, use the [gate area inventory](references/gate-areas.md) to pl
 
 **Manual checks for this segment or fix.** On a fresh attempt, after 2c freezes the Git tree and the selected external files, run each required check via Bash. Never credit results from before the freeze. Skip checks already covered by `GATE_CHECK_CMD` or by `gate_checks:` in `.koji.yaml` (2c ran those). If inputs change, restart 2c and rerun the checks. Immediately after each manual check, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree" --check "<name>" --cmd "<cmd>" --exit <rc>` (adding `--expected-tests --tests <n>` when tests ran) for each check that governs this gate. Include `--target`, `--skips` and a sanitized `--review-command` (`GATE_REVIEW_COMMAND` for the configured check). Refresh the evidence and prompt after manual receipts, before any dispatch. Link a fix and each recheck with the same `--fix-id <id>` and repeated `--finding file:line:category` for all covered fingerprints, including earlier revisions. Step 2d's PASS branch runs `koji-run-record gate-check` against `$TREE_REC` and refuses to pass the gate if any recorded receipt failed, is incomplete, or belongs to a different tree.
 
+**Once the legs run**, you may [build the next segment ahead](references/parallel-slices.md#build-ahead) in its own worktree. The lead checkout stays as it is until the gate closes.
+
 **Dispatch every leg it lists, in parallel**, each in the background, on the same `$PROMPT_TXT`: `$LEAD_CLI` or `$LEAD_CLI-b` → the lead leg (below); any other leg (`outside`, `agy`, `codex`) → the outside-leg block with `LEG` set to that leg. Each family writes its own slot, `$S-<family>.json`; an `outside` leg's is named after the provider that answered. **A slot file exists only when it holds a validated array**: every array is written to `<slot>.tmp`, checked with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-findings-check`, and renamed into place — the classifier writes `[]` on `EMPTY`, and a parseable-but-malformed array must never sit where the merge reads it as a clean review. A malformed reply is re-dispatched once per leg (its `.retried` marker); a leg that fails for good writes `$G-<leg>.unavailable`, never `[]`.
 
 #### 2c — outside leg (`LEG` = `outside`, `agy` or `codex`; the confirm step too)
@@ -1101,6 +1103,8 @@ Both sub-steps build `$RUN_DIR/final-diff.patch` from the cumulative Git diff an
 **Stage the cumulative work first — once, here.** Before any diff is computed, stage everything so a single, complete change-set feeds the promise audit, the code-delta numstat, AND the final `/duet-review`. Untracked new files are invisible to `git diff` until staged, and the review must see them:
 
 ```bash
+LEFT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices left "${RUN_DIR:?}") || exit 1
+[ -z "$LEFT" ] || { printf 'STOP: built ahead and not landed (references/parallel-slices.md):\n%s\n' "$LEFT"; exit 1; }
 git add -A   # one staging point; /wrap commits the staged tree later
 ```
 
@@ -1432,10 +1436,10 @@ Record (options 1 and 3, or no open finding), with `CHOICE` set to `apply` or `a
 
 ```bash
 N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" final round) || exit 1
-: "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 # What step 3 verified must still hold: no later check failed, and only `apply` may move the tree.
 FX="final-fixes-$N"; G="$RUN_DIR/gate-$FX-attempt-0"
 if [ -f "$G.base" ] && [ ! -e "$RUN_DIR/$FX.unreviewed" ]; then
+  : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
   { [ "$CHOICE" = apply ] || ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$G.tree" ) >/dev/null 2>&1; } \
     && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$G.tree" --optional >/dev/null 2>&1 \
     || { echo "STALE: the fixed tree or one of its checks changed after step 3. Repeat from step 3."; exit 1; }
@@ -1712,6 +1716,8 @@ Last, clear the run's leftovers. `finish` prints one line, the report's last:
 # The run dir goes only when koji-run-keep copied every record (kept-dir); else it stays, named in the line.
 VJ="<Output JSON path captured from /duet-review's Step 6 summary; empty under NO_FINAL_REVIEW>"
 REVIEW_DIR=""; case "$VJ" in ""|"<"*) ;; *) REVIEW_DIR=$(dirname "$VJ") ;; esac
+LEFT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices left "$RUN_DIR") || LEFT="(koji-slices cannot tell)"
+[ -z "$LEFT" ] || { : > "$RUN_DIR/keep"; printf '⚠ Built ahead and not landed, so the run folder stays:\n%s\n' "$LEFT"; }
 if [ -f "$RUN_DIR/kept-dir" ]; then
   : > "$RUN_DIR/koji-done"
   if [ -n "$REVIEW_DIR" ] && [ -d "$REVIEW_DIR" ]; then : > "$REVIEW_DIR/koji-done"; fi
