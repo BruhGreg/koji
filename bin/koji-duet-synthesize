@@ -154,9 +154,10 @@ def _load_cross(path: str) -> dict:
 
 def _parse_new(argv: list) -> dict:
     o = {"slot": [], "unavailable": [], "cross": [], "targets": "", "out": "",
-         "base": "", "head": "", "done": False, "stale": False}
+         "base": "", "head": "", "unread": "", "done": False, "stale": False}
     valued = {"--slot": "slot", "--unavailable": "unavailable", "--cross": "cross",
-              "--targets": "targets", "--out": "out", "--base": "base", "--head": "head"}
+              "--targets": "targets", "--out": "out", "--base": "base", "--head": "head",
+              "--unread": "unread"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -296,7 +297,8 @@ def main_new(argv: list) -> int:
                 targets[checker].append({k: v for k, v in f.items() if k not in SYNTH_KEYS})
     cross_review_required = any(targets.values())
     cross_review_done = bool(o["done"])
-    if o["stale"]:   # a review of a tree that moved: REJECT, final, nothing armed
+    unread = [int(n) for n in o["unread"].split(",") if n]
+    if o["stale"] or unread:   # a tree that moved, or a file group no one read: REJECT, final, nothing armed
         verdict, exit_code = "REJECT", 1
         cross_review_required, cross_review_done = False, True
 
@@ -319,6 +321,7 @@ def main_new(argv: list) -> int:
         "cross_review_required": cross_review_required,
         "cross_review_done": cross_review_done,
         "snapshot_stale": bool(o["stale"]),
+        "unread_groups": unread,
         "totals": {"high_consensus": len(high_consensus), "high_contested": len(high_contested),
                    "medium": len(medium), "low": len(low)},
         "yield": {fam: {"raised": sum(1 for f in every if fam in f["raised_by"]),

@@ -70,6 +70,26 @@ o = [t.find(s) for s in ("You are ONE of several", "## Angle 2", "# Adversarial 
 print("ok" if -1 not in o and o == sorted(o) else o)' "$TMP/run/agy-angle-2.prompt")"
 }
 
+test_a_file_group_replaces_the_angle() {
+  _run_dir
+  python3 - "$TMP/run/diff.patch" <<'PY'
+import sys
+open(sys.argv[1], "w").write("".join("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -0,0 +1 @@\n" % ((n,) * 4) + "+%s\n" % n * 3000 for n in ("one", "two")))
+PY
+  "$KOJI/bin/koji-diff-groups" "$TMP/run" > /dev/null
+  "$AP" "$TMP/run" codex 2 > /dev/null; "$AP" "$TMP/run" claude 1 > /dev/null; "$AP" "$TMP/run" codex single > /dev/null
+  local p="$TMP/run/codex-angle-2.prompt"
+  assert_file_contains "You have group 2 of 2" "$p"
+  assert_file_contains "- one" "$p" "it can open the other group's files"
+  assert_file_contains "diff --git a/two b/two" "$p"; assert_file_not_contains "diff --git a/one b/one" "$p"
+  assert_file_not_contains "## Angle" "$p" "the full review prompt, no lens"
+  assert_file_contains "slow" "$p" "known issues stay"
+  assert_file_contains "DIFF FILE PATH: $(cd "$TMP/run" && pwd)/diff.group-1.patch" "$TMP/run/claude-angle-1.prompt"
+  assert_file_contains "diff --git a/one b/one" "$TMP/run/codex.prompt"; assert_file_contains "diff --git a/two b/two" "$TMP/run/codex.prompt" "one pass reads it all"
+  local rc=0; "$AP" "$TMP/run" codex 3 > "$TMP/o" 2>&1 || rc=$?
+  assert_exit 1 "$rc"; assert_file_contains "there is no file group 3" "$TMP/o"
+}
+
 test_claude_legs_get_the_diff_by_path_and_the_read_only_clause() {
   _run_dir
   local leg f path

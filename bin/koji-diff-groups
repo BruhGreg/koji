@@ -1,0 +1,136 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""koji-diff-groups: cut a big review diff into groups of files.
+
+  koji-diff-groups <run-dir>          above 5,000 lines, cut <run-dir>/diff.patch
+      at its `diff ` headers into two to five groups of about equal size, in patch
+      order; never inside a file. Writes diff.group-<N>.patch and diff.groups
+      (JSON: the diff's SHA-256, then each group's lines, SHA-256 and files), and
+      prints the number of groups. A smaller diff, or one that ends up as a single
+      group, writes and prints nothing, and leaves no earlier groups behind.
+  koji-diff-groups unread <run-dir>   the groups that no planned call (<run-dir>/calls)
+      read, as "2,3"; nothing when all were read. A call counts only with a
+      validated reply; one pass reads every group. It exits 1 when the diff or a
+      group changed since the cut.
+
+/duet-review gives each reviewer of a family that fans out one group, in place of
+one angle over the whole diff. Groups come from size alone, before any call: a
+prompt that a provider refused is never sent again in pieces.
+"""
+
+import hashlib
+import json
+import os
+import re
+import sys
+
+LIMIT = 5000
+MOST = 5
+
+
+def unquote(name):
+    """A name as bytes; git C-quotes one with special characters."""
+    if len(name) < 2 or name[:1] != b'"' or name[-1:] != b'"':
+        return name
+    plain = {b"n": b"\n", b"t": b"\t", b"r": b"\r", b"a": b"\a", b"b": b"\b", b"f": b"\f", b"v": b"\v"}
+    return re.sub(rb"\\([0-7]{3}|.)",
+                  lambda m: bytes([int(m.group(1), 8) & 255]) if len(m.group(1)) == 3 else plain.get(m.group(1), m.group(1)),
+                  name[1:-1], flags=re.S)
+
+
+def files_of(section):
+    """The names one section is about. The header alone is ambiguous (a name may
+    hold " b/"), so the rename, --- and +++ lines come first."""
+    header = section[0].rstrip(b"\r\n")
+    if header.startswith(b"diff --extra "):
+        return [header[len(b"diff --extra "):]]
+    names = []
+    for line in section[1:]:
+        if line.startswith(b"@@"):
+            break
+        line = line.rstrip(b"\r\n")
+        for start, side in ((b"rename from ", b""), (b"rename to ", b""), (b"--- ", b"a/"), (b"+++ ", b"b/")):
+            if line.startswith(start):
+                # git ends a name that holds a space with a tab.
+                name = unquote(line[len(start):].rstrip(b"\t"))
+                if name != b"/dev/null":
+                    names.append(name[len(side):] if name.startswith(side) else name)
+    if not names:   # binary, mode only or empty: both names are the same
+        rest = header[len(b"diff --git "):]
+        half = len(rest) // 2
+        old, new = unquote(rest[:half]), unquote(rest[half + 1:])
+        names = [new[2:]] if rest[half:half + 1] == b" " and old[:2] == b"a/" and new[:2] == b"b/" and old[2:] == new[2:] else [rest]
+    return list(dict.fromkeys(names))
+
+
+def text(name):
+    return name.decode("utf-8", "replace")
+
+
+def sha(path):
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def cut(run):
+    for old in os.listdir(run):
+        if old == "diff.groups" or re.fullmatch(r"diff\.group-\d+\.patch", old):
+            os.remove(os.path.join(run, old))
+    with open(os.path.join(run, "diff.patch"), "rb") as fh:
+        data = fh.read()
+    lines = re.findall(rb"[^\n]*\n|[^\n]+$", data)   # by \n only: splitlines() also splits at a lone \r
+    if len(lines) <= LIMIT:
+        return
+    sections = []
+    for line in lines:
+        if line.startswith(b"diff "):
+            sections.append([])
+        elif not sections:
+            raise ValueError("the diff does not start with a `diff ` header")
+        sections[-1].append(line)
+    want = min(MOST, -(-len(lines) // LIMIT))
+    groups, start = {}, 0
+    for section in sections:   # the share that holds the section's middle
+        groups.setdefault(int((start + len(section) / 2) * want / len(lines)), []).append(section)
+        start += len(section)
+    if len(groups) < 2:
+        return
+    rows = []
+    for n, key in enumerate(sorted(groups), 1):
+        body = b"".join(b"".join(s) for s in groups[key])
+        with open(os.path.join(run, "diff.group-%d.patch" % n), "wb") as fh:
+            fh.write(body)
+        rows.append({"n": n, "lines": sum(len(s) for s in groups[key]), "sha256": hashlib.sha256(body).hexdigest(),
+                     "files": [text(f) for s in groups[key] for f in files_of(s)]})
+    with open(os.path.join(run, "diff.groups"), "w", encoding="utf-8") as fh:
+        json.dump({"diff_sha256": hashlib.sha256(data).hexdigest(), "groups": rows}, fh, indent=1)
+    print(len(rows))
+
+
+def unread(run):
+    manifest = os.path.join(run, "diff.groups")
+    if not os.path.isfile(manifest):
+        return
+    with open(manifest, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    left = {g["n"] for g in doc["groups"]}
+    if sha(os.path.join(run, "diff.patch")) != doc["diff_sha256"] or any(
+            sha(os.path.join(run, "diff.group-%d.patch" % g["n"])) != g["sha256"] for g in doc["groups"]):
+        raise ValueError("the diff or a group changed since the cut")
+    with open(os.path.join(run, "calls"), encoding="utf-8") as fh:
+        for line in fh:
+            leg, n = line.split()
+            if os.path.isfile(os.path.join(run, leg + (".json" if n == "single" else "-angle-%s.json" % n))):
+                left -= left if n == "single" else {int(n)}
+    if left:
+        print(",".join(str(n) for n in sorted(left)))
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if len(args) not in (1, 2) or (len(args) == 2 and args[0] != "unread"):
+        sys.exit("usage: koji-diff-groups [unread] <run-dir>")
+    try:
+        (unread if len(args) == 2 else cut)(args[-1])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit("koji-diff-groups: %s" % error)

@@ -538,13 +538,16 @@ _lead_still() {   # the lead's family checked above must hold at every launch: a
 
 _agy_call() {   # _agy_call <deadline> — one call; sets RC, STATUS, DENIED, AGY_ERROR, PERM_MODE, WRITE_TOOLS
   _lead_still
+  local t0=$SECONDS active; active=$(koji_active_file "$EVENTS")
   CALL_END=$(( $(date +%s) + 10#$1 ))
-  ( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$1" \
+  ( cd "$PROJECT_ROOT" && GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true exec "${KOJI_CHILD_ENV[@]}" KOJI_TIMEOUT_ACTIVE="$active" "$KOJI_BIN/koji-timeout" "$1" \
       agy --input-format stream-json --output-format stream-json \
           --model "$BASE" ${EFF_ARGS[@]+"${EFF_ARGS[@]}"} \
           ${BYPASS_ARGS[@]+"${BYPASS_ARGS[@]}"} --settings "$SETTINGS_JSON" --disable-slash-commands ) \
     < "$WORK/prompt.ndjson" > "$EVENTS" 2> "$RAWERR"
   RC=$?
+  [ "$CALL_END" -gt $(( $(date +%s) - 15 )) ] || CALL_END=$(date +%s)   # it got more time
+  koji_call_notes agy "$1" "$((SECONDS - t0))" "$RC" "$EVENTS" '"state":"DONE","step_type":"checkpoint"'
   # The LAST result event wins; lines that are not JSON (an update notice) are
   # skipped. The init event's permission_mode and every tool step agy COMPLETED
   # are read too: without bypass, both are checked below. The reply file is
@@ -591,7 +594,7 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     n += line.startswith("{")
 if n:
     left = max(0, int(sys.argv[2]) - int(os.path.getmtime(sys.argv[1])))
-    print("koji-note: agy was cut off after %d events; its output last changed %ds before the deadline" % (n, left))
+    print("koji-note: agy was cut off after %d events; its output last changed %ds before that" % (n, left))
 else:
     print("koji-note: agy gave no output before the deadline")' "$EVENTS" "$CALL_END" >&2 2>/dev/null || true
 }

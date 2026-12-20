@@ -310,6 +310,14 @@ test_final_stale_review_fixes_nothing() {
   [ ! -e "$TMP/run/gate-final-fixes-1-attempt-0.base" ]; assert_exit 0 $? "no fix review is armed"
 }
 
+test_final_unread_file_group_fixes_nothing() {
+  _final_fixture
+  python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); v["unread_groups"]=[2]; json.dump(v,open(sys.argv[1],"w"))' "$TMP/run/verdict.json"
+  _run "$TMP/3c-1.sh"
+  assert_exit 1 "$RC"; assert_file_contains "NOT READ: no reviewer read file group(s) [2]" "$TMP/out"
+  [ ! -e "$TMP/run/gate-final-fixes-1-attempt-0.base" ]; assert_exit 0 $? "no fix review is armed"
+}
+
 test_final_second_round_after_a_round_with_nothing_to_fix() {
   _final_fixture
   printf '{"verdict":"PASS-WITH-NOTES","high_consensus":[],"high_contested":[],"medium":[{"severity":"medium","file":"c.txt","line":3,"category":"perf","description":"m1"}],"low":[]}' > "$TMP/run/verdict.json"
@@ -1200,6 +1208,27 @@ test_replacement_final_verdict_restarts_the_fix_round() {
   saved=$(find "$r/verdict-history" -name final-scope.json | head -1)
   assert_file_contains h1 "$saved" 'retain original HIGHs even if the child is gone'
   assert_file_contains 'before consult' "$(dirname "$saved")/verdict-history/findings-final-fixes-1-attempt-0.pre-consult.json"
+}
+
+test_gate_checks_of_the_config_get_one_receipt_each() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "### 2d. Decide PASS / FIX / DEFER" 1 "$TMP/2d.sh"
+  echo .koji.yaml > "$P/.git/info/exclude"
+  printf 'gate_checks:\n  - "*.txt => false || exit 4"\n  - "*.txt => cat; echo ran >> ../ran"\n  - "*.txt => echo last >> ../ran"\n  - "*.md => none"\n' > "$P/.koji.yaml"
+  printf 'line two\n' >> "$P/a.txt"
+  _run "$TMP/2c.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "ran last" "$(tr '\n' ' ' < "$TMP/ran" | sed 's/ $//')" "a failed check does not stop the next one, and none reads the list as its input"
+  assert_file_contains "receipt g1 attempt 0 [false || exit 4]: failed (exit 4)" "$TMP/out"
+  assert_file_contains "receipt g1 attempt 0 [cat; echo ran >> ../ran]: passed" "$TMP/out"
+  printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"
+  _run "$TMP/2d.sh"
+  assert_file_contains "receipt check failed" "$TMP/out" "a later pass does not hide the earlier failure"
+  # The fix changes documentation only, but the segment still holds a.txt.
+  cp "$TMP/run/gate-g1-attempt-0.tree" "$TMP/run/gate-g1-attempt-1.base"; echo '[]' > "$TMP/run/gate-g1-attempt-1.prior.json"; echo doc > "$P/b.md"
+  _run "$TMP/2c.sh"
+  assert_file_contains "receipt g1 attempt 1 [false || exit 4]: failed" "$TMP/out" "$(cat "$TMP/out")"
+  echo 'gate_checks: nonsense' > "$P/.koji.yaml"
+  _run "$TMP/2c.sh"; assert_exit 1 "$RC" "a list koji cannot read starts no review"
 }
 
 test_manual_receipt_follows_the_freeze_and_rejects_concurrent_changes() {

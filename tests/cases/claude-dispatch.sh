@@ -142,6 +142,17 @@ test_each_mode_maps_to_its_exit_code() {
   assert_exit 124 "$RC" "hang"
 }
 
+test_a_working_claude_gets_more_time_and_a_compaction_is_noted() {
+  _setup
+  TIMEOUT_S=2 _run FAKE_CLAUDE_BUSY=3 FAKE_CLAUDE_COMPACT=1
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq '[]' "$(cat "$TMP/out")"
+  assert_file_contains "koji-note: claude was still working at its 2s deadline, so it got more time: it ended after" "$TMP/err"
+  assert_file_contains "koji-note: ⚠ claude compacted its context 1 time(s)" "$TMP/err"
+  _setup
+  TIMEOUT_S=2 _run FAKE_CLAUDE_BUSY=3 KOJI_HARD_DEADLINE=1
+  assert_exit 124 "$RC" "a deadline the owner set is a hard limit"
+}
+
 test_failures_are_classified() {
   _setup
   local m st

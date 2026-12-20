@@ -81,25 +81,25 @@ test_agy_gates_get_the_long_budget_without_changing_explicit_deadlines() {
   _fixture
   git -C "$PROJECT_ROOT" init -q
   printf 'codex|high|high|inherit|both|agy:high|agy.3=high:900\n' > "$RUN_DIR/duet-setup"
-  mkdir -p "$TMP/capture"
-  cat > "$TMP/capture/gtimeout" <<'SH'
+  # A koji tree whose koji-timeout logs agy's deadline, and "more" when a working call may go past it.
+  local f; rm -rf "$TMP/kt"; mkdir -p "$TMP/kt/bin"
+  for f in "$BIN"/*; do [ "${f##*/}" = koji-timeout ] || ln -s "$f" "$TMP/kt/bin/"; done
+  cat > "$TMP/kt/bin/koji-timeout" <<SH
 #!/bin/sh
-# koji-timeout passes -k 10 DURATION command args...
-if [ "$4" = agy ] && [ "$5" = --input-format ]; then echo "$3" >> "$FAKE_AGY_DIR/deadlines"; fi
-shift 3
-exec "$@"
+if [ "\$2" = agy ] && [ "\$3" = --input-format ]; then echo "\$1\${KOJI_TIMEOUT_ACTIVE:+ more}" >> "$FAKE_AGY_DIR/deadlines"; fi
+exec "$BIN/koji-timeout" "\$@"
 SH
-  chmod +x "$TMP/capture/gtimeout"
+  chmod +x "$TMP/kt/bin/koji-timeout"
   local kind args
   for kind in inline file angle manual; do
     args=(--setup "$RUN_DIR/duet-setup")
     case "$kind" in angle) args+=(--angle 3) ;; manual) args=() ;; esac
     if [ "$kind" = inline ]; then echo 'review' > "$TMP/input"
     else python3 -c 'print("a" * (244*1024))' > "$TMP/input"; fi
-    env FAKE_AGY_REPLY='[]' PATH="$TMP/capture:$FPATH_TEST" "$BIN/koji-outside-exec" 900 high "$PROJECT_ROOT" \
+    env FAKE_AGY_REPLY='[]' PATH="$FPATH_TEST" "$TMP/kt/bin/koji-outside-exec" 900 high "$PROJECT_ROOT" \
       "$RUN_DIR/$kind.provider" --expect findings --leg agy ${args[@]+"${args[@]}"} \
       < "$TMP/input" > "$TMP/out" 2> "$TMP/err"
     assert_exit 0 $? "$kind: $(head -c 150 "$TMP/err")"
   done
-  assert_eq $'1800\n1800\n900\n900' "$(cat "$FAKE_AGY_DIR/deadlines")" 'inline, file, angle, manual'
+  assert_eq $'1800 more\n1800 more\n900\n900 more' "$(cat "$FAKE_AGY_DIR/deadlines")" 'inline, file, angle (the owner set its seconds: a hard limit), manual'
 }

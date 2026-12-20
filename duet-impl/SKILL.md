@@ -349,13 +349,19 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
       echo "⚠ gate $gate_name: cannot freeze the tree for review, twice (git's reason is above) — NO review is dispatched: record the deferral 'reviewed tree not recorded' and go to the next gate"
       exit 0
     fi
-    # If a gate verification command is configured (GATE_CHECK_CMD), run and record its receipt bound to (attempt, $TREE_REC).
+    # The gate's checks, each with a receipt bound to (attempt, $TREE_REC): GATE_CHECK_CMD, else the commands
+    # .koji.yaml's gate_checks lists for the files of the whole segment. $G.checks names them: a pass needs each.
     if [ -n "${GATE_CHECK_CMD:-}" ]; then
-      printf '%s\n' "${GATE_CHECK_NAME:-gate-check}" > "$G.checks" || exit 1   # a pass needs this check's receipt on this tree
-      _CHK_RC=0; ( cd "$PROJECT_ROOT" && sh -c "$GATE_CHECK_CMD" ) || _CHK_RC=$?
-      "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" \
-        --check "${GATE_CHECK_NAME:-gate-check}" --cmd "$GATE_CHECK_CMD" --exit "$_CHK_RC" --review-command "${GATE_REVIEW_COMMAND:-}" || exit 1
+      printf '%s\n' "${GATE_CHECK_NAME:-gate-check}" > "$G.checks" || exit 1
+    else
+      ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$SEGMENT_START_SHA" "$TREE" --extra "$RUN_DIR/gate-$gate_id" "$attempt" ) > "$G.checks" || exit 1
     fi
+    while IFS= read -r CHK <&3; do
+      CHK_CMD="${GATE_CHECK_CMD:-$CHK}"; CHK_RC=0
+      ( cd "$PROJECT_ROOT" && sh -c "$CHK_CMD" ) < /dev/null || CHK_RC=$?
+      "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" \
+        --check "$CHK" --cmd "$CHK_CMD" --exit "$CHK_RC" --review-command "${GATE_REVIEW_COMMAND:-}" || exit 1
+    done 3< "$G.checks"
     # Names each check that still needs a passed receipt on this tree (an earlier one failed, or an earlier final fix round ran it).
     "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" --optional \
       || echo "↑ run each check it names and record its receipt before 2d"
@@ -373,7 +379,7 @@ echo "Gate $gate_name attempt $((attempt+1)): legs = $(printf '%s\n' "$LEGS" | t
 
 For a large patch, use the [gate area inventory](references/gate-areas.md) to plan file groups before dispatch. If a provider refuses a review, preserve the refusal and mark the affected scope unreviewed. Never count a partial review as a pass.
 
-**Manual checks for this segment or fix.** On a fresh attempt, after 2c freezes the Git tree and the selected external files, run each required check via Bash. Never credit results from before the freeze. Skip checks already covered by `GATE_CHECK_CMD`. If inputs change, restart 2c and rerun the checks. Immediately after each manual check, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree" --check "<name>" --cmd "<cmd>" --exit <rc>` (adding `--expected-tests --tests <n>` when tests ran) for each check that governs this gate. Include `--target`, `--skips` and a sanitized `--review-command` (`GATE_REVIEW_COMMAND` for the configured check). Refresh the evidence and prompt after manual receipts, before any dispatch. Link a fix and each recheck with the same `--fix-id <id>` and repeated `--finding file:line:category` for all covered fingerprints, including earlier revisions. Step 2d's PASS branch runs `koji-run-record gate-check` against `$TREE_REC` and refuses to pass the gate if any recorded receipt failed, is incomplete, or belongs to a different tree.
+**Manual checks for this segment or fix.** On a fresh attempt, after 2c freezes the Git tree and the selected external files, run each required check via Bash. Never credit results from before the freeze. Skip checks already covered by `GATE_CHECK_CMD` or by `gate_checks:` in `.koji.yaml` (2c ran those). If inputs change, restart 2c and rerun the checks. Immediately after each manual check, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree" --check "<name>" --cmd "<cmd>" --exit <rc>` (adding `--expected-tests --tests <n>` when tests ran) for each check that governs this gate. Include `--target`, `--skips` and a sanitized `--review-command` (`GATE_REVIEW_COMMAND` for the configured check). Refresh the evidence and prompt after manual receipts, before any dispatch. Link a fix and each recheck with the same `--fix-id <id>` and repeated `--finding file:line:category` for all covered fingerprints, including earlier revisions. Step 2d's PASS branch runs `koji-run-record gate-check` against `$TREE_REC` and refuses to pass the gate if any recorded receipt failed, is incomplete, or belongs to a different tree.
 
 **Dispatch every leg it lists, in parallel**, each in the background, on the same `$PROMPT_TXT`: `$LEAD_CLI` or `$LEAD_CLI-b` → the lead leg (below); any other leg (`outside`, `agy`, `codex`) → the outside-leg block with `LEG` set to that leg. Each family writes its own slot, `$S-<family>.json`; an `outside` leg's is named after the provider that answered. **A slot file exists only when it holds a validated array**: every array is written to `<slot>.tmp`, checked with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-findings-check`, and renamed into place — the classifier writes `[]` on `EMPTY`, and a parseable-but-malformed array must never sit where the merge reads it as a clean review. A malformed reply is re-dispatched once per leg (its `.retried` marker); a leg that fails for good writes `$G-<leg>.unavailable`, never `[]`.
 
@@ -1273,6 +1279,8 @@ if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed o
     v = json.load(open(verdict))
     if v.get('snapshot_stale'):
         sys.exit('STALE: the final review did not review this tree, so nothing is fixed from it. Re-run the final review.')
+    if v.get('unread_groups'):
+        sys.exit('NOT READ: no reviewer read file group(s) %s of the diff. Re-run the final review.' % v['unread_groups'])
     todo = v.get('high_consensus', []) + v.get('high_contested', []) \
         + [f for f in v.get('medium', []) if len(f.get('agreed_by') or []) > 1]
 elif os.path.exists(sys.argv[5]):   # unattended: the `fix` rulings, and fixes no one verified

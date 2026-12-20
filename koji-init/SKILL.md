@@ -265,6 +265,9 @@ agents:
 wrap:
   starter_prompt: true
   # commit_gate: auto   # auto = `npm run lint:check` when package.json has it | none | "<command>"
+# gate_checks:          # /duet-impl runs these at each gate for the files it changed; a file no rule covers runs all
+#   - "*.md => none"    # `*` also matches /
+#   - "web/* => npm test --prefix web"
 ```
 
 Set `docs_dir` to the value determined by the workflow: `.koji` for fresh installs and relocations, `docs` if the user chose to keep files in `docs/`.

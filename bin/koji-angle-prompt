@@ -8,6 +8,10 @@
 # prints its path. The Agent call or the outside block then reads that file:
 # "Read <file>: it is your whole task" — the orchestrator never copies a prompt.
 #
+# When koji-diff-groups cut the diff (<run_dir>/diff.groups), N is a file group
+# instead: the single-pass prompt, with diff.group-N.patch as the diff and the
+# names of the files in the other groups.
+#
 # Parts, in this order:
 #   an angle only: the shared framing and lens N of
 #                  duet-review/references/claude-angles.md (lens N is cut at
@@ -35,7 +39,7 @@ case "$3" in single|[1-9]) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 BIN="$(cd "$(dirname "$0")" && pwd)"
 
 exec "$BIN/koji-py" - "$BIN/.." "$1" "$2" "$3" <<'PY'
-import os, re, sys
+import json, os, re, sys
 
 koji, run, leg, which = sys.argv[1:5]
 def die(msg):
@@ -72,7 +76,19 @@ if os.path.isfile(evidence):
     known += read(evidence, 'review evidence').rstrip(b'\n') + b'\n'
 
 parts = []
-if which != 'single':
+groups = os.path.join(run, 'diff.groups')
+if which != 'single' and os.path.isfile(groups):
+    rows = json.loads(read(groups, 'the file groups'))['groups']
+    mine = [g for g in rows if str(g['n']) == which]
+    if not mine:
+        die('there is no file group %s (groups: 1 to %d)' % (which, len(rows)))
+    diff_path = os.path.abspath(os.path.join(run, 'diff.group-%s.patch' % which))
+    diff = read(diff_path, 'file group %s' % which)
+    parts.append(('This change is large, so each reviewer reads one group of its files. You have group %s of %d: review '
+                  'every file in it. Other reviewers have the files below. Open one of them when a finding depends on it, '
+                  'and report a finding there only when a change in your group breaks it.\n%s\n\n'
+                  % (which, len(rows), '\n'.join('- ' + f for g in rows if g is not mine[0] for f in g['files']))).encode('utf-8', 'replace'))
+elif which != 'single':
     angles = ref(os.path.join(refs, 'claude-angles.md'), 'angle lenses')
     framing = quote_block(angles, br'^\*\*Shared framing')
     heads = re.findall(br'^## Angle (\d+)\b', angles, re.M)

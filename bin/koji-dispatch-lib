@@ -102,7 +102,26 @@ koji_family_guard() {
 KOJI_CHILD_ENV=(env -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID
   -u ANTIGRAVITY_ROOT_CONVERSATION_ID -u KOJI_LEAD_FAMILY -u KOJI_ROLE
   -u KOJI_EXCLUDE_DIR -u KOJI_EXCLUDE_FILE
-  -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID KOJI_OUTSIDE_DEPTH=1)
+  -u KOJI_HARD_DEADLINE -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID KOJI_OUTSIDE_DEPTH=1)
+
+# koji_active_file <events file> — what an adapter passes as KOJI_TIMEOUT_ACTIVE:
+# a review that still writes events at its deadline gets more time. Nothing under
+# KOJI_HARD_DEADLINE: the owner set that deadline (koji-outside-exec --setup).
+koji_active_file() {
+  [ -z "${KOJI_HARD_DEADLINE:-}" ] || return 0
+  case "$1" in /*|[A-Za-z]:*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac
+}
+# koji_call_notes <name> <deadline> <elapsed> <exit> <file> <pattern> — what the
+# owner must know about a finished call: it needed more time, or it compacted its
+# context (each line of the file that matches), so "found nothing" may mean "forgot".
+koji_call_notes() {
+  local n how="ended"
+  # A kill at the deadline itself can take 10 s more: that is no extra time.
+  if [ "$4" = 124 ]; then how="was stopped"; n=$((10#$2 + 15)); else n=$((10#$2)); fi
+  [ "$3" -le "$n" ] || printf 'koji-note: %s was still working at its %ss deadline, so it got more time: it %s after %ss\n' "$1" "$2" "$how" "$3" >&2
+  n=$(grep -c "$6" "$5" 2>/dev/null) || n=0
+  [ "$n" = 0 ] || printf 'koji-note: ⚠ %s compacted its context %s time(s): it may not remember all it read\n' "$1" "$n" >&2
+}
 
 # koji_excluded_families [dir] — prints normalized excluded families (claude,
 # gpt, gemini), one per line, from <dir>/exclude-families, $KOJI_EXCLUDE_DIR/exclude-families,

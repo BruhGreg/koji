@@ -41,7 +41,9 @@ Draft a plan that includes:
 - Steps (numbered or bulleted; give each step its expected size in product
   files and lines; add `<!-- gate: foundation -->` after the foundation
   steps, then one `<!-- gate: <name> -->` every two to five later steps,
-  closer for bigger steps; none after the last step, where the final review runs)
+  closer for bigger steps; none after the last step, where the final review runs.
+  When only documentation steps lie between two gates, keep the later one. Judge
+  a step by what it changes, not by its title)
 - Key decisions and tradeoffs (alternatives you considered and why you
   rejected them)
 - Risks and unknowns
@@ -78,7 +80,7 @@ REPOSITORY: {project_root}
 ---
 
 Your task: find what's missing, wrong, or over-engineered. Specifically check:
-- Gates off the rule: foundation, then one every two to five steps, none after the last step
+- Gates off the rule: foundation, then one every two to five steps, none after the last step, none that would review documentation only (judge what its steps change, not their titles)
 - Unaddressed risks or hand-waving
 - Scope creep, or scope that's too narrow
 - Technical mistakes or unsafe sequencing

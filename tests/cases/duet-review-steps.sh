@@ -287,6 +287,37 @@ test_pair_plan_lists_per_angle_settings_and_a_single_lead() {
   done
 }
 
+test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
+  local sh
+  _proj; _cut_plan; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"; _cut "### 4c." 1 "$TMP/4c.sh"; _cut "## Step 6 — Output" 1 "$TMP/s6.sh"
+  mkdir -p "$TMP/voices"
+  for sh in agy claude codex; do printf '#!/bin/sh\nexit 1\n' > "$TMP/voices/$sh"; chmod +x "$TMP/voices/$sh"; done
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _setup; echo 'codex|xhigh|max|opus|both|agy:high+codex:high' > "$TMP/run/duet-setup"
+    python3 -c 'print("".join("diff --git a/%s b/%s\n" % (n, n) + "+x\n" * 4000 for n in "abc"), end="")' > "$TMP/run/diff.patch"
+    RC=0
+    ( export KOJI RUN_DIR="$TMP/run" PATH="$TMP/voices:$PATH"; cd "$TMP/proj" && "$sh" "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
+    assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
+    assert_eq "$(printf 'claude single\nagy 1\nagy 2\nagy 3\ncodex 1\ncodex 2\ncodex 3')" "$(cat "$TMP/run/calls")" "$sh: one call for each group"
+    assert_file_contains "agy: 3 file groups, " "$TMP/run/shapes"
+    assert_file_contains "diff.group-2.patch" "$TMP/run/run-record.json" "$sh: the checkpoint pins the groups"
+  done
+  # claude failed, and no one else read group 2.
+  echo '[]' > "$TMP/run/agy-angle-1.json"; printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-3.json"
+  _run "$TMP/s3.sh"
+  assert_file_contains "First-pass verdict: REJECT  (cross_review_required=false)" "$TMP/out" "$(cat "$TMP/out")"
+  assert_file_contains '"unread_groups": [' "$TMP/run/verdict.json"
+  _run "$TMP/s6.sh"; assert_file_contains "⚠ NOT READ: no reviewer read file group(s) 2 of" "$TMP/out"
+  echo 'agy cross' > "$TMP/run/cross-calls"; echo '[]' > "$TMP/run/agy.cross.json"; echo 'agy high — ok' > "$TMP/run/agy.cross.provider"
+  _run "$TMP/4c.sh"
+  assert_file_contains "Post-cross-review verdict: REJECT" "$TMP/out" "a cross-review cannot clear it"
+  echo '[]' > "$TMP/run/agy-angle-2.json"
+  _run "$TMP/s3.sh"
+  assert_file_not_contains "verdict: REJECT" "$TMP/out" "all three groups are read"
+  _run "$TMP/s6.sh"; assert_file_not_contains "NOT READ" "$TMP/out"
+}
+
 test_the_plan_block_names_the_leads_legs() {
   local sh
   _proj; _cut_plan

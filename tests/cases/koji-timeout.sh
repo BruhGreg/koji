@@ -13,7 +13,7 @@ NOBIN="$TMP/nobin"
 _setup_nobin() {   # a PATH with the utilities the fallback needs, minus both timeout binaries
   mkdir -p "$NOBIN"
   local b p
-  for b in bash sh cat sleep head wc printf mktemp rm grep; do
+  for b in bash sh cat sleep head wc printf mktemp rm grep find touch; do
     p=$(command -v "$b" 2>/dev/null) && ln -sf "$p" "$NOBIN/$b"
   done
 }
@@ -190,6 +190,44 @@ EOF
   # means "fired". A temp directory that disappears mid-run therefore fails
   # closed, as a timeout, rather than reporting a clean exit.
   assert_exit 124 "$rc" "marker destroyed mid-run"
+}
+
+# --- more time while the command still works (KOJI_TIMEOUT_ACTIVE) -----------
+# On both paths: with a real timeout(1) on PATH this mode must not use it.
+_busy() {   # _busy <_fb|_real> <deadline> <script> → RC, TOOK, $TMP/out; the script sees $P, its progress file
+  local how="$1" d="$2" t0=$SECONDS; P="$TMP/progress"; rm -f "$P"; : > "$P"; RC=0
+  P="$P" KOJI_TIMEOUT_ACTIVE="$P" "$how" "$d" bash -c "$3" > "$TMP/out" 2> "$TMP/err" || RC=$?
+  TOOK=$((SECONDS - t0))
+}
+_real() { "$KT" "$@"; }
+test_a_working_command_gets_more_time() {
+  local how
+  for how in _fb _real; do
+    _busy $how 2 'for i in 1 2 3; do echo "$i" >> "$P"; sleep 1; done; echo reply'
+    assert_exit 0 "$RC" "$how: it ended in its extra time"
+    assert_eq reply "$(cat "$TMP/out")" "$how: its reply is kept"
+    _busy $how 2 'for i in 1 2 3; do echo "$i" >> "$P"; sleep 1; done; exit 7'
+    assert_exit 7 "$RC" "$how: so is its status"
+  done
+}
+test_more_time_ends_at_twice_the_deadline() {
+  local how
+  for how in _fb _real; do
+    _busy $how 2 'while :; do echo x >> "$P"; sleep 0.2; done'
+    assert_exit 124 "$RC" "$how"
+    [ "$TOOK" -ge 4 ] && [ "$TOOK" -le 7 ] && _ok || _fail "$how: stopped after ${TOOK}s, not at 4 s"
+  done
+}
+test_a_quiet_command_gets_no_more_time() {
+  _busy _fb 2 'echo x > "$P"; touch -t 202001010000 "$P"; sleep 20'
+  assert_exit 124 "$RC"; [ "$TOOK" -le 3 ] && _ok || _fail "an old progress file bought time: ${TOOK}s"
+  _busy _fb 2 'sleep 20'
+  assert_exit 124 "$RC"; [ "$TOOK" -le 3 ] && _ok || _fail "an empty progress file bought time: ${TOOK}s"
+  KOJI_TIMEOUT_ACTIVE="$TMP/absent" _fb 1 sleep 20 2>/dev/null; assert_exit 124 $? "no progress file"
+}
+test_the_extra_time_is_for_this_call_only() {
+  _busy _fb 5 'echo "${KOJI_TIMEOUT_ACTIVE-unset}"'
+  assert_eq unset "$(cat "$TMP/out")" "a koji-timeout inside the command keeps its own deadline"
 }
 
 # --- real binary --------------------------------------------------------------

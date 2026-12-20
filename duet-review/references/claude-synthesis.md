@@ -33,6 +33,9 @@ This is the same file the single-pass path writes directly; once it exists, Step
 
 ## Rules (apply in order)
 
+**File groups.** When `$RUN_DIR/diff.groups` exists, N is a file group, not an angle: each reviewer read other
+files. Skip C's cross-angle signal; the other rules hold.
+
 **A. Gather.** Read every `$LEAD_CLI-angle-N.json`. Pool every finding; remember which angle each came from.
 
 **B. Semantically dedup.** Merge findings that describe the **same underlying issue** even when

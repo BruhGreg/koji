@@ -26,6 +26,7 @@ cat > "$TMP/stdin.txt"
 # --json mode: events on stdout, the last agent message into the -o file.
 o=""; prev=""; for a in "\$@"; do [ "\$prev" = "-o" ] && o="\$a"; prev="\$a"; done
 printf '{"type":"thread.started","thread_id":"%s"}\n' "\${FAKE_CODEX_THREAD:-11111111-2222-4333-8444-555555555555}"
+i=0; while [ "\$i" -lt "\${FAKE_CODEX_BUSY:-0}" ]; do printf '{"type":"item.started"}\n'; sleep 1; i=\$((i + 1)); done
 [ -z "\$o" ] || printf '%s' "\${FAKE_CODEX_REPLY-[]}" > "\$o"
 printf '%s\n' '{"type":"turn.completed","usage":{}}'
 EOF
@@ -61,6 +62,23 @@ test_a_reply_deletes_its_session_and_notes_it() {
   printf 'P\n' | env PATH="$path" "$EXEC" 60 high "$KOJI" >/dev/null 2> "$TMP/err"
   assert_eq "delete 11111111-2222-4333-8444-555555555555 --force" "$(cat "$TMP/delete.log")" "one delete, with --force"
   assert_file_contains "koji-note: session deleted" "$TMP/err"
+}
+
+test_a_working_codex_gets_more_time_and_a_compaction_is_noted() {
+  local path rc=0 h="$TMP/cxhome" id=11111111-2222-4333-8444-555555555555; path=$(_fake_codex)
+  rm -rf "$h"; mkdir -p "$h/sessions/2026/12/20"
+  # codex 0.178.0 says nothing in its events; its session file gets one such line per compaction.
+  printf '%s\n' '{"type":"session_meta"}' '{"ordinal":5,"type":"compacted","payload":{}}' '{"type":"response_item","payload":{"text":"a \"type\":\"compacted\" line"}}' \
+    '{"ordinal":9,"type":"compacted","payload":{}}' > "$h/sessions/2026/12/20/rollout-2026-12-20T10-00-00-$id.jsonl"
+  printf '%s\n' '{"type":"compacted"}' > "$h/sessions/2026/12/20/rollout-2026-12-20T10-00-01-99999999-2222-4333-8444-555555555555.jsonl"
+  printf 'P\n' | env PATH="$path" CODEX_HOME="$h" FAKE_CODEX_BUSY=3 "$EXEC" 2 high "$KOJI" > "$TMP/o" 2> "$TMP/err" || rc=$?
+  assert_exit 0 "$rc" "$(cat "$TMP/err")"; assert_eq '[]' "$(cat "$TMP/o")"
+  assert_file_contains "koji-note: codex was still working at its 2s deadline, so it got more time: it ended after" "$TMP/err"
+  assert_file_contains "koji-note: ⚠ codex compacted its context 2 time(s)" "$TMP/err" "this call's session only, one per line"
+  rm -f "$h/sessions/2026/12/20/"*"$id.jsonl"
+  rc=0; printf 'P\n' | env PATH="$path" CODEX_HOME="$h" KOJI_HARD_DEADLINE=1 FAKE_CODEX_BUSY=3 "$EXEC" 2 high "$KOJI" > "$TMP/o" 2> "$TMP/err" || rc=$?
+  assert_exit 124 "$rc" "a deadline the owner set is a hard limit"
+  assert_file_not_contains "compacted" "$TMP/err" "another session's compaction is not this call's"
 }
 
 test_a_blank_reply_keeps_its_session_and_its_exit_code() {

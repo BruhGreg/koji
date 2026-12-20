@@ -1,0 +1,113 @@
+#!/bin/sh
+''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
+"""koji-gate-checks: the checks a /duet-impl gate needs for the files it changed.
+
+  koji-gate-checks <base> <tree> [--extra <gate-prefix> <attempt>]
+
+Run it in the project root. It reads `gate_checks:` in .koji.yaml, a list of
+"PATTERN => COMMAND" lines:
+
+  gate_checks:
+    - "*.md => none"
+    - "web/* => npm test --prefix web"
+    - "server/* => make -C server test"
+
+PATTERN is matched against each changed path from the repository root; `*` also
+matches `/`. Every rule that matches a file counts. `none` means: no check needed.
+It prints the commands, one per line, each once and in the order of the list, for
+the files that changed from <base> to <tree>. A file that no rule covers, or a changed file outside Git
+(--extra), prints every listed command, so a gap in the list never skips a check.
+No `gate_checks:`: it prints nothing. A rule it cannot read: exit 1.
+"""
+
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+def rules(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except FileNotFoundError:
+        return []
+    found, inside = [], False
+    for number, line in enumerate(lines, 1):
+        bare = line.strip()
+        if not bare or bare.startswith("#"):
+            continue
+        if not inside:
+            head = re.match(r"gate_checks\s*:(.*)$", line)
+            if head:
+                inside = True
+                if head.group(1).split("#")[0].strip():
+                    raise ValueError("line %d: write gate_checks as a list, one rule per line" % number)
+            continue
+        if not re.match(r"\s*-\s", line):
+            if line[:1].isspace():
+                raise ValueError("line %d: not a gate_checks rule: %s" % (number, bare))
+            inside = False   # the next key; a second gate_checks would add to the first
+            if re.match(r"gate_checks\s*:", line):
+                raise ValueError("line %d: gate_checks is listed twice" % number)
+            continue
+        item = bare[1:].strip()
+        if item[:1] == '"':
+            m = re.fullmatch(r'"((?:[^"\\]|\\["\\])*)"\s*(?:#.*)?', item)
+            item = re.sub(r"\\(.)", r"\1", m.group(1)) if m else ""
+        elif item[:1] == "'":
+            m = re.fullmatch(r"'((?:[^']|'')*)'\s*(?:#.*)?", item)
+            item = m.group(1).replace("''", "'") if m else ""
+        else:
+            item = re.split(r"\s#", item)[0]
+        pattern, arrow, command = (part.strip() for part in item.partition("=>"))
+        if not (pattern and arrow and command):
+            raise ValueError('line %d: a rule is "PATTERN => COMMAND"' % number)
+        found.append((pattern, command))
+    return found
+
+
+def external_changed(prefix, attempt):
+    """Whether a file outside Git changed since this gate began. Those have no path
+    in the repository, so no pattern can cover them."""
+    run, gate = os.path.split(prefix)
+    if re.fullmatch(r"gate-final-fixes-\d+", gate):   # no list of its own: the final review's patch
+        patch = os.path.join(run, "external.patch")
+        return os.path.isfile(patch) and os.path.getsize(patch) > 0
+    if not os.path.exists(prefix + "-extra-paths"):
+        return False
+    with open(prefix + ".extra-start", encoding="utf-8") as fh:
+        before = json.load(fh)
+    before.pop("aliases", None)
+    with open("%s-attempt-%s.extra" % (prefix, attempt), encoding="utf-8") as fh:
+        return json.load(fh) != before
+
+
+def main(args):
+    if len(args) not in (2, 5) or (len(args) == 5 and args[2] != "--extra"):
+        sys.exit("usage: koji-gate-checks <base> <tree> [--extra <gate-prefix> <attempt>]")
+    listed = rules(".koji.yaml")
+    if not listed:
+        return
+    diff = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "koji-review-diff"),
+                           "--name-only", "-z", "--no-renames", args[0], args[1]], stdout=subprocess.PIPE)
+    if diff.returncode:
+        raise ValueError("cannot list the changed files (git's reason is above)")
+    need, every = [], len(args) == 5 and external_changed(args[3], args[4])
+    for name in diff.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if name:
+            hits = [command for pattern, command in listed if fnmatch.fnmatchcase(name, pattern)]
+            need += hits
+            every = every or not hits
+    for command in dict.fromkeys(command for _, command in listed):
+        if command != "none" and (every or command in need):
+            print(command)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, KeyError, AttributeError) as error:
+        sys.exit("koji-gate-checks: %s" % error)

@@ -211,7 +211,7 @@ if [ "$DIFF_LINES" = "0" ]; then
 fi
 ```
 
-If `DIFF_LINES > 5000` and `EMBEDDED` is not `1` (a /duet-impl run never stops mid-way), confirm with the user via `AskUserQuestion` before proceeding: every family reads the whole diff, and a family that fans out reads it five times.
+If `DIFF_LINES > 5000` and `EMBEDDED` is not `1` (a /duet-impl run never stops mid-way), confirm with the user via `AskUserQuestion` before proceeding: every family reads the whole diff. A family that fans out reads it in file groups, one group for each reviewer.
 
 ---
 
@@ -219,7 +219,7 @@ If `DIFF_LINES > 5000` and `EMBEDDED` is not `1` (a /duet-impl run never stops m
 
 Every reviewer runs as a **background task**. After launching them all, tell the user they are running and that they can keep working; you resume when the tasks notify. Do NOT block on any reviewer.
 
-**First, plan the calls.** The families are `$LEAD_CLI` (you) plus the legs `koji-duet-backend review-legs` prints: `outside` (one voice: the outside_order walk), or the two outside voices your lead may use, each pinned (`agy` and `codex` under Claude Code; `../references/agent-leads.md` has the table), or `$LEAD_CLI-b` (strategy `claude`). `koji-duet-backend fanout` gives each family's shape: one pass, or five angle reviewers. Substitute `SESSION_MAX`: it decides `session`, your `auto` fan-out under `inherit`.
+**First, plan the calls.** The families are `$LEAD_CLI` (you) plus the legs `koji-duet-backend review-legs` prints: `outside` (one voice: the outside_order walk), or the two outside voices your lead may use, each pinned (`agy` and `codex` under Claude Code; `../references/agent-leads.md` has the table), or `$LEAD_CLI-b` (strategy `claude`). `koji-duet-backend fanout` gives each family's shape: one pass, or five angle reviewers (above 5,000 diff lines: one reviewer for each file group). Substitute `SESSION_MAX`: it decides `session`, your `auto` fan-out under `inherit`.
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
@@ -231,6 +231,7 @@ LEAD_NAME=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead name)
 # review-legs' stderr says why a pair fell back to one voice: never hide it.
 { echo "$LEAD_CLI"; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup"; } > "$RUN_DIR/legs" || exit 1
 : > "$RUN_DIR/calls"; : > "$RUN_DIR/shapes"
+DG=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups "$RUN_DIR") || exit 1   # a big diff: the number of file groups; else empty
 while IFS= read -r LEG; do
   SHAPE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1
   case "$SHAPE:$SESSION_MAX" in session:1) SHAPE=inherit ;; session:*) SHAPE=single ;; esac
@@ -238,7 +239,8 @@ while IFS= read -r LEG; do
   if [ "$SHAPE" = single ]; then
     EFF=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$TUPLE" "$F"); KIND="one pass"; echo "$LEG single" >> "$RUN_DIR/calls"
   else
-    EFF="$SHAPE"; KIND="5 angles"; for N in 1 2 3 4 5; do echo "$LEG $N" >> "$RUN_DIR/calls"; done
+    EFF="$SHAPE"; KIND="${DG:+$DG file groups}"; KIND="${KIND:-5 angles}"
+    for N in 1 2 3 4 5; do [ "$N" -gt "${DG:-5}" ] || echo "$LEG $N" >> "$RUN_DIR/calls"; done
   fi
   # A Claude Code lead runs its legs as Agent calls; any other lead runs them as CLI calls (effort).
   case "$LEG:$EFF:$LEAD_NAME" in "$LEAD_CLI":inherit:Claude|"$LEAD_CLI-b":inherit:Claude) EFF="agent general-purpose" ;; "$LEAD_CLI":*:Claude|"$LEAD_CLI-b":*:Claude) EFF="agent koji-reviewer-$EFF" ;; *) EFF="effort $EFF" ;; esac
@@ -473,6 +475,9 @@ while IFS= read -r LEG; do
   fi
   [ "${#ARGS[@]}" = "$N0" ] && ARGS+=(--unavailable "$LEG")
 done < "$RUN_DIR/legs"
+# A file group that no call read makes the verdict REJECT: no finding can show what no one read.
+UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR") || exit 1
+[ -z "$UNREAD" ] || ARGS+=("--unread=$UNREAD")
 printf '%s\n' "${ARGS[@]}" > "$RUN_DIR/slots"
 # Embedded final review only: is this still the tree Step 1 bound it to? A moved
 # tree latches snapshot.stale. STALE stays UNQUOTED below: empty adds no argument.
@@ -744,6 +749,8 @@ Collect what each family did and what the provider records say:
 [ -e "$RUN_DIR/embedded" ] || : > "$RUN_DIR/koji-done"   # standalone (no embedded marker): the session's /wrap removes this run dir
 [ -e "$RUN_DIR/snapshot.stale" ] && echo "⚠ SNAPSHOT STALE: the tree changed while this embedded review ran — the verdict is forced to REJECT"
 cat "$RUN_DIR/shapes"   # each family's shape and effort (Step 2)
+UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR") || UNREAD="unknown"
+[ -z "$UNREAD" ] || echo "⚠ NOT READ: no reviewer read file group(s) $UNREAD of $RUN_DIR/diff.groups — the verdict is forced to REJECT; re-run the review"
 # Each call: validated or failed, and line 1 of its outside record (the provider
 # that answered, its effort after agy's clamp), then that record's ⚠ notes.
 cat "$RUN_DIR/calls" "$RUN_DIR/cross-calls" 2>/dev/null | while IFS=' ' read -r LEG N; do
@@ -791,6 +798,7 @@ Exit code: <0|1|2>
 - **Degraded.** When `unavailable` is not `none`, print `UNAVAILABLE — <reason>` after each such family (its failed lines say why: `QUOTA` after the back-offs, `ERROR`, `TIMEOUT`, `MALFORMED`, `NO REPLY`) and a banner above the verdict: *"⚠ Degraded: <families> did not answer; this verdict reflects <Families> only."* With one family left, add *"No other family checked its findings: its HIGHs stay contested."* The degradation is always explicit, never a silent pass.
 - **Same-model caveat.** When no outside family (any family but `$LEAD_CLI` and `$LEAD_CLI-b`) is in `Families`, add one line under the Reviewers line: *"Note: same-model review (<lead leg> [+ <lead leg>-b]) — consensus here means independent contexts of the lead's one model, not two model families; the cross-model disagreement signal is weaker, and exact-fingerprint agreement inflates the auto-apply bucket."*
 - **Snapshot stale.** When the block printed `⚠ SNAPSHOT STALE` (an embedded review whose tree moved, or could not be captured), add this banner above the verdict line: *"⚠ Snapshot stale: the working tree changed while this review ran, so the verdict is forced to REJECT (`snapshot_stale: true` in verdict.json) and no fix was applied. Re-run the review on the tree as it is now."*
+- **Not read.** Repeat a `⚠ NOT READ` line above the verdict line (`unread_groups` in verdict.json).
 - Repeat every `⚠ working tree changed …` line from 2d or 4c, and every `⚠` note the block printed from a provider record, as header notes — show them; do not block on them.
 
 Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
@@ -801,7 +809,7 @@ Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
 
 | Symptom | Likely cause | Mitigation |
 |---|---|---|
-| An outside call hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline (its override, else 900 s at `high` and 1800 s at `xhigh`/`max`; agy always 1800 s); a one-voice call then tries the next provider. `$X.provider` (`outside.provider`, `agy-angle-3.provider`, `codex.cross.provider`, …) says who was tried and why each failed; each attempt's reply and stderr are in `$X.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them; codex's running transcript is in `….<n>.codex.events` and its raw stderr in `….<n>.codex.stderr`. Later one-voice calls skip a provider that timed out; a pinned call still runs it. |
+| An outside call hangs (no reply yet) | A provider CLI stalled | `koji-timeout` ends each attempt at its deadline (its override, else 900 s at `high` and 1800 s at `xhigh`/`max`; agy always 1800 s). Without an override, a call that still works gets up to twice that; a one-voice call then tries the next provider. `$X.provider` (`outside.provider`, `agy-angle-3.provider`, `codex.cross.provider`, …) says who was tried and why each failed; each attempt's reply and stderr are in `$X.provider.<n>.<provider>.out` / `.err`, numbered per dispatch so a retry never overwrites them; codex's running transcript is in `….<n>.codex.events` and its raw stderr in `….<n>.codex.stderr`. Later one-voice calls skip a provider that timed out; a pinned call still runs it. |
 | `agy reads this N KB prompt from a file` in the provider record | The prompt is over agy's ~190 KB inline limit (koji's cap: `KOJI_AGY_MAX_PROMPT`, 160000 bytes) | Expected: agy reads the whole prompt from a file in the checkout's git directory, removed afterwards. Linked worktrees and submodules too. |
 | `codex reads this N-character prompt from a file` in the provider record | The prompt is over the 1,048,576 characters codex accepts inline (koji's cap: `KOJI_CODEX_MAX_PROMPT`) | Expected: codex reads the whole prompt from a file in the checkout's git directory, removed afterwards. |
 | `agy skipped — … koji cannot write it into a git directory` | A big prompt, and the checkout's git directory is missing or not writable here | One voice: the next provider answers. Both outside voices: that agy call fails. Make the git directory writable for this session. |

@@ -1246,7 +1246,8 @@ def evidence(d, rec, cp):
         require(rec["skill"] == "duet-review" and phase in ("calls", "cross-calls"), "wrong phase")
         calls = review_calls(d, phase)
         files = ["diff.patch", "legs", "calls", "calls.fp", "quota"]
-        optional = ["embedded", "no-auto-apply", "external.final"]
+        optional = ["embedded", "no-auto-apply", "external.final", "diff.groups"]
+        optional += ["diff.group-%d.patch" % n for n in range(1, 6)]
         if (d / "embedded").exists():
             files.append("review.tree")
         if phase == "cross-calls":

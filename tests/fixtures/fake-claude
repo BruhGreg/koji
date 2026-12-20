@@ -16,6 +16,8 @@
 #   more modes: proxy429 (a proxy URL holding /401/ plus api_error_status 429), rate401 (a rate-limit result with the number 401 in it), unauth401 ("401 Unauthorized"), exit1ok (a good result, then exit 1), authlimit (auth error text that also says rate limit)
 #   FAKE_CLAUDE_MODEL  the init event's model (default claude-opus-5-5; "none": no model in init, only in modelUsage)
 #   FAKE_CLAUDE_REPLY  the result text for ok (default [])
+#   FAKE_CLAUDE_BUSY   n: an event each second for n seconds before the scenario
+#   FAKE_CLAUDE_COMPACT  n: n compact_boundary events, as Claude Code prints when it compacts its context
 # Records in FAKE_CLAUDE_DIR: argv.txt, stdin.txt, cwd.txt, env.txt (whether
 # CLAUDECODE / CLAUDE_CODE_SESSION_ID were set), calls (one line per call).
 set -u
@@ -50,6 +52,8 @@ else:   # result <is_error> <text> [api_error_status]
 print(json.dumps(d, ensure_ascii=not os.environ.get("FAKE_CLAUDE_RAW")))' "$@"; }
 export M
 ev init
+i=0; while [ "$i" -lt "${FAKE_CLAUDE_BUSY:-0}" ]; do ev assistant working; sleep 1; i=$((i + 1)); done
+i=0; while [ "$i" -lt "${FAKE_CLAUDE_COMPACT:-0}" ]; do echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto"}}'; i=$((i + 1)); done
 case "$MODE" in
   ok)        ev assistant "thinking"; ev result 0 "${FAKE_CLAUDE_REPLY:-[]}" ;;
   empty)     ev result 0 "" ;;

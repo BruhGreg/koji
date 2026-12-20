@@ -100,13 +100,16 @@ wrap:
   starter_prompt: true       # 為下個工作階段印出 starter prompt
   commit_gate: auto          # auto = 有的話跑 `npm run lint:check` | none | "<指令>"
   commit_gate_timeout: 300   # 提交閘門逾時秒數（正整數）
+gate_checks:                 # /duet-impl 在每個關卡依變更的檔案執行這些檢查
+  - "*.md => none"           # 樣式 => 指令；`*` 也會比對 /，`none` 表示不需檢查
+  - "web/* => npm test --prefix web"   # 沒有規則涵蓋的檔案會執行全部指令
 ```
 
 全域偏好設定（`commit_strategy` — `together` | `split` | `amend-if-same-session` —、`duet_setup` — 你上次選的 duet 設定 —、`outside_order` — 外部聲音用哪個 CLI、依什麼順序：`agy,codex,claude`（預設）、`codex,agy`、`agy`、`codex` 或 `claude` —、`auto_update` — `true` 時不詢問直接更新 —、`keepawake` — `off` 時 koji 不會讓電腦保持喚醒 —、以及 `session_instructions` — `/kick-off` 在整個工作階段都會遵循的文字，例如回覆風格）放在 `~/.config/koji/config.yaml`。用 `koji-config set <key> "<value>"` 設定。
 
 ## 重要功能
 
-**審查與復原。** 在[審查選項](references/reviewer-backend.md#reviewer-options)中，分別設定各提供者的模型、推理強度與逾時秒數（單次審查與各角度）；說「只用這一次」就不會改動已儲存的設定。可先規劃[檔案分組](duet-impl/references/gate-areas.md)，或讓獨立任務各用[一個工作樹](duet-impl/references/parallel-slices.md)。在原工作樹執行 `bin/koji-run-record progress "$RUN_DIR"` 可查看進度。`resume` 會顯示已驗證的下一步，若狀態過期則停止。
+**審查與復原。** 在[審查選項](references/reviewer-backend.md#reviewer-options)中，分別設定各提供者的模型、推理強度與逾時秒數（單次審查與各角度）；說「只用這一次」就不會改動已儲存的設定。可先規劃[檔案分組](duet-impl/references/gate-areas.md)，或讓獨立任務各用[一個工作樹](duet-impl/references/parallel-slices.md)。在原工作樹執行 `bin/koji-run-record progress "$RUN_DIR"` 可查看進度。`resume` 會顯示已驗證的下一步，若狀態過期則停止。審查者到了時限仍在工作時會獲得更多時間，最多為時限的兩倍。`/duet-review` 以多位審查者審查超過 5,000 行的變更時，每位審查者各讀一組檔案；若有一組無人讀過，結論即為 REJECT。
 
 **工作階段選項。** 用 `guide.md#setup` 載入指定章節，加上 `<!-- pin -->` 保留啟動項目。`/wrap` 會建議相關測試，並附上清理報告連結。可用 `bin/koji-checks pre-push '測試指令'` 比對推送前與 `/wrap` 的檢查。它會記錄耗時，保留原指令的結束狀態，不會安裝 Git 掛鉤。
 

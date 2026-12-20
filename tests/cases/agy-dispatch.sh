@@ -229,13 +229,28 @@ test_a_hang_is_a_timeout() {
   TIMEOUT_S=2 _run xhigh FAKE_AGY_MODE=hang
   assert_exit 124 "$RC" "koji-timeout bounds agy"
   # Slow or stuck? The note says when the output last changed, and only a note carries numbers.
-  grep -Eq '^koji-note: agy was cut off after 1 events; its output last changed [0-2]s before the deadline$' "$TMP/err" && _ok \
+  grep -Eq '^koji-note: agy was cut off after 1 events; its output last changed [0-2]s before that$' "$TMP/err" && _ok \
     || _fail "no timeout note: $(cat "$TMP/err")"
   assert_ne QUOTA "$(_classify --json-out "$TMP/j")" "a timeout note is never a quota"
   _setup
   TIMEOUT_S=1 _run xhigh FAKE_AGY_MODE=silent
   assert_exit 124 "$RC"
   assert_file_contains "koji-note: agy gave no output before the deadline" "$TMP/err"
+}
+
+test_a_working_agy_gets_more_time_and_a_compaction_is_noted() {
+  _setup
+  TIMEOUT_S=2 _run xhigh FAKE_AGY_BUSY=3 FAKE_AGY_COMPACT=2 FAKE_AGY_REPLY='[]'
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"
+  assert_eq '[]' "$(cat "$TMP/out")" "the reply of the extra time is used"
+  assert_file_contains "koji-note: agy was still working at its 2s deadline, so it got more time: it ended after" "$TMP/err"
+  assert_file_contains "koji-note: ⚠ agy compacted its context 2 time(s)" "$TMP/err"
+  _setup
+  TIMEOUT_S=2 _run xhigh FAKE_AGY_BUSY=3 KOJI_HARD_DEADLINE=1
+  assert_exit 124 "$RC" "a deadline the owner set is a hard limit"
+  _setup
+  _run xhigh
+  assert_file_not_contains "compacted" "$TMP/err"; assert_file_not_contains "still working" "$TMP/err"
 }
 
 test_notes_never_mention_quota_without_a_quota() {

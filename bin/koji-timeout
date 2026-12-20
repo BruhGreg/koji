@@ -15,6 +15,12 @@
 # treats that the same way, as "no usable reply".) stdin/stdout/stderr pass
 # through untouched. Nothing survives the deadline: the whole process group is
 # swept, not just the direct child.
+#
+# KOJI_TIMEOUT_ACTIVE=<file the command writes its progress to>: at the deadline,
+# a command whose file is not empty and changed in the last 5 minutes goes on, until
+# the file is quiet for 5 minutes, and never past twice the deadline. Then it
+# ends as above, with 124. This mode always uses koji's own supervisor: timeout(1)
+# cannot extend. Without the variable nothing changes.
 # Parse the full command before waiting. An in-place edit must not change a running script.
 {
 set -u
@@ -29,6 +35,9 @@ case "$DUR" in ''|*[!0-9]*) echo "koji-timeout: duration must be a positive inte
 [ "$DUR" -gt 0 ] || { echo "koji-timeout: duration must be greater than 0" >&2; exit 2; }
 
 TO=$(command -v gtimeout 2>/dev/null || command -v timeout 2>/dev/null || echo "")
+ACTIVE="${KOJI_TIMEOUT_ACTIVE:-}"; unset KOJI_TIMEOUT_ACTIVE   # this call only: a nested koji-timeout keeps its own deadline
+LIMIT="$DUR"   # the latest end
+[ -z "$ACTIVE" ] || { TO=""; LIMIT=$((10#$DUR * 2)); }
 
 # Job control gives each background job its own process group. That fixes two
 # things the naive `cmd &` form gets wrong: POSIX would otherwise redirect an
@@ -37,8 +46,8 @@ TO=$(command -v gtimeout 2>/dev/null || command -v timeout 2>/dev/null || echo "
 set -m
 # A coarse lower bound on elapsed time, used only to catch a notifier whose
 # deletion failed. SECONDS advances on wall-clock second boundaries, so it can
-# read one second HIGH but never low: `-gt "$DUR"` therefore guarantees at
-# least $DUR real seconds have passed (measured: 1.58-1.93s for DUR=1). `-ge`
+# read one second HIGH but never low: `-gt "$LIMIT"` therefore guarantees at
+# least that many real seconds have passed (measured: 1.58-1.93s for DUR=1). `-ge`
 # would not, which is why an earlier revision using it discarded fast replies.
 SECONDS=0
 # 125, not 2: an unusable TMPDIR is a supervisor failure, not a bad argument.
@@ -103,6 +112,11 @@ fi
 # indistinguishable from a command that exits 137 by itself, and the two paths
 # disagree about the same run.
 ( sleep "$DUR"
+  LEFT=$((LIMIT - 10#$DUR))
+  while [ "$LEFT" -gt 0 ] && [ -n "$(find "$ACTIVE" -size +0 -mmin -5 2>/dev/null)" ]; do
+    NAP=30; [ "$LEFT" -ge 30 ] || NAP="$LEFT"
+    sleep "$NAP"; LEFT=$((LEFT - NAP))
+  done
   rm -f "$MARK" 2>/dev/null
   if [ -e "$MARK" ]; then
     # Deletion failed, so the wrapper will not see the deadline and would
@@ -146,8 +160,9 @@ FIRED=0
 [ -e "$MARK" ] || FIRED=1
 # Deletion is itself a late filesystem write, and an unwritable MARKDIR leaves
 # the marker in place past the deadline. The clock is a second, independent
-# witness: it cannot fire early, so it costs a correct run nothing.
-[ "$SECONDS" -gt "$DUR" ] && FIRED=1
+# witness: it cannot fire early, so it costs a correct run nothing. It checks
+# the latest end: a command that ends well in its extra time keeps its status.
+[ "$SECONDS" -gt "$LIMIT" ] && FIRED=1
 # The real timeout binary owns its own clock, which can expire fractionally
 # before the notifier is scheduled. Its 124 is authoritative on its own, so the
 # group sweep below cannot be skipped by that race. 137 stays ambiguous (a

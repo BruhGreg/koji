@@ -170,6 +170,8 @@ _candidate() {
   settings=$("$KOJI_BIN/koji-duet-setup" resolve "$SETUP" "$role" "$ANGLE") || return 79
   read -r provider EFFORT MODEL TIMEOUT <<< "$settings"
   [ "$provider" = "$1" ] && [ -n "$TIMEOUT" ] || return 79
+  unset KOJI_HARD_DEADLINE
+  if "$KOJI_BIN/koji-duet-setup" fixed-deadline "$SETUP" "$role" "$ANGLE" 2>/dev/null; then export KOJI_HARD_DEADLINE=1; fi
   if [ "$MODEL" != inherit ]; then
     case "$provider" in
       agy) export KOJI_AGY_MODEL="$MODEL" ;;

@@ -100,13 +100,16 @@ wrap:
   starter_prompt: true       # print a starter prompt for the next session
   commit_gate: auto          # auto = `npm run lint:check` if present | none | "<command>"
   commit_gate_timeout: 300   # seconds before the commit gate times out (positive int)
+gate_checks:                 # /duet-impl runs these at each gate, for the files it changed
+  - "*.md => none"           # PATTERN => COMMAND; `*` also matches /, `none` needs no check
+  - "web/* => npm test --prefix web"   # a file that no rule covers runs every command
 ```
 
 Global preferences (`commit_strategy` — `together` | `split` | `amend-if-same-session` —, `duet_setup` — the last duet setup you picked —, `outside_order` — which CLI is the outside voice, and in what order: `agy,codex,claude` (default), `codex,agy`, `agy`, `codex` or `claude` —, `auto_update` — `true` updates without asking —, `keepawake` — `off` and koji never keeps the machine awake —, and `session_instructions` — text `/kick-off` follows for the whole session, such as a reply style) live in `~/.config/koji/config.yaml`. Set one with `koji-config set <key> "<value>"`.
 
 ## Notable features
 
-**Review and recovery.** Set each provider's model, effort, and timeouts (single passes and angles) in [reviewer options](references/reviewer-backend.md#reviewer-options); say "this run only" to keep your saved setup. Plan [file groups](duet-impl/references/gate-areas.md) or use [separate worktrees](duet-impl/references/parallel-slices.md) for independent tasks. From the original checkout, run `bin/koji-run-record progress "$RUN_DIR"` to see activity. `resume` prints the next verified step and stops if state is stale.
+**Review and recovery.** Set each provider's model, effort, and timeouts (single passes and angles) in [reviewer options](references/reviewer-backend.md#reviewer-options); say "this run only" to keep your saved setup. Plan [file groups](duet-impl/references/gate-areas.md) or use [separate worktrees](duet-impl/references/parallel-slices.md) for independent tasks. From the original checkout, run `bin/koji-run-record progress "$RUN_DIR"` to see activity. `resume` prints the next verified step and stops if state is stale. A reviewer that still works at its deadline gets more time, at most twice the deadline. When a family of `/duet-review` fans out over more than 5,000 changed lines, each reviewer gets its own group of files, and a group that no one read makes the verdict REJECT.
 
 **Session choices.** Use `guide.md#setup` to load a section and `<!-- pin -->` to keep a startup entry. Wrap suggests companion tests and links its cleanup report. To compare an existing pre-push check with wrap, run `bin/koji-checks pre-push 'your test command'`. This records timing and preserves the command's exit status. It installs no hooks.
 

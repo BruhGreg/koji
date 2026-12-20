@@ -25,6 +25,8 @@
 #   FAKE_AGY_NET_DENIED   neterr's denied_actions as JSON (default [])
 #   FAKE_AGY_CONV         the result event's conversation_id (default aaaaaaaa-0000-4000-8000-<call number>, so each call differs)
 #   FAKE_AGY_CLEAN_FAIL   `conversations clean` exits 1
+#   FAKE_AGY_BUSY         n: a tool step each second for n seconds before the scenario
+#   FAKE_AGY_COMPACT      n: n finished `checkpoint` steps, as agy 1.6.1 prints when it compacts its context
 # `conversations clean` logs its args, one line per call, in FAKE_AGY_DIR/clean.log;
 # a flag after an id fails, as in the real agy.
 # Counters in FAKE_AGY_DIR: `lookups` gets one line per lookup (model, effort or
@@ -113,6 +115,9 @@ PM=request-review
 case " $ARGS " in *" --dangerously-skip-permissions "*) PM=always-proceed ;; esac
 printf '{"event":"init","init":{"permission_mode":"%s"}}\n' "${FAKE_AGY_PERMISSION_MODE:-$PM}"
 step() { printf '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"%s"}}\n' "$1"; }
+i=0; while [ "$i" -lt "${FAKE_AGY_BUSY:-0}" ]; do step read_file; sleep 1; i=$((i + 1)); done
+i=0; while [ "$i" -lt "${FAKE_AGY_COMPACT:-0}" ]; do
+  printf '{"event":"step_update","step_update":{"step_index":%s,"state":"DONE","step_type":"checkpoint","duration_seconds":11.0}}\n' "$i"; i=$((i + 1)); done
 case "$MODE" in
   success|banner) result SUCCESS "${FAKE_AGY_REPLY:-[]}" "" "[]" ;;
   prose)    result SUCCESS "Looks fine to me." "" "[]" ;;
