@@ -900,3 +900,39 @@ test_an_inherited_lead_role_does_not_open_agy_for_a_codex_lead() {
   assert_exit 78 "$RC" "the outside rules apply: the lead's family is refused"
   if [ -f "$TMP/rec/stream.argv" ]; then _fail "a stream run was started"; else _ok; fi
 }
+
+# --- the lead-family critic on agy (/duet-plan, koji-lead-exec --setup) ----------------
+_critic() {   # _critic <tuple> [VAR=value ...]  →  RC, $TMP/out, $TMP/err
+  printf '%s\n' "$1" > "$TMP/duet-setup"; shift
+  RC=0
+  env "$@" PATH="$PATH_FAKE" "$KOJI/bin/koji-lead-exec" 30 xhigh "$TMP/repo" --setup "$TMP/duet-setup" \
+    < "$TMP/prompt" > "$TMP/out" 2> "$TMP/err" || RC=$?
+}
+
+test_agy_runs_the_lead_family_critic_on_a_named_model() {
+  _setup
+  local t='both|high|high|opus|one|auto|critic=agy:claude-opus-5-5:high'
+  _critic "$t" FAKE_AGY_REPLY='Fine. VERDICT: AGREE'
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"
+  assert_file_contains "--model claude-opus-5-5" "$TMP/rec/stream.argv"
+  assert_file_contains "--effort high" "$TMP/rec/stream.argv" "the critic's own effort"
+  assert_file_contains "koji-used: high claude-opus-5-5" "$TMP/err"
+  _setup; _critic "$t" KOJI_LEAD_FAMILY=gpt
+  [ ! -e "$TMP/rec/stream.argv" ]; assert_exit 0 $? "a Claude critic never serves a GPT lead"
+  _setup; _critic 'both|high|high|opus|one|auto'
+  assert_exit 79 "$RC" "no critic set: Claude Code uses its Agent tool, as before"
+  [ ! -e "$TMP/rec/stream.argv" ]; assert_exit 0 $? "and agy is not called"
+}
+
+test_a_claude_model_stays_out_of_every_outside_slot() {
+  _setup
+  _run high KOJI_AGY_MODEL=claude-opus-5-5
+  assert_exit 75 "$RC" "the default role is the outside voice"
+  _run high KOJI_AGY_MODEL=claude-opus-5-5 KOJI_ROLE=lead
+  assert_ne 0 "$RC" "an inherited role opens nothing"
+  RC=0; env PATH="$PATH_FAKE" "$AGY_EXEC" 30 high "$TMP/repo" --lead-critic < "$TMP/prompt" > "$TMP/out" 2> "$TMP/err" || RC=$?
+  assert_exit 79 "$RC" "the flag needs a pinned model"
+  RC=0; env KOJI_AGY_MODEL=gemini-4-neon PATH="$PATH_FAKE" "$AGY_EXEC" 30 high "$TMP/repo" --lead-critic < "$TMP/prompt" > "$TMP/out" 2> "$TMP/err" || RC=$?
+  assert_exit 78 "$RC" "and a model of the lead's family"
+  [ ! -e "$TMP/rec/stream.argv" ]; assert_exit 0 $? "no review ran"
+}

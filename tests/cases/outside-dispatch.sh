@@ -1026,6 +1026,26 @@ test_angle_settings_stay_on_the_selected_call() {
   assert_file_not_contains '--model ' "$TMP/rec/codex.argv" "an unpinned Codex keeps its own model"
 }
 
+test_a_setup_that_names_one_provider_never_calls_another() {
+  _setup agy codex claude
+  local s="$TMP/run/duet-setup"
+  echo 'codex|high|max|opus|codex|codex|arbiter=agy' > "$s"
+  _runleg findings --setup "$s"
+  assert_exit 0 "$RC" "$(cat "$TMP/run/x.err")"
+  assert_contains "codex " "$(_line1)" "no leg given: pinned by the setup"
+  _runleg findings --setup "$s" --leg codex --angle 2
+  assert_exit 0 "$RC" "an angle of its fan-out"
+  _runleg findings --setup "$s" -- FAKE_CODEX_MODE=quota
+  assert_contains "none " "$(_line1)" "a failure is never handed to the next provider"
+  _runleg findings --setup "$s" --leg outside;  assert_exit 79 "$RC" "the walk"
+  _runleg findings --setup "$s" --leg agy;      assert_exit 79 "$RC" "another leg"
+  _runleg consult  --setup "$s" --only agy;     assert_exit 79 "$RC" "another pin"
+  assert_file_contains "allows codex only, not 'agy'" "$TMP/run/x.err"
+  [ ! -e "$TMP/rec/stream.argv" ]; assert_exit 0 $? "agy was never called"
+  _runleg arbiter --setup "$s" --only agy -- FAKE_AGY_REPLY='[{"fp":"x","ruling":"fix","reason":"r"}]'
+  [ -e "$TMP/rec/stream.argv" ]; assert_exit 0 $? "the arbiter is its own explicit choice"
+}
+
 test_no_call_on_invalid_or_missing_settings() {
   _setup agy codex
   local s="$TMP/run/duet-setup"

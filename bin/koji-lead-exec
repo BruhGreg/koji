@@ -3,7 +3,7 @@
 # that has no subagent tool (Codex, agy). Reads the prompt on stdin, prints the
 # reply on stdout — the same contract as koji-codex-exec and koji-agy-exec.
 #
-#   koji-lead-exec <timeout> <effort> <root>     effort: max|xhigh|high|inherit
+#   koji-lead-exec <timeout> <effort> <root> [--setup <file>]     effort: max|xhigh|high|inherit
 #
 # Where a skill launches a Claude reviewer (the `claude` / `claude-b` legs, a
 # Claude angle, a Claude cross-review or consult) with the Agent tool, a Codex
@@ -12,6 +12,8 @@
 #   gemini / claude
 #   under agy       → koji-agy-exec, pinned to the declared model when there is one
 #   Claude Code     → exit 79: it runs these legs with the Agent tool
+# --setup (/duet-plan): when the run's setup has critic=agy:MODEL:EFFORT, agy
+# gives this review on that model of the lead's own family, under any lead.
 # `inherit` (the session's own effort, which only Claude Code can pass on)
 # becomes xhigh. KOJI_ROLE=lead makes each adapter check the reverse rule: the
 # voice must BE the lead's family. Exit codes are the adapters' (78 refused,
@@ -23,8 +25,20 @@ set -uo pipefail
 case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
 KOJI_BIN="$(cd "$KOJI_BIN" 2>/dev/null && pwd)" || { echo "koji-lead-exec: cannot resolve its own directory — no call made" >&2; exit 125; }
 
-[ "$#" -eq 3 ] || { echo "usage: koji-lead-exec <timeout> <effort> <root>  (prompt on stdin)" >&2; exit 79; }
+USAGE="usage: koji-lead-exec <timeout> <effort> <root> [--setup <file>]  (prompt on stdin)"
+CRITIC=""
+case "$#:${4:-}" in
+  3:) ;;
+  5:--setup)
+    [ -f "$5" ] && [ -r "$5" ] || { echo "koji-lead-exec: cannot read --setup" >&2; exit 79; }
+    CRITIC=$("$KOJI_BIN/koji-duet-setup" resolve "$(head -n1 "$5")" critic) || exit 79 ;;
+  *) echo "$USAGE" >&2; exit 79 ;;
+esac
 TIMEOUT="$1"; EFFORT="$2"; ROOT="$3"
+if [ -n "$CRITIC" ]; then
+  read -r _ EFFORT KOJI_AGY_MODEL TIMEOUT <<< "$CRITIC"; export KOJI_AGY_MODEL
+  exec "$KOJI_BIN/koji-agy-exec" "$TIMEOUT" "$EFFORT" "$ROOT" --lead-critic
+fi
 [ "$EFFORT" = inherit ] && EFFORT=xhigh
 
 FAM=$("$KOJI_BIN/koji-lead" family 2>/dev/null || echo unknown)

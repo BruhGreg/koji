@@ -2,7 +2,11 @@
 # koji-agy-exec — the agy (Google Antigravity CLI) adapter. Same contract as
 # koji-codex-exec: prompt on stdin, reply on stdout, diagnostics on stderr.
 #
-#   koji-agy-exec <timeout_secs> <effort> <project_root>   # prompt on stdin
+#   koji-agy-exec <timeout_secs> <effort> <project_root> [--lead-critic]   # prompt on stdin
+#
+# --lead-critic (koji-lead-exec --setup only): a review by the lead's own family
+# on the pinned KOJI_AGY_MODEL, under any lead. An argument, not a variable: a
+# child process can inherit a variable.
 #
 # Exit: 0   a usable reply is on stdout
 #       75  agy ran (or was skipped) but gave no usable reply — reason on stderr
@@ -49,9 +53,14 @@ python3() { "$KOJI_BIN/koji-py" "$@"; }
 . "$KOJI_BIN/koji-dispatch-lib" || { echo "koji-agy-exec: cannot load $KOJI_BIN/koji-dispatch-lib — no call made" >&2; exit 125; }
 
 koji_harness_guard koji-agy-exec || exit $?
+CRITIC=0
+if [ "$#" -eq 4 ] && [ "$4" = --lead-critic ]; then
+  [ -n "${KOJI_AGY_MODEL:-}" ] || { echo "koji-agy-exec: --lead-critic needs a pinned KOJI_AGY_MODEL — no call made" >&2; exit 79; }
+  CRITIC=1; export KOJI_ROLE=lead; set -- "$1" "$2" "$3"
+fi
 # Lead mode is for the lead's own CLI only: an inherited KOJI_ROLE=lead under a
 # Codex or Claude Code lead must not open agy as a lead review.
-if [ "${KOJI_ROLE:-outside}" = lead ] && [ "$("$KOJI_BIN/koji-lead" cli 2>/dev/null)" != agy ]; then
+if [ "$CRITIC" = 0 ] && [ "${KOJI_ROLE:-outside}" = lead ] && [ "$("$KOJI_BIN/koji-lead" cli 2>/dev/null)" != agy ]; then
   export KOJI_ROLE=outside; ROLE_DEMOTED=1
 fi
 # One family per CLI: as an outside voice agy serves Gemini, and never the

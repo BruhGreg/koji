@@ -1,6 +1,6 @@
 # Decide open planning questions
 
-Use one independent judge when a disagreement blocks implementation. Set `PLAN` to the saved plan, `RUN_DIR` to a private scratch directory and `PROJECT_ROOT` to the checkout. Run from the checkout. Use the same reviewer exclusions as the planning run.
+Use one independent judge when a disagreement blocks implementation. Set `PLAN` to the saved plan, `RUN_DIR` to a private scratch directory and `PROJECT_ROOT` to the checkout. Run from the checkout. Use the same reviewer exclusions as the planning run. When that run allowed one outside provider only (its `duet-setup:` line names `agy`, `codex` or `claude` in field 5), add `--only <provider>`.
 
 ```bash
 {

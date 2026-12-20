@@ -651,19 +651,37 @@ def cmd_receipt(args):
     ))
 
 
+def load_receipts(run_dir, gate):
+    try:
+        loaded = json.load(open(os.path.join(run_dir, "gate-%s-receipts.json" % gate), encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return loaded if isinstance(loaded, list) else []
+
+
+def required_checks(run_dir, gate, attempt):
+    """The checks a pass needs, whether or not this attempt recorded them: those
+    frozen with it (2c), one whose last receipt at this gate is not a pass, and
+    every check of an earlier final fix round (no later gate would repeat it)."""
+    names = []
+    frozen = os.path.join(run_dir, "gate-%s-attempt-%d.checks" % (gate, attempt))
+    if os.path.isfile(frozen):
+        names += [l.rstrip("\n") for l in open(frozen, encoding="utf-8") if l.strip()]
+    last = {x.get("check") or x.get("cmd"): x for x in load_receipts(run_dir, gate)}
+    names += [name for name, x in last.items() if x.get("status") != "passed"]
+    final = re.fullmatch(r"final-fixes-(\d+)", gate)
+    for k in range(1, int(final.group(1)) if final else 1):
+        names += [x.get("check") or x.get("cmd") for x in load_receipts(run_dir, "final-fixes-%d" % k)]
+    return list(dict.fromkeys(names))
+
+
 def cmd_gate_check(args):
     run_dir = os.path.abspath(args.run_dir)
+    items = load_receipts(run_dir, args.gate_id)
+    needed = list(dict.fromkeys((args.require or []) + required_checks(run_dir, args.gate_id, args.attempt)))
+    if args.optional and not needed and not os.path.exists(os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)):
+        return
     tree_sha, _, external = receipt_scope(args)
-
-    receipts_path = os.path.join(run_dir, "gate-%s-receipts.json" % args.gate_id)
-    items = []
-    if os.path.isfile(receipts_path):
-        try:
-            loaded = json.load(open(receipts_path, encoding="utf-8"))
-            if isinstance(loaded, list):
-                items = loaded
-        except (OSError, ValueError):
-            items = []
 
     matching = [x for x in items if x.get("attempt") == args.attempt and x.get("tree_sha") == tree_sha
                 and x.get("external_sha256") == external]
@@ -672,27 +690,65 @@ def cmd_gate_check(args):
         latest_by_check[x.get("check") or x.get("cmd")] = x
 
     problems = []
-    if args.require:
-        for req in args.require:
-            r = latest_by_check.get(req)
-            if not r:
-                problems.append("%s: missing for this attempt/tree" % req)
-            elif r.get("status") != "passed":
-                problems.append("%s: %s (%s)" % (req, r.get("status"), r.get("reason") or "failed"))
-    else:
-        if not latest_by_check:
-            problems.append("no receipts recorded for this attempt/tree")
-        else:
-            for name, r in latest_by_check.items():
-                if r.get("status") != "passed":
-                    problems.append("%s: %s (%s)" % (name, r.get("status"), r.get("reason") or "failed"))
+    if not args.require:
+        needed = list(dict.fromkeys(needed + list(latest_by_check)))
+    if not needed:
+        problems.append("no receipts recorded for this attempt/tree")
+    for req in needed:
+        r = latest_by_check.get(req)
+        if not r:
+            problems.append("%s: missing for this attempt/tree" % req)
+        elif r.get("status") != "passed":
+            problems.append("%s: %s (%s)" % (req, r.get("status"), r.get("reason") or "failed"))
 
     if problems:
         print("gate %s attempt %d: receipts NOT clean — %s" % (args.gate_id, args.attempt, "; ".join(problems)))
         sys.exit(1)
     print("gate %s attempt %d: receipts clean (%d check(s) passed on %s)" % (
-        args.gate_id, args.attempt, len(args.require) if args.require else len(latest_by_check), tree_sha[:12]
+        args.gate_id, args.attempt, len(needed), tree_sha[:12]
     ))
+
+
+def review_seconds(tree_file):
+    """From the freeze of an attempt's tree to now: its review, waits included."""
+    try:
+        return max(0, int(time.time() - os.path.getmtime(tree_file)))
+    except (OSError, TypeError):
+        return None
+
+
+def solo_findings(verdict):
+    """Per family, the findings no other family raised or confirmed. Only where
+    more than one family answered: alone, every finding is solo."""
+    if len(verdict.get("reviewers") or []) < 2:
+        return None
+    count = {}
+    for bucket in ("high_consensus", "high_contested", "medium", "low"):
+        for f in verdict.get(bucket) or []:
+            if len(f.get("agreed_by") or []) == 1:
+                count[f["agreed_by"][0]] = count.get(f["agreed_by"][0], 0) + 1
+    return count
+
+
+def cmd_attempts(args):
+    """One line per gate and attempt: verdict, time, and what each family gave.
+    A confirm or a consult records an attempt again: the last record counts."""
+    run_dir = os.path.abspath(args.run_dir)
+    last = {}
+    for e in load_record(run_dir).get("verdicts") or []:
+        if e.get("gate"):
+            last[(e["gate"], e.get("attempt"))] = e
+    for (gate, attempt), e in last.items():
+        try:
+            y = json.load(open(os.path.join(run_dir, e["history_file"]), encoding="utf-8")).get("yield") or {}
+        except (OSError, ValueError, KeyError):
+            y = {}
+        solo = e.get("solo")
+        found = ["%s %d%s" % (fam, n.get("raised", 0), "" if solo is None else " (%d alone)" % solo.get(fam, 0))
+                 for fam, n in y.items()]
+        s = e.get("seconds")
+        took = "" if s is None else " · %d s" % s if s < 60 else " · %d min" % round(s / 60)
+        print("  %s #%s: %s%s%s" % (gate, attempt, e.get("verdict"), took, " · " + ", ".join(found) if found else ""))
 
 
 def cmd_verdict(args):
@@ -776,6 +832,8 @@ def cmd_verdict(args):
             "attempt": args.attempt,
             "stage": args.stage,
             "verdict": v_obj.get("verdict"),
+            "seconds": review_seconds(args.tree) if args.gate else None,
+            "solo": solo_findings(v_obj),
             "tree_sha": tree_sha,
             "diff_sha256": diff_sha,
             "recorded_at": now_utc(),
@@ -1182,7 +1240,8 @@ def evidence(d, rec, cp):
         if any(x.get("gate_id") == cp["gate"] for x in rec.get("receipts", [])):
             require((d / (gate + "-receipts.json")).is_file(), "missing gate receipts")
         optional = [gate + ".blocking", gate + "-receipts.json", "unattended",
-                    gate + "-extra-paths", "gate-%s-attempt-%d.extra" % (cp["gate"], cp["attempt"])]
+                    gate + "-extra-paths"]
+        optional += ["gate-%s-attempt-%d%s" % (cp["gate"], cp["attempt"], x) for x in (".extra", ".checks")]
     else:
         require(rec["skill"] == "duet-review" and phase in ("calls", "cross-calls"), "wrong phase")
         calls = review_calls(d, phase)
@@ -1520,6 +1579,7 @@ def main():
 
     psum = sub.add_parser("summary")
     psum.add_argument("run_dir")
+    sub.add_parser("attempts").add_argument("run_dir")
 
     pc = sub.add_parser("checkpoint")
     pc.add_argument("run_dir")
@@ -1560,6 +1620,7 @@ def main():
     pgc.add_argument("--attempt", type=int, required=True)
     pgc.add_argument("--tree", required=True)
     pgc.add_argument("--require", action="append")
+    pgc.add_argument("--optional", action="store_true", help="exit 0 when this gate has no check at all")
 
     pv = sub.add_parser("verdict")
     pv.add_argument("run_dir")
@@ -1618,6 +1679,7 @@ def main():
         "finish": cmd_finish,
         "running": cmd_running,
         "summary": cmd_summary,
+        "attempts": cmd_attempts,
         "receipt": cmd_receipt,
         "gate-check": cmd_gate_check,
         "verdict": cmd_verdict,

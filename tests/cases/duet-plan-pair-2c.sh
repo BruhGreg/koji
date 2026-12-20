@@ -13,9 +13,10 @@ _step1_pair() {   # _step1_pair <tuple> <installed CLIs…> → RC, $TMP/out; th
   rm -rf "$TMP/s" "$TMP/fake" "$TMP/state"; mkdir -p "$TMP/s" "$TMP/fake" "$TMP/state"
   for c in "$@"; do printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/fake/$c"; chmod +x "$TMP/fake/$c"; done
   "$KOJI/bin/koji-duet-setup" validate "$tuple" > "$TMP/s/duet-setup"
-  # The pair line, then the line that makes the run's tuple say one voice when it is off.
+  # The pair line, the line that makes the run's tuple say one voice when it is off, the check of a named provider.
   { grep -F 'koji-plan-pair setup "$RUN_DIR"' "$SKILL" | head -n1
-    grep -F '[ -f "$RUN_DIR/outside-pair" ] || { TUPLE=' "$SKILL" | head -n1
+    grep -F '[ -f "$RUN_DIR/outside-pair" ] || ' "$SKILL" | head -n1
+    grep -F 'koji-duet-backend outside-legs "$RUN_DIR/duet-setup"' "$SKILL" | head -n1
   } | sed 's|"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/|"$KOJI"/|g' > "$TMP/pair.sh"
   RC=0
   ( export KOJI RUN_DIR="$TMP/s" KDS="$KOJI/bin/koji-duet-setup" TUPLE="$(cat "$TMP/s/duet-setup")" \
@@ -55,6 +56,16 @@ test_step_1_says_why_a_saved_pair_cannot_run() {
   assert_file_contains "strategy claude has no outside voice" "$TMP/out"
   if [ -e "$TMP/s/outside-pair" ]; then _fail "pair mode under strategy claude"; else _ok; fi
   assert_eq one "$("$KOJI/bin/koji-duet-setup" field "$(cat "$TMP/s/duet-setup")" 5)" "strategy claude: one voice"
+}
+
+test_step_1_keeps_a_named_provider_and_stops_without_it() {
+  _step1_pair 'codex|high|high|inherit|codex|auto' agy codex
+  assert_exit 0 "$RC" "codex only, installed"
+  assert_eq codex "$("$KOJI/bin/koji-duet-setup" field "$(cat "$TMP/s/duet-setup")" 5)" "the run keeps its one provider, never the walk"
+  [ ! -e "$TMP/s/outside-pair" ]; assert_exit 0 $? "no second critic"
+  _step1_pair 'codex|high|high|inherit|codex|auto' agy
+  assert_exit 1 "$RC" "codex only, not installed: stop before the first draft"
+  assert_file_contains "codex only was asked, but it is not on PATH" "$TMP/out"
 }
 
 test_the_failure_row_quotes_both_messages_of_setup() {

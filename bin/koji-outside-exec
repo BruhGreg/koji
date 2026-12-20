@@ -26,6 +26,8 @@
 # flag always takes a value: zsh passes `${X:+--only "$X"}` as ONE argument.
 # --setup resolves the model, effort and timeout from one frozen tuple for
 # each candidate in order. Without it the positional arguments apply as before.
+# A setup that names one provider ("codex only") pins it here: the walk, or
+# another provider, is refused. Only an arbiter, its own explicit choice, is exempt.
 #
 # The record (<record>, e.g. "$RUN_DIR/outside.provider") is always written:
 #   line 1   <agy|codex|claude|none> <effort|-> — <attempt summary> [(<model>)]
@@ -133,6 +135,15 @@ if [ "$HAS_LEG" = 1 ]; then
     outside) ;;
     agy|codex|claude) ONLY="$LEG" ;;
     *) echo "koji-outside-exec: --leg must be outside, agy, codex or claude, got '$LEG'" >&2; exit 79 ;;
+  esac
+fi
+if [ -n "$SETUP" ] && [ "$EXPECT" != arbiter ]; then
+  V=$("$KOJI_BIN/koji-duet-setup" field "$SETUP" 5) || exit 79
+  case "$V" in agy|codex|claude)
+    if [ "$LEG" = outside ] || { [ -n "$ONLY" ] && [ "$ONLY" != "$V" ]; }; then
+      echo "koji-outside-exec: this run's setup allows $V only, not '${ONLY:-$LEG}' — no call made" >&2; exit 79
+    fi
+    ONLY="$V" ;;
   esac
 fi
 if [ "$ANGLE" != single ] && { [ -z "$SETUP" ] || [ -z "$ONLY" ] || [ "$EXPECT" != findings ]; }; then

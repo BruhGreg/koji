@@ -314,8 +314,10 @@ case "$SKILL" in
       "The drafter writes the round file itself"
       # Pair mode comes from the saved setup (VOICES=both): Step 1 turns it on,
       # and when it stays off the run's tuple says one voice, so no label claims the pair.
+      # A named provider keeps its field, and is checked before the first draft.
       'koji-plan-pair setup "$RUN_DIR"'
-      '[ -f "$RUN_DIR/outside-pair" ] || { TUPLE=$("$KDS" merge "$TUPLE"'
+      '[ -f "$RUN_DIR/outside-pair" ] || [ "$("$KDS" field "$TUPLE" 5)" != both ] || { TUPLE=$("$KDS" merge "$TUPLE"'
+      'koji-duet-backend outside-legs "$RUN_DIR/duet-setup" > /dev/null || exit 1'
     )
     # 2a drafter + 2b Claude leg + 2d-1 step back + 2d drafter.
     COUNTED=(

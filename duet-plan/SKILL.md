@@ -60,7 +60,7 @@ The topic is whatever the user provided. Examples of how to extract it:
 - **Start from a saved plan** → `SEED_PLAN`. By default round 1 is a fresh draft and the agreed plan is saved as a new file. If the user names an existing plan to review or harden ("duet plan, start from .koji/plans/auth.md", "harden the saved plan oauth-migration"), set `SEED_PLAN` to its path — a path as given, or `$DOCS_PATH/plans/<slug>.md` for a slug. The saved plan is round 1's draft, and the agreed plan is written back **in place** (Step 3). The topic is the user's own words about the goal, else the plan's first `# ` heading (Step 1 prints it). `SLUG` does not apply.
 - **Unattended** → `UNATTENDED`. If the user will be away and wants no question ("unattended", "no prompts"), set `UNATTENDED=1` in the Preamble block and in Step 1's block: the run then asks nothing — no update or setup question, no checkpoint (the last round runs), and a deadlock locks the drafter's last plan with its open notes — and the result says so.
 
-- **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick rounds" → high, "claude reviewer on sonnet") are set (a phrase that names **one** provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so; a pair phrase — "agy and codex", "both outside voices" — sets `VOICES=both`); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
+- **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick rounds" → high, "claude reviewer on sonnet") are set (a phrase that names **one** provider — "use codex", "agy only" — sets `VOICES` to it: no other outside provider is called; a pair phrase — "agy and codex", "both outside voices" — sets `VOICES=both`); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
 
 ## Duet setup
 
@@ -107,9 +107,11 @@ printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
 # Both outside voices (field 5 = both): the helper checks the CLIs and the
 # strategy, and writes outside-pair, the record every later block reads.
 if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-pair setup "$RUN_DIR" || true; fi
-# No outside-pair: the run's tuple says one voice, so the start line and the saved
-# header show this run, not the saved pick (which keeps its pair).
-[ -f "$RUN_DIR/outside-pair" ] || { TUPLE=$("$KDS" merge "$TUPLE" '||||one|') && printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"; } || exit 1
+# A pair that cannot run: the run's tuple says one voice, so the start line and the
+# saved header show this run, not the saved pick (which keeps its pair).
+[ -f "$RUN_DIR/outside-pair" ] || [ "$("$KDS" field "$TUPLE" 5)" != both ] || { TUPLE=$("$KDS" merge "$TUPLE" '||||one|') && printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"; } || exit 1
+# "codex only" with no codex here stops now, before a draft is paid for.
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend outside-legs "$RUN_DIR/duet-setup" > /dev/null || exit 1
 STRATEGY=$("$KDS" field "$TUPLE" 1)        # both | claude-then-codex | codex | claude
 EFFORT=$("$KDS" field "$TUPLE" 2)          # outside-voice effort (codex model_reasoning_effort; agy --effort, clamped)
 CLAUDE_EFFORT=$("$KDS" field "$TUPLE" 3)   # koji-reviewer-<effort> agent; inherit → general-purpose
@@ -351,9 +353,22 @@ Record the tree state first — the Claude backend has no `-s read-only` sandbox
 : "${CRITIQUE_FILE:?CRITIQUE_FILE unset — re-substitute it in this block}"   # an empty prefix would write ".fp" into the repo root
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint > "$CRITIQUE_FILE.fp"   # compared on collection
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-prompt lead "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$RUN_DIR/round-${ROUND}-lead.prompt" >/dev/null || exit 1
+CRITIC=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic) || exit 1
+if [ -n "$CRITIC" ]; then echo "critic: $CRITIC — run the agy critic block, not the Agent tool"; fi
 ```
 
-**Call the `Agent` tool** — a literal tool call; do not narrate "spawning a reviewer" and write the critique yourself. The reviewer runs in a **fresh Agent context, never a fork** — a fork inherits the drafter's reasoning, which is exactly the blind spot an adversarial round exists to expose.
+**The agy critic** (only when the block printed `critic:`) — run this with `run_in_background: true`:
+
+```bash
+OUT="${RUN_DIR:?}/round-${ROUND:?}-lead.out"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 xhigh "${PROJECT_ROOT:?}" --setup "$RUN_DIR/duet-setup" \
+  < "$RUN_DIR/round-${ROUND}-lead.prompt" > "$OUT" 2> "$OUT.err"
+echo $? > "$OUT.exit"; echo "agy critic: exit $(cat "$OUT.exit")"; sed -n 's/^koji-used: /agy critic ran: /p' "$OUT.err"
+```
+
+Exit 0 → `$OUT` is the reply: handle it as the `<result>` text below. 78 or 79 → stop the run. Any other code → say why in one line (`$OUT.err`), then run the Agent call below for this round.
+
+**No `critic:` line: Call the `Agent` tool** — a literal tool call; do not narrate "spawning a reviewer" and write the critique yourself. The reviewer runs in a **fresh Agent context, never a fork** — a fork inherits the drafter's reasoning, which is exactly the blind spot an adversarial round exists to expose.
 
 - `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` (e.g. `koji-reviewer-max`) when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose`. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, re-dispatch with `general-purpose`.
 - `description`: `Duet plan round <ROUND>: reviewer critique (Claude)`

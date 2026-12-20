@@ -16,6 +16,10 @@
 # is never touched. koji never defers to an ambient keep-awake: Claude Code's
 # own caffeinate is activity-scoped (`-t 300`) and lapses during a walk-away.
 # The owner can turn it off: `koji-config set keepawake off` makes start a no-op.
+# Start also does nothing when the permanent power setting is already "never
+# sleep when idle" (pmset, systemd masks or GNOME, powercfg). If koji cannot
+# tell, it holds. It reads the setting and never changes it. A closed laptop
+# lid still sleeps, the same as with the hold.
 #
 # On Git Bash, native Python holds a Windows thread execution request. The
 # display can still sleep. A Bash wrapper remains the pid used by status.
@@ -58,6 +62,49 @@ finally:
 PY
 }
 
+_probe() {   # bounded: a hanging tool cannot block the start. MSYS vars stop Git Bash from rewriting /q.
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$KOJI_BIN/koji-timeout" 5 "$@" </dev/null 2>/dev/null
+}
+
+# Exit 0 only when the computer's permanent setting never sleeps when idle.
+# Any missing tool, odd output or error means "cannot tell" (exit 1).
+_never_sleeps() {
+  local out a b v n
+  case "$(uname -s)" in
+    Darwin)
+      # `pmset -g custom` only: plain `pmset -g` mixes in temporary holds (caffeinate).
+      out=$(_probe pmset -g custom) || return 1
+      printf '%s\n' "$out" | awk '
+        /^[^ \t].*:[ \t]*$/ { n++; seen[n] = 0; next }
+        $1 == "sleep" && n > 0 { seen[n] = 1; if ($2 != "0") bad = 1 }
+        END { if (n < 1 || bad) exit 1; for (i = 1; i <= n; i++) if (!seen[i]) exit 1 }'
+      ;;
+    Linux)
+      a=$(_probe systemctl is-enabled sleep.target || true)
+      b=$(_probe systemctl is-enabled suspend.target || true)
+      [ "$a" = masked ] && [ "$b" = masked ] && return 0
+      case ":${XDG_CURRENT_DESKTOP:-}:" in *:GNOME:*) ;; *) return 1 ;; esac
+      a=$(_probe gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type) || return 1
+      b=$(_probe gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type) || return 1
+      [ "$a" = "'nothing'" ] && [ "$b" = "'nothing'" ] || return 1
+      a=$(_probe busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager IdleAction) || return 1
+      [ "$a" = 's "ignore"' ]
+      ;;
+    MINGW*|MSYS*|CYGWIN*)
+      # Labels are translated: use only the last two hex values (AC, DC) of each output.
+      for v in STANDBYIDLE HIBERNATEIDLE; do
+        out=$(_probe powercfg /q SCHEME_CURRENT SUB_SLEEP "$v") || return 1
+        out=$(printf '%s\n' "$out" | tr -d '\r' | grep -o '0x[0-9a-fA-F]*') || return 1
+        n=$(printf '%s\n' "$out" | wc -l)
+        [ "$n" -ge 2 ] || return 1
+        out=$(printf '%s\n' "$out" | tail -n 2 | sed 's/^0[xX]//')
+        case "$out" in *[!0$'\n']*) return 1 ;; esac
+      done
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 BACKSTOP="${KOJI_KEEPAWAKE_BACKSTOP:-86400}"
 POLL="${KOJI_KEEPAWAKE_POLL:-5}"
 REC="${2:-}"
@@ -70,6 +117,9 @@ case "${1:-}" in
     case "$0" in */*) KOJI_BIN="${0%/*}" ;; *) KOJI_BIN=. ;; esac
     if [ "$("$KOJI_BIN/koji-config" get keepawake 2>/dev/null || true)" = off ]; then
       echo "keep-awake: off (koji-config keepawake) — not started"; exit 0
+    fi
+    if _never_sleeps; then
+      echo "keep-awake: not needed — this computer never sleeps when idle"; exit 0
     fi
     case "$(uname -s)" in
       Darwin) TOOL=caffeinate ;;

@@ -105,6 +105,11 @@ printf 'original\n' > "$tmp/Outside File"
 # only after the OS accepts it. Limit its lifetime even if the test aborts.
 export KOJI_KEEPAWAKE_BACKSTOP=30 KOJI_KEEPAWAKE_POLL=0.1
 ka="$root/bin/koji-keepawake"
+# A CI machine may be set to never sleep: a powercfg that says it can sleep keeps start deterministic.
+mkdir "$tmp/fakebin"
+printf '#!/bin/sh\necho "  Current AC Power Setting Index: 0x00000384"\necho "  Current DC Power Setting Index: 0x00000384"\n' > "$tmp/fakebin/powercfg"
+chmod +x "$tmp/fakebin/powercfg"
+export PATH="$tmp/fakebin:$PATH"
 record="$tmp/run's file & [1]"
 "$ka" start "$record"
 "$ka" status "$record"

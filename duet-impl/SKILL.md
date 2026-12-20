@@ -60,15 +60,15 @@ The plan file path comes from the user's invocation. Examples:
 - **Skip the promise audit** → `NO_PROMISE_AUDIT`. The cumulative promise audit (Step 3a) runs by default. If the user opts out ("skip the promise audit", "no promise check"), set `NO_PROMISE_AUDIT=1`. It is also implied whenever `NO_FINAL_REVIEW=1`.
 - **Retry budget per gate** → `RETRIES`. Each gate gets 1 fix-and-retry attempt by default, and that re-review reads only the fix (2c). If the user wants a different budget ("no retries", "fail fast", "2 retries"), set `RETRIES` to that number.
 - **Outside-voice quota back-off** → `QUOTA_BACKOFF` (interval seconds, default 900) / `QUOTA_MAX_WAITS` (cap, default 20 ≈ 5h). These govern **only the final gate** — the embedded `/duet-review` — which backs off and auto-resumes when the 5-hour window restores. At gates 1..N-1 an outside-voice quota reply (or a start failure) — after every provider in the order failed — does **not** wait: the families that answered decide; with none, a fresh-context reviewer of your own family substitutes when your leg did not review, and a `claude-then-codex` confirm passes on Claude's verdict — and the next gate tries the outside voice again (Step 2c). Tune via intent ("retry every 10 minutes", "give up after an hour", "wait all night") — carry the phrase into the final `/duet-review` invocation.
-- **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick gates" → high, "claude reviewer on sonnet", "agy and codex" → `VOICES=both`) are set (a phrase that names one provider — "use codex", "agy only" — sets `VOICES=one` and the global `outside_order`, and the reply says so); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
+- **Duet setup from the phrase** → an overlay for the setup tuple. Fields the phrase states ("with both reviewers", "outside voice only", "at max", "quick gates" → high, "claude reviewer on sonnet", "agy and codex" → `VOICES=both`) are set (a phrase that names one provider — "use codex", "agy only" — sets `VOICES` to it: no other outside provider is called); when the phrase fixes the strategy there is no setup question at all. See "Duet setup" below.
 - **Walk** → `WALK`, `WALK_SCOPE`. A plan whose front matter has `walks:` is walked in parts, one walk per run ("walk A", "do part B"): set `WALK` to the id and, when the phrase gives it, `WALK_SCOPE` (Step 1 uses the plan's `walks:` scope when the map has one, else the phrase's). Step 1 stops when the plan has `walks:` and the phrase names none, or one that is not listed.
-- **Unattended** → `UNATTENDED`. If the user will be away and wants no question ("unattended", "no prompts"), set `UNATTENDED=1` in the Preamble block and in Step 1's block: the run then asks nothing — no update or setup question, Step 3c applies the arbiter's fix rulings and Step 5 only lists its proposals — and the result says so.
+- **Unattended** → `UNATTENDED`. If the user will be away and wants no question ("unattended", "no prompts"), set `UNATTENDED=1` in the Preamble block and in Step 1's block: the run then asks nothing — no update or setup question, Step 3c runs one more fix round for the arbiter's `fix` rulings and Step 5 only lists its proposals — and the result says so.
 
 **Stuck gates never block by default.** When a gate can't clear after `RETRIES` + the consult round, the unresolved HIGH is recorded as a **deferral** — appended to `$RUN_DIR/deferred-findings.md` and the Step 6 report — and the walk proceeds. The deferred code stays in the cumulative diff, so the end-of-run `/duet-review` re-examines it. Only a gate explicitly marked `<!-- gate: NAME blocking -->` stops on unresolved HIGHs (attended: 1 question — grant an extra retry via `koji-loop grant`, override & defer, or stop `BLOCKED`; unattended: records `BLOCKED`, skips Step 3, and exits cleanly through Steps 4 & 6). (Only Step 3c, an explicit blocking gate, and Step 5's conventions capture may ask — and none when `UNATTENDED`.) Nothing is silently dropped — every deferral is a documented decision surfaced at end-of-run.
 
 ## Duet setup
 
-Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), or agy and codex in parallel under `VOICES=both`. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
+Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), agy and codex in parallel under `VOICES=both`, or the one provider the owner named ("codex only"), never another. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
 
 - **`codex`** (default) — the outside legs review the gate; when none answers, a fresh-context reviewer of your own family substitutes for that gate.
 - **`claude`** — a **fresh-context reviewer of your own family** (never a fork) reviews the gate. No outside voice until the final review, which is `$LEAD_CLI-b` too — same-model caveat in the report.
@@ -351,10 +351,14 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     fi
     # If a gate verification command is configured (GATE_CHECK_CMD), run and record its receipt bound to (attempt, $TREE_REC).
     if [ -n "${GATE_CHECK_CMD:-}" ]; then
+      printf '%s\n' "${GATE_CHECK_NAME:-gate-check}" > "$G.checks" || exit 1   # a pass needs this check's receipt on this tree
       _CHK_RC=0; ( cd "$PROJECT_ROOT" && sh -c "$GATE_CHECK_CMD" ) || _CHK_RC=$?
       "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" \
         --check "${GATE_CHECK_NAME:-gate-check}" --cmd "$GATE_CHECK_CMD" --exit "$_CHK_RC" --review-command "${GATE_REVIEW_COMMAND:-}" || exit 1
     fi
+    # Names each check that still needs a passed receipt on this tree (an earlier one failed, or an earlier final fix round ran it).
+    "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" --optional \
+      || echo "↑ run each check it names and record its receipt before 2d"
     ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-evidence "$RUN_DIR" "$gate_id" "$attempt" ) > "$G.evidence" || exit 1
     # The prompt, written ONCE per attempt from files (2b's phase and note files,
     # known issues, the patch; a fix review adds the findings to fix). Every leg
@@ -779,8 +783,8 @@ PY
       ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths same "$RUN_DIR/gate-$gate_id" "$attempt" ) || SNAP_RC=5
     fi
     RECEIPT_RC=0
-    if [ "$SNAP_RC" = 0 ] && [ -s "$RUN_DIR/gate-${gate_id}-receipts.json" ]; then
-      "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" || RECEIPT_RC=$?
+    if [ "$SNAP_RC" = 0 ]; then
+      "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" --optional || RECEIPT_RC=$?
     fi
     # Not 0 is not a PASS: 3 = 2c recorded no tree (its capture failed); 1 or 4 =
     # the tree or HEAD moved, or git could not stage to compare; RECEIPT_RC != 0 = gate check failed/stale.
@@ -1244,7 +1248,7 @@ The block **hard-exits (`exit 1`) on any non-`OK` state** — missing, malformed
 
 ### Step 3c — One fix round, then the arbiter and the owner
 
-The final review ends here, by rule: **one fix round, one review of the fixes, then the owner decides.** No other review starts on its own; another round runs only when the owner picks it. Skipped when `NO_FINAL_REVIEW=1`.
+The final review ends here, by rule: **one fix round, one review of the fixes, then the owner decides.** Another round runs only when the owner picks it. An unattended run takes one, for the arbiter's `fix` rulings only, so that no fix ships unreviewed. Skipped when `NO_FINAL_REVIEW=1`.
 
 **1. Prepare the round.** A replacement verdict starts a fresh fix loop. Previous rounds stay under `verdict-history/replaced-*`.
 
@@ -1262,8 +1266,8 @@ while [ "$k" -ge 1 ]; do
     && [ ! -e "$RUN_DIR/final-fixes-$k.unreviewed" ] && { FROM="$RUN_DIR/gate-final-fixes-$k-attempt-0.tree"; break; }
   k=$((k-1))
 done
-TODO=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" <<'PY'
-import json, sys
+TODO=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" "$RUN_DIR/unattended" <<'PY'
+import json, os, sys
 verdict, last_open, out, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed on
     v = json.load(open(verdict))
@@ -1271,6 +1275,8 @@ if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed o
         sys.exit('STALE: the final review did not review this tree, so nothing is fixed from it. Re-run the final review.')
     todo = v.get('high_consensus', []) + v.get('high_contested', []) \
         + [f for f in v.get('medium', []) if len(f.get('agreed_by') or []) > 1]
+elif os.path.exists(sys.argv[5]):   # unattended: the `fix` rulings, and fixes no one verified
+    todo = [f for f in json.load(open(last_open)) if f.get('ruling') == 'fix' or f.get('category') == 'unreviewed']
 else:        # the owner sent the last round back: all it did not accept or call covered
     todo = [f for f in json.load(open(last_open)) if f.get('ruling') not in ('accept', 'covered')]
 json.dump(todo, open(out, 'w'), indent=1)
@@ -1298,13 +1304,15 @@ N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" fin
 FX="final-fixes-$N"
 LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-# Fixes no reviewer checked on the tree as it is now stay open, as a HIGH.
+# Fixes no reviewer checked on the tree as it is now, or whose checks did not pass, stay open as a HIGH.
 UNREVIEWED=""
 if [ -f "$RUN_DIR/gate-$FX-attempt-0.base" ]; then
   if [ ! -f "$RUN_DIR/findings-$FX-attempt-0.json" ]; then
     UNREVIEWED="the review of the fixes did not run (deferred-findings.md says why)"
   elif ! ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$RUN_DIR/gate-$FX-attempt-0.tree" ) >/dev/null 2>&1; then
     UNREVIEWED="the tree changed after the review of the fixes"
+  elif ! CHECKS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$RUN_DIR/gate-$FX-attempt-0.tree" --optional 2>&1); then
+    UNREVIEWED="a required check has no passed result on the fixed tree (${CHECKS#*— })"
   fi
   [ -z "$UNREVIEWED" ] || : > "$RUN_DIR/$FX.unreviewed"
 fi
@@ -1318,7 +1326,7 @@ items = [f for f in json.load(open(verdict)).get('medium', [])   # round 1 fixed
 fixrev = p('findings-%s-attempt-0.json')
 if unreviewed:
     items.append({'severity': 'high', 'file': 'final fixes %d' % n, 'line': 0, 'category': 'unreviewed',
-                  'description': 'The fixes are not reviewed: %s. They are listed in %s.' % (unreviewed, p('gate-%s-attempt-0.prior.json'))})
+                  'description': 'The fixes are not verified: %s. They are listed in %s.' % (unreviewed, p('gate-%s-attempt-0.prior.json'))})
 if os.path.exists(fixrev):   # the review of the fixes: its HIGHs past the consult (a gate from before 0.13.0: its mediums too)
     items += hm(fixrev)
 if os.path.exists(p('gate-%s-attempt-0-verdict.json')):   # its mediums; never its HIGHs, which the consult may have withdrawn
@@ -1373,7 +1381,7 @@ Continue to step 5. The arbiter only recommends.
 N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" final round) || exit 1
 mkdir -p "$RUN_DIR/verdict-history"
 cp "$RUN_DIR/final-open-$N.json" "$RUN_DIR/verdict-history/final-open-$N.pre-arbiter.json" 2>/dev/null || true
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$RUN_DIR/final-open-$N.json" "$RUN_DIR/arbiter-$N.json" "$RUN_DIR/unattended" <<'PY'
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$RUN_DIR/final-open-$N.json" "$RUN_DIR/arbiter-$N.json" "$RUN_DIR/unattended" "$N" <<'PY'
 import json, os, sys
 items = json.load(open(sys.argv[1]))
 rul = {r['fingerprint']: r for r in json.load(open(sys.argv[2]))} if os.path.exists(sys.argv[2]) else {}
@@ -1387,14 +1395,18 @@ json.dump(items, open(sys.argv[1], 'w'), indent=1)
 for f in items:
     print('- [%s] %s %s: %s%s' % (f.get('ruling', 'no ruling'), f['severity'], f['fingerprint'],
           f['description'], ' (%s)' % f['reason'] if f.get('reason') else ''))
+fixes = [f for f in items if f.get('ruling') == 'fix']
 if os.path.exists(sys.argv[3]):
-    print('Unattended run: do not ask — take option 1, then Record with CHOICE=apply')
+    print('Unattended run: do not ask — ' + ('take option 2, one more fix round' if fixes and sys.argv[4] == '1' else
+                                             'take option 3, then Record with CHOICE=as-is'))
+else:
+    print('Recommended: option %d' % (2 if any(f['severity'] == 'high' for f in fixes) else 1))
 PY
 ```
 
-Unless the block printed *Unattended run*, ask once with `AskUserQuestion`: *"The final review's fix round is done: <K> finding(s) are open. The arbiter's rulings are below. How do you want to finish?"*, with the table above in the body. Options:
+Unless the block printed *Unattended run*, ask once with `AskUserQuestion`: *"The final review's fix round is done: <K> finding(s) are open. The arbiter's rulings are below. How do you want to finish?"*, with the table above in the body. Put "(Recommended)" on the option the block names. Options:
 
-1. **"Apply the fix rulings and finish" (Recommended)**: apply each `fix` ruling's change with the Edit tool, with no further review, then record.
+1. **"Apply the fix rulings and finish"**: apply each `fix` ruling's change with the Edit tool, with no further review, then record.
 2. **"One more fix round"**: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop next "$RUN_DIR" final`, then go back to 1.
 3. **"Finish as is"**: record.
 
@@ -1406,16 +1418,19 @@ N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" fin
 import json, os, sys
 run, n, choice = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 unattended = os.path.exists(os.path.join(run, 'unattended'))
-lines, open_high = [], 0
+lines, open_high, unchecked = [], 0, 0
 for k in range(1, n + 1):
+    sent = os.path.join(run, 'gate-final-fixes-%d-attempt-0.prior.json' % (k + 1))
+    sent = {x.get('fingerprint') for x in json.load(open(sent))} if k < n and os.path.exists(sent) else set()
     for x in json.load(open(os.path.join(run, 'final-open-%d.json' % k))):   # step 3 writes one each round
         r = x.get('ruling', 'no ruling')
-        if k < n and r not in ('accept', 'covered'):
-            continue   # sent into round k+1, fixed and reviewed there
-        state = ('open' if unattended and x.get('category') == 'unreviewed' else   # no one chose to ship them
-                 'applied, not reviewed' if (choice == 'apply' and r == 'fix') else
+        if x['fingerprint'] in sent:
+            continue   # fixed and reviewed in round k+1
+        state = ('open' if unattended and (r == 'fix' or x.get('category') == 'unreviewed') else   # no one chose to ship them
+                 'applied, not reviewed' if (k == n and choice == 'apply' and r == 'fix') else
                  'accepted risk' if r == 'accept' else 'covered' if r == 'covered' else 'open')
         open_high += state == 'open' and x.get('severity') == 'high'
+        unchecked += state == 'applied, not reviewed'
         lines.append('- round %d `%s` [%s] %s: %s%s' % (k, x['fingerprint'], x.get('severity'), state,
                      x.get('description'), ' (%s)' % x['reason'] if x.get('reason') else ''))
 fixed = sum(os.path.exists(os.path.join(run, 'gate-final-fixes-%d-attempt-0.base' % k)) for k in range(1, n + 1))
@@ -1423,6 +1438,8 @@ if not (fixed or lines):
     print('Final result: the final review verdict stands (nothing was fixed or open)')
     sys.exit(0)
 result = 'REJECT' if open_high else ('PASS after %d fix round(s)' % fixed if fixed else 'PASS')
+if unchecked:
+    result += ' (%d applied fix(es) not reviewed)' % unchecked
 if unattended:
     result += ' (unattended: no question asked)'
 fr_path = os.path.join(run, 'final-result')
@@ -1629,6 +1646,8 @@ if total:
 if meds:
     print('Mediums:   ' + '; '.join(meds))
 PY
+echo "Attempts (gate #attempt: verdict · time · findings per family):"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record attempts "$RUN_DIR" || true
 ```
 
 Then print a markdown summary:

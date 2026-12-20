@@ -22,6 +22,33 @@ EOF
   printf '#!/bin/sh\nexit 1\n' > "$TMP/fail/systemd-inhibit"   # an inhibitor that is refused
   printf '#!/bin/sh\necho Darwin\n' > "$TMP/darwin/uname"; printf '#!/bin/sh\necho Linux\n' > "$TMP/linux/uname"
   chmod +x "$TMP/fail/systemd-inhibit" "$TMP/darwin/uname" "$TMP/linux/uname"
+  unset XDG_CURRENT_DESKTOP
+  _fake_sleep_tools
+}
+_fake_tool() {   # _fake_tool <name> <suffix: shell text that picks the output file>
+  cat > "$TMP/fake/$1" <<FAKE
+#!/bin/sh
+d=\$(dirname "\$0")
+echo "\$*" >> "\$d/$1.args"
+[ -e "\$d/$1.hang" ] && exec sleep 30
+[ -e "\$d/$1.fail" ] && exit 1
+cat "\$d/$1$2.out" 2>/dev/null
+exit 0
+FAKE
+  chmod +x "$TMP/fake/$1"
+}
+_fake_sleep_tools() {
+  _fake_tool pmset ""; _fake_tool systemctl '.$2'; _fake_tool gsettings '.$3'
+  _fake_tool busctl ""; _fake_tool powercfg '.$4'
+  printf 'Battery Power:\n sleep                1\nAC Power:\n sleep                1\n' > "$TMP/fake/pmset.out"
+  echo enabled > "$TMP/fake/systemctl.sleep.target.out"; echo enabled > "$TMP/fake/systemctl.suspend.target.out"
+  echo "'suspend'" > "$TMP/fake/gsettings.sleep-inactive-ac-type.out"
+  echo "'suspend'" > "$TMP/fake/gsettings.sleep-inactive-battery-type.out"
+  echo 's "suspend"' > "$TMP/fake/busctl.out"
+  _powercfg STANDBYIDLE 0x00000384 0x00000384; _powercfg HIBERNATEIDLE 0x00000000 0x00000000
+}
+_powercfg() {   # _powercfg <setting> <AC> <DC>: English labels
+  printf '  Minimum Possible Setting: 0x00000000\n  Maximum Possible Setting: 0xffffffff\n  Current AC Power Setting Index: %s\n  Current DC Power Setting Index: %s\n' "$2" "$3" > "$TMP/fake/powercfg.$1.out"
 }
 _ka() {   # LINUX=1 or WINDOWS=1 selects the platform; DENIED=1 refuses a hold
   local os=darwin; [ -n "${LINUX:-}" ] && os=linux
@@ -254,4 +281,146 @@ test_inherited_monitor_mode_still_gives_the_hold_its_own_session() {
     assert_eq "$P" "$(python3 -c 'import os,sys; print(os.getsid(int(sys.argv[1])))' "$P")" "the hold leads its own session"
   fi
   _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
+}
+
+# --- skip when the computer never sleeps when idle ---
+
+_pm() { printf '%b' "$1" > "$TMP/fake/pmset.out"; }   # _pm 'Battery Power:\n sleep 0\n'
+
+_assert_never() {   # the start did nothing; stop says released. LINUX=1 / WINDOWS=1 carry over.
+  local out rc=0
+  out=$(_ka start "$TMP/a/keepawake" 2>&1) || rc=$?
+  assert_exit 0 "$rc" "never sleeps is not a failure"
+  assert_eq "keep-awake: not needed — this computer never sleeps when idle" "$out"
+  [ ! -e "$TMP/a/keepawake" ]; assert_exit 0 $? "no record"
+  assert_eq "" "$(_tool)" "the platform tool never ran"
+  assert_eq "keep-awake: released" "$(_ka stop "$TMP/a/keepawake")" "stop says released"
+}
+_assert_holds() {
+  local out P
+  out=$(_ka start "$TMP/a/keepawake" 2>&1); P=$(_pid "$out")
+  assert_contains "keep-awake: started" "$out"
+  _alive "$P"; assert_exit 0 $? "the hold runs"
+  _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
+}
+
+test_default_fakes_hold_on_every_platform() {
+  _setup_windows
+  _assert_holds
+  LINUX=1 _assert_holds
+  WINDOWS=1 _assert_holds
+}
+
+test_macos_never_one_section() {
+  _setup; _pm 'Battery Power:\n Sleep On Power Button 1\n sleep                0\n displaysleep 10\n'
+  _assert_never
+  assert_eq "-g custom" "$(cat "$TMP/fake/pmset.args")" "only pmset -g custom"
+}
+test_macos_never_two_sections() {
+  _setup; _pm 'Battery Power:\n sleep                0\nAC Power:\n sleep                0\n'
+  _assert_never
+}
+test_macos_mixed_sections_hold() {
+  _setup; _pm 'Battery Power:\n sleep                1\nAC Power:\n sleep                0\n'
+  _assert_holds
+}
+test_macos_section_without_a_sleep_key_holds() {
+  _setup; _pm 'Battery Power:\n sleep                0\nAC Power:\n displaysleep 0\n'
+  _assert_holds
+}
+test_macos_only_other_sleep_keys_hold() {
+  _setup; _pm 'AC Power:\n Sleep On Power Button 0\n displaysleep         0\n disksleep            0\n networkoversleep     0\n'
+  _assert_holds
+}
+test_macos_no_section_holds() {
+  _setup; _pm ' sleep                0\n'
+  _assert_holds
+}
+test_macos_failing_or_missing_pmset_holds() {
+  _setup; _pm 'AC Power:\n sleep                0\n'; touch "$TMP/fake/pmset.fail"
+  _assert_holds
+  _setup; _pm 'AC Power:\n sleep                0\n'; rm -f "$TMP/fake/pmset"; _nosid_path
+  local out P; out=$(ONLYPATH="$TMP/min" _ka start "$TMP/a/keepawake" 2>&1); P=$(_pid "$out")
+  assert_contains "keep-awake: started" "$out" "no pmset: hold"
+  _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
+}
+test_plain_pmset_g_is_never_called() {
+  _setup; _assert_holds
+  assert_eq "-g custom" "$(sort -u "$TMP/fake/pmset.args")" "every call was pmset -g custom"
+}
+
+test_linux_masked_targets_never_sleep() {
+  _setup; echo masked > "$TMP/fake/systemctl.sleep.target.out"; echo masked > "$TMP/fake/systemctl.suspend.target.out"
+  LINUX=1 _assert_never
+}
+test_linux_one_masked_target_holds() {
+  _setup; echo masked > "$TMP/fake/systemctl.sleep.target.out"
+  LINUX=1 _assert_holds
+}
+_gnome() {   # _gnome <desktop> <ac> <battery> <idle action>
+  export XDG_CURRENT_DESKTOP="$1"
+  echo "'$2'" > "$TMP/fake/gsettings.sleep-inactive-ac-type.out"
+  echo "'$3'" > "$TMP/fake/gsettings.sleep-inactive-battery-type.out"
+  echo "s \"$4\"" > "$TMP/fake/busctl.out"
+}
+test_linux_gnome_never_sleeps() {
+  _setup; _gnome ubuntu:GNOME nothing nothing ignore
+  LINUX=1 _assert_never
+  unset XDG_CURRENT_DESKTOP
+}
+test_linux_gnome_battery_suspend_holds() {
+  _setup; _gnome ubuntu:GNOME nothing suspend ignore
+  LINUX=1 _assert_holds
+  unset XDG_CURRENT_DESKTOP
+}
+test_linux_gnome_idle_action_suspend_holds() {
+  _setup; _gnome GNOME nothing nothing suspend
+  LINUX=1 _assert_holds
+  unset XDG_CURRENT_DESKTOP
+}
+test_linux_other_desktop_holds() {
+  _setup; _gnome KDE nothing nothing ignore
+  LINUX=1 _assert_holds
+  unset XDG_CURRENT_DESKTOP
+}
+test_linux_no_systemctl_holds() {
+  _setup; echo masked > "$TMP/fake/systemctl.sleep.target.out"; echo masked > "$TMP/fake/systemctl.suspend.target.out"
+  rm -f "$TMP/fake/systemctl"; _nosid_path
+  local out P; out=$(LINUX=1 ONLYPATH="$TMP/min" _ka start "$TMP/a/keepawake" 2>&1); P=$(_pid "$out")
+  assert_contains "keep-awake: started" "$out"
+  LINUX=1 _ka stop "$TMP/a/keepawake" >/dev/null; _gone "$P"
+}
+
+test_windows_all_zero_never_sleeps() {
+  _setup_windows; _powercfg STANDBYIDLE 0x00000000 0x00000000
+  WINDOWS=1 _assert_never
+}
+test_windows_crlf_and_translated_labels_never_sleep() {
+  _setup_windows
+  local v
+  for v in STANDBYIDLE HIBERNATEIDLE; do
+    printf '  Aktueller Wechselstromeinstellungsindex: 0x00000000\r\n  Aktueller Gleichstromeinstellungsindex: 0x00000000\r\n' > "$TMP/fake/powercfg.$v.out"
+  done
+  WINDOWS=1 _assert_never
+  assert_contains "/q SCHEME_CURRENT SUB_SLEEP STANDBYIDLE" "$(cat "$TMP/fake/powercfg.args")"
+}
+test_windows_one_nonzero_value_holds() {
+  _setup_windows; _powercfg STANDBYIDLE 0x00000000 0x00000384
+  WINDOWS=1 _assert_holds
+}
+test_windows_hibernate_nonzero_holds() {
+  _setup_windows; _powercfg STANDBYIDLE 0x00000000 0x00000000; _powercfg HIBERNATEIDLE 0x00000000 0x00000e10
+  WINDOWS=1 _assert_holds
+}
+test_windows_too_few_hex_values_hold() {
+  _setup_windows; _powercfg STANDBYIDLE 0x00000000 0x00000000
+  echo "  Current AC Power Setting Index: 0x00000000" > "$TMP/fake/powercfg.HIBERNATEIDLE.out"
+  WINDOWS=1 _assert_holds
+}
+
+test_a_hanging_probe_does_not_block_the_start() {
+  _setup; _pm 'AC Power:\n sleep                0\n'; touch "$TMP/fake/pmset.hang"
+  local t0=$SECONDS
+  _assert_holds
+  [ $((SECONDS - t0)) -le 8 ]; assert_exit 0 $? "the start waits about 5 s, not 30 s"
 }

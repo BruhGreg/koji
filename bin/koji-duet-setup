@@ -13,13 +13,16 @@
 #   CLAUDE_EFFORT   max | xhigh | high | inherit
 #   CLAUDE_MODEL    inherit | fable | opus | sonnet
 #   VOICES          one (the outside_order walk) | both (the lead's two outside voices, each pinned, in parallel)
+#                   | agy | codex | claude (that provider only: pinned, never another one)
 #   FANOUT          auto | none | FAMILY[:EFFORT]+…  — the final review's angle reviewers.
 #                   FAMILY claude (lead), agy, codex or claude-cli (outside); EFFORT max|xhigh|high (claude also inherit).
 #                   auto: Claude fans out at max (inherit: at the session's /effort max).
-#                   An outside entry acts only under VOICES=both; it stays saved otherwise.
+#                   An outside entry acts only for a pinned voice (both, or one named provider); it stays saved otherwise.
 #   OVERRIDES       Comma-separated CLI options, e.g. agy=gemini-4-carbon:high,agy.2=xhigh:900,arbiter=agy
 #                   CLI=MODEL:EFFORT, CLI.1..5 or CLI.all=EFFORT:SECONDS (angles), CLI.single=EFFORT:SECONDS
 #                   (every single pass), arbiter=lead|CLI[:MODEL:EFFORT]
+#                   critic=agy:MODEL:EFFORT: in /duet-plan, agy runs the lead-family critic on this
+#                   full model ID of the lead's own family. Never an outside voice.
 #                   MODEL inherit leaves the CLI's normal choice in place.
 #
 # Usage:
@@ -31,6 +34,7 @@
 #   koji-duet-setup summary <tuple|file>    one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"
 #   koji-duet-setup field <tuple> <1-6>     one field
 #   koji-duet-setup resolve <tuple> <agy|codex|claude|arbiter> [single|base|1-5]  → CLI effort model seconds
+#   koji-duet-setup resolve <tuple> critic  the same line; nothing when no critic is set for this lead's family
 #
 # This is the only place tuple syntax is known. Every consumer (saved pick,
 # embedded phrase, user phrase, dialog answer) runs `validate` before writing
@@ -42,7 +46,7 @@ STRATEGIES="both claude-then-codex codex claude"
 OUTSIDE_EFFORTS="max xhigh high"
 CLAUDE_EFFORTS="max xhigh high inherit"
 CLAUDE_MODELS="inherit fable opus sonnet"
-VOICE_COUNTS="one both"
+VOICE_COUNTS="one both agy codex claude"
 DEFAULTS="codex|xhigh|xhigh|inherit|one|auto"
 KB="$(cd "$(dirname "$0")" && pwd)"
 
@@ -73,8 +77,8 @@ _split() {
 }
 
 # _fanout <value> — the normalized FANOUT on stdout: auto, none, or the families
-# in the order claude, agy, codex. An outside entry stays under one voice:
-# `koji-duet-backend fanout` ignores it there, and a later pair brings it back.
+# in the order claude, agy, codex. An outside entry stays under `one`:
+# `koji-duet-backend fanout` ignores it there, and a later pair or pin brings it back.
 _fanout() {
   local v="$1" item fam eff c="" a="" x="" cli="" out="" seen=" "
   local -a items
@@ -157,6 +161,8 @@ _options() {   # validate an overlay before replacing matching keys from its bas
           agy:*|claude:*|codex:*) _reviewer "${val%%:*}" "${val#*:}" || return 1 ;;
           *) return 1 ;;
         esac ;;
+      critic) [[ $val =~ ^agy:(claude|gpt|gemini)-[a-z0-9._-]*[0-9][a-z0-9._-]*:(high|xhigh|max)$ ]] \
+                && [ "$("$KB/koji-lead" family-of "$(printf '%s' "$val" | cut -d: -f2)")" != unknown ] || return 1 ;;
       agy.[1-5]|codex.[1-5]|claude.[1-5]|agy.all|codex.all|claude.all|agy.single|codex.single|claude.single)
         [[ $val =~ ^(high|xhigh|max):[1-9][0-9]{0,8}$ ]] || return 1 ;;
       *) return 1 ;;
@@ -205,6 +211,16 @@ _resolve() {   # one outside candidate. An arbiter may select the lead instead.
   printf '%s %s %s %s\n' "$p" "$e" "$m" "$t"
 }
 
+_critic() {   # the lead-family critic that agy runs; nothing when none is set for this lead
+  local val m lead
+  val=$(_option critic); [ -n "$val" ] || return 0
+  m="${val#agy:}"; m="${m%:*}"; lead=$("$KB/koji-lead" family 2>/dev/null || echo unknown)
+  if [ "$("$KB/koji-lead" family-of "$m")" != "$lead" ]; then
+    echo "koji-duet-setup: critic '$m' is not of the lead's family ($lead) — not used; the lead's own reviewer is the critic" >&2; return 0
+  fi
+  printf 'agy %s %s 1800\n' "${val##*:}" "$m"
+}
+
 _validate() {
   _split "$1" || return 1
   # shellcheck disable=SC2086
@@ -246,6 +262,8 @@ case "${1:-}" in
     _split "$BASE"; B1="$F1"; B2="$F2"; B3="$F3"; B4="$F4"; B5="$F5"; B6="$F6"; B7="$F7"
     _split "$3" || exit 1
     case "$F6" in +?*) F6="$(_fanout_add "$B6" "${F6#+}")" || exit 1 ;; esac   # `+fam…` adds to the saved list
+    # "codex only" over a saved lead-only setup: without this no outside review would run.
+    case "$B1:$F1:$F5" in claude::agy|claude::codex|claude::claude) F1=codex ;; esac
     # A lead-only answer must not silently authorize a saved outside arbiter.
     # An explicit arbiter in this overlay still wins over that default.
     case "$F1:,$B7," in
@@ -259,7 +277,7 @@ case "${1:-}" in
     ;;
   resolve)
     [ $# -eq 3 ] || [ $# -eq 4 ] || _usage
-    case "$3" in agy|codex|claude|arbiter) ;; *) _usage ;; esac
+    case "$3" in agy|codex|claude|arbiter) ;; critic) T="$(_validate "$2")" || exit 1; _split "$T"; _critic; exit 0 ;; *) _usage ;; esac
     case "${4-single}" in single|base|[1-5]) ;; *) _usage ;; esac
     T="$(_validate "$2")" || exit 1
     _split "$T"; _resolve "$3" "${4-single}"
@@ -277,42 +295,38 @@ case "${1:-}" in
     # The real lead (bin/koji-lead). Under Claude Code this output is unchanged.
     LEAD_FAM="$("$KB/koji-lead" family 2>/dev/null || echo claude)"
     LEAD="$("$KB/koji-lead" name 2>/dev/null || echo Claude)"
-    VOICES=""; EL=""; PAIR=0
+    VOICES=""; EL=""   # EL: the outside voices this setup pins; each may fan out
     if [ "$F1" != claude ]; then
-      if [ "$F5" != both ]; then VOICES=" (one voice)"
+      if [ "$F5" = one ]; then VOICES=" (one voice)"
+      elif [ "$F5" != both ]; then VOICES=" ($F5 only)"; EL="$F5"
       else
         EL=$( KOJI_BIN="$KB"; KOJI_EXCLUDE_DIR="$SETUP_DIR"; . "$KB/koji-dispatch-lib" 2>/dev/null || exit 0
               for p in agy codex claude; do
                 koji_outside_eligible "$p" && command -v "$p" >/dev/null 2>&1 && printf '%s ' "$p"
               done; true ) || EL=""
         set -- $EL
-        if [ $# -ge 2 ]; then VOICES=" ($1 + $2)"; PAIR=1
-        else VOICES=" (one voice: under the $LEAD lead only ${1:-no CLI} may serve)"; fi
+        if [ $# -ge 2 ]; then VOICES=" ($1 + $2)"
+        else VOICES=" (one voice: under the $LEAD lead only ${1:-no CLI} may serve)"; EL=""; fi
       fi
     fi
-    ACTIVE="$F6"   # the entries this setup uses: an outside one needs both voices
+    ACTIVE="$F6"   # the entries this setup uses: an outside one needs a pinned voice
     if [ "$LEAD" != Claude ]; then   # the lead's review takes one entry, `claude` or its own CLI's: one with an effort wins (as the backend)
       LC=agy; [ "$LEAD" = Codex ] && LC=codex
       case "$F6" in auto|none) ;; *)
         ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC):" | head -n1 || true)
         [ -n "$ACTIVE" ] || ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC)\$" | head -n1 || true) ;;
       esac
-      # An outside leg reads its own CLI's entry when both voices run.
+      # A pinned outside leg reads its own CLI's entry.
       case "$F6" in auto|none) ;; *)
-        if [ "$F1" != claude ] && [ "$F5" = both ] && [ "${#EL}" -gt 0 ]; then
-          set -- $EL
-          if [ $# -ge 2 ]; then
-            for p in $EL; do
-              [ "$p" != claude ] || p=claude-cli
-              OUTE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^$p(:|\$)" | head -n1 || true)
-              [ -z "$OUTE" ] || ACTIVE="${ACTIVE:+$ACTIVE+}$OUTE"
-            done
-          fi
-        fi ;;
+        for p in $EL; do
+          [ "$p" != claude ] || p=claude-cli
+          OUTE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^$p(:|\$)" | head -n1 || true)
+          [ -z "$OUTE" ] || ACTIVE="${ACTIVE:+$ACTIVE+}$OUTE"
+        done ;;
       esac
     else
       OMIT=claude-cli
-      if [ "$PAIR" = 0 ]; then OMIT='agy|codex|claude-cli'; fi
+      for p in agy codex; do case " $EL " in *" $p "*) ;; *) OMIT="$OMIT|$p" ;; esac; done
       ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -v -E "^($OMIT)(:|$)" | paste -s -d '+' - || true)
     fi
     case "$ACTIVE" in auto) FAN="fan-out auto" ;; none|"") FAN="no fan-out" ;; *) FAN="fan-out $ACTIVE" ;; esac

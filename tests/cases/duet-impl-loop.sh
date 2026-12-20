@@ -181,27 +181,124 @@ test_final_open_findings_rulings_and_record() {
   assert_file_contains "- [accept] medium c.txt:3:perf: m1 (cold path)" "$TMP/out"
   assert_file_contains "- [fix] high d.txt:4:bug: h3 (one line)" "$TMP/out"
   assert_file_not_contains "Unattended run" "$TMP/out" "an attended run is asked"
+  assert_file_contains "Recommended: option 2" "$TMP/out" "a HIGH to fix: one more reviewed round"
   CHOICE=apply _run "$TMP/3c-4.sh"
   assert_file_contains "accepted risk" "$TMP/run/final-fixes.md"
   assert_file_contains "applied, not reviewed" "$TMP/run/final-fixes.md"
-  assert_eq "PASS after 1 fix round(s)" "$(cat "$TMP/run/final-result")" "no HIGH left open"
+  assert_eq "PASS after 1 fix round(s) (1 applied fix(es) not reviewed)" "$(cat "$TMP/run/final-result")" "no HIGH left open"
   [ ! -e "$TMP/run/deferred-findings.md" ]; assert_exit 0 $? "gate deferrals stay HIGH-only"
   CHOICE=as-is _run "$TMP/3c-4.sh"
   assert_eq "REJECT" "$(cat "$TMP/run/final-result")" "an unapplied HIGH stays open"
 }
 
-test_final_unattended_run_takes_option_one_and_says_so() {
+_unattended_round_one() {   # _unattended_round_one <findings json> <rulings json>: round 1, up to its rulings
   _final_fixture
+  : > "$TMP/run/unattended"
   _run "$TMP/3c-1.sh"
   _reviewed 1
-  printf '[{"severity":"high","file":"d.txt","line":4,"category":"bug","description":"h3"}]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  printf '%s' "$1" > "$TMP/run/findings-final-fixes-1-attempt-0.json"
   _run "$TMP/3c-2.sh"
-  printf '[{"fingerprint":"d.txt:4:bug","ruling":"fix","reason":"one line","fix":"guard it"}]' > "$TMP/run/arbiter-1.json"
-  : > "$TMP/run/unattended"
+  printf '%s' "$2" > "$TMP/run/arbiter-1.json"
   _run "$TMP/3c-3.sh"
-  assert_file_contains "Unattended run: do not ask — take option 1, then Record with CHOICE=apply" "$TMP/out"
+}
+H3='{"severity":"high","file":"d.txt","line":4,"category":"bug","description":"h3"}'
+H3_FIX='{"fingerprint":"d.txt:4:bug","ruling":"fix","reason":"one line","fix":"guard it"}'
+M1_OK='{"fingerprint":"c.txt:3:perf","ruling":"accept","reason":"cold path"}'
+
+test_final_unattended_run_reviews_its_fix_rulings_in_one_more_round() {
+  _unattended_round_one "[$H3]" "[$H3_FIX,$M1_OK]"
+  assert_file_contains "Unattended run: do not ask — take option 2, one more fix round" "$TMP/out"
+  "$KL" next "$TMP/run" final >/dev/null
+  _run "$TMP/3c-1.sh"
+  assert_file_contains "round 2: fix 1 finding(s)" "$TMP/out"
+  _reviewed 2; printf '[]' > "$TMP/run/findings-final-fixes-2-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  _run "$TMP/3c-3.sh"
+  assert_file_contains "take option 3, then Record with CHOICE=as-is" "$TMP/out"
+  CHOICE=as-is _run "$TMP/3c-4.sh"
+  assert_eq "PASS after 2 fix round(s) (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
+}
+
+test_final_unattended_fix_rulings_of_round_two_are_not_applied() {
+  _unattended_round_one "[$H3]" "[$H3_FIX,$M1_OK]"
+  "$KL" next "$TMP/run" final >/dev/null
+  _run "$TMP/3c-1.sh"
+  _reviewed 2; printf '[%s]' "$H3" > "$TMP/run/findings-final-fixes-2-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  printf '[%s]' "$H3_FIX" > "$TMP/run/arbiter-2.json"
+  _run "$TMP/3c-3.sh"
+  assert_file_contains "take option 3, then Record with CHOICE=as-is" "$TMP/out" "two rounds are the limit"
   CHOICE=apply _run "$TMP/3c-4.sh"
-  assert_eq "PASS after 1 fix round(s) (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
+  assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "a fix no one reviewed never passes, whatever CHOICE says"
+}
+
+test_final_unattended_high_without_a_ruling_stays_open() {
+  local h4='{"severity":"high","file":"e.txt","line":5,"category":"race","description":"h4"}'
+  _unattended_round_one "[$H3,$h4]" "[$H3_FIX,$M1_OK]"
+  "$KL" next "$TMP/run" final >/dev/null
+  _run "$TMP/3c-1.sh"
+  assert_file_contains "round 2: fix 1 finding(s)" "$TMP/out" "only the fix ruling"
+  _reviewed 2; printf '[]' > "$TMP/run/findings-final-fixes-2-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  CHOICE=as-is _run "$TMP/3c-4.sh"
+  assert_file_contains '`e.txt:5:race` [high] open' "$TMP/run/final-fixes.md" "no one fixed it, so no one reviewed it"
+  assert_file_not_contains "d.txt:4:bug" "$TMP/run/final-fixes.md" "fixed and reviewed in round 2"
+  assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
+}
+
+_check() {   # _check <round> <name> <exit> — one check's receipt on that round's tree
+  ( cd "$P" && "$KOJI/bin/koji-run-record" receipt "$TMP/run" "final-fixes-$1" --attempt 0 \
+      --tree "$TMP/run/gate-final-fixes-$1-attempt-0.tree" --check "$2" --cmd "make $2" --exit "$3" ) > /dev/null
+}
+test_final_a_failed_check_is_an_open_high() {
+  _final_fixture
+  _run "$TMP/3c-1.sh"; _reviewed 1
+  printf '[]' > "$TMP/run/findings-final-fixes-1-attempt-0.json"
+  _check 1 unit 1
+  _run "$TMP/3c-2.sh"
+  assert_file_contains "a required check has no passed result on the fixed tree (unit: failed" "$TMP/run/final-open-1.json"
+  : > "$TMP/run/unattended"
+  printf '[%s,{"fingerprint":"final fixes 1:0:unreviewed","ruling":"accept","reason":"flaky"}]' "$M1_OK" > "$TMP/run/arbiter-1.json"
+  _run "$TMP/3c-3.sh"
+  CHOICE=as-is _run "$TMP/3c-4.sh"
+  assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "an arbiter cannot accept a failed check"
+  rm "$TMP/run/final-fixes-1.unreviewed"
+  _check 1 unit 0   # the same check passes on the same tree: the old failure no longer counts
+  _run "$TMP/3c-2.sh"
+  assert_file_not_contains "unreviewed" "$TMP/run/final-open-1.json"
+}
+
+test_final_round_two_repeats_the_checks_of_round_one() {
+  _unattended_round_one "[$H3]" "[$H3_FIX,$M1_OK]"
+  _check 1 unit 1
+  "$KL" next "$TMP/run" final >/dev/null
+  _run "$TMP/3c-1.sh"
+  printf 'fixed\n' >> "$P/a.txt"; _reviewed 2
+  printf '[]' > "$TMP/run/findings-final-fixes-2-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  assert_file_contains "(unit: missing for this attempt/tree" "$TMP/run/final-open-2.json" "the check of round 1 did not run"
+  rm "$TMP/run/final-fixes-2.unreviewed"
+  _check 2 unit 0
+  _run "$TMP/3c-2.sh"
+  assert_file_contains "0 open finding(s)" "$TMP/out"
+}
+
+test_a_gate_passes_only_with_the_checks_it_froze() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "### 2d. Decide PASS / FIX / DEFER" 1 "$TMP/2d.sh"
+  printf 'line two\n' >> "$P/a.txt"
+  _run "$TMP/2c.sh" GATE_CHECK_CMD=true GATE_CHECK_NAME=unit
+  assert_eq unit "$(cat "$TMP/run/gate-g1-attempt-0.checks")"
+  assert_file_contains "receipts clean (1 check(s) passed" "$TMP/out"
+  printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"
+  mv "$TMP/run/gate-g1-receipts.json" "$TMP/kept"
+  _run "$TMP/2d.sh"
+  assert_file_contains "receipt check failed" "$TMP/out" "no result of a frozen check: no pass"
+  [ ! -e "$TMP/run/gate-g1-snapshot.txt" ]; assert_exit 0 $?
+  "$KL" get "$TMP/run" gate-g1 round > "$TMP/round"; assert_eq 1 "$(cat "$TMP/round")"
+  mv "$TMP/kept" "$TMP/run/gate-g1-receipts.json"
+  printf '0\n' > "$TMP/run/loop/gate-g1/round"
+  _run "$TMP/2d.sh"
+  assert_file_contains "Gate g1: PASS" "$TMP/out"
 }
 
 test_final_stale_review_fixes_nothing() {
@@ -881,6 +978,7 @@ test_step_6_reads_new_and_old_gates() {
   # Files written in one clock tick can be returned in either directory order.
   touch -r "$TMP/run/gate-n2-attempt-0-backend.txt" "$TMP/run/gate-o1-attempt-0-backend.txt"
   touch -t 202001010000 "$TMP/run/gate-o2-attempt-0-backend.txt"
+  assert_file_contains "Attempts (gate #attempt: verdict · time · findings per family):" "$TMP/out"
   _pyk <<'PY'
 import glob, os, sys
 _glob = glob.glob

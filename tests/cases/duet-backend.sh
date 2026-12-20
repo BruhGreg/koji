@@ -234,6 +234,36 @@ test_outside_legs_from_a_phrase() {
   assert_exit 2 "$rc" "a bad --voices value"
 }
 
+test_a_named_provider_is_the_only_outside_leg() {
+  local p rc c; p=$(_clis agy codex claude)
+  assert_eq "codex"        "$(_legs "$p" 'codex|max|xhigh|opus|codex|auto' gate-legs)"
+  assert_eq "claude codex" "$(_legs "$p" 'both|max|xhigh|opus|codex|auto' gate-legs)"
+  assert_eq "codex"        "$(_legs "$p" 'both|max|xhigh|opus|codex|auto' review-legs)"
+  assert_eq "claude-b"     "$(_legs "$p" 'claude|max|xhigh|opus|codex|auto' review-legs)" "a lead-only strategy has no outside leg"
+  assert_eq "agy"          "$(PATH="$p" "$BE" outside-legs --voices agy)" "from a phrase (/triangulate)"
+  assert_eq "high"   "$(printf 'codex|max|xhigh|opus|codex|agy:max+codex:high\n' > "$TMP/duet-setup"; "$BE" fanout "$TMP/duet-setup" codex)" "it fans out like a pinned leg of the pair"
+  # Not installed, or the lead's own CLI: stop. Never another provider.
+  for c in outside-legs gate-legs review-legs; do
+    for v in "$(_clis agy):codex:not on PATH" "$p:claude:cannot be an outside voice of this run"; do
+      printf 'codex|max|xhigh|opus|%s|auto\n' "$(printf '%s' "$v" | awk -F: '{print $(NF-1)}')" > "$TMP/duet-setup"
+      rc=0; PATH="${v%:*:*}" "$BE" "$c" "$TMP/duet-setup" > "$TMP/be.out" 2> "$TMP/be.err" || rc=$?
+      assert_exit 1 "$rc" "$c: ${v##*:}"
+      assert_eq "" "$(cat "$TMP/be.out")" "$c prints no leg"
+      assert_contains "${v##*:}" "$(cat "$TMP/be.err")"
+    done
+  done
+}
+
+test_the_critic_option_is_named_as_ignored_at_gates_and_reviews() {
+  local p c; p=$(_clis agy codex)
+  for c in gate-legs review-legs; do
+    _legs "$p" 'both|max|xhigh|opus|one|auto|critic=agy:claude-opus-5-5:high' "$c" >/dev/null
+    assert_contains "works in /duet-plan only — ignored here" "$(cat "$TMP/be.err")" "$c"
+    _legs "$p" 'both|max|xhigh|opus|one|auto' "$c" >/dev/null
+    assert_eq "" "$(cat "$TMP/be.err")" "$c without it says nothing"
+  done
+}
+
 test_legs_are_one_per_line() {
   # zsh never word-splits a variable, so callers read lines; three legs, three reads.
   local n=0 leg

@@ -74,6 +74,7 @@ Flags (all optional — most users never need any):
 - `--no-codex` — your own voice only, no outside voice at all (degraded — not really triangulation, but useful when no outside voice is available). The name predates agy; it turns off agy too.
 - `--keep` — keep `/tmp/triangulate-<sha>/` for debugging (default: cleaned at end of run).
 - **Both outside voices** ("with agy and codex", "three voices", "both outside voices") → `VOICES=both`, this run only (there is no saved setup here): you + your two outside CLIs, each pinned. With one CLI installed, one outside voice, and a line says why.
+- **One provider** ("codex only", "use agy") → `VOICES=codex` (or `agy`, `claude`), this run only: that CLI, pinned, never another.
 - **agy model** ("agy on gemini-4-carbon") → `AGY_MODEL`: every agy call of the run uses that Gemini model.
 - **Unattended** (the phrase "unattended", or a call from an unattended run) → set `UNATTENDED=1` in the Preamble block and in Step 1's block. The run asks nothing: a missing question is an error to the caller, Step 3 asks no question (the rounds run to the limit), Step 5 saves nothing, Step 6 keeps the run dir, and the report says `unattended: the caller decides and saves`.
 

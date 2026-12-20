@@ -14,9 +14,11 @@
 # An unknown lead (koji-lead cli fails) → one stderr line, exit 1, for the
 # leg subcommands and fanout; provider and b-provider (but for strategy claude)
 # and the old contexts never need the lead.
-#   outside-legs <setup-file> | outside-legs --voices one|both
+#   outside-legs <setup-file> | outside-legs --voices one|both|agy|codex|claude
 #       one → outside;  both → the two CLIs this lead may use (outside_order
-#       order), when both are on PATH; else outside plus one stderr line saying why. Strategy claude → nothing.
+#       order), when both are on PATH; else outside plus one stderr line saying why.
+#       One provider's name ("codex only") → that leg; not eligible or not on
+#       PATH → exit 1 and the reason: never another provider. Strategy claude → nothing.
 #   gate-legs <setup-file>     codex → the outside legs; claude → $LEAD_CLI;
 #       both → $LEAD_CLI + the outside legs; claude-then-codex → $LEAD_CLI (its
 #       confirm runs the outside legs)
@@ -93,7 +95,7 @@ b-provider   who filled /duet-review's slot B: agy | codex | claude | none
              (strategy claude → the lead's CLI; lost duet-setup → exit 3;
              codex.unavailable → none)
 
-       koji-duet-backend outside-legs <setup-file> | outside-legs --voices one|both
+       koji-duet-backend outside-legs <setup-file> | outside-legs --voices one|both|agy|codex|claude
        koji-duet-backend gate-legs <setup-file>
        koji-duet-backend review-legs <setup-file>
        koji-duet-backend fanout <setup-file> <claude|claude-b|agy|agy-b|codex|codex-b|outside>
@@ -130,8 +132,17 @@ _eligible() (   # the CLIs this lead may use, outside_order first; a subshell ke
   done
   return 0
 )
-_outside_legs() {   # _outside_legs <one|both>
+_outside_legs() {   # _outside_legs <one|both|agy|codex|claude>
   local p el="" have="" miss="" n=0
+  case "$1" in agy|codex|claude)
+    el=$(_eligible) || el=""
+    case " $el " in *" $1 "*) ;; *)
+      printf 'koji-duet-backend: %s only was asked, but it cannot be an outside voice of this run (the %s lead may use: %s) — no review started; name another reviewer\n' "$1" "$LEAD_NAME" "${el:-none}" >&2
+      return 1 ;;
+    esac
+    command -v "$1" >/dev/null 2>&1 || { printf 'koji-duet-backend: %s only was asked, but it is not on PATH — no review started; install it or name another reviewer\n' "$1" >&2; return 1; }
+    printf '%s\n' "$1"; return 0 ;;
+  esac
   if [ "$1" = both ]; then
     # The rule lives in koji-dispatch-lib (koji_outside_eligible).
     el=$(_eligible) || el=""
@@ -161,14 +172,17 @@ case "$CONTEXT" in
   outside-legs|gate-legs|review-legs)
     _need_lead
     if [ "$CONTEXT" = outside-legs ] && [ "$SETUP_FILE" = --voices ]; then
-      case "${3:-}" in one|both) _outside_legs "$3"; exit 0 ;; esac
-      printf 'ERROR: outside-legs --voices wants one or both\n' >&2; exit 2
+      case "${3:-}" in one|both|agy|codex|claude) _outside_legs "$3"; exit 0 ;; esac
+      printf 'ERROR: outside-legs --voices wants one, both, agy, codex or claude\n' >&2; exit 2
     fi
     [ -n "$SETUP_FILE" ] || { printf 'ERROR: %s needs the setup file\n' "$CONTEXT" >&2; exit 2; }
     EXCLUDE_DIR="$(cd "$(dirname "$SETUP_FILE")" 2>/dev/null && pwd || true)"
     TUPLE=$(_tuple "$SETUP_FILE") || exit $?
     STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)
     VOICES=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)
+    case "$CONTEXT:$TUPLE" in
+      gate-legs:*[,\|]critic=*|review-legs:*[,\|]critic=*) printf 'koji-duet-backend: the critic= option works in /duet-plan only — ignored here\n' >&2 ;;
+    esac
     case "$CONTEXT:$STRATEGY" in
       outside-legs:claude) ;;
       gate-legs:claude) printf '%s\n' "$LEAD_CLI" ;;
@@ -191,7 +205,7 @@ case "$CONTEXT" in
     # By role: only the lead's review fans out; the second reviewer and the walk never do.
     case "$FAM" in "$LEAD_CLI-b"|outside) printf 'single\n'; exit 0 ;; esac
     if [ "$FAM" != "$LEAD_CLI" ]; then
-      # An outside leg: single under strategy claude, and a saved entry waits for both voices.
+      # An outside leg: single under strategy claude, and a saved entry waits for a pinned voice.
       [ "$STRATEGY" = claude ] || [ "$VOICES" = one ] && { printf 'single\n'; exit 0; }
     fi
     case "$FANOUT" in

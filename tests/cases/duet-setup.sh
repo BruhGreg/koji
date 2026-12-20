@@ -219,6 +219,33 @@ test_summary() {
   assert_eq "Claude only · outside high · claude inherit/sonnet · no fan-out"                                     "$(PATH="$p" _ds summary 'claude|high|inherit|sonnet|both|none')"
 }
 
+test_one_named_provider() {
+  local p v t; p="$(_with_fake_clis agy codex claude)"
+  for v in agy codex claude; do
+    assert_eq "codex|max|max|opus|$v|auto" "$(_ds validate "codex|max|max|opus|$v|auto")" "$v"
+  done
+  t='both|max|xhigh|opus|codex|claude+agy:max+codex:high'
+  assert_eq "both families · outside max (codex only) · claude xhigh/opus · fan-out claude+codex:high" "$(PATH="$p" _ds summary "$t")" "its own fan-out entry runs, agy's waits"
+  assert_contains "fan-out claude:max+claude-cli:high" "$(PATH="$p" KOJI_LEAD_FAMILY=gpt "$DS" summary 'both|max|xhigh|opus|claude|claude:max+agy+claude-cli:high')" "the same under a Codex lead"
+  # "codex only" over a saved lead-only setup must bring an outside review back.
+  assert_eq 'codex|high|high|opus|codex|auto' "$(_ds merge 'claude|high|high|opus|one|auto' '||||codex|')"
+  assert_eq 'claude|high|high|opus|both|auto' "$(_ds merge 'claude|high|high|opus|one|auto' '||||both|')" "a pair phrase names no strategy"
+  assert_eq 'claude|high|high|opus|codex|auto' "$(_ds merge 'codex|high|high|opus|codex|auto' 'claude|||||')" "a stated strategy wins"
+  assert_eq 'both|high|high|opus|codex|auto' "$(_ds merge 'both|high|high|opus|one|auto' '||||codex|')" "any other strategy stays"
+}
+
+test_critic_option() {
+  local b='both|high|high|opus|one|auto' o
+  assert_eq "agy xhigh claude-opus-5-5 1800" "$(KOJI_LEAD_FAMILY=claude _ds resolve "$b|critic=agy:claude-opus-5-5:xhigh,agy.single=high:60" critic)" "its own pin, not a single-pass option"
+  assert_eq "" "$(KOJI_LEAD_FAMILY=claude _ds resolve "$b" critic)" "none set"
+  assert_eq "" "$(KOJI_LEAD_FAMILY=claude _ds resolve "$b|critic=agy:gemini-4-neon:high" critic)" "another family than the lead's: not used"
+  assert_contains "not of the lead's family (claude)" "$(KOJI_LEAD_FAMILY=claude "$DS" resolve "$b|critic=agy:gemini-4-neon:high" critic 2>&1)" "and says why"
+  assert_eq "lead high opus 900" "$(_ds resolve "$b|critic=agy:claude-opus-5-5:xhigh" arbiter)" "the arbiter never reads it"
+  for o in agy:opus:high agy:claude:high agy:inherit:high agy:claude-opus-5-5 agy:claude-opus-5-5:low agy:claude-router-5:high codex:gpt-5.5:high lead 'agy:claude-opus-5-5;x:high'; do
+    _ds validate "$b|critic=$o" >/dev/null && _fail "critic=$o was accepted" || _ok
+  done
+}
+
 test_field() {
   local t='claude-then-codex|max|high|opus|both|agy:high'
   assert_eq "claude-then-codex" "$(_ds field "$t" 1)"
