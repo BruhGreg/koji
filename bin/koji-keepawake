@@ -100,6 +100,9 @@ _never_sleeps() {
         out=$(printf '%s\n' "$out" | tail -n 2 | sed 's/^0[xX]//')
         case "$out" in *[!0$'\n']*) return 1 ;; esac
       done
+      # After an automatic wake (a timer, with no user) Windows sleeps again by its own hidden timer.
+      _probe "$KOJI_BIN/koji-py" -c 'import ctypes, sys
+sys.exit(1 if ctypes.windll.kernel32.IsSystemResumeAutomatic() else 0)'
       ;;
     *) return 1 ;;
   esac

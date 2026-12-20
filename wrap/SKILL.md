@@ -714,7 +714,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
           # A linter walks every folder of the project: a worktree in it can double the work.
           TOP=$(git -C "$PROJECT_ROOT" rev-parse --show-toplevel)
           git -C "$PROJECT_ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r W; do
-            case "$W" in "$TOP"/*) echo "  This worktree is inside the project, so the gate may scan it too: $W" ;; esac
+            [ ! -d "$W" ] || case "$W" in "$TOP"/*) echo "  This worktree is inside the project, so the gate may scan it too: $W" ;; esac
           done
           ;;
      125) # Only the SUPERVISOR's own 125. koji-timeout passes a command's status

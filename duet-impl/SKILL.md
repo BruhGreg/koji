@@ -186,6 +186,7 @@ LEGS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend gate-le
 FROM_GATE="${FROM_GATE:-}"           # gate name to resume from (Step 2a)
 if [ -n "$FROM_GATE" ]; then
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths carry "$RUN_DIR" "${PREVIOUS_RUN:-}" || exit 1
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices carry "$RUN_DIR" || exit 1   # what the earlier run built ahead and did not land
 fi
 FROM_GATE_REACHED="${FROM_GATE_REACHED:-}"  # loop state for the FROM_GATE resume skip (Step 2a)
 NO_FINAL_REVIEW="${NO_FINAL_REVIEW:-}"      # skip end-of-run /duet-review (Step 3b)
@@ -354,6 +355,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     fi
     # The gate's checks, each with a receipt bound to (attempt, $TREE_REC): GATE_CHECK_CMD, else the commands
     # .koji.yaml's gate_checks lists for the files of the whole segment. $G.checks names them: a pass needs each.
+    LISTED=""
     if [ -n "${GATE_CHECK_CMD:-}" ]; then
       # Without a name, the command is the name: another command can never stand in for a failed one.
       NL=$'\n'; CHK="${GATE_CHECK_NAME:-$GATE_CHECK_CMD}"
@@ -361,12 +363,13 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
       [ ! -e "$G.idle" ] || rm "$G.idle" || exit 1   # gate_checks did not choose this one
     else
       ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$SEGMENT_START_SHA" "$TREE" --extra "$RUN_DIR/gate-$gate_id" "$attempt" ) > "$G.checks" || exit 1
+      LISTED=1   # such a check can retire when a fix puts its files back
     fi
     while IFS= read -r CHK <&3; do
       CHK_CMD="${GATE_CHECK_CMD:-$CHK}"; CHK_RC=0
       ( cd "$PROJECT_ROOT" && sh -c "$CHK_CMD" ) < /dev/null 3<&- || CHK_RC=$?
       "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" \
-        --check "$CHK" --cmd "$CHK_CMD" --exit "$CHK_RC" --review-command "${GATE_REVIEW_COMMAND:-}" || exit 1
+        --check "$CHK" --cmd "$CHK_CMD" --exit "$CHK_RC" ${LISTED:+--listed} --review-command "${GATE_REVIEW_COMMAND:-}" || exit 1
     done 3< "$G.checks"
     # Names each check that still needs a passed receipt on this tree (an earlier one failed, or an earlier final fix round ran it).
     "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" --optional \

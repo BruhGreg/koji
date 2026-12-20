@@ -164,13 +164,18 @@ test_gate_check_retires_a_listed_check_that_the_segment_no_longer_needs() {
   local d run rc; d="$(_mk_repo idle)"; run="$TMP/run-idle"; mkdir -p "$run"
   ( cd "$d" && "$SNAP" capture "$run/t" ) >/dev/null
   _gc() { rc=0; OUT=$("$RR" gate-check "$run" "$@" --tree "$run/t" 2>&1) || rc=$?; }
-  _rc() { "$RR" receipt "$run" "$1" --attempt "$2" --tree "$run/t" --check "$3" --cmd "make $3" --exit "$4" >/dev/null; }
-  printf 'web\n' > "$run/gate-g1-attempt-0.checks"; printf 'docs\n' > "$run/gate-g1-attempt-0.idle"; _rc g1 0 web 1; _rc g1 0 own 0
+  _rc() { "$RR" receipt "$run" "$1" --attempt "$2" --tree "$run/t" --check "$3" --cmd "make $3" --exit "$4" ${5:-} >/dev/null; }
+  printf 'web\n' > "$run/gate-g1-attempt-0.checks"; printf 'docs\n' > "$run/gate-g1-attempt-0.idle"; _rc g1 0 web 1 --listed; _rc g1 0 own 0
   : > "$run/gate-g1-attempt-1.checks"
   _gc g1 --attempt 1 --optional; assert_contains "web: missing" "$OUT" "no list any more: it stays owed"
   printf 'web\ndocs\n' > "$run/gate-g1-attempt-1.idle"
   _gc g1 --attempt 1 --optional; assert_not_contains "web" "$OUT" "its files are as they were"; assert_contains "own: missing" "$OUT" "a check that no list chose never retires"
   _rc g1 1 own 0; _gc g1 --attempt 1 --optional; assert_exit 0 "$rc" "$OUT"
+  # Run by hand on this tree, because the plan wants it, and failed.
+  _rc g1 1 web 2; _gc g1 --attempt 1 --optional; assert_exit 1 "$rc"; assert_contains "web: failed" "$OUT"
+  # 2c again at the same attempt, after the files went back: the new list replaced the old one.
+  _rc g4 0 web 1 --listed; : > "$run/gate-g4-attempt-0.checks"; printf 'web\n' > "$run/gate-g4-attempt-0.idle"
+  _gc g4 --attempt 0 --optional; assert_exit 0 "$rc" "$OUT"
   # The same name, chosen by hand in the earlier attempt (no .idle): the list cannot retire it.
   printf 'web\n' > "$run/gate-g2-attempt-0.checks"; _rc g2 0 web 1; cp "$run/gate-g1-attempt-1.idle" "$run/gate-g2-attempt-1.idle"
   _gc g2 --attempt 1 --optional; assert_exit 1 "$rc"; assert_contains "web: missing" "$OUT"

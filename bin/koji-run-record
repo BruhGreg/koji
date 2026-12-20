@@ -604,6 +604,7 @@ def cmd_receipt(args):
         "external_sha256": external,
         "check": args.check or args.cmd,
         "cmd": args.cmd,
+        "listed": args.listed,
         "exit": args.exit,
         "expected_tests": bool(args.expected_tests),
         "tests": args.tests,
@@ -661,26 +662,29 @@ def load_receipts(run_dir, gate):
 def required_checks(run_dir, gate, attempt):
     """The checks a pass needs: every one this gate froze (2c) or recorded so far,
     and those of the earlier final fix rounds. A pass on an older tree says
-    nothing about this one, and a frozen check may never have run. Only a check
-    from .koji.yaml's gate_checks can retire: the list still has it, and this
-    attempt's segment no longer needs it (koji-gate-checks, .idle)."""
+    nothing about this one, and a frozen check may never have run. Only a check that
+    .koji.yaml's gate_checks alone asked for can retire: the list still has it, and
+    this attempt's segment no longer needs it (koji-gate-checks, .idle)."""
     def lines(g, a, kind):
         path = os.path.join(run_dir, "gate-%s-attempt-%d.%s" % (g, a, kind))
         if not os.path.exists(path):
             return None
         return [l.rstrip("\n") for l in open(path, encoding="utf-8") if l.strip()]
 
-    names, mapped = [], set()
+    names, by_hand = [], set()
     final = re.fullmatch(r"final-fixes-(\d+)", gate)
     for g in ["final-fixes-%d" % k for k in range(1, int(final.group(1)) if final else 1)] + [gate]:
         for a in range(attempt + 1):
             frozen = lines(g, a, "checks") or []
             names += frozen
-            if lines(g, a, "idle") is not None:
-                mapped.update(frozen)
-        names += [x.get("check") or x.get("cmd") for x in load_receipts(run_dir, g)]
-    retired = mapped.intersection(lines(gate, attempt, "idle") or [])
-    return [n for n in dict.fromkeys(names) if n not in retired]
+            if lines(g, a, "idle") is None:
+                by_hand.update(frozen)
+        for x in load_receipts(run_dir, g):
+            names.append(x.get("check") or x.get("cmd"))
+            if not x.get("listed"):
+                by_hand.add(names[-1])
+    idle = lines(gate, attempt, "idle") or []
+    return [n for n in dict.fromkeys(names) if n not in idle or n in by_hand]
 
 
 def cmd_gate_check(args):
@@ -1619,6 +1623,7 @@ def main():
     pr.add_argument("--required-skip", action="append")
     pr.add_argument("--target")
     pr.add_argument("--selector")
+    pr.add_argument("--listed", action="store_true", help="gate_checks in .koji.yaml asked for it")
     pr.add_argument("--tool-ver")
     pr.add_argument("--bundle")
     pr.add_argument("--review-command", help="command safe to share with reviewers")

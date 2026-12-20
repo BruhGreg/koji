@@ -354,9 +354,13 @@ _live_init() {
     [ -f "$f" ] || continue
     if [ "$f" = "$REG" ]; then
       # A registered parent must not remove a nested recovery folder,
-      # even when this checkout never finished writing the run index.
+      # or an unfinished run, even when this checkout never wrote the run index.
       while IFS="$TAB" read -r _ts _id kind dir _rest; do
-        if [ "$kind" = run ] && _holds_external "$dir"; then LIVE_PATHS="$LIVE_PATHS$dir$NL"; fi
+        [ "$kind" = run ] || continue
+        if _holds_external "$dir"; then LIVE_PATHS="$LIVE_PATHS$dir$NL"
+        elif [ -d "$dir" ] && [ ! -f "$dir/koji-done" ]; then
+          case "$EXCL" in *"$NL$dir$NL"*) ;; *) LIVE_PATHS="$LIVE_PATHS$dir$TAB$REAL_ROOT$NL" ;; esac
+        fi
       done < "$f"
       continue
     fi

@@ -154,23 +154,25 @@ _setup_windows() {
 [ "$#" = 2 ] && [ "$1" = -aw ] || exit 1
 printf '%s\n' "$2"
 EOF
-  export KA_PYTHON="$(command -v python3)" KA_LOG="$TMP/windows/requests"
+  export KA_PYTHON="$(command -v python3)" KA_LOG="$TMP/windows/requests" AUTO_WAKE=0
   : > "$KA_LOG"
   # Run the real Python wait loop with just the kernel32 API replaced.
   cat > "$TMP/windows/python3" <<'EOF'
 #!/bin/sh
 if [ "$1" = --version ]; then exec "$KA_PYTHON" "$@"; fi
-{
-cat <<'PY'
+FAKE_API=$(cat <<'PY'
 import ctypes, os, types
 def request(flags):
     with open(os.environ["KA_LOG"], "a") as f:
         print(hex(flags), file=f)
     return int(not os.environ.get("DENIED"))
-ctypes.windll = types.SimpleNamespace(kernel32=types.SimpleNamespace(SetThreadExecutionState=request))
+ctypes.windll = types.SimpleNamespace(kernel32=types.SimpleNamespace(SetThreadExecutionState=request,
+    IsSystemResumeAutomatic=lambda: int(os.environ["AUTO_WAKE"])))
 PY
-cat
-} | "$KA_PYTHON" "$@"
+)
+if [ "$4" = -c ]; then exec "$KA_PYTHON" -c "$FAKE_API
+$5"; fi
+{ printf '%s\n' "$FAKE_API"; cat; } | "$KA_PYTHON" "$@"
 EOF
   chmod +x "$TMP/windows/uname" "$TMP/windows/cygpath" "$TMP/windows/python3"
 }
@@ -394,6 +396,11 @@ test_linux_no_systemctl_holds() {
 test_windows_all_zero_never_sleeps() {
   _setup_windows; _powercfg STANDBYIDLE 0x00000000 0x00000000
   WINDOWS=1 _assert_never
+}
+test_windows_holds_after_an_automatic_wake() {
+  _setup_windows; _powercfg STANDBYIDLE 0x00000000 0x00000000
+  AUTO_WAKE=1; WINDOWS=1 _assert_holds   # Windows then sleeps again after two minutes, whatever powercfg says
+  AUTO_WAKE=unknown; WINDOWS=1 _assert_holds
 }
 test_windows_crlf_and_translated_labels_never_sleep() {
   _setup_windows

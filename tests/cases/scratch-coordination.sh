@@ -510,6 +510,17 @@ test_timeout_keeps_a_nested_unregistered_run_and_its_files() {
   [ ! -e "$d" ] && _ok || _fail "the parent did not retire after recovery"
 }
 
+test_a_finished_run_waits_for_an_unfinished_run_inside_it() {
+  _projects
+  local a="$TMP/tmp/duet-outer" b="$TMP/tmp/duet-outer/duet-inner" out
+  mkdir -p "$b"; _in a add "$a" --kind run --run duet-outer; _in a add "$b" --kind run --run duet-inner
+  git -C "$TMP/a" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m start
+  git clone -q "$TMP/a" "$b/copy"; git -C "$b/copy" remote remove origin; echo records > "$b/verdict"; : > "$a/koji-done"
+  out=$(_in a clean --run duet-outer); assert_contains "another run's" "$out"; assert_file_contains records "$b/verdict" "$out"
+  [ -f "$b/verdict" ] || return
+  touch -t 202001010000 "$b"; : > "$b/koji-done"; out=$(_in a clean); [ ! -e "$a" ] && _ok || _fail "both are done: $out"
+}
+
 test_marked_parent_waits_for_a_snap_that_times_out_during_measurement() {
   _projects
   local d="$TMP/tmp/build" r="$TMP/tmp/duet-owner" out

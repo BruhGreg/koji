@@ -289,15 +289,15 @@ def main_new(argv: list) -> int:
         verdict, exit_code = "PASS-WITH-NOTES", 0
     else:
         verdict, exit_code = "PASS", 0
+    unread = [int(n) for n in o["unread"].split(",") if n]
     targets = {fam: [] for fam in reviewers}
-    if not o["stale"]:
+    if not (o["stale"] or unread):
         for f in still_solo:
             checker = _checker(f["raised_by"][0], reviewers)
             if checker and f.get("severity") in ("high", "medium"):
                 targets[checker].append({k: v for k, v in f.items() if k not in SYNTH_KEYS})
     cross_review_required = any(targets.values())
     cross_review_done = bool(o["done"])
-    unread = [int(n) for n in o["unread"].split(",") if n]
     if o["stale"] or unread:   # a tree that moved, or a file group no one read: REJECT, final, nothing armed
         verdict, exit_code = "REJECT", 1
         cross_review_required, cross_review_done = False, True

@@ -123,6 +123,11 @@ printf '#!/bin/sh\necho "  Current AC Power Setting Index: 0x00000384"\necho "  
 chmod +x "$tmp/fakebin/powercfg"
 export PATH="$tmp/fakebin:$PATH"
 record="$tmp/run's file & [1]"
+# Never sleeps when idle, and no automatic wake: the real kernel32 answers that one.
+mkdir "$tmp/neverbin"
+printf '#!/bin/sh\necho "  AC: 0x00000000"\necho "  DC: 0x00000000"\n' > "$tmp/neverbin/powercfg"
+chmod +x "$tmp/neverbin/powercfg"
+PATH="$tmp/neverbin:$PATH" "$ka" start "$record" | grep -F 'never sleeps when idle'
 "$ka" start "$record"
 "$ka" status "$record"
 pid="$(head -n 1 "$record")"

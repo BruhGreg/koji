@@ -624,7 +624,7 @@ t = {}
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     k, _, n = line.rpartition(" ")
     if k.startswith("plan:") and n.strip().isdigit():
-        t[os.path.normpath(os.path.join(sys.argv[2], k[5:]))] = int(n)   # one size per plan: the last line wins
+        t[os.path.realpath(os.path.join(sys.argv[2], k[5:]))] = int(n)   # one size per plan: the last line wins
 print(sum(t.values()))' "$SESSION_DIR/context-sizes" "$PROJECT_ROOT")
 echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS / 4)) tokens, not counted"
 ```

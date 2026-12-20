@@ -316,6 +316,8 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   _run "$TMP/s3.sh"
   assert_file_contains "First-pass verdict: REJECT  (cross_review_required=false)" "$TMP/out" "$(cat "$TMP/out")"
   assert_file_contains '"unread_groups": [' "$TMP/run/verdict.json"
+  assert_eq "[]" "$(tr -d ' \n' < "$TMP/run/agy-cross-targets.json")" "no cross-review of a review that must run again"
+  _cut "## Step 5 — " 2 "$TMP/s5.sh"; _run "$TMP/s5.sh"; assert_file_contains "File group(s) 2 not read — skipping the apply prompt" "$TMP/out"
   _run "$TMP/s6.sh"; assert_file_contains "⚠ NOT READ: no reviewer read file group(s) 2 of" "$TMP/out"
   echo 'agy cross' > "$TMP/run/cross-calls"; echo '[]' > "$TMP/run/agy.cross.json"; echo 'agy high — ok' > "$TMP/run/agy.cross.provider"
   _run "$TMP/4c.sh"

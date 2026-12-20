@@ -31,7 +31,7 @@ git apply --check "${PATCHES:?}/api.patch" "$PATCHES/ui.patch" || exit 1
 git apply "$PATCHES/api.patch" "$PATCHES/ui.patch" || exit 1
 ```
 
-Run the gate's tests and review on the combined lead checkout. Report the group path to the owner. Keep it outside scratch cleanup, including after failures. The helper never removes worktrees. Before any authorized removal, verify the integrated changes and preserve any remaining local or ignored files. Never force removal.
+Run the gate's tests and review on the combined lead checkout. Report the group path to the owner. Keep it outside scratch cleanup, including after failures. Only `land` (below) removes a worktree, after its own checks. Before any authorized removal, verify the integrated changes and preserve any remaining local or ignored files. Never force removal.
 
 ## Build ahead
 
@@ -49,6 +49,6 @@ The rules above for workers also hold here: edit and test only in that path, and
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices land "<slice path>"
 ```
 
-`land` refuses while the gate is open or the run is blocked. It applies the whole slice or nothing, and names the files that both sides changed when the patch does not fit. Then it removes the worktree, unless that would lose something; it says what. Review the landed code with that segment's gate, as if you had written it in the lead checkout.
+`land` refuses while the gate is open or the run is blocked. It merges the slice with the review fixes, all of it or nothing, and names the files that both sides changed when they conflict. Then it removes the worktree, unless that would lose something; it says what. Review the landed code with that segment's gate, as if you had written it in the lead checkout.
 
-Step 3 stops while a slice is open, and Step 6 keeps the run folder. Only the owner may give a slice up: delete its line from `$RUN_DIR/ahead`. The worktree stays.
+Step 3 stops while a slice is open, and Step 6 keeps the run folder. A walk that resumes at a gate takes over the open slices of this checkout. Only the owner may give a slice up: delete its line from `$RUN_DIR/ahead`. The worktree stays.

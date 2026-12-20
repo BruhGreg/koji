@@ -388,10 +388,11 @@ test_ahead_lands_after_the_gate_on_top_of_its_fixes() {
   before=$(_lead_now); _land
   assert_exit 1 "$RC"; assert_file_contains "gate g1 is still under review" "$TMP/out"; _same_lead "$before" "nothing applied"
   sed 's/^1$/uno/' "$L/long" > "$TMP/l" && cp "$TMP/l" "$L/long"; git -C "$L" add long   # a review fix in the same file
+  echo "trailing " >> "$A/added file"; git -C "$A" add "added file"; git -C "$L" config apply.whitespace error
   _close; before=$(git -C "$L" ls-files --stage | cksum); _land
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "uno forty" "$(sed -n '1p;40p' "$L/long" | tr '\n' ' ' | sed 's/ $//')" "the fix and the slice"
-  assert_eq new "$(cat "$L/added file")"; [ ! -e "$L/old" ]; assert_exit 0 $? "its deletion too"
+  assert_eq "new trailing " "$(tr '\n' ' ' < "$L/added file" | sed 's/ $//')"; [ ! -e "$L/old" ]; assert_exit 0 $? "its deletion too"
   assert_eq "$before" "$(git -C "$L" ls-files --stage | cksum)" "the owner's index is untouched"
   assert_eq "" "$("$SLICES" left "$R")"
   [ ! -e "$(dirname "$A")" ]; assert_exit 0 $? "nothing would be lost: the worktree and its records are gone"
@@ -418,7 +419,7 @@ test_land_applies_all_or_nothing() {
   local before; _ahead conflict || { _fail "setup: $(cat "$TMP/err")"; return; }
   sed 's/^20$/slice/' "$L/long" > "$A/long"; echo more > "$A/added"
   sed 's/^20$/fix/' "$L/long" > "$TMP/l" && cp "$TMP/l" "$L/long"; _close; before=$(_lead_now); _land
-  assert_exit 1 "$RC"; assert_file_contains "the patch does not fit: nothing applied" "$TMP/out"
+  assert_exit 1 "$RC"; assert_file_contains "the slice does not merge: nothing applied" "$TMP/out"
   assert_eq "  long" "$(grep '^  ' "$TMP/out")" "it names the file both sides changed"
   _same_lead "$before" "a half would be worse"; [ -d "$A" ]; assert_exit 0 $? "the slice stays"
   assert_contains "$A" "$("$SLICES" left "$R")"
@@ -430,6 +431,60 @@ test_land_applies_all_or_nothing() {
   echo built > "$A/out.log"; git -C "$A" add out.log; echo '*.log' >> "$A/.gitignore"; _close; before=$(_lead_now); _land
   assert_exit 1 "$RC"; assert_file_contains "the lead would not hold: out.log" "$TMP/out"; _same_lead "$before" "taken back"
   [ ! -e "$L/out.log" ]; assert_exit 0 $?
+}
+
+test_land_merges_and_never_leaves_a_half() {
+  local before real
+  # A file in the lead where the slice needs a folder: git apply --check does not see that.
+  _ahead folder || { _fail setup; return; }
+  mkdir "$A/VERSION"; echo x > "$A/VERSION/more"; echo two >> "$A/long"; echo 1.0 > "$L/VERSION"; _close; before=$(_lead_now); _land
+  assert_exit 1 "$RC" "$(cat "$TMP/out")"; assert_file_contains "nothing applied" "$TMP/out"; _same_lead "$before" "folder"; assert_eq 1.0 "$(cat "$L/VERSION")"
+  # Two equal blocks, and both sides changed the first one: the slice's edit must not go to the second.
+  _ahead blocks || { _fail setup; return; }
+  { seq 1 9; seq 1 9; } > "$TMP/twice"; rm -rf "$(dirname "$A")"; cp "$TMP/twice" "$L/long"; git -C "$L" worktree prune; rm "$R/ahead"
+  "$KOJI/bin/koji-tree-snapshot" capture /dev/null > /dev/null; ( cd "$L" && "$KOJI/bin/koji-tree-snapshot" capture "$R/gate-g1-attempt-0.tree" ) > /dev/null
+  A=$(_from "$L" ahead "$R" g1 next 2>/dev/null) || { _fail "setup blocks"; return; }
+  python3 - "$A/long" slice <<'PY'
+import sys; s = open(sys.argv[1]).read(); open(sys.argv[1], "w").write(s.replace("5\n", sys.argv[2] + "\n", 1))
+PY
+  python3 - "$L/long" fix <<'PY'
+import sys; s = open(sys.argv[1]).read(); open(sys.argv[1], "w").write(s.replace("5\n", sys.argv[2] + "\n", 1))
+PY
+  _close; before=$(_lead_now); _land; assert_exit 1 "$RC" "$(cat "$TMP/out")"; _same_lead "$before" "blocks"
+  # git fails after it wrote: the lead is put back, its new and its deleted files too.
+  _ahead broken || { _fail setup; return; }
+  echo new > "$A/added"; git -C "$A" rm -q old; echo end >> "$A/long"; _close; before=$(_lead_now); real=$(command -v git); mkdir -p "$TMP/fake"
+  printf '#!/bin/sh\ncase "$1 $2 $3" in "apply --whitespace=nowarn "*) "%s" "$@"; exit 1 ;; esac\nexec "%s" "$@"\n' "$real" "$real" > "$TMP/fake/git"; chmod +x "$TMP/fake/git"
+  PATH="$TMP/fake:$PATH" _land; rm "$TMP/fake/git"
+  assert_exit 1 "$RC"; assert_file_contains "taken back, nothing applied" "$TMP/out"; _same_lead "$before" "broken"
+  [ ! -e "$L/added" ] && [ -f "$L/old" ]; assert_exit 0 $?; assert_contains "$A" "$("$SLICES" left "$R")"
+  _land; assert_exit 0 "$RC" "and it lands at the next try: $(cat "$TMP/out")"
+}
+
+test_a_later_slice_cannot_hide_what_landed_before() {
+  local B before; _ahead hide || { _fail setup; return; }
+  B=$(_from "$L" ahead "$R" g1 other 2>/dev/null); echo data > "$A/example.log"; echo '*.log' >> "$B/.gitignore"; echo mine > "$(dirname "$B")/manual.patch"
+  _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; before=$(_lead_now)
+  A=$B; _land; assert_exit 1 "$RC"; assert_file_contains "the lead would not hold: example.log" "$TMP/out"; _same_lead "$before" "the ignore rule is taken back"
+  git -C "$L" add example.log; _land; assert_exit 0 "$RC" "a staged file is not hidden: $(cat "$TMP/out")"
+  assert_file_contains "it holds manual.patch" "$TMP/out"; assert_eq mine "$(cat "$(dirname "$B")/manual.patch")" "someone else's file stays"
+}
+
+test_open_slices_survive_a_hand_edit_and_a_new_run() {
+  local R1 group; _ahead carry || { _fail setup; return; }
+  printf '%s' "$(cat "$R/ahead")" > "$R/ahead"   # an editor dropped the last newline
+  assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"
+  printf 'g1 no tab\n' >> "$R/ahead.bad"; mkdir "$TMP/bad"; mv "$R/ahead.bad" "$TMP/bad/ahead"
+  "$SLICES" left "$TMP/bad" > "$TMP/out" 2>&1; assert_exit 1 $? "a line it cannot read is not 'none open'"
+  echo "BLOCKED (gate g1)" > "$R/final-result"; R1=$R; R="$TMP/carry-run2"; mkdir "$R"; group=$(dirname "$A")
+  _from "$L" carry "$R" > "$TMP/out"; assert_file_contains "taken over from" "$TMP/out"
+  assert_contains "$A (built ahead of gate g1)" "$("$SLICES" left "$R")"; assert_eq "" "$("$SLICES" left "$R1")"
+  _from "$L" carry "$R" > "$TMP/out"; assert_eq "" "$(cat "$TMP/out")" "once"
+  echo x > "$A/added"; _land; assert_exit 1 "$RC"; assert_file_contains "still under review" "$TMP/out"
+  _close; R1=$R; R="$TMP/carry-run3"; mkdir "$R"; _from "$L" carry "$R" > /dev/null; _land   # g1 closed in the earlier run; this one skips it
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ ! -e "$group" ]; assert_exit 0 $?
+  _ahead gone || { _fail setup; return; }
+  rm -rf "$R"; R="$TMP/carry-run4"; mkdir "$R"; _from "$L" carry "$R" > "$TMP/out" 2>&1; assert_file_contains "built ahead in a run that is gone" "$TMP/out"
 }
 
 test_land_keeps_a_worktree_that_holds_more() {

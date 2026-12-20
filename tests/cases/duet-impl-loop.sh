@@ -1127,6 +1127,16 @@ test_step_1_stops_for_a_final_setup_that_cannot_run() {
   assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "codex|max" "$RUN1/duet-setup.final"
 }
 
+test_step_1_takes_over_open_slices_when_it_resumes_at_a_gate() {
+  local old slice; _step1 "status: pending"; old=$RUN1; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  slice=$(cd "$P" && "$KL" start "$old" gate-g1 gate 1 >/dev/null && "$KOJI/bin/koji-tree-snapshot" capture "$old/gate-g1-attempt-0.tree" >/dev/null &&
+    "$KOJI/bin/koji-slices" ahead "$old" g1 next 2>/dev/null)
+  RC=0; ( export KOJI TMPDIR="$TMP/t1" FROM_GATE=g1 PREVIOUS_RUN=--prior-run-git-only; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "taken over from" "$TMP/out"
+  RUN1=$(sed -n 's/^Start SHA: [0-9a-f]* | Run dir: \([^ ]*\) |.*$/\1/p' "$TMP/out")
+  assert_contains "$slice (built ahead of gate g1)" "$("$KOJI/bin/koji-slices" left "$RUN1")" "Step 3 of this run stops for it"
+}
+
 test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
   local cfg="$KOJI/bin/koji-config" saved='codex|max|max|opus|both|none'
   "$cfg" set duet_setup "$saved" >/dev/null
@@ -1274,6 +1284,8 @@ test_an_unnamed_check_is_named_after_its_command() {
   _run "$TMP/2c.sh" GATE_CHECK_CMD=true
   assert_file_contains "exit 3: failed" "$TMP/out" "another command that passes does not stand in for it"
   rm "$TMP/run/gate-g1-receipts.json"
+  _run "$TMP/2c.sh" GATE_CHECK_CMD=true; assert_file_not_contains '"listed": true' "$TMP/run/gate-g1-receipts.json"
+  rm "$TMP/run/gate-g1-receipts.json"
   _run "$TMP/2c.sh" "GATE_CHECK_CMD=echo smoke
 false"
   assert_eq "echo smoke ⏎ false" "$(cat "$TMP/run/gate-g1-attempt-0.checks")" "one name, one line"
@@ -1290,6 +1302,7 @@ test_gate_checks_of_the_config_get_one_receipt_each() {
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "ran last" "$(tr '\n' ' ' < "$TMP/ran" | sed 's/ $//')" "a failed check does not stop the next one, and none reads the list as its input"
   assert_file_contains "receipt g1 attempt 0 [false || exit 4]: failed (exit 4)" "$TMP/out"
+  assert_eq 3 "$(grep -c '"listed": true' "$TMP/run/gate-g1-receipts.json")" "each is marked as a check of the list"
   assert_file_contains "receipt g1 attempt 0 [cat; cat <&3; echo ran >> ../ran]: passed" "$TMP/out"
   printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"
   _run "$TMP/2d.sh"
