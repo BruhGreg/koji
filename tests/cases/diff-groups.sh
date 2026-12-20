@@ -31,9 +31,19 @@ test_groups_keep_the_order_and_every_byte() {
   assert_eq 5 "$("$DG" "$R")" "five at most"
 }
 
+test_the_two_halves_of_a_changed_file_type_stay_together() {
+  { _sec aa 2600
+    printf 'diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n'
+    printf 'diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+aa\n'
+    _sec zz 2600; } | _diff
+  assert_eq 2 "$("$DG" "$R")"
+  assert_eq 1 "$(_j 'sum("link" in g["files"] for g in d["groups"])')" "one reader sees the whole change: $(_j '[g["files"] for g in d["groups"]]')"
+}
+
 test_names_come_from_the_lines_that_are_not_ambiguous() {
   { _sec big1 3000
     printf 'diff --git a/old b/x.txt b/new b/y.txt\nsimilarity index 90%%\nrename from old b/x.txt\nrename to new b/y.txt\n'
+    printf 'diff --git a/foo b/bar\nsimilarity index 100%%\ncopy from foo\ncopy to bar\n'
     printf 'diff --git a/my file b/my file\n--- a/my file\t\n+++ b/my file\t\n@@ -1 +1 @@\n--- a/not a name\n+x\n'
     printf 'diff --git "a/na\\303\\257ve\\tq\\"\\\\.txt" "b/na\\303\\257ve\\tq\\"\\\\.txt"\nnew file mode 100644\n--- /dev/null\n+++ "b/na\\303\\257ve\\tq\\"\\\\.txt"\n@@ -0,0 +1 @@\n+x\n'
     printf 'diff --git a/img b/1.png b/img b/1.png\nindex 1..2 100644\nBinary files a/img b/1.png and b/img b/1.png differ\n'
@@ -41,7 +51,7 @@ test_names_come_from_the_lines_that_are_not_ambiguous() {
     printf 'diff --extra /etc/some file\nnew file\n--- /dev/null\n+++ /etc/some file\n@@ -0,0 +1 @@\n+x\n'
     _sec big2 3000; } | _diff
   assert_eq 2 "$("$DG" "$R")"
-  assert_eq "['big1', 'old b/x.txt', 'new b/y.txt', 'my file', 'na\\xefve\\tq\"\\\\.txt', 'img b/1.png', 'gone', '/etc/some file', 'big2']" \
+  assert_eq "['big1', 'old b/x.txt', 'new b/y.txt', 'foo', 'bar', 'my file', 'na\\xefve\\tq\"\\\\.txt', 'img b/1.png', 'gone', '/etc/some file', 'big2']" \
     "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(ascii([f for g in d["groups"] for f in g["files"]]))' "$R/diff.groups")"
 }
 

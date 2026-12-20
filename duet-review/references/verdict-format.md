@@ -21,6 +21,7 @@ where `$RUN_DIR` is the per-invocation temp dir (mktemp -d). The path is printed
   "cross_review_required": <bool>,
   "cross_review_done":     <bool>,
   "snapshot_stale":        <bool>,
+  "unread_groups":         [ <int>, ... ],
   "totals": {
     "high_consensus": <int>,
     "high_contested": <int>,
@@ -63,6 +64,7 @@ Every family name here is a **real CLI**: `claude`, `agy` or `codex`, and `<cli>
 | `cross_review_required` | First-pass synthesizer sets `true` when a solo finding (one family raised it) of severity ≥ medium has a checker: the next family in the ring `claude → claude-b → agy → agy-b → codex → codex-b → claude` among `reviewers`. Lows skip ("not a style committee"). With one family there is no checker, so it stays `false`. |
 | `cross_review_done`     | `false` after first-pass synthesis; `true` after re-synthesis with `--cross-review-done` (i.e., after Step 4 of `/duet-review` runs). |
 | `snapshot_stale`        | `true` only for an embedded (`/duet-impl`) review whose tree moved after Step 1 bound it to a tree object, or could not be captured. Set by `--snapshot-stale`; it forces `REJECT` / exit 1 whatever the findings say, and Step 5 applies nothing. `false` otherwise. |
+| `unread_groups`         | The file groups of a big diff (`diff.groups`) that no reviewer read; `[]` otherwise. Set by `--unread`; a group here forces `REJECT` / exit 1, and no cross-review clears it. |
 
 **Hard gate.** `/duet-review` Step 5/6 refuse to run when `cross_review_required && !cross_review_done`. This is the structural fix for the v0.5.3-era "orchestrator skipped Step 4" failure mode — the synthesizer holds the state, the SKILL.md checks the state, the user never sees a stale verdict.
 
@@ -75,7 +77,7 @@ Every family name here is a **real CLI**: `claude`, `agy` or `codex`, and `<cli>
 | `REJECT` | ≥1 `high` finding agreed by two or more families — the same fingerprint in the first pass, OR a checker's `AGREE-HIGH`. | 1 |
 | `CONTESTED` | ≥1 `high` finding still solo after cross-review (or before, if cross-review hasn't run yet). With one family every `high` is solo. | 2 |
 
-`snapshot_stale: true` overrides this table: the verdict is `REJECT` (exit 1) — a review of a tree that moved under it is not a review of the tree that would pass. Exit 64 from `koji-duet-synthesize` is not a verdict: no file was written.
+`snapshot_stale: true` or a group in `unread_groups` overrides this table: the verdict is `REJECT` (exit 1) — a review of a tree that moved under it, or of a part of the diff, is not a review of the tree that would pass. Exit 64 from `koji-duet-synthesize` is not a verdict: no file was written.
 
 **Cross-review can flip the verdict** in either direction:
 - A first-pass solo medium can be promoted to a high-consensus finding (medium → `AGREE-HIGH` → REJECT).

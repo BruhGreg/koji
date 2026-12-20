@@ -56,7 +56,7 @@ echo "Session: $SESSION_DIR"
 
 **Duet setup** → `TUPLE` (`STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT[|OVERRIDES]`). Resolve provider models, efforts and angle deadlines at run start. Full contract: [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: (1) if the invocation phrase carries `duet setup: <tuple>` — `/duet-impl`'s embedded final review — validate it and use it verbatim: no overlay, no prompt, no save (`EMBEDDED=1`); (2) otherwise baseline (last pick, else defaults) → phrase overlay ("outside at max", "claude reviewer on sonnet", "both outside voices" → `VOICES=both`, "quick review" → high (its `none` fan-out is this run only, below), a fan-out phrase below; a phrase that names one provider — "use codex", "agy only" — sets `VOICES` to it: no other outside provider is called) → if the phrase did not fix the reviewers, ask: *reuse* the last setup, or the dialog. This skill's dialog asks **Reviewer B: outside voice (the outside_order walk) / both outside voices (your pair — only when both are on PATH) / your own family (same-model, quota escape hatch)** — an outside answer sets `VOICES` and keeps a saved `both` / `claude-then-codex` strategy as-is, your own family sets `claude` — then effort, model and the two-voice fan-out question in the shared dialog. Under `claude` the second family is `$LEAD_CLI-b`, a **fresh-context reviewer of your own family** (never a fork) on the same prompt: two contexts of one model agreeing is two readings by one model family, so the disagreement signal is weaker and exact-fingerprint agreement inflates the auto-apply bucket; Step 6 says so.
 
-**Fan-out** → `FANOUT`. A family that fans out runs five angle reviewers (one lens each, `references/claude-angles.md`) instead of one pass — about 5× that family's cost. `koji-duet-backend fanout` decides it per family in Step 2. `auto`, the default, keeps the old rule: the lead (the saved `claude` entry is its family) fans out at effort `max`, or under `inherit` when this session runs at `/effort max`. An outside family fans out only when its provider is pinned (both outside voices, or the one provider named), with the effort and deadline resolved for each angle. Use `claude-cli` for an outside Claude voice. A phrase that names families sets it in the Step 1 overlay, so the setup saves it: "fan out claude and agy, agy at high" → `claude+agy:high`. Depth words are this run only (`RUN_FANOUT` in Step 1): "full review" / "fan out" / "all angles" / "deep review" → `+claude` (adds Claude, keeps the saved entries); "quick review" / "lighter pass" / "save tokens" → `none` (the single pass is the lightest tier). "Default fan-out" saves `auto` again. An embedded review takes `FANOUT` from its tuple.
+**Fan-out** → `FANOUT`. A family that fans out runs five angle reviewers (one lens each, `references/claude-angles.md`) instead of one pass — about 5× that family's cost. Above 5,000 diff lines it runs one reviewer for each group of files, two to five, instead (one file cannot be cut: then the five angles stay). `koji-duet-backend fanout` decides it per family in Step 2. `auto`, the default, keeps the old rule: the lead (the saved `claude` entry is its family) fans out at effort `max`, or under `inherit` when this session runs at `/effort max`. An outside family fans out only when its provider is pinned (both outside voices, or the one provider named), with the effort and deadline resolved for each angle. Use `claude-cli` for an outside Claude voice. A phrase that names families sets it in the Step 1 overlay, so the setup saves it: "fan out claude and agy, agy at high" → `claude+agy:high`. Depth words are this run only (`RUN_FANOUT` in Step 1): "full review" / "fan out" / "all angles" / "deep review" → `+claude` (adds Claude, keeps the saved entries); "quick review" / "lighter pass" / "save tokens" → `none` (the single pass is the lightest tier). "Default fan-out" saves `auto` again. An embedded review takes `FANOUT` from its tuple.
 
 ---
 
@@ -389,6 +389,7 @@ CALLS="${CALLS:-$RUN_DIR/calls}"   # Step 4c: CALLS="$RUN_DIR/cross-calls" first
 LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
 PENDING=0; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
+NEED=0; UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR") || UNREAD=""   # file groups no call has read yet
 while IFS=' ' read -r LEG N; do
   case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross" ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
   if [ -f "$X.wake.$WAITS" ]; then echo "WAIT: quota retry pending for $LEG/$N — check the saved wake and dispatch list"; exit 0; fi
@@ -396,17 +397,18 @@ while IFS=' ' read -r LEG N; do
     ANSWERED="$ANSWERED $LEG/$N"; case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) OUT_OK=1 ;; esac
   elif [ -f "$X.failed" ]; then
     echo "failed: $LEG $N — $(cat "$X.failed")"
-    case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) grep -qx QUOTA "$X.failed" && { REDO="$REDO $LEG/$N"; RETRIES+=("$X"); QUOTA=1; } ;; esac   # only a quota is worth a wait
+    case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) grep -qx QUOTA "$X.failed" && { REDO="$REDO $LEG/$N"; RETRIES+=("$X"); QUOTA=1   # only a quota is worth a wait
+      [ -z "$UNREAD" ] || case ",single,$UNREAD," in *",$N,"*) NEED=1 ;; esac; } ;; esac
   else PENDING=$((PENDING+1)); fi
 done < "$CALLS"
 if [ "$PENDING" -gt 0 ]; then echo "WAIT: $PENDING call(s) still out"; exit 0; fi
 # The lead's reviewers hold Edit/Write: compare with the fingerprint taken before dispatch.
 [ "$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint)" = "$(cat "$CALLS.fp" 2>/dev/null)" ] \
   || echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
-# Quota: one back-off for the whole step, never one per call. The first pass waits only when no
-# outside call answered; a cross step waits on any quota (each cross leg checks its own targets).
+# Quota: one back-off for the whole step, never one per call. The first pass waits only when no outside call
+# answered, or when a file group has no other reader; a cross step waits on any quota (each leg has its own targets).
 read -r BACKOFF MAX < "$RUN_DIR/quota"
-case "$CALLS" in *cross-calls) OUT_OK=0 ;; esac
+case "$CALLS:$NEED" in *cross-calls:*|*:1) OUT_OK=0 ;; esac
 if [ "$OUT_OK" = 0 ] && [ "$QUOTA" = 1 ] && [ "$WAITS" -lt "$MAX" ]; then
   # Publish the new wait number only after every promised retry has a marker.
   NOW=$(date +%s) || exit 1
@@ -753,13 +755,13 @@ cat "$RUN_DIR/shapes"   # each family's shape and effort (Step 2)
 UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR") || UNREAD="unknown"
 [ -z "$UNREAD" ] || echo "⚠ NOT READ: no reviewer read file group(s) $UNREAD of $RUN_DIR/diff.groups — the verdict is forced to REJECT; re-run the review"
 # Each call: validated or failed, and line 1 of its outside record (the provider
-# that answered, its effort after agy's clamp), then that record's ⚠ notes.
+# that answered, its effort after agy's clamp), then that call's ⚠ notes.
 cat "$RUN_DIR/calls" "$RUN_DIR/cross-calls" 2>/dev/null | while IFS=' ' read -r LEG N; do
   case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross" ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
   S=ok; [ -f "$X.json" ] || S="failed: $(cat "$X.failed" 2>/dev/null)"
   R=""; [ -f "$X.provider" ] && R=" — $(head -n1 "$X.provider")"
   echo "$LEG $N: $S$R"
-  if [ -f "$X.provider" ]; then grep -F '⚠' "$X.provider" || :; fi
+  for NOTES in "$X.provider" "$X.out.err"; do [ ! -f "$NOTES" ] || grep -F '⚠' "$NOTES" || :; done   # .out.err: a lead call by CLI
 done
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$RUN_DIR/verdict.json" <<'PY'
 import json, sys
@@ -781,7 +783,7 @@ Print a markdown summary to the user:
 duet-review verdict: <VERDICT>
 
 Setup:     <koji-duet-setup summary of $RUN_DIR/duet-setup> [(claude effort fell back to inherit — agents not installed)]
-Reviewers: <family> (<one pass | k/5 angles>, <effort>[; <provider> <effort>][; cross: <provider> <effort>]) [UNAVAILABLE — <reason>] · …
+Reviewers: <family> (<one pass | k/5 angles | k/<N> file groups>, <effort>[; <provider> <effort>][; cross: <provider> <effort>]) [UNAVAILABLE — <reason>] · …
 Yield:     <the block's Yield line>
 Diff: <N> lines  base=<base>  head=<sha>
 
@@ -794,13 +796,13 @@ Output JSON: <RUN_DIR>/verdict.json
 Exit code: <0|1|2>
 ```
 
-`Reviewers:` names every family of `$RUN_DIR/legs`, from the block's lines: its shape and effort (Step 2), how many of its calls validated (`agy 3/5 angles`), and for an outside family the first two words of its records' line 1 — `<provider> <effort>`, where agy's effort may be clamped below the setup's; `none` means no provider answered. Under one voice, name the provider that answered (`outside → agy`). The `Setup:` line takes the bracketed note when `$RUN_DIR/claude-effort-fallback` exists.
+`Reviewers:` names every family of `$RUN_DIR/legs`, from the block's lines: its shape and effort (Step 2), how many of its calls validated (`agy 3/5 angles`, `agy 2/3 file groups`), and for an outside family the first two words of its records' line 1 — `<provider> <effort>`, where agy's effort may be clamped below the setup's; `none` means no provider answered. Under one voice, name the provider that answered (`outside → agy`). The `Setup:` line takes the bracketed note when `$RUN_DIR/claude-effort-fallback` exists.
 
 - **Degraded.** When `unavailable` is not `none`, print `UNAVAILABLE — <reason>` after each such family (its failed lines say why: `QUOTA` after the back-offs, `ERROR`, `TIMEOUT`, `MALFORMED`, `NO REPLY`) and a banner above the verdict: *"⚠ Degraded: <families> did not answer; this verdict reflects <Families> only."* With one family left, add *"No other family checked its findings: its HIGHs stay contested."* The degradation is always explicit, never a silent pass.
 - **Same-model caveat.** When no outside family (any family but `$LEAD_CLI` and `$LEAD_CLI-b`) is in `Families`, add one line under the Reviewers line: *"Note: same-model review (<lead leg> [+ <lead leg>-b]) — consensus here means independent contexts of the lead's one model, not two model families; the cross-model disagreement signal is weaker, and exact-fingerprint agreement inflates the auto-apply bucket."*
 - **Snapshot stale.** When the block printed `⚠ SNAPSHOT STALE` (an embedded review whose tree moved, or could not be captured), add this banner above the verdict line: *"⚠ Snapshot stale: the working tree changed while this review ran, so the verdict is forced to REJECT (`snapshot_stale: true` in verdict.json) and no fix was applied. Re-run the review on the tree as it is now."*
 - **Not read.** Repeat a `⚠ NOT READ` line above the verdict line (`unread_groups` in verdict.json).
-- Repeat every `⚠ working tree changed …` line from 2d or 4c, and every `⚠` note the block printed from a provider record, as header notes — show them; do not block on them.
+- Repeat every `⚠ working tree changed …` line from 2d or 4c, and every other `⚠` note the block printed, as header notes — show them; do not block on them.
 
 Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
 

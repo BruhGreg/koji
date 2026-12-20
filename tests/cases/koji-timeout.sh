@@ -208,6 +208,7 @@ test_a_working_command_gets_more_time() {
     assert_eq reply "$(cat "$TMP/out")" "$how: its reply is kept"
     _busy $how 2 'for i in 1 2 3; do echo "$i" >> "$P"; sleep 1; done; exit 7'
     assert_exit 7 "$RC" "$how: so is its status"
+    assert_file_contains "koji-timeout: still working at its 2s deadline, so it got more time: it ended after" "$TMP/err" "$how"
   done
 }
 test_more_time_ends_at_twice_the_deadline() {
@@ -216,6 +217,7 @@ test_more_time_ends_at_twice_the_deadline() {
     _busy $how 2 'while :; do echo x >> "$P"; sleep 0.2; done'
     assert_exit 124 "$RC" "$how"
     [ "$TOOK" -ge 4 ] && [ "$TOOK" -le 7 ] && _ok || _fail "$how: stopped after ${TOOK}s, not at 4 s"
+    assert_file_contains "so it got more time: it was stopped after" "$TMP/err" "$how"
   done
 }
 test_a_quiet_command_gets_no_more_time() {
@@ -223,7 +225,12 @@ test_a_quiet_command_gets_no_more_time() {
   assert_exit 124 "$RC"; [ "$TOOK" -le 3 ] && _ok || _fail "an old progress file bought time: ${TOOK}s"
   _busy _fb 2 'sleep 20'
   assert_exit 124 "$RC"; [ "$TOOK" -le 3 ] && _ok || _fail "an empty progress file bought time: ${TOOK}s"
+  assert_file_not_contains "more time" "$TMP/err"
   KOJI_TIMEOUT_ACTIVE="$TMP/absent" _fb 1 sleep 20 2>/dev/null; assert_exit 124 $? "no progress file"
+}
+test_a_deadline_with_a_leading_zero_still_fires() {
+  local t0=$SECONDS rc=0; ( _fb 08 sleep 25 ) 2> "$TMP/err" || rc=$?
+  assert_exit 124 "$rc" "$(cat "$TMP/err")"; [ $((SECONDS - t0)) -le 15 ] && _ok || _fail "08 is not octal"
 }
 test_the_extra_time_is_for_this_call_only() {
   _busy _fb 5 'echo "${KOJI_TIMEOUT_ACTIVE-unset}"'

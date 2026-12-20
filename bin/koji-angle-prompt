@@ -103,9 +103,10 @@ parts.append(rp.rstrip(b'\n') + b'\n\n---\n\n')
 # A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): no Read
 # tool, and agy cannot read outside the repo, so they get the diff inline.
 # Only a Claude Code lead reads the diff by path (the Agent tool).
-import subprocess
+import shutil, subprocess
 try:
-    lead = subprocess.run([os.path.join(koji, 'bin', 'koji-lead'), 'cli'],
+    # Through bash: a native Windows Python cannot start a shell script itself. which: plain `bash` may be WSL's.
+    lead = subprocess.run([shutil.which('bash') or 'bash', os.path.join(koji, 'bin', 'koji-lead').replace('\\', '/'), 'cli'],
                           capture_output=True, text=True, timeout=30)
 except (OSError, subprocess.SubprocessError):
     die('cannot run koji-lead cli')

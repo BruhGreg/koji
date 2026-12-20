@@ -171,7 +171,7 @@ PARSED_REPLY=$(mktemp "${TMPDIR:-/tmp}/koji-codex-reply.XXXXXX") \
   || { echo "koji-codex-exec: cannot create parser buffers in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
 
 _codex_call() {
-  local t="$1" t0=$SECONDS home="${CODEX_HOME:-$HOME/.codex}" saved=""
+  local t="$1" home="${CODEX_HOME:-$HOME/.codex}" saved=""
   : > "$LAST" 2>/dev/null || true
   "${KOJI_CHILD_ENV[@]}" KOJI_TIMEOUT_ACTIVE="$(koji_active_file "$EVENTS")" "$KOJI_BIN/koji-timeout" "$t" \
     codex exec - --json -o "$LAST" \
@@ -193,7 +193,7 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
 print(next(iter(ids)) if len(ids) == 1 and re.fullmatch("[0-9a-fA-F-]+", next(iter(ids))) else "")' "$EVENTS" 2>/dev/null)
   # codex says nothing about a compaction in its events; its session file does.
   [ -z "$THREAD" ] || saved=$(find "$home/sessions" -type f -name "*-$THREAD.jsonl" 2>/dev/null | head -n 1)
-  koji_call_notes codex "$t" "$((SECONDS - t0))" "$RC" "$saved" '"type":"compacted"'
+  koji_call_notes codex "$RAWERR" "$saved" '"type": ?"compacted"'
 }
 
 # --- parse the reply and codex's terminal error text, nothing else ----------------

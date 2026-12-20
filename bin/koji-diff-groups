@@ -49,7 +49,8 @@ def files_of(section):
         if line.startswith(b"@@"):
             break
         line = line.rstrip(b"\r\n")
-        for start, side in ((b"rename from ", b""), (b"rename to ", b""), (b"--- ", b"a/"), (b"+++ ", b"b/")):
+        for start, side in ((b"rename from ", b""), (b"rename to ", b""), (b"copy from ", b""), (b"copy to ", b""),
+                            (b"--- ", b"a/"), (b"+++ ", b"b/")):
             if line.startswith(start):
                 # git ends a name that holds a space with a tab.
                 name = unquote(line[len(start):].rstrip(b"\t"))
@@ -83,7 +84,7 @@ def cut(run):
         return
     sections = []
     for line in lines:
-        if line.startswith(b"diff "):
+        if line.startswith(b"diff ") and not (sections and sections[-1][0] == line):   # a file that became a link has two
             sections.append([])
         elif not sections:
             raise ValueError("the diff does not start with a `diff ` header")

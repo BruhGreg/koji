@@ -303,7 +303,15 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
     assert_file_contains "agy: 3 file groups, " "$TMP/run/shapes"
     assert_file_contains "diff.group-2.patch" "$TMP/run/run-record.json" "$sh: the checkpoint pins the groups"
   done
-  # claude failed, and no one else read group 2.
+  # claude failed, and no one else read group 2: a quota there is worth the wait, although outside calls answered.
+  _cut "### 2d" 2 "$TMP/2d.sh"; printf '900 2\n' > "$TMP/run/quota"
+  ( cd "$TMP" && "$KOJI/bin/koji-tree-fingerprint" ) > "$TMP/run/calls.fp" 2>/dev/null
+  echo ERROR > "$TMP/run/claude.failed"; echo '[]' > "$TMP/run/agy-angle-1.json"; echo QUOTA > "$TMP/run/agy-angle-2.failed"
+  for sh in agy-angle-3 codex-angle-1 codex-angle-2; do echo ERROR > "$TMP/run/$sh.failed"; done; echo '[]' > "$TMP/run/codex-angle-3.json"
+  _run "$TMP/2d.sh"; assert_file_contains "BACKOFF 1/2" "$TMP/out" "$(cat "$TMP/out")"; assert_file_contains "re-run: agy/2" "$TMP/out"
+  rm "$TMP/run"/*.wake.* "$TMP/run/calls.waits"; echo ERROR > "$TMP/run/agy-angle-2.failed"; echo QUOTA > "$TMP/run/codex-angle-1.failed"
+  _run "$TMP/2d.sh"; assert_file_contains "DONE:" "$TMP/out" "a quota on a group that was read is not"
+  rm "$TMP/run"/*.failed "$TMP/run"/*-angle-*.json
   echo '[]' > "$TMP/run/agy-angle-1.json"; printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-3.json"
   _run "$TMP/s3.sh"
   assert_file_contains "First-pass verdict: REJECT  (cross_review_required=false)" "$TMP/out" "$(cat "$TMP/out")"
@@ -315,7 +323,9 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   echo '[]' > "$TMP/run/agy-angle-2.json"
   _run "$TMP/s3.sh"
   assert_file_not_contains "verdict: REJECT" "$TMP/out" "all three groups are read"
+  echo 'koji-note: ⚠ claude compacted its context 3 time(s)' > "$TMP/run/claude.out.err"   # a lead call by CLI
   _run "$TMP/s6.sh"; assert_file_not_contains "NOT READ" "$TMP/out"
+  assert_file_contains "claude compacted its context 3 time(s)" "$TMP/out"
 }
 
 test_the_plan_block_names_the_leads_legs() {

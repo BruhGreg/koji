@@ -18,40 +18,46 @@ It prints the commands, one per line, each once and in the order of the list, fo
 the files that changed from <base> to <tree>. A file that no rule covers, or a changed file outside Git
 (--extra), prints every listed command, so a gap in the list never skips a check.
 No `gate_checks:`: it prints nothing. A rule it cannot read: exit 1.
+With --extra it also writes <gate-prefix>-attempt-<attempt>.idle: the listed commands
+that the segment does not need now. A pass no longer asks for one of them, when an
+earlier attempt needed it only for files that a fix has put back since.
 """
 
 import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 
 def rules(path):
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:   # an editor on Windows may add a BOM
             lines = fh.read().splitlines()
     except FileNotFoundError:
         return []
-    found, inside = [], False
+    found, seen, inside = [], False, False
     for number, line in enumerate(lines, 1):
         bare = line.strip()
         if not bare or bare.startswith("#"):
             continue
         if not inside:
-            head = re.match(r"gate_checks\s*:(.*)$", line)
+            head = re.match(r"[\"']?gate_checks[\"']?\s*:(.*)$", line)
             if head:
-                inside = True
+                if seen:
+                    raise ValueError("line %d: gate_checks is listed twice" % number)
+                seen = inside = True
                 if head.group(1).split("#")[0].strip():
                     raise ValueError("line %d: write gate_checks as a list, one rule per line" % number)
             continue
         if not re.match(r"\s*-\s", line):
             if line[:1].isspace():
                 raise ValueError("line %d: not a gate_checks rule: %s" % (number, bare))
-            inside = False   # the next key; a second gate_checks would add to the first
-            if re.match(r"gate_checks\s*:", line):
+            if re.match(r"[\"']?gate_checks[\"']?\s*:", line):
                 raise ValueError("line %d: gate_checks is listed twice" % number)
+            inside = False   # the next key
             continue
         item = bare[1:].strip()
         if item[:1] == '"':
@@ -88,11 +94,15 @@ def external_changed(prefix, attempt):
 def main(args):
     if len(args) not in (2, 5) or (len(args) == 5 and args[2] != "--extra"):
         sys.exit("usage: koji-gate-checks <base> <tree> [--extra <gate-prefix> <attempt>]")
+    idle = "%s-attempt-%s.idle" % (args[3], args[4]) if len(args) == 5 else ""
+    if idle and os.path.exists(idle):
+        os.remove(idle)
     listed = rules(".koji.yaml")
     if not listed:
         return
-    diff = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "koji-review-diff"),
-                           "--name-only", "-z", "--no-renames", args[0], args[1]], stdout=subprocess.PIPE)
+    # Through bash: a native Windows Python cannot start a shell script itself. which: plain `bash` may be WSL's.
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "koji-review-diff").replace("\\", "/")
+    diff = subprocess.run([shutil.which("bash") or "bash", script, "--name-only", "-z", "--no-renames", args[0], args[1]], stdout=subprocess.PIPE)
     if diff.returncode:
         raise ValueError("cannot list the changed files (git's reason is above)")
     need, every = [], len(args) == 5 and external_changed(args[3], args[4])
@@ -101,8 +111,12 @@ def main(args):
             hits = [command for pattern, command in listed if fnmatch.fnmatchcase(name, pattern)]
             need += hits
             every = every or not hits
-    for command in dict.fromkeys(command for _, command in listed):
-        if command != "none" and (every or command in need):
+    commands = [c for c in dict.fromkeys(command for _, command in listed) if c != "none"]
+    if idle:
+        with open(idle, "w", encoding="utf-8") as fh:
+            fh.writelines(c + "\n" for c in commands if not every and c not in need)
+    for command in commands:
+        if every or command in need:
             print(command)
 
 

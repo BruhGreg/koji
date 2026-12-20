@@ -143,9 +143,9 @@ _final_fixture() {
   printf 'tree HEAD\n' > "$TMP/run/final.tree"
   cat > "$TMP/run/verdict.json" <<'JSON'
 {"verdict": "REJECT",
- "high_consensus": [{"severity":"high","file":"a.txt","line":1,"category":"bug","description":"h1"}],
- "high_contested": [{"severity":"high","file":"b.txt","line":2,"category":"race","description":"h2"}],
- "medium": [{"severity":"medium","file":"c.txt","line":3,"category":"perf","description":"m1"}], "low": []}
+ "high_consensus": [{"fingerprint":"a.txt:1:bug","severity":"high","file":"a.txt","line":1,"category":"bug","description":"h1"}],
+ "high_contested": [{"fingerprint":"b.txt:2:race","severity":"high","file":"b.txt","line":2,"category":"race","description":"h2"}],
+ "medium": [{"fingerprint":"c.txt:3:perf","severity":"medium","file":"c.txt","line":3,"category":"perf","description":"m1"}], "low": []}
 JSON
   for n in 1 2 3 4; do _cut "### Step 3c — One fix round" "$n" "$TMP/3c-$n.sh"; done
 }
@@ -262,10 +262,11 @@ test_final_a_failed_check_is_an_open_high() {
   _run "$TMP/3c-3.sh"
   CHOICE=as-is _run "$TMP/3c-4.sh"
   assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "an arbiter cannot accept a failed check"
-  rm "$TMP/run/final-fixes-1.unreviewed"
   _check 1 unit 0   # the same check passes on the same tree: the old failure no longer counts
   _run "$TMP/3c-2.sh"
   assert_file_not_contains "unreviewed" "$TMP/run/final-open-1.json"
+  _check 1 unit 1   # and Record looks again, although this round was once unverified
+  CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC"; assert_file_contains "Repeat from step 3" "$TMP/out"
 }
 
 test_final_a_check_that_fails_after_step_3_stops_the_record() {
@@ -281,6 +282,8 @@ test_final_a_check_that_fails_after_step_3_stops_the_record() {
   _check 1 unit 0; printf 'moved\n' >> "$P/a.txt"
   CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "as is, but not as reviewed"
   [ ! -e "$TMP/run/final-result" ]; assert_exit 0 $? "nothing recorded"
+  CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 1 "$RC" "no fix ruling: nothing was applied, so nothing may move it"
+  printf '[{"fingerprint":"c.txt:3:perf","ruling":"fix","reason":"cheap","fix":"cache it"}]' > "$TMP/run/arbiter-1.json"; _run "$TMP/3c-3.sh"
   CHOICE=apply _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "the owner's applied fixes move the tree"
   # Step 3 again: what moved is an open HIGH, and Record then runs.
   _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"
@@ -300,6 +303,18 @@ test_final_round_two_reviews_the_fixes_round_one_did_not() {
   assert_eq "tree HEAD" "$(cat "$TMP/run/gate-final-fixes-2-attempt-0.base")" "and the diff of both rounds"
 }
 
+test_final_a_high_that_the_fix_review_repeats_is_never_called_fixed() {
+  local h1='{"severity":"high","file":"a.txt","line":1,"category":"bug","description":"h1"}'   # as the fixture's verdict has it
+  _unattended_round_one "[$h1,$H3]" "[$H3_FIX,$M1_OK]"
+  _check 1 unit 1; _run "$TMP/3c-2.sh"; _run "$TMP/3c-3.sh"
+  "$KL" next "$TMP/run" final >/dev/null
+  _run "$TMP/3c-1.sh"; printf 'fixed\n' >> "$P/a.txt"; _reviewed 2; _check 2 unit 0
+  printf '[]' > "$TMP/run/findings-final-fixes-2-attempt-0.json"
+  _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"
+  assert_file_contains '`a.txt:1:bug` [high] open' "$TMP/run/final-fixes.md" "no one fixed it in round 2"
+  assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
+}
+
 test_final_round_two_repeats_the_checks_of_round_one() {
   _unattended_round_one "[$H3]" "[$H3_FIX,$M1_OK]"
   _check 1 unit 1
@@ -309,7 +324,6 @@ test_final_round_two_repeats_the_checks_of_round_one() {
   printf '[]' > "$TMP/run/findings-final-fixes-2-attempt-0.json"
   _run "$TMP/3c-2.sh"
   assert_file_contains "(unit: missing for this attempt/tree" "$TMP/run/final-open-2.json" "the check of round 1 did not run"
-  rm "$TMP/run/final-fixes-2.unreviewed"
   _check 2 unit 0
   _run "$TMP/3c-2.sh"
   assert_file_contains "0 open finding(s)" "$TMP/out"
@@ -1259,21 +1273,24 @@ test_an_unnamed_check_is_named_after_its_command() {
   assert_file_contains "receipt g1 attempt 0 [exit 3]: failed" "$TMP/out"
   _run "$TMP/2c.sh" GATE_CHECK_CMD=true
   assert_file_contains "exit 3: failed" "$TMP/out" "another command that passes does not stand in for it"
-  _run "$TMP/2c.sh" "GATE_CHECK_CMD=true
-true"
-  assert_eq "true true" "$(cat "$TMP/run/gate-g1-attempt-0.checks")" "one name, one line"
+  rm "$TMP/run/gate-g1-receipts.json"
+  _run "$TMP/2c.sh" "GATE_CHECK_CMD=echo smoke
+false"
+  assert_eq "echo smoke ⏎ false" "$(cat "$TMP/run/gate-g1-attempt-0.checks")" "one name, one line"
+  _run "$TMP/2c.sh" "GATE_CHECK_CMD=echo smoke false"
+  assert_file_contains "echo smoke ⏎ false: failed" "$TMP/out" "two lines are not the same command on one line"
 }
 
 test_gate_checks_of_the_config_get_one_receipt_each() {
   _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "### 2d. Decide PASS / FIX / DEFER" 1 "$TMP/2d.sh"
   echo .koji.yaml > "$P/.git/info/exclude"
-  printf 'gate_checks:\n  - "*.txt => false || exit 4"\n  - "*.txt => cat; echo ran >> ../ran"\n  - "*.txt => echo last >> ../ran"\n  - "*.md => none"\n' > "$P/.koji.yaml"
+  printf 'gate_checks:\n  - "*.txt => false || exit 4"\n  - "*.txt => cat; cat <&3; echo ran >> ../ran"\n  - "*.txt => echo last >> ../ran"\n  - "*.md => none"\n' > "$P/.koji.yaml"
   printf 'line two\n' >> "$P/a.txt"
   _run "$TMP/2c.sh"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "ran last" "$(tr '\n' ' ' < "$TMP/ran" | sed 's/ $//')" "a failed check does not stop the next one, and none reads the list as its input"
   assert_file_contains "receipt g1 attempt 0 [false || exit 4]: failed (exit 4)" "$TMP/out"
-  assert_file_contains "receipt g1 attempt 0 [cat; echo ran >> ../ran]: passed" "$TMP/out"
+  assert_file_contains "receipt g1 attempt 0 [cat; cat <&3; echo ran >> ../ran]: passed" "$TMP/out"
   printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"
   _run "$TMP/2d.sh"
   assert_file_contains "receipt check failed" "$TMP/out" "a later pass does not hide the earlier failure"

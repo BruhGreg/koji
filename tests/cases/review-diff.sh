@@ -105,6 +105,9 @@ test_an_override_is_normalized_and_a_glob_is_literal() {
 
 test_the_patch_format_ignores_the_users_diff_config() {
   local R; R=$(_mkrepo fmt)
+  git -C "$R" config diff.submodule log; git -C "$R" update-index --add --cacheinfo "160000,$(git -C "$R" rev-parse HEAD),aa-sub"
+  OUT="$("$RD" -C "$R" --cached)"; git -C "$R" rm -q --cached aa-sub; git -C "$R" config --unset diff.submodule
+  assert_contains "diff --git a/aa-sub b/aa-sub" "$OUT" "a submodule has its header, whatever diff.submodule says"
   git -C "$R" config diff.noprefix true
   git -C "$R" config color.diff always
   OUT=$("$RD" -C "$R" HEAD)

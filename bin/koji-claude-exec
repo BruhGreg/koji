@@ -83,11 +83,11 @@ if [ "$RESTRICTED" = 1 ]; then ARGS+=(--restricted); else ARGS+=(--setting-sourc
 # The prompt read can wait on a slow writer: check the family again at the launch.
 koji_family_guard koji-claude-exec claude || exit $?
 # KOJI_CHILD_ENV drops the lead's identity (CLAUDECODE, CLAUDE_CODE_SESSION_ID too).
-T0=$SECONDS; ACTIVE=$(koji_active_file "$EVENTS")
+ACTIVE=$(koji_active_file "$EVENTS")
 ( cd "$PROJECT_ROOT" && exec "${KOJI_CHILD_ENV[@]}" KOJI_TIMEOUT_ACTIVE="$ACTIVE" "$KOJI_BIN/koji-timeout" "$TIMEOUT" claude "${ARGS[@]}" ) \
   < "$WORK/prompt" > "$EVENTS" 2> "$RAWERR"
 RC=$?
-koji_call_notes claude "$TIMEOUT" "$((SECONDS - T0))" "$RC" "$EVENTS" '"subtype":"compact_boundary"'
+koji_call_notes claude "$RAWERR" "$EVENTS" '"subtype": ?"compact_boundary"'
 # koji-timeout's own codes: a timeout, or its setup failing (125). Not a claude status.
 case "$RC" in
   124|125) grep -E '^(koji-timeout: |usage: koji-timeout)' "$RAWERR" >&2; exit "$RC" ;;

@@ -111,15 +111,17 @@ koji_active_file() {
   [ -z "${KOJI_HARD_DEADLINE:-}" ] || return 0
   case "$1" in /*|[A-Za-z]:*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac
 }
-# koji_call_notes <name> <deadline> <elapsed> <exit> <file> <pattern> — what the
-# owner must know about a finished call: it needed more time, or it compacted its
+# koji_call_notes <name> <stderr> <file> <pattern> — what the owner must know about
+# a finished call: it needed more time (koji-timeout says so), or it compacted its
 # context (each line of the file that matches), so "found nothing" may mean "forgot".
 koji_call_notes() {
-  local n how="ended"
-  # A kill at the deadline itself can take 10 s more: that is no extra time.
-  if [ "$4" = 124 ]; then how="was stopped"; n=$((10#$2 + 15)); else n=$((10#$2)); fi
-  [ "$3" -le "$n" ] || printf 'koji-note: %s was still working at its %ss deadline, so it got more time: it %s after %ss\n' "$1" "$2" "$how" "$3" >&2
-  n=$(grep -c "$6" "$5" 2>/dev/null) || n=0
+  local n
+  if n=$(grep '^koji-timeout: still working' "$2" 2>/dev/null); then
+    printf 'koji-note: %s was %s\n' "$1" "${n#koji-timeout: }" >&2
+    n=$(grep -v '^koji-timeout: still working' "$2")   # not an error: its numbers must not read as one (429)
+    : > "$2"; [ -z "$n" ] || printf '%s\n' "$n" > "$2"
+  fi
+  n=$(grep -Ec "$4" "$3" 2>/dev/null) || n=0
   [ "$n" = 0 ] || printf 'koji-note: ⚠ %s compacted its context %s time(s): it may not remember all it read\n' "$1" "$n" >&2
 }
 

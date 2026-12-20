@@ -356,13 +356,15 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     # .koji.yaml's gate_checks lists for the files of the whole segment. $G.checks names them: a pass needs each.
     if [ -n "${GATE_CHECK_CMD:-}" ]; then
       # Without a name, the command is the name: another command can never stand in for a failed one.
-      printf '%s\n' "$(printf '%s' "${GATE_CHECK_NAME:-$GATE_CHECK_CMD}" | tr '\n' ' ')" > "$G.checks" || exit 1
+      NL=$'\n'; CHK="${GATE_CHECK_NAME:-$GATE_CHECK_CMD}"
+      printf '%s\n' "${CHK//$NL/ ⏎ }" > "$G.checks" || exit 1
+      [ ! -e "$G.idle" ] || rm "$G.idle" || exit 1   # gate_checks did not choose this one
     else
       ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$SEGMENT_START_SHA" "$TREE" --extra "$RUN_DIR/gate-$gate_id" "$attempt" ) > "$G.checks" || exit 1
     fi
     while IFS= read -r CHK <&3; do
       CHK_CMD="${GATE_CHECK_CMD:-$CHK}"; CHK_RC=0
-      ( cd "$PROJECT_ROOT" && sh -c "$CHK_CMD" ) < /dev/null || CHK_RC=$?
+      ( cd "$PROJECT_ROOT" && sh -c "$CHK_CMD" ) < /dev/null 3<&- || CHK_RC=$?
       "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" \
         --check "$CHK" --cmd "$CHK_CMD" --exit "$CHK_RC" --review-command "${GATE_REVIEW_COMMAND:-}" || exit 1
     done 3< "$G.checks"
@@ -1298,7 +1300,7 @@ else:        # the owner sent the last round back: all it did not accept or call
 if any(f.get('category') == 'unreviewed' for f in todo):   # no one verified the last round's fixes: this review must
     last = os.path.join(os.path.dirname(out), 'gate-final-fixes-%d-attempt-0.prior.json' % (n - 1))
     fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
-    have = {fp(f) for f in todo}
+    have = {fp(f) for f in json.load(open(last_open))}   # what that review still reported is not fixed: it stays open
     note = 'ALREADY FIXED, NOT VERIFIED: '
     todo += [dict(f, description=note + f.get('description', '').replace(note, '')) for f in json.load(open(last)) if fp(f) not in have]
 json.dump(todo, open(out, 'w'), indent=1)
@@ -1336,7 +1338,8 @@ if [ -f "$RUN_DIR/gate-$FX-attempt-0.base" ]; then
   elif ! CHECKS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$RUN_DIR/gate-$FX-attempt-0.tree" --optional 2>&1); then
     UNREVIEWED="a required check has no passed result on the fixed tree (${CHECKS#*— })"
   fi
-  [ -z "$UNREVIEWED" ] || : > "$RUN_DIR/$FX.unreviewed"
+  if [ -n "$UNREVIEWED" ]; then : > "$RUN_DIR/$FX.unreviewed"
+  elif [ -e "$RUN_DIR/$FX.unreviewed" ]; then rm "$RUN_DIR/$FX.unreviewed" || exit 1; fi   # verified now: Record checks it again
 fi
 OPEN=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py - "$VERDICT_JSON" "$RUN_DIR" "$FX" "$N" "$UNREVIEWED" "$LEAD_CLI" <<'PY'
 import json, os, sys
@@ -1436,11 +1439,11 @@ Record (options 1 and 3, or no open finding), with `CHOICE` set to `apply` or `a
 
 ```bash
 N=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop get "$RUN_DIR" final round) || exit 1
-# What step 3 verified must still hold: no later check failed, and only `apply` may move the tree.
+# What step 3 verified must still hold: no later check failed, and only applied `fix` rulings may move the tree.
 FX="final-fixes-$N"; G="$RUN_DIR/gate-$FX-attempt-0"
 if [ -f "$G.base" ] && [ ! -e "$RUN_DIR/$FX.unreviewed" ]; then
   : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-  { [ "$CHOICE" = apply ] || ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$G.tree" ) >/dev/null 2>&1; } \
+  { { [ "$CHOICE" = apply ] && grep -q '"ruling": "fix"' "$RUN_DIR/final-open-$N.json"; } || ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot same "$G.tree" ) >/dev/null 2>&1; } \
     && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$G.tree" --optional >/dev/null 2>&1 \
     || { echo "STALE: the fixed tree or one of its checks changed after step 3. Repeat from step 3."; exit 1; }
 fi

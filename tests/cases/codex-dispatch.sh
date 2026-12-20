@@ -74,6 +74,7 @@ test_a_working_codex_gets_more_time_and_a_compaction_is_noted() {
   printf 'P\n' | env PATH="$path" CODEX_HOME="$h" FAKE_CODEX_BUSY=3 "$EXEC" 2 high "$KOJI" > "$TMP/o" 2> "$TMP/err" || rc=$?
   assert_exit 0 "$rc" "$(cat "$TMP/err")"; assert_eq '[]' "$(cat "$TMP/o")"
   assert_file_contains "koji-note: codex was still working at its 2s deadline, so it got more time: it ended after" "$TMP/err"
+  assert_file_not_contains "koji-timeout:" "$TMP/err" "the supervisor's own line is no error text"
   assert_file_contains "koji-note: ⚠ codex compacted its context 2 time(s)" "$TMP/err" "this call's session only, one per line"
   rm -f "$h/sessions/2026/12/20/"*"$id.jsonl"
   rc=0; printf 'P\n' | env PATH="$path" CODEX_HOME="$h" KOJI_HARD_DEADLINE=1 FAKE_CODEX_BUSY=3 "$EXEC" 2 high "$KOJI" > "$TMP/o" 2> "$TMP/err" || rc=$?

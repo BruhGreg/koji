@@ -101,6 +101,18 @@ printf 'original\n' > "$tmp/Outside File"
   fi
 )
 
+# A native Python helper that starts a Bash helper, and a list with a BOM.
+(
+  mkdir "$tmp/Checks Repo"
+  cd "$tmp/Checks Repo"
+  git init -q
+  base=$(git hash-object -w -t tree /dev/null)
+  printf '\xef\xbb\xbfgate_checks:\r\n  - "web/* => npm test"\r\n  - "*.yaml => none"\r\n' > .koji.yaml
+  mkdir web; echo x > web/a.js; git add .
+  [ "$("$root/bin/koji-gate-checks" "$base" "$(git write-tree)" | tr -d '\r')" = "npm test" ]
+  echo "Windows gate checks OK"
+)
+
 # This requires a real Windows power request. The worker reports readiness
 # only after the OS accepts it. Limit its lifetime even if the test aborts.
 export KOJI_KEEPAWAKE_BACKSTOP=30 KOJI_KEEPAWAKE_POLL=0.1

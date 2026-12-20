@@ -245,6 +245,7 @@ test_a_working_agy_gets_more_time_and_a_compaction_is_noted() {
   assert_eq '[]' "$(cat "$TMP/out")" "the reply of the extra time is used"
   assert_file_contains "koji-note: agy was still working at its 2s deadline, so it got more time: it ended after" "$TMP/err"
   assert_file_contains "koji-note: ⚠ agy compacted its context 2 time(s)" "$TMP/err"
+  assert_file_not_contains "koji-timeout:" "$TMP/err" "the supervisor's own line is no error text"
   _setup
   TIMEOUT_S=2 _run xhigh FAKE_AGY_BUSY=3 KOJI_HARD_DEADLINE=1
   assert_exit 124 "$RC" "a deadline the owner set is a hard limit"
