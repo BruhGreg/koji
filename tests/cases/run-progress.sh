@@ -242,16 +242,18 @@ rr = runpy.run_path(sys.argv[1])
 ns = rr["run_cmd"].__globals__
 ns["os"] = SimpleNamespace(name="nt", path=ntpath)
 ns["KOJI_BIN"] = r"C:\My Tools\koji\bin"
+GIT_BASH = r"C:\Git\usr\bin\bash.exe"   # from PATH; plain `bash` would start WSL's in System32
+ns["shutil"] = SimpleNamespace(which=lambda name: GIT_BASH if name == "bash" else None)
 calls = []
 def windows(args, **kwargs):
     calls.append(args)
-    if args[0] not in ("bash", "git"):
+    if args[0] not in (GIT_BASH, "git"):
         raise OSError(193, "not a Win32 executable")
     return SimpleNamespace(returncode=0, stdout="claude claude default" if len(args)==2 else "claude", stderr="")
 with patch.object(ns["subprocess"], "run", side_effect=windows):
     assert rr["read_lead_info"]()["family"] == "claude", calls
     rr["run_cmd"]([ntpath.join(ns["KOJI_BIN"], "koji-tree-snapshot"), "same", r"C:\Run 1\gate.tree"])
-    assert calls[-1] == ["bash", "C:/My Tools/koji/bin/koji-tree-snapshot", "same", "C:/Run 1/gate.tree"], calls[-1]
+    assert calls[-1] == [GIT_BASH, "C:/My Tools/koji/bin/koji-tree-snapshot", "same", "C:/Run 1/gate.tree"], calls[-1]
     rr["run_cmd"](["git", "status"])
     assert calls[-1] == ["git", "status"]
 PY
