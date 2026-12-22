@@ -51,7 +51,7 @@ verify_private() {
 }
 verify_lead() {
   verify_private
-  "$SNAP" same "$group/.source-tree" --omit "$omit" || die "lead changed: use land, which merges a slice into it"
+  "$SNAP" same "$group/.source-tree" --omit "$omit" || die "$1"
 }
 
 # Do not let index flags silently suppress working files. Submodule contents
@@ -115,7 +115,7 @@ open_slices() {   # open_slices <run-dir> — "<gate-id><tab><path>" of each sli
 }
 # Closed: landed or dropped. The group has its own record, for a slice with no run folder.
 is_closed() { grep -qxF -- "$slice" "$group/.landed" 2>/dev/null || { [ -n "$run" ] && grep -qxF -- "$slice" "$run/ahead.landed" 2>/dev/null; }; }
-close_slice() { add_line "$group/.landed" "$slice"; [ ! -d "$run" ] || add_line "$run/ahead.landed" "$slice"; }
+close_slice() { [ ! -d "$run" ] || add_line "$run/ahead.landed" "$slice"; add_line "$group/.landed" "$slice"; }
 # The slice at $slice, checked: sets base and tree. Run from the lead with group and omit set.
 slice_tree() {
   base=$(cat "$group/.base")
@@ -142,14 +142,14 @@ merged_tree() {
     git read-tree -i -m --aggressive "$base" "$now" "$tree" && git merge-index -o git-merge-one-file -a >&2 && git write-tree )
 }
 # After merged_tree met a conflict: resolve what is left in its index with conflict marks, and
-# print the tree. $marks gets one line per path: marked, or kept (the lead's version, no marks).
+# print the tree. .3way/marks gets one line per path: marked, or kept (the lead's version, no marks).
 # Fails on a folder against a file, and on any other git error.
 marked_tree() {
-  local dir="$group/.3way" name path m1 m2 m3 o1 o2 o3 mode rc
+  local dir="$group/.3way" marks="$group/.3way/marks" name path m1 m2 m3 o1 o2 o3 mode rc
   name=$(basename "$slice"); rm -rf "$dir" && mkdir "$dir" || return 1
   export GIT_INDEX_FILE="$group/.merge-index"
   git ls-files -u -z > "$dir/unmerged" && [ -s "$dir/unmerged" ] || return 1
-  "$BIN/koji-py" - "$dir/unmerged" "$dir/paths" <<'PY' || return 1
+  : > "$marks" && "$BIN/koji-py" - "$dir/unmerged" "$dir/paths" <<'PY' || return 1
 import sys
 rows = {}
 for e in open(sys.argv[1], "rb").read().split(b"\0"):
@@ -174,13 +174,15 @@ PY
       *)
         : > "$dir/base"; [ "$o1" = - ] || git cat-file blob "$o1" > "$dir/base" || return 1
         git cat-file blob "$o2" > "$dir/lead" && git cat-file blob "$o3" > "$dir/slice" || return 1
-        rc=0; git merge-file -p -L lead -L base -L "slice $name" "$dir/lead" "$dir/base" "$dir/slice" > "$dir/out" 2>/dev/null || rc=$?
+        rc=0; LC_ALL=C git merge-file -p -L lead -L base -L "slice $name" "$dir/lead" "$dir/base" "$dir/slice" > "$dir/out" 2> "$dir/err" || rc=$?
         if [ "$rc" -lt 128 ]; then
           o2=$(git hash-object -w --no-filters "$dir/out") && git update-index --add --cacheinfo "$mode,$o2,$path" || return 1
           [ "$rc" = 0 ] || printf 'marked\t%s\n' "$path" >> "$marks" || return 1
           [ "$m1" != - ] || [ "$m2" = "$m3" ] || printf 'kept\t%s\n' "$path" >> "$marks" || return 1
           continue
-        fi ;;   # 255: a binary file
+        fi
+        # 255 is a binary file, or a real error (Git has one code for both).
+        cat "$dir/err" >&2; grep -q 'annot merge binary' "$dir/err" || return 1 ;;
     esac
     git update-index --add --cacheinfo "$m2,$o2,$path" && printf 'kept\t%s\n' "$path" >> "$marks" || return 1
   done < "$dir/paths"
@@ -309,7 +311,7 @@ case "${1:-}" in
       (cd "$group/$name" && check_tree "$tree" && [ "$(worker_tree)" = "$tree" ]) ||
         die "checkout differs from the base in $group/$name"
     done
-    verify_lead
+    verify_lead "the lead changed while the worktrees were made: drop them and run this again"
     if [ -n "$run" ]; then
       for name in "$@"; do add_line "$run/ahead" "$gate"$'\t'"$group/$name"; done
     fi
@@ -318,7 +320,7 @@ case "${1:-}" in
   patch|verify)
     [ "$#" -eq 2 ] || usage
     find_group "$2"
-    verify_lead
+    verify_lead "the lead changed: use land, which merges a slice into it"
     [ "$1" != verify ] || exit 0
     slice_tree
     tree_diff "$base" "$tree"
@@ -339,24 +341,31 @@ case "${1:-}" in
     verify_private
     slice_tree
     patch="$group/$(basename "$slice").patch"; marks="$group/.marks-$(basename "$slice")"
-    tree_diff "$base" "$tree" > "$patch"
     cd "$lead"
-    if [ -e "$marks" ]; then   # merged before with --3way: close it, never merge it again
-      [ "$(head -n 1 "$marks")" = "applied $tree" ] ||
-        die "the slice changed after its merge, or that merge stopped halfway. Compare the lead with $patch by hand"
+    if [ -e "$marks" ]; then   # an earlier --3way: its state, then the trees of the slice and of the lead before and after
+      read -r state was before after < "$marks"
+      if [ "$state" = applying ]; then   # it was stopped
+        now=$(lead_tree)
+        if [ "$now" = "$before" ]; then rm "$marks"
+        elif [ "$now" != "$after" ]; then die "an earlier land --3way stopped halfway. Before it, the lead was tree $before: compare with git diff $before. Bring $patch in by hand; then the owner can drop the slice"
+        fi
+      fi
+    fi
+    if [ -e "$marks" ]; then   # close it, never merge it again
+      [ "$was" = "$tree" ] || die "the slice changed after its merge. What was merged is in $patch: bring the rest in by hand, undo it in the slice, then land again"
       left=$(unresolved)
       [ -z "$left" ] || die "conflict marks are still in the lead:"$'\n'"$left"
       kept=$(marked_paths kept)
       [ -z "$kept" ] || printf 'the lead kept its own version of these. Check that nothing of the slice is missing:\n%s\n' "$(printf '%s\n' "$kept" | sed 's/^/  /')"
       close_slice; rm "$marks"; echo "landed: $slice"
-      remove_slice "$kept"
+      remove_slice 1   # the patch stays: a mark resolved by hand can lose the slice's side
       exit 0
     fi
+    tree_diff "$base" "$tree" > "$patch"
     if [ -s "$patch" ]; then
-      now=$(lead_tree)
+      now=$(lead_tree); conflict=""
       if ! merged=$(merged_tree 2> "$group/.why"); then
-        if [ -z "$threeway" ] || ! { echo applying > "$marks" && merged=$(marked_tree 2>> "$group/.why"); }; then
-          rm -f "$marks"
+        if [ -z "$threeway" ] || ! merged=$(marked_tree 2>> "$group/.why"); then
           sed 's/^/koji-slices: git: /' "$group/.why" >&2
           echo "koji-slices: changed in both the lead and the slice:" >&2
           LC_ALL=C comm -12 <(git diff-tree -r --name-only --no-renames "$base" "$now" | LC_ALL=C sort) \
@@ -364,22 +373,24 @@ case "${1:-}" in
           hint=""; [ -z "$run" ] || [ -n "$threeway" ] || hint=" (land --3way leaves conflict marks for you)"
           die "the slice does not merge: nothing applied$hint. Bring $patch in by hand, or redo the slice"
         fi
+        conflict=1
       fi
-      refuse() { rm -f "$marks"; die "$1"; }
       added=$(git diff-tree -r --name-only --no-renames --diff-filter=A -z "$now" "$merged" | git check-ignore --stdin -z | tr '\0' ' ') || [ -z "$added" ]
-      [ -z "$added" ] || refuse "the lead now ignores files this slice adds: ${added}— nothing applied"
+      [ -z "$added" ] || die "the lead now ignores files this slice adds: ${added}— nothing applied"
       tree_diff "$now" "$merged" > "$group/.lead-patch"
       if [ -s "$group/.lead-patch" ]; then
-        git apply --check --whitespace=nowarn "$group/.lead-patch" || refuse "files in the lead are in the way: nothing applied"
+        git apply --check --whitespace=nowarn "$group/.lead-patch" || die "files in the lead are in the way: nothing applied"
+        [ -z "$conflict" ] || { echo "applying $tree $now $merged"; cat "$group/.3way/marks"; } > "$marks"
         # Compare the whole lead, not only this slice: its ignore rule can hide a file that landed before.
         if ! git apply --whitespace=nowarn "$group/.lead-patch" || ! after=$(lead_tree) || [ "$after" != "$merged" ]; then
           lost=$(git diff-tree -r --name-only --no-renames "${after:-$now}" "$merged" | tr '\n' ' ')
           put_back || die "cannot put the lead back. Before this call it was tree $now: compare with git diff $now"
-          refuse "the lead would not hold: ${lost}— taken back, nothing applied. Stage these files, or change the ignore rule"
+          rm -f "$marks"
+          die "the lead would not hold: ${lost}— taken back, nothing applied. Stage these files, or change the ignore rule"
         fi
       fi
-      if [ -e "$marks" ]; then
-        { echo "applied $tree"; tail -n +2 "$marks"; } > "$marks.new" && mv "$marks.new" "$marks"
+      if [ -n "$conflict" ]; then
+        { echo "applied $tree $now $merged"; cat "$group/.3way/marks"; } > "$marks.new" && mv "$marks.new" "$marks"
         echo "merged into the lead, not closed: $slice"
         marked_paths marked | sed 's/^/  resolve the conflict marks: /'
         marked_paths kept | sed 's/^/  no marks possible, the lead kept its own version: /'
@@ -403,13 +414,13 @@ case "${1:-}" in
     ! is_closed || die "this slice has landed already, or was dropped"
     [ -d "$slice" ] || { [ -d "$run" ] && open_slices "$run" | cut -f 2- | grep -qxF -- "$slice"; } || die "no such slice: $slice"
     patch="$group/$name.patch"; marks="$group/.marks-$name"
-    close_slice   # first: whatever the worktree holds, it may not block the run any more
-    echo "dropped: $slice"
-    if [ -e "$marks" ]; then
-      left=$(unresolved); rm "$marks"
-      echo "⚠ an earlier land --3way changed the lead, and drop does not undo it${left:+. Conflict marks are still in:}"
-      [ -z "$left" ] || printf '%s\n' "$left"
+    if [ -e "$marks" ]; then   # an open slice is what stops Step 3 from committing marks
+      left=$(unresolved)
+      [ -z "$left" ] || die "conflict marks of this slice are still in the lead, take them out first:"$'\n'"$left"
     fi
+    close_slice   # before the rest: whatever the worktree holds, it may not block the run any more
+    echo "dropped: $slice"
+    if [ -e "$marks" ]; then rm "$marks"; echo "⚠ an earlier land --3way changed the lead, and drop does not undo it"; fi
     if [ ! -d "$slice" ]; then echo "its worktree is gone"; exit 0; fi
     omit=$(cat "$group/.omit")
     set +e; tree=$(set -e; slice_tree >&2; printf '%s\n' "$tree"); rc=$?; set -e   # not in an `if`: that turns set -e off inside
@@ -431,7 +442,7 @@ case "${1:-}" in
       [ "$prior" != "$run" ] || continue
       for path in "$group"/*/; do
         path="${path%/}"
-        [ -d "$path" ] && ! cat "$prior/ahead.landed" "$group/.landed" 2>/dev/null | grep -qxF -- "$path" || continue
+        [ -d "$path" ] && ! grep -qxF -- "$path" "$prior/ahead.landed" "$group/.landed" 2>/dev/null || continue
         echo "⚠ built ahead by an earlier run and not in this checkout: $path (gate $(cat "$group/.gate"), run $prior)"
       done
     done

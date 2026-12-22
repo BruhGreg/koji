@@ -10,10 +10,15 @@ Slices omit local Claude settings, configured private notes and every folder mar
 
 Give each worker its own absolute checkout path and allowed repo-relative paths. Run commands and tests there, with separate build outputs. Workers must leave edits uncommitted, avoid shared Git settings and report all edits and test results. Wait for every worker to finish. Check each `git -C "$SLICE" status --short --ignored` against its report.
 
-From the original lead checkout, inspect each slice for scope: a missing edit, an unexpected file, or an overlap with another slice. Then land them one at a time.
+From the original lead checkout, inspect each slice for scope: a missing edit, an unexpected file, or an overlap with another slice. Inspect every slice before the first `land`: `patch` refuses once the lead has moved.
 
 ```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices patch "<slice path>" | git apply --stat   # refused once the lead has moved: inspect every slice before the first land
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices patch "<slice path>" | git apply --stat
+```
+
+Then land them one at a time.
+
+```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices land "<slice path>"
 ```
 

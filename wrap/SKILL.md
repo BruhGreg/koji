@@ -681,10 +681,11 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 4. **Commit gate** — runs once, after staging and before any commit, in every strategy below. One block resolves the command and runs it: a gate resolved in one block is empty in the next (a fresh shell), and an empty gate would pass without running.
 
-   `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If the block prints `Commit gate: none`, skip to the strategy. It runs the gate against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree). Run the block with `run_in_background`: a gate can outlast a foreground call. Decide only from its `Gate exit:` line: a configured gate without one has failed.
+   `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If the block prints `Commit gate: none`, skip to the strategy. It runs the gate against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree). Run the block with `run_in_background`: a gate can outlast a foreground call. Change and stage nothing until it ends. Decide only from its `Gate exit:` line: a configured gate without one has failed.
 
    ```bash
    source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
+   [ -n "${PROJECT_ROOT:-}" ] || { echo "Gate exit: 1 | koji-detect failed"; exit 1; }   # never "no gate"
    case "${WRAP_COMMIT_GATE:-auto}" in   # empty must mean auto, never "no gate"
      none) GATE="" ;;
      auto) if [ -f "$PROJECT_ROOT/package.json" ] && grep -q '"lint:check"' "$PROJECT_ROOT/package.json"; then GATE="npm run lint:check"; else GATE=""; fi ;;
@@ -693,7 +694,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    if [ -n "$GATE" ]; then echo "Commit gate: configured"; else echo "Commit gate: none"; fi
    if [ -n "$GATE" ]; then
    GATE_LOG=$(mktemp)
-   TREE_BEFORE=$(git -C "$PROJECT_ROOT" diff --binary | cksum)
+   TREE_BEFORE=$( (git -C "$PROJECT_ROOT" diff --binary; git -C "$PROJECT_ROOT" write-tree) | cksum)
    # koji-timeout is real timeout(1) when present and a supervisor otherwise, so
    # the gate is never uncapped and nothing it spawns outlives it.
    GATE_TIMEOUT="${WRAP_COMMIT_GATE_TIMEOUT:-1800}"
@@ -728,7 +729,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
             echo "Commit gate failed (exit 125) — nothing committed."
           fi ;;
    esac
-   TREE_AFTER=$(git -C "$PROJECT_ROOT" diff --binary | cksum)
+   TREE_AFTER=$( (git -C "$PROJECT_ROOT" diff --binary; git -C "$PROJECT_ROOT" write-tree) | cksum)
    if [ "$TREE_BEFORE" = "$TREE_AFTER" ]; then GATE_TOUCHED=no; else GATE_TOUCHED=yes; fi
    echo "Gate exit: $GATE_EXIT | gate modified tracked files: $GATE_TOUCHED"
    if [ "$GATE_EXIT" != 0 ]; then echo "--- gate log (last 20 lines)"; tail -20 "$GATE_LOG"; fi
@@ -736,7 +737,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    fi
    ```
 
-   (`git diff --binary | cksum` fingerprints unstaged changes to *tracked* files only, so a linter writing an untracked `.eslintcache` is not mistaken for a formatter.) Decide:
+   (The checksum covers the staged tree and unstaged changes to *tracked* files only, so a linter writing an untracked `.eslintcache` is not mistaken for a formatter.) Decide:
 
    - `GATE_EXIT=0` and `GATE_TOUCHED=no` → **pass**. Print nothing more.
    - `GATE_EXIT=127` or the log tail shows `command not found` (any gate), or — **only when the gate is a Node command** (`auto`, or a configured command starting with `npm` / `npx` / `node` / `pnpm` / `yarn`) — the log tail shows `Cannot find module` / `ENOENT`, or `package.json` exists but `$PROJECT_ROOT/node_modules` does not → **gate unavailable — skipped**. One warning line; continue as if there were no gate. An unavailable gate never aborts a wrap (a fresh clone must not lose its session log to a missing `node_modules`). A failing `cargo test` or `make check` is never waved through on a Node heuristic.

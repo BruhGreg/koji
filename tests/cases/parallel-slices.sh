@@ -497,6 +497,7 @@ test_a_new_run_names_the_slices_of_an_earlier_one_and_leaves_them_there() {
   assert_eq "" "$("$SLICES" left "$R")" "a gate of the earlier run can never stop this one"; assert_contains "$A (built" "$("$SLICES" left "$old")"
   echo kept > "$A/ignored"; R=$old; _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -d "$A" ]; assert_exit 0 $?
   R="$TMP/earlier-2"; _from "$L" earlier "$R" > "$TMP/out"; assert_file_not_contains "$A (" "$TMP/out" "it landed, its folder stayed"
+  rm "$(dirname "$A")/.landed"; _from "$L" earlier "$R" > "$TMP/out"; assert_file_not_contains "$A (" "$TMP/out" "landed by a koji without the group record"
   rm -rf "$old"; _from "$L" earlier "$R" > "$TMP/out"; assert_file_contains "$B (gate g1" "$TMP/out" "also when the run folder is gone"
 }
 
@@ -603,11 +604,30 @@ test_drop_closes_the_record_whatever_the_worktree_holds() {
   git -C "$L" worktree remove --force "$A"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "" "$("$SLICES" left "$R")"
   _ahead drop-norun || { _fail setup; return; }
   echo wip > "$A/old"; echo x > "$A/ignored"; rm -r "$R"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"
-  mkdir "$R"; assert_eq "" "$(_from "$L" earlier "$R")" "no later run names it"
+  mkdir "$R.next"; assert_eq "" "$(_from "$L" earlier "$R.next")" "no later run names it"
   _ahead drop-marks || { _fail setup; return; }
   echo slice > "$A/old"; echo lead > "$L/old"; _close; _from "$L" land --3way "$A" > /dev/null 2>&1; _drop
-  assert_exit 0 "$RC"; assert_file_contains "Conflict marks are still in" "$TMP/out"
+  assert_exit 1 "$RC" "Step 3 must not commit the marks"; assert_file_contains "conflict marks of this slice are still in the lead" "$TMP/out"; assert_contains "$A" "$("$SLICES" left "$R")"
+  echo lead > "$L/old"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "" "$("$SLICES" left "$R")"; assert_file_contains "+slice" "$A.patch"
   _start drop-start api ui || { _fail setup; return; }
   _from "$L" drop "$A" > "$TMP/out" 2>&1; assert_exit 0 $?; [ ! -d "$A" ]; assert_exit 0 $?
   _from "$L" drop "$(dirname "$A")/nope" > "$TMP/out" 2>&1; assert_exit 1 $? "no such slice"
+}
+
+test_a_merge_with_marks_never_loses_the_only_copy() {
+  local n; _ahead undo || { _fail setup; return; }
+  sed 's/^5$/slice/;s/^30$/clean/' "$L/long" > "$A/long"; sed 's/^5$/fix/' "$L/long" > "$TMP/l"; cp "$TMP/l" "$L/long"; _close
+  _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $?; assert_file_contains clean "$L/long"
+  cp "$TMP/l" "$L/long"; _land; assert_exit 0 "$RC"; [ ! -d "$A" ]; assert_exit 0 $?   # the lead took its own file back
+  assert_file_contains "+clean" "$A.patch" "the slice's side stays in the patch"; assert_file_contains "$A.patch" "$TMP/out"
+}
+
+test_a_land_3way_that_was_stopped_can_go_on() {
+  local m now tree after; _ahead stopped || { _fail setup; return; }; m="$(dirname "$A")/.marks-next"
+  echo slice > "$A/old"; echo lead > "$L/old"; _close
+  _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $?; read -r _ tree now after < "$m"
+  sed '1s/^applied/applying/' "$m" > "$TMP/m"; cp "$TMP/m" "$m"
+  _land; assert_exit 1 "$RC"; assert_file_contains "conflict marks are still in" "$TMP/out" "stopped after the apply: go on"
+  echo lead > "$L/old"; _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "stopped before it: merge again"; assert_file_contains "<<<<<<< lead" "$L/old"
+  cp "$TMP/m" "$m"; echo half > "$L/old"; _land; assert_exit 1 "$RC"; assert_file_contains "git diff $now" "$TMP/out" "in between: say where to look"
 }

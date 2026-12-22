@@ -541,7 +541,7 @@ Options:
 
 **"One more round"** → `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop grant "$RUN_DIR" plan`, read `ROUND` and the mode with `koji-loop get "$RUN_DIR" plan round` and `… mode`, then go on as Checkpoint option 2: 2d-1 first when the mode is `step-back`, then 2d.
 
-**"Lock, then the arbiter rules"** → Step 3 as for "Lock now", then the [arbiter](references/judge.md) on the path it saved, then Step 4. `<who>` is the setup's `arbiter`; the owner may name another CLI, model or effort. The same file resolves the open notes of any saved plan. Step 3 records unresolved notes as a dated erratum on unattended runs.
+**"Lock, then the arbiter rules"** → Step 3 as for "Lock now", then the [arbiter](references/judge.md) on the path it saved, then Step 4. `<who>` is what `koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" arbiter` prints; the owner may name another CLI, model or effort. The same file resolves the open notes of any saved plan. Step 3 records unresolved notes as a dated erratum on unattended runs.
 
 **Options 1 and 2 lock, through Step 3**, which finds the last real draft itself: `ROUND` is already past the limit here. **Option 3** writes nothing; on a seeded run, say that the saved plan is untouched.
 

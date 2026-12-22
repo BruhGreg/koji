@@ -315,11 +315,15 @@ test_the_arbiter_comes_from_the_saved_plan_and_keeps_its_own_model() {
   for sh in bash zsh; do
     command -v "$sh" >/dev/null || continue
     _arb 'codex|xhigh|max|opus|codex|none'; assert_exit 0 "$RC" "$out"
-    assert_contains "a fresh lead reviewer, effort max, model opus" "$out"; [ ! -e "$d/call" ]; assert_exit 0 $? "no outside call"
+    assert_contains "a fresh lead reviewer, effort max, model opus, 1800 s" "$out"; [ ! -e "$d/call" ]; assert_exit 0 $? "no outside call"
     # The run allows codex only: the arbiter is its own choice, with its own model and effort.
     _arb 'codex|xhigh|max|opus|codex|none|arbiter=agy:gemini-4-carbon:high'; assert_exit 0 "$RC" "$out"
     assert_file_contains "1800 high $d $d/run/judge.provider --expect prose --only agy | gemini-4-carbon" "$d/call"
     assert_file_contains "a gap" "$d/prompt"; assert_eq ruling "$(cat "$d/run/judge.md")"
+    printf '#!/bin/sh\necho "none - — quota" > "%s/run/judge.provider"\necho half a reply\nexit 75\n' "$d" > "$d/koji/bin/koji-outside-exec"; rm "$d/run/judge.md"
+    _arb 'codex|xhigh|max|opus|codex|none|arbiter=agy:gemini-4-carbon:high'; assert_exit 1 "$RC"; assert_contains "Arbiter unavailable: none - — quota" "$out"
+    [ ! -e "$d/run/judge.md" ]; assert_exit 0 $? "a failed call leaves no ruling"
+    printf '#!/bin/sh\necho "$@ | $KOJI_AGY_MODEL" > "%s/call"\ncat > "%s/prompt"\necho ruling\n' "$d" "$d" > "$d/koji/bin/koji-outside-exec"
     _arb 'not a tuple'; assert_exit 1 "$RC" "no arbiter is guessed"
   done
 }
