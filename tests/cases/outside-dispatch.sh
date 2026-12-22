@@ -309,6 +309,7 @@ test_verdict_expect_needs_a_verdict_line() {
   _run verdict FAKE_AGY_MODE=prose FAKE_CODEX_MODE=verdict
   assert_exit 0 "$RC" "codex's VERDICT reply"
   assert_contains "codex xhigh — answered after agy" "$(_line1)" "agy's prose without VERDICT moved on"
+  assert_contains "must say AGREE, PARTIAL or DISAGREE" "$(_line1)" "the record names the words"
   _setup agy codex
   _run verdict FAKE_AGY_MODE=verdict
   assert_contains "agy xhigh — ok" "$(_line1)" "agy's VERDICT reply is accepted"
