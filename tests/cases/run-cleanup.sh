@@ -785,10 +785,11 @@ test_finish_counts_the_run_folders_it_removes() {
   _proj
   local A B C out d; A=$(_run); B=$(_run); C=$(_run)
   for d in "$A" "$B" "$C"; do _sc snap "$d" >/dev/null; dd if=/dev/zero of="$d/data" bs=1024 count=2048 2>/dev/null; done
+  d=$(mktemp -d "$TMP/tmp/new.XXXXXX"); _sc mark "$C" "$d"   # before A and B go: Linux gives a new folder their inode, and C's snapshot knows it
   _done "$A"; _done "$B"; _done "$C"
   out=$(_sc finish "$A" "$B"); _gone "$A" && _gone "$B"; assert_exit 0 $? "both go"
   assert_contains "removed 2 (4 MB)" "$out" "each run folder once, with its size"
-  d=$(mktemp -d "$TMP/tmp/new.XXXXXX"); _sc mark "$C" "$d"; : > "$C/keep"
+  : > "$C/keep"
   assert_contains "kept everything" "$(_sc finish "$C")"; rm "$C/keep"
   assert_contains "removed 2 (2 MB)" "$(_sc finish "$C")" "a marked folder and the run folder"
 }
