@@ -189,13 +189,8 @@ PY
   git write-tree
 }
 marked_paths() { sed -n "s/^$1	//p" "$marks"; }   # marked_paths marked|kept
-# Those of the marked files where koji's own marks still stand.
-unresolved() {
-  local path
-  marked_paths marked | while IFS= read -r path; do
-    [ ! -f "$path" ] || ! grep -qE "^(<<<<<<< lead|>>>>>>> slice $(basename "$slice"))" "$path" || printf '  %s\n' "$path"
-  done
-}
+# Files of the lead where koji's marks still stand. All of it: a conflicted file can have moved.
+unresolved() { git grep -lE --untracked -e "^(<<<<<<< lead|>>>>>>> slice $(basename "$slice"))" | sed 's/^/  /' || :; }
 # The landed or dropped worktree goes, unless something would be lost. $1: keep the patch.
 remove_slice() {
   local why path others records

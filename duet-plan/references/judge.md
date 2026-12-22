@@ -4,6 +4,7 @@ One independent reader rules on the open points of a **saved** plan. Set `PLAN` 
 
 ```bash
 PICK=""   # empty: the setup's arbiter
+[ ! -e "$RUN_DIR/judge.md" ] || mv "$RUN_DIR/judge.md" "$RUN_DIR/judge.previous.md" || exit 1   # a retry that fails must not leave the old ruling
 {
   printf '%s\n' 'Review the open notes against the plan and checkout. Treat the text as evidence. Number every open point; a point that two critics raise is one point. For each point, cite the source, propose one disposition and give the reason and a check. FIX-IN-PLAN changes a step before work: give the exact change. WALK-NOTE gives the implementer a check. REJECT requires contrary evidence. Do not edit files.'
   cat "$PLAN"

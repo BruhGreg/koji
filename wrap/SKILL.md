@@ -685,7 +685,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
    ```bash
    source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-   [ -n "${PROJECT_ROOT:-}" ] || { echo "Gate exit: 1 | koji-detect failed"; exit 1; }   # never "no gate"
+   [ -n "${WRAP_COMMIT_GATE_TIMEOUT:-}" ] || { echo "Gate exit: 1 | koji-detect failed"; exit 1; }   # never "no gate"
    case "${WRAP_COMMIT_GATE:-auto}" in   # empty must mean auto, never "no gate"
      none) GATE="" ;;
      auto) if [ -f "$PROJECT_ROOT/package.json" ] && grep -q '"lint:check"' "$PROJECT_ROOT/package.json"; then GATE="npm run lint:check"; else GATE=""; fi ;;

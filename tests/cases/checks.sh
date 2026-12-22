@@ -143,5 +143,5 @@ test_gate_sees_a_file_staged_while_it_runs() {
   _gate_setup staged
   printf '#!/bin/sh\necho later > late; git add late\n' > "$REP/verify"
   out=$(cd "$REP" && bash "$TMP/gate.sh" 2>&1); assert_contains "Gate exit: 0 | gate modified tracked files: yes" "$out"
-  out=$(cd "$TMP" && KOJI="$TMP/none" bash "$TMP/gate.sh" 2>&1); assert_exit 1 $?; assert_contains "Gate exit: 1" "$out"; assert_not_contains "Commit gate: none" "$out" "no settings is not 'no gate'"
+  out=$(cd "$TMP" && PROJECT_ROOT="$TMP" KOJI="$TMP/none" bash "$TMP/gate.sh" 2>&1); assert_exit 1 $?; assert_contains "Gate exit: 1" "$out"; assert_not_contains "Commit gate: none" "$out" "no settings is not 'no gate'"
 }

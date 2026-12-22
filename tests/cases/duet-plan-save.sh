@@ -320,7 +320,7 @@ test_the_arbiter_comes_from_the_saved_plan_and_keeps_its_own_model() {
     _arb 'codex|xhigh|max|opus|codex|none|arbiter=agy:gemini-4-carbon:high'; assert_exit 0 "$RC" "$out"
     assert_file_contains "1800 high $d $d/run/judge.provider --expect prose --only agy | gemini-4-carbon" "$d/call"
     assert_file_contains "a gap" "$d/prompt"; assert_eq ruling "$(cat "$d/run/judge.md")"
-    printf '#!/bin/sh\necho "none - — quota" > "%s/run/judge.provider"\necho half a reply\nexit 75\n' "$d" > "$d/koji/bin/koji-outside-exec"; rm "$d/run/judge.md"
+    printf '#!/bin/sh\necho "none - — quota" > "%s/run/judge.provider"\necho half a reply\nexit 75\n' "$d" > "$d/koji/bin/koji-outside-exec"
     _arb 'codex|xhigh|max|opus|codex|none|arbiter=agy:gemini-4-carbon:high'; assert_exit 1 "$RC"; assert_contains "Arbiter unavailable: none - — quota" "$out"
     [ ! -e "$d/run/judge.md" ]; assert_exit 0 $? "a failed call leaves no ruling"
     printf '#!/bin/sh\necho "$@ | $KOJI_AGY_MODEL" > "%s/call"\ncat > "%s/prompt"\necho ruling\n' "$d" "$d" > "$d/koji/bin/koji-outside-exec"

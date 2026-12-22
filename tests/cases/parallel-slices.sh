@@ -608,7 +608,8 @@ test_drop_closes_the_record_whatever_the_worktree_holds() {
   _ahead drop-marks || { _fail setup; return; }
   echo slice > "$A/old"; echo lead > "$L/old"; _close; _from "$L" land --3way "$A" > /dev/null 2>&1; _drop
   assert_exit 1 "$RC" "Step 3 must not commit the marks"; assert_file_contains "conflict marks of this slice are still in the lead" "$TMP/out"; assert_contains "$A" "$("$SLICES" left "$R")"
-  echo lead > "$L/old"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "" "$("$SLICES" left "$R")"; assert_file_contains "+slice" "$A.patch"
+  mv "$L/old" "$L/renamed"; _drop; assert_exit 1 "$RC" "also in a file that moved"; assert_file_contains "  renamed" "$TMP/out"
+  echo lead > "$L/renamed"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "" "$("$SLICES" left "$R")"; assert_file_contains "+slice" "$A.patch"
   _start drop-start api ui || { _fail setup; return; }
   _from "$L" drop "$A" > "$TMP/out" 2>&1; assert_exit 0 $?; [ ! -d "$A" ]; assert_exit 0 $?
   _from "$L" drop "$(dirname "$A")/nope" > "$TMP/out" 2>&1; assert_exit 1 $? "no such slice"
