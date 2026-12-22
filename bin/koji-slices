@@ -145,8 +145,8 @@ merged_tree() {
 # print the tree. .3way/marks gets one line per path: marked, or kept (the lead's version, no marks).
 # Fails on a folder against a file, and on any other git error.
 marked_tree() {
-  local dir="$group/.3way" marks="$group/.3way/marks" name path m1 m2 m3 o1 o2 o3 mode rc
-  name=$(basename "$slice"); rm -rf "$dir" && mkdir "$dir" || return 1
+  local dir="$group/.3way" marks="$group/.3way/marks" path m1 m2 m3 o1 o2 o3 mode rc
+  rm -rf "$dir" && mkdir "$dir" || return 1
   export GIT_INDEX_FILE="$group/.merge-index"
   git ls-files -u -z > "$dir/unmerged" && [ -s "$dir/unmerged" ] || return 1
   : > "$marks" && "$BIN/koji-py" - "$dir/unmerged" "$dir/paths" <<'PY' || return 1
@@ -174,7 +174,7 @@ PY
       *)
         : > "$dir/base"; [ "$o1" = - ] || git cat-file blob "$o1" > "$dir/base" || return 1
         git cat-file blob "$o2" > "$dir/lead" && git cat-file blob "$o3" > "$dir/slice" || return 1
-        rc=0; LC_ALL=C git merge-file -p -L lead -L base -L "slice $name" "$dir/lead" "$dir/base" "$dir/slice" > "$dir/out" 2> "$dir/err" || rc=$?
+        rc=0; LC_ALL=C git merge-file -p -L "lead $(mark_tag)" -L base -L "slice $(mark_tag)" "$dir/lead" "$dir/base" "$dir/slice" > "$dir/out" 2> "$dir/err" || rc=$?
         if [ "$rc" -lt 128 ]; then
           o2=$(git hash-object -w --no-filters "$dir/out") && git update-index --add --cacheinfo "$mode,$o2,$path" || return 1
           [ "$rc" = 0 ] || printf 'marked\t%s\n' "$path" >> "$marks" || return 1
@@ -189,8 +189,13 @@ PY
   git write-tree
 }
 marked_paths() { sed -n "s/^$1	//p" "$marks"; }   # marked_paths marked|kept
-# Files of the lead where koji's marks still stand. All of it: a conflicted file can have moved.
-unresolved() { git grep -lE --untracked -e "^(<<<<<<< lead|>>>>>>> slice $(basename "$slice"))" | sed 's/^/  /' || :; }
+# Files of the lead where the marks of this slice still stand: every file Git could commit, as a
+# conflicted file can have moved. The tag is this slice's own, so nothing else can match.
+mark_tag() { printf '(koji %s/%s)' "${group##*.}" "$(basename "$slice")"; }
+unresolved() {
+  git ls-files -z -co --exclude-standard > "$group/.files" || die "cannot list the files of the lead"
+  xargs -0 grep -lsF -e "<<<<<<< lead $(mark_tag)" -e ">>>>>>> slice $(mark_tag)" -- /dev/null < "$group/.files" | LC_ALL=C sort -u | sed 's/^/  /' || :
+}
 # The landed or dropped worktree goes, unless something would be lost. $1: keep the patch.
 remove_slice() {
   local why path others records
@@ -200,7 +205,7 @@ remove_slice() {
   if [ -s "$patch" ] && [ -n "$1" ]; then echo "removed the worktree; its changes are in $patch"
   else rm -f "$patch"; echo "removed the worktree: $([ -n "$1" ] && echo "it had no changes" || echo "everything in it has landed")"; fi
   # The records go with the last slice, when nothing else is left.
-  records=(.lead .omit .base .source-tree .run .gate .why .lead-patch .merge .merge-index .3way .landed)
+  records=(.lead .omit .base .source-tree .run .gate .why .lead-patch .merge .merge-index .3way .files .landed)
   others=(); for path in "${records[@]}"; do others+=(! -name "$path"); done
   others=$(find "$group" -mindepth 1 -maxdepth 1 "${others[@]}")
   if [ -z "$others" ]; then

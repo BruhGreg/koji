@@ -16,7 +16,7 @@
 #   cross     … + koji-duet-findings-check --cross
 #   consult   … + koji-duet-findings-check --consult
 #   arbiter   … + koji-duet-findings-check --arbiter (requires a pinned CLI and setup)
-#   verdict   koji-codex-classify --prose (a last line VERDICT: AGREE, PARTIAL or DISAGREE on a clean exit)
+#   verdict   koji-codex-classify --prose (the last VERDICT line says AGREE, PARTIAL or DISAGREE, on a clean exit)
 #   prose     a non-blank reply on a clean exit (default)
 # --only pins one provider. The /duet-impl consult uses it: only the provider
 # that raised a HIGH may withdraw it, so it must never fall back to another.
@@ -103,7 +103,7 @@ koji_harness_guard koji-outside-exec || exit $?
 REPLAY=0
 if [ "${1:-}" = "--replay" ]; then REPLAY=1; shift; fi
 USAGE="usage: koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect findings|cross|consult|arbiter|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude] [--setup <file> [--angle single|1-5]] [--replay]
-  --expect verdict: the reply ends with VERDICT: AGREE, PARTIAL or DISAGREE"
+  --expect verdict: the last VERDICT line of the reply must say AGREE, PARTIAL or DISAGREE"
 [ "$#" -ge 4 ] || { echo "$USAGE" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"; RECORD="$4"; shift 4
 EXPECT=""; ONLY=""; LEG=""; HAS_ONLY=0; HAS_LEG=0

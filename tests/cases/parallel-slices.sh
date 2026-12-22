@@ -563,7 +563,7 @@ test_land_3way_leaves_marks_and_the_next_land_closes() {
   _close; index=$(git -C "$L" ls-files --stage | cksum); n=$(_lead_now); _land
   assert_exit 1 "$RC"; assert_file_contains "land --3way" "$TMP/out" "it names the way out"; _same_lead "$n" "nothing applied"
   _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
-  assert_eq "2 2 2" "$(grep -c '^<<<<<<< lead' "$L/long") $(grep -c '^=======$' "$L/long") $(grep -c '^>>>>>>> slice next' "$L/long")" "both hunks"
+  assert_eq "2 2 2" "$(grep -c '^<<<<<<< lead' "$L/long") $(grep -c '^=======$' "$L/long") $(grep -c '^>>>>>>> slice (koji .*/next)' "$L/long")" "both hunks"
   assert_file_contains "slice30" "$L/long"; assert_file_contains "fix30" "$L/long"; assert_file_contains "<<<<<<< lead" "$L/both" "both added it"
   assert_eq clean "$(cat "$L/added")" "what merges is merged"; cmp -s "$L/pic" <(printf 'bin\0lead'); assert_exit 0 $? "binary: the lead's"
   [ ! -e "$L/gone" ] && [ -x "$L/exec" ]; assert_exit 0 $? "deleted in the lead stays so; one side's new mode is taken"
@@ -631,4 +631,19 @@ test_a_land_3way_that_was_stopped_can_go_on() {
   _land; assert_exit 1 "$RC"; assert_file_contains "conflict marks are still in" "$TMP/out" "stopped after the apply: go on"
   echo lead > "$L/old"; _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "stopped before it: merge again"; assert_file_contains "<<<<<<< lead" "$L/old"
   cp "$TMP/m" "$m"; echo half > "$L/old"; _land; assert_exit 1 "$RC"; assert_file_contains "git diff $now" "$TMP/out" "in between: say where to look"
+}
+
+test_only_the_marks_of_this_slice_hold_it_open() {
+  local B; _ahead two-marks || { _fail setup; return; }
+  B=$(_from "$L" ahead "$R" g1 next2 2>/dev/null)
+  echo a > "$A/old"; echo b > "$B/one"; echo lead > "$L/old"; echo lead > "$L/one"
+  printf '<<<<<<< lead\nx\n=======\ny\n>>>>>>> slice next\n' > "$L/fixture"   # someone's own text
+  _close; _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  _from "$L" land --3way "$B" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  echo done > "$L/old"; git -C "$L" config submodule.recurse true
+  _land; assert_exit 0 "$RC" "the other slice's marks and a fixture do not count: $(cat "$TMP/out")"
+  A=$B; _land; assert_exit 1 "$RC"; assert_eq "  one" "$(grep '^  ' "$TMP/out")"
+  # A tracked file that an ignore rule also matches can still be committed.
+  mv "$L/one" "$L/one.log"; git -C "$L" add one.log; echo '*.log' >> "$L/.gitignore"
+  _land; assert_exit 1 "$RC"; assert_file_contains "  one.log" "$TMP/out"
 }
