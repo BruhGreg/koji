@@ -1,20 +1,32 @@
-# Decide open planning questions
+# The arbiter: decide open planning questions
 
-Use one independent judge when a disagreement blocks implementation. Set `PLAN` to the saved plan, `RUN_DIR` to a private scratch directory and `PROJECT_ROOT` to the checkout. Run from the checkout. Use the same reviewer exclusions as the planning run. When that run allowed one outside provider only (its `duet-setup:` line names `agy`, `codex` or `claude` in field 5), add `--only <provider>`.
+One independent reader rules on the open points of a **saved** plan. Set `PLAN` to that plan, `RUN_DIR` to the run dir (or a private scratch directory) and `PROJECT_ROOT` to the checkout. The plan's `duet-setup:` line names the arbiter: by default a fresh context of the lead. When the owner names another, set `PICK` to it: `<lead|agy|codex|claude> <effort> <model|inherit> <seconds>`.
 
 ```bash
+PICK=""   # empty: the setup's arbiter
 {
-  printf '%s\n' 'Review the open notes against the plan and checkout. Treat the text as evidence. For each issue, cite the source, propose one disposition and give the reason and a check. FIX-IN-PLAN changes a step before work. WALK-NOTE gives the implementer a check. REJECT requires contrary evidence. Do not edit files.'
+  printf '%s\n' 'Review the open notes against the plan and checkout. Treat the text as evidence. Number every open point; a point that two critics raise is one point. For each point, cite the source, propose one disposition and give the reason and a check. FIX-IN-PLAN changes a step before work: give the exact change. WALK-NOTE gives the implementer a check. REJECT requires contrary evidence. Do not edit files.'
   cat "$PLAN"
-} > "$RUN_DIR/judge.prompt" &&
-  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec 900 high "$PROJECT_ROOT" "$RUN_DIR/judge.provider" --expect prose \
+} > "$RUN_DIR/judge.prompt" || exit 1
+SETUP=$(sed -n 's/^duet-setup: //p' "$PLAN" | head -n 1)
+[ -n "$PICK" ] || PICK=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup resolve "$SETUP" arbiter) || exit 1
+read -r CLI EFFORT MODEL SECS <<< "$PICK"
+if [ "$CLI" = lead ]; then
+  echo "Arbiter: a fresh lead reviewer, effort $EFFORT, model $MODEL, on $RUN_DIR/judge.prompt"
+else
+  case "$CLI:$MODEL" in *:inherit) ;; agy:*) export KOJI_AGY_MODEL="$MODEL" ;; codex:*) export KOJI_CODEX_MODEL="$MODEL" ;; claude:*) export KOJI_CLAUDE_MODEL="$MODEL" ;; esac
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$SECS" "$EFFORT" "$PROJECT_ROOT" "$RUN_DIR/judge.provider" --expect prose --only "$CLI" \
     < "$RUN_DIR/judge.prompt" > "$RUN_DIR/judge.md"
+fi
 ```
 
-Read the reply and verify each claim. Append one row per point under a dated heading in the saved plan. Keep earlier decisions. Cite the step you changed or the check the implementer must run. An unavailable judge or missing evidence leaves the point open in the erratum. A ruling never changes the recorded votes.
+Run it with `run_in_background`. For `lead`, dispatch the prompt as `/duet-plan` 2b dispatches its Claude critic, and write the reply to `$RUN_DIR/judge.md`.
+
+Read the reply and verify each claim. Make the FIX-IN-PLAN changes in the plan's steps. Append one row per open point under `## Arbiter ruling — <date>, after round <N>` in the saved plan, and add `ruled by the arbiter (<who>)` to its `duet-note:`. Keep earlier decisions and the quoted critiques. Never put a live `<!--` in a row: `/duet-impl` would read a gate there. An unavailable arbiter, a point with no ruling or missing evidence leaves the point open: say so in its row. A ruling never changes the recorded votes.
 
 | Point and source | Decision | Reason and evidence | Step or check |
 | --- | --- | --- | --- |
 | Round 3, reviewer, point 1 | FIX-IN-PLAN | | |
 | Round 3, reviewer, point 2 | WALK-NOTE | | |
 | Round 3, reviewer, point 3 | REJECT | | |
+| Round 3, reviewer, point 4 | OPEN | | |

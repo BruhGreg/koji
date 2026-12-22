@@ -507,6 +507,7 @@ The round before the last ended without a lock. Run the pair barrier first in pa
 
 1. **"Lock now: the open points go under ## Open notes"** → Step 3, which saves the last draft and its round's open points.
 2. **"One more round (the last)"** → 2d-1 first when `koji-loop get "$RUN_DIR" plan mode` prints `step-back`, then 2d.
+3. **"Lock, then the arbiter (<who>) rules on the open points"** → as under Deadlock.
 
 ### Deadlock at round limit
 
@@ -530,7 +531,7 @@ Question: "Planning consensus not reached after <the printed round limit> rounds
 Body: include the last 2 rounds' verdicts, the `Plan size:` line and a 1-paragraph summary of the disagreement
 Options:
   1. "Lock the drafter's last plan as-is (override the reviewer)"
-  2. "Lock the reviewer's recommended version (extract from last critique)"
+  2. "Lock, then the arbiter (<who>) rules on the open points"   ← offered only when 2d-0 printed LIMIT
   3. "Abort and discard"
   4. "Wait and retry the outside-voice lock gate"   ← offered only when the deadlock came from the lock gate:
      resets LOCK_WAITS=0 and re-dispatches the lock gate's codex leg (same $PROMPT_TXT); back-off resumes
@@ -540,23 +541,22 @@ Options:
 
 **"One more round"** → `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop grant "$RUN_DIR" plan`, read `ROUND` and the mode with `koji-loop get "$RUN_DIR" plan round` and `… mode`, then go on as Checkpoint option 2: 2d-1 first when the mode is `step-back`, then 2d.
 
-To resolve open notes before implementation, use the [judge command and decision ledger](references/judge.md). Step 3 records unresolved notes as a dated erratum on unattended runs.
+**"Lock, then the arbiter rules"** → Step 3 as for "Lock now", then the [arbiter](references/judge.md) on the path it saved, then Step 4. `<who>` is the setup's `arbiter`; the owner may name another CLI, model or effort. The same file resolves the open notes of any saved plan. Step 3 records unresolved notes as a dated erratum on unattended runs.
 
-**Options 1 and 2 lock, through Step 3.** `ROUND` is already past the limit here, so Step 3 never reads `round-${ROUND}-${LEAD_CLI}.md`: option 1 saves the last real draft, which Step 3 finds itself. For **option 2**, first write the chosen version — the last draft with the last critique's recommendations applied, as a full plan with no `VERDICT` line — to `$RUN_DIR/final-body.md` with the Write tool; Step 3 saves that file. **Option 3** writes nothing; on a seeded run, say that the saved plan is untouched.
+**Options 1 and 2 lock, through Step 3**, which finds the last real draft itself: `ROUND` is already past the limit here. **Option 3** writes nothing; on a seeded run, say that the saved plan is untouched.
 
-**Pair mode:** run the pair barrier first. The body lists every counted critic's verdict — the main slot, the lead-family critic on `both`, and the second outside critic. For option 2, when more than one critic recommended changes, first ask which critic's version to lock (one short `AskUserQuestion`), then write that version to `final-body.md`.
+**Pair mode:** run the pair barrier first. The body lists every counted critic's verdict — the main slot, the lead-family critic on `both`, and the second outside critic.
 
 ## Step 3 — Save the plan
 
-When CONSENSUS=1 (or the user picked "Lock now" at the checkpoint, or option 1 or 2 above):
+When CONSENSUS=1 (or the user picked a lock at the checkpoint, or option 1 or 2 above):
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
 LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 # The body to save. Never round-${ROUND}-${LEAD_CLI}.md as given: at a deadlock ROUND
 # is already past the limit, and that file does not exist. The last real draft
-# is the highest-numbered round file (parameter expansion only — render-safe);
-# deadlock option 2 wrote its chosen version to final-body.md first.
+# is the highest-numbered round file (parameter expansion only — render-safe).
 LAST=0
 while IFS= read -r f; do   # find, not a glob: zsh stops on a glob that matches nothing
   [ -f "$f" ] || continue
@@ -567,16 +567,13 @@ done < <(find "$RUN_DIR" -maxdepth 1 -name "round-*-${LEAD_CLI}.md")
 ROUND="$LAST"   # the round the saved plan comes from: the front matter and the report
 SEEDED=0; [ -f "$RUN_DIR/seed.path" ] && SEEDED=1
 BODY_FILE="$RUN_DIR/final-body.out"
-if [ "$SEEDED" = 1 ] && [ ! -f "$RUN_DIR/final-body.md" ] && [ "$ROUND" = 1 ]; then
+if [ "$SEEDED" = 1 ] && [ "$ROUND" = 1 ]; then
   # Locked unchanged: the saved plan's own bytes, never a cleaned copy. A failed
   # copy could leave a truncated body that passes the guard below.
   cp "$RUN_DIR/seed-body.md" "$BODY_FILE" \
     || { touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not copy the saved plan's body — nothing was written"; exit 1; }
 else
   SRC="$RUN_DIR/round-${ROUND}-${LEAD_CLI}.md"
-  # By existence, not size: an empty option-2 version must fail below, never
-  # fall back to the author's draft the user just chose against.
-  [ -f "$RUN_DIR/final-body.md" ] && SRC="$RUN_DIR/final-body.md"
   # Strip trailing VERDICT line(s) so the saved file is clean — the same widened
   # shape koji-duet-verdict reads (markdown emphasis, quotes, headings, inline
   # code), so a decorated vote is stripped too.
@@ -595,12 +592,9 @@ if ! grep -q '[^[:space:]]' "$BODY_FILE" 2>/dev/null; then
 fi
 # Open notes: the PARTIAL and DISAGREE points of the saved draft's round — a
 # lock past the bar, "Lock now" at the checkpoint, or a lock without consensus —
-# each open critique quoted whole, since Step 5 deletes the run dir. Not for
-# option 2: its version already applies the reviewer's points.
-if [ ! -f "$RUN_DIR/final-body.md" ]; then
-  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE" \
-    || { touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not add the open notes"; exit 1; }
-fi
+# each open critique quoted whole, since Step 5 deletes the run dir.
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE" \
+  || { touch "$RUN_DIR/keep"; echo "SAVE FAILED: could not add the open notes"; exit 1; }
 
 # The run's duet setup for the header. Fresh shell: read the run file, never a
 # Step 1 variable. A missing file is lost run state — stop rather than mislabel

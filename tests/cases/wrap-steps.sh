@@ -185,19 +185,19 @@ test_wrap_blocks_that_use_detected_variables_source_koji_detect_first() {
 
 test_wrap_commit_gate_timeout_config_and_prune_list_only() {
   _setup
-  # Default is 300
+  # Default is 1800
   local t; t=$(cd "$M" && eval "$("$KOJI/bin/koji-detect")" && printf '%s' "$WRAP_COMMIT_GATE_TIMEOUT")
-  assert_eq "300" "$t" "default WRAP_COMMIT_GATE_TIMEOUT"
+  assert_eq "1800" "$t" "default WRAP_COMMIT_GATE_TIMEOUT"
   # Configured positive int overrides default
   printf 'wrap:\n  commit_gate_timeout: 450\n' > "$M/.koji.yaml"
   t=$(cd "$M" && eval "$("$KOJI/bin/koji-detect")" && printf '%s' "$WRAP_COMMIT_GATE_TIMEOUT")
   assert_eq "450" "$t" "configured WRAP_COMMIT_GATE_TIMEOUT"
-  # Invalid values fall back to 300
+  # Invalid values fall back to 1800
   local bad
   for bad in 0 00 -5 abc 99999999999999999999; do
     printf 'wrap:\n  commit_gate_timeout: %s\n' "$bad" > "$M/.koji.yaml"
     t=$(cd "$M" && eval "$("$KOJI/bin/koji-detect")" && printf '%s' "$WRAP_COMMIT_GATE_TIMEOUT")
-    assert_eq "300" "$t" "invalid ($bad) falls back to 300"
+    assert_eq "1800" "$t" "invalid ($bad) falls back to 1800"
   done
   assert_file_contains 'WRAP_COMMIT_GATE_TIMEOUT' "$KOJI/wrap/SKILL.md" "wrap uses configured timeout"
   assert_file_contains 'koji-run-keep prune || true' "$KOJI/wrap/SKILL.md" "wrap runs list-only prune"

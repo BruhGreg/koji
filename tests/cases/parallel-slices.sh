@@ -521,3 +521,93 @@ test_land_keeps_a_worktree_that_holds_more() {
   _ahead nothing || { _fail setup; return; }
   _close; _land; assert_exit 0 "$RC" "a slice without changes: $(cat "$TMP/out")"; [ ! -d "$A" ]; assert_exit 0 $?
 }
+
+_start() {   # _start <dir> <name>... — a lead and its `start` slices; sets L and A (the first)
+  L="$TMP/$1"; shift
+  _slice_repo "$L" || return 1; L=$(git -C "$L" rev-parse --show-toplevel)
+  A=$(_from "$L" start "$@" 2>/dev/null) && A=$(printf '%s\n' "$A" | sed -n 1p)
+}
+
+test_land_takes_a_start_slice_onto_a_moved_lead() {
+  local B before; _start moved api ui || { _fail setup; return; }; B="$(dirname "$A")/ui"
+  echo api > "$A/nested/file"; echo ui > "$B/old"; echo built > "$B/ignored"
+  _from "$L" patch "$A" > "$TMP/out" 2>&1; assert_exit 0 $?
+  echo moved > "$L/other"; git -C "$L" add other; before=$(git -C "$L" ls-files --stage | cksum)
+  _from "$L" patch "$A" > /dev/null 2> "$TMP/out"; assert_exit 1 $?; assert_file_contains "use land" "$TMP/out"
+  _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "api moved" "$(cat "$L/nested/file" "$L/other" | tr '\n' ' ' | sed 's/ $//')"
+  assert_eq "$before" "$(git -C "$L" ls-files --stage | cksum)" "the index is untouched"; [ ! -d "$A" ]; assert_exit 0 $?
+  A=$B; _land; assert_exit 0 "$RC"; assert_file_contains "kept the worktree: it holds files that Git ignores" "$TMP/out"
+  echo review > "$L/old"; _land; assert_exit 1 "$RC" "never twice"; assert_file_contains "has landed already" "$TMP/out"; assert_eq review "$(cat "$L/old")"
+  _start clash api ui || { _fail setup; return; }
+  echo slice > "$A/old"; echo lead > "$L/old"
+  _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 1 $?; assert_file_contains "is for a slice of ahead" "$TMP/out"
+  _land; assert_exit 1 "$RC"; assert_file_not_contains "land --3way" "$TMP/out"; assert_eq lead "$(cat "$L/old")"
+}
+
+test_a_half_made_ahead_group_never_passes_for_a_start_slice() {
+  local real; _ahead half || { _fail setup; return; }
+  real=$(command -v git); mkdir -p "$TMP/fake2"
+  printf '#!/bin/sh\ncase "$*" in "worktree add"*second*) exit 1 ;; esac\nexec "%s" "$@"\n' "$real" > "$TMP/fake2/git"; chmod +x "$TMP/fake2/git"
+  ( PATH="$TMP/fake2:$PATH"; _from "$L" ahead "$R" g1 first second ) > "$TMP/out" 2>&1; assert_exit 1 $? "the second worktree fails"
+  A=$(ls -d "$TMP/half"/.koji-slices.*/first); echo x > "$A/added"
+  _land; assert_exit 1 "$RC"; assert_file_contains "ahead did not finish" "$TMP/out"; [ ! -e "$L/added" ]; assert_exit 0 $?
+}
+
+# Lead and slice change the same lines. The lead gets the marks; its index stays as it is.
+test_land_3way_leaves_marks_and_the_next_land_closes() {
+  local index n; _ahead marks two gone exec || { _fail setup; return; }
+  sed 's/^5$/slice5/;s/^30$/slice30/' "$L/long" > "$A/long"; printf 'a\nslice\n' > "$A/both"; printf 'bin\0slice' > "$A/pic"; echo slice > "$A/gone"; echo clean > "$A/added"
+  sed 's/^5$/fix5/;s/^30$/fix30/' "$L/long" > "$TMP/l"; cp "$TMP/l" "$L/long"; printf 'a\nlead\n' > "$L/both"; printf 'bin\0lead' > "$L/pic"; rm "$L/gone"; git -C "$L" add long
+  chmod +x "$A/exec"; echo slice > "$A/exec"; echo lead > "$L/exec"
+  _close; index=$(git -C "$L" ls-files --stage | cksum); n=$(_lead_now); _land
+  assert_exit 1 "$RC"; assert_file_contains "land --3way" "$TMP/out" "it names the way out"; _same_lead "$n" "nothing applied"
+  _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  assert_eq "2 2 2" "$(grep -c '^<<<<<<< lead' "$L/long") $(grep -c '^=======$' "$L/long") $(grep -c '^>>>>>>> slice next' "$L/long")" "both hunks"
+  assert_file_contains "slice30" "$L/long"; assert_file_contains "fix30" "$L/long"; assert_file_contains "<<<<<<< lead" "$L/both" "both added it"
+  assert_eq clean "$(cat "$L/added")" "what merges is merged"; cmp -s "$L/pic" <(printf 'bin\0lead'); assert_exit 0 $? "binary: the lead's"
+  [ ! -e "$L/gone" ] && [ -x "$L/exec" ]; assert_exit 0 $? "deleted in the lead stays so; one side's new mode is taken"
+  assert_file_contains "kept its own version: gone" "$TMP/out"; assert_file_contains "kept its own version: pic" "$TMP/out"
+  assert_eq "$index" "$(git -C "$L" ls-files --stage | cksum)" "the lead's index is untouched"
+  assert_contains "$A" "$("$SLICES" left "$R")" "still open: Step 3 stops"
+  n=$(cksum "$L/long"); _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 1 $? "never marks inside marks"
+  assert_file_contains "conflict marks are still in the lead" "$TMP/out"; assert_eq "$n" "$(cksum "$L/long")"
+  for n in long both exec; do grep -v -e '^<<<<<<<' -e '^=======' -e '^>>>>>>>' "$L/$n" > "$TMP/l"; cat "$TMP/l" > "$L/$n"; done
+  echo later >> "$A/long"; _land; assert_exit 1 "$RC"; assert_file_contains "changed after its merge" "$TMP/out"
+  sed '$d' "$A/long" > "$TMP/l"; cat "$TMP/l" > "$A/long"; n=$(_lead_now); _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  _same_lead "$n" "closing changes nothing"; assert_file_contains "  gone" "$TMP/out" "it names them again"
+  assert_eq "" "$("$SLICES" left "$R")"; [ ! -d "$A" ] && [ -s "$A.patch" ]; assert_exit 0 $? "the patch stays for what had no marks"
+}
+
+test_land_3way_refuses_a_folder_against_a_file() {
+  local n; _ahead dirfile || { _fail setup; return; }
+  echo slice > "$A/V"; mkdir "$L/V"; echo lead > "$L/V/more"; _close; n=$(_lead_now)
+  _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 1 $?; _same_lead "$n" "nothing applied"; assert_eq lead "$(cat "$L/V/more")"
+  _ahead filedir || { _fail setup; return; }
+  mkdir "$A/V"; echo slice > "$A/V/more"; echo lead > "$L/V"; _close; n=$(_lead_now)
+  _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 1 $?; _same_lead "$n" "nothing applied"; assert_eq lead "$(cat "$L/V")"
+  rm "$L/V"; _land; assert_exit 0 "$RC" "a refusal leaves no state: $(cat "$TMP/out")"
+}
+
+test_drop_closes_the_record_whatever_the_worktree_holds() {
+  local g; _drop() { RC=0; _from "$L" drop "$A" > "$TMP/out" 2>&1 || RC=$?; }
+  _ahead drop-plain || { _fail setup; return; }
+  echo wip > "$A/added"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "" "$("$SLICES" left "$R")"
+  [ ! -d "$A" ] && grep -q '^+wip' "$A.patch" && [ ! -e "$L/added" ]; assert_exit 0 $? "its patch stays, the lead does not change"
+  _drop; assert_exit 1 "$RC" "never twice"
+  _ahead drop-commit || { _fail setup; return; }
+  echo wip > "$A/old"; _commit "$A"; _drop; assert_exit 0 "$RC"; assert_eq "" "$("$SLICES" left "$R")"
+  [ -d "$A" ]; assert_exit 0 $? "a commit: the worktree stays"; assert_file_contains "kept the worktree" "$TMP/out"
+  _ahead drop-ignored || { _fail setup; return; }
+  echo wip > "$A/old"; echo secret > "$A/ignored"; _drop; assert_exit 0 "$RC"; assert_eq secret "$(cat "$A/ignored")"; assert_eq "" "$("$SLICES" left "$R")"
+  _ahead drop-gone || { _fail setup; return; }
+  git -C "$L" worktree remove --force "$A"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "" "$("$SLICES" left "$R")"
+  _ahead drop-norun || { _fail setup; return; }
+  echo wip > "$A/old"; echo x > "$A/ignored"; rm -r "$R"; _drop; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  mkdir "$R"; assert_eq "" "$(_from "$L" earlier "$R")" "no later run names it"
+  _ahead drop-marks || { _fail setup; return; }
+  echo slice > "$A/old"; echo lead > "$L/old"; _close; _from "$L" land --3way "$A" > /dev/null 2>&1; _drop
+  assert_exit 0 "$RC"; assert_file_contains "Conflict marks are still in" "$TMP/out"
+  _start drop-start api ui || { _fail setup; return; }
+  _from "$L" drop "$A" > "$TMP/out" 2>&1; assert_exit 0 $?; [ ! -d "$A" ]; assert_exit 0 $?
+  _from "$L" drop "$(dirname "$A")/nope" > "$TMP/out" 2>&1; assert_exit 1 $? "no such slice"
+}

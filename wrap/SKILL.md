@@ -681,7 +681,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
 4. **Commit gate** — runs once, after staging and before any commit, in every strategy below. One block resolves the command and runs it: a gate resolved in one block is empty in the next (a fresh shell), and an empty gate would pass without running.
 
-   `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If the block prints `Commit gate: none`, skip to the strategy. It runs the gate against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree):
+   `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If the block prints `Commit gate: none`, skip to the strategy. It runs the gate against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree). Run the block with `run_in_background`: a gate can outlast a foreground call. Decide only from its `Gate exit:` line: a configured gate without one has failed.
 
    ```bash
    source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
@@ -696,8 +696,8 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    TREE_BEFORE=$(git -C "$PROJECT_ROOT" diff --binary | cksum)
    # koji-timeout is real timeout(1) when present and a supervisor otherwise, so
    # the gate is never uncapped and nothing it spawns outlives it.
-   GATE_TIMEOUT="${WRAP_COMMIT_GATE_TIMEOUT:-300}"
-   case "$GATE_TIMEOUT" in ''|*[!0-9]*|0) GATE_TIMEOUT=300 ;; esac
+   GATE_TIMEOUT="${WRAP_COMMIT_GATE_TIMEOUT:-1800}"
+   case "$GATE_TIMEOUT" in ''|*[!0-9]*|0) GATE_TIMEOUT=1800 ;; esac
    CHECK_START=$(cd "$PROJECT_ROOT" && KOJI_CHECK="$GATE" "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks begin 2>/dev/null) || CHECK_START=""
    (cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-timeout "$GATE_TIMEOUT" bash -c "$GATE") > "$GATE_LOG" 2>&1
    GATE_EXIT=$?

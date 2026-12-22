@@ -76,7 +76,7 @@ test_marked_new_entries_go_and_the_line_says_so() {
   assert_eq 2 "$(wc -l < "$R/made" | tr -d ' ')" "two lines in made"
   _done "$R"
   out=$(_sc finish "$R"); assert_exit 0 $? "finish"
-  assert_contains "koji cleanup: removed 2" "$out"
+  assert_contains "koji cleanup: removed 3" "$out"
   _gone "$tmpd" && _gone "$P/out"; assert_exit 0 $? "both gone"
   _gone "$R"; assert_exit 0 $? "and the run dir"
 }
@@ -88,7 +88,7 @@ test_birth_time_paths_deeper_than_a_root_child() {
   mkdir -p "$P/build/new" "$TMP/dd/DerivedData/App"; echo x > "$P/build/new/f"
   _sc mark "$R" "$P/build/new" "$P/build/old" "$TMP/dd/DerivedData/App"
   _done "$R"; out=$(_sc finish "$R")
-  assert_contains "removed 2" "$out"
+  assert_contains "removed 3" "$out"
   _gone "$P/build/new"; assert_exit 0 $? "new build output goes"
   _gone "$TMP/dd/DerivedData/App"; assert_exit 0 $? "a DerivedData child goes, on any volume"
   [ -d "$P/build/old" ]; assert_exit 0 $? "born before the run: stays"
@@ -122,7 +122,7 @@ test_each_refusal_keeps_the_path_and_says_why() {
   _sc mark "$R" "$P/untracked.txt" "$P/.koji/stuff" "$arch" "$TMP/tmp/Xcode/Archives/one" "$TMP/tmp/lnk" "$used" 2>/dev/null
   assert_exit 0 $? "mark takes them: the rules run at finish"
   _done "$R"; out=$(_sc finish "$R"); assert_exit 0 $? "finish"
-  assert_contains "removed 0" "$out"
+  assert_contains "removed 1" "$out"
   assert_contains "not ignored by git" "$out"; assert_contains "koji docs" "$out"
   assert_contains "xcarchive" "$out"; assert_contains "Xcode/Archives" "$out"
   assert_contains "a symlink" "$out"; assert_contains "in use" "$out"
@@ -146,7 +146,7 @@ test_a_path_through_a_symlinked_parent_is_resolved() {
   ln -s "$TMP/tmp" "$TMP/viaLink"; mkdir "$TMP/tmp/real-new"
   _sc mark "$R" "$TMP/viaLink/real-new"; assert_exit 0 $? "mark"
   assert_file_contains "$(cd "$TMP/tmp" && pwd -P)/real-new" "$R/made" "the real path is recorded"
-  _done "$R"; out=$(_sc finish "$R"); assert_contains "removed 1" "$out"
+  _done "$R"; out=$(_sc finish "$R"); assert_contains "removed 2" "$out"
   _gone "$TMP/tmp/real-new"; assert_exit 0 $? "gone"
   mkdir "$TMP/tmp/dirlink-target"; ln -s "$TMP/tmp/dirlink-target" "$TMP/tmp/thelink"
   R=$(_run); _sc snap "$R" >/dev/null
@@ -174,10 +174,10 @@ test_two_checkouts_one_run_never_removes_the_others_files() {
   _in "$P" mark "$A" "$af" "$holder/af"
   _in "$P2" mark "$B" "$af" "$holder"; _done "$B"
   out=$(_in "$P2" finish "$B")
-  assert_contains "another run's" "$out"; assert_contains "removed 0" "$out"
+  assert_contains "another run's" "$out"; assert_contains "removed 1" "$out"
   [ -d "$af" ] && [ -f "$holder/af/f" ]; assert_exit 0 $? "A's files and the folder holding them stay"
   _done "$A"; out=$(_in "$P" finish "$A")
-  assert_contains "removed 2" "$out"; _gone "$af"; assert_exit 0 $? "A takes its own"
+  assert_contains "removed 3" "$out"; _gone "$af"; assert_exit 0 $? "A takes its own"
 }
 
 test_a_path_replaced_after_its_mark_stays() {
@@ -314,7 +314,7 @@ test_two_run_dirs_on_one_line_do_not_protect_each_other() {
   x="$B/work/x"; mkdir -p "$x"
   _sc mark "$A" "$x"; _sc mark "$A2" "$x"; _done "$A"; _done "$A2"
   out=$(_sc finish "$A"); assert_contains "another run's" "$out"; [ -d "$x" ]; assert_exit 0 $? "alone: kept (B is live and holds it)"
-  out=$(_sc finish "$A2" "$B"); assert_contains "removed 1" "$out"
+  out=$(_sc finish "$A2" "$B"); assert_contains "removed 2" "$out"
   _gone "$x"; assert_exit 0 $? "with B on the line, the mark goes"
   [ -d "$B" ]; assert_exit 0 $? "B has no koji-done: stays"
 }
@@ -353,7 +353,7 @@ test_lsof_unknown_keeps_everything() {
   done
   LSOF_T=1; out=$(_lsof_case hang); unset LSOF_T; D=$(cat "$TMP/D")
   assert_contains "open files unknown" "$out" "hang"; [ -d "$D" ]; assert_exit 0 $? "hang: stays"
-  out=$(_lsof_case warn); D=$(cat "$TMP/D"); assert_contains "removed 1" "$out" "exit 1 with records"; _gone "$D"; assert_exit 0 $? "warn: goes"
+  out=$(_lsof_case warn); D=$(cat "$TMP/D"); assert_contains "removed 2" "$out" "exit 1 with records"; _gone "$D"; assert_exit 0 $? "warn: goes"
 }
 test_lsof_missing_is_said() {
   local bin="$TMP/nolsof" t out R
@@ -379,6 +379,7 @@ test_a_read_only_state_dir_still_removes_the_run_dir() {
   assert_contains "cannot write" "$out"; [ $((SECONDS - t)) -lt 5 ] && _ok || _fail "snap waited for a lock it can never take"
   _done "$R"; out=$(_sc finish "$R"); assert_exit 0 $? "finish"
   _gone "$R" && _ok || _fail "the run dir was left behind"
+  assert_contains "removed 1 (" "$out"
   assert_not_contains "run dir not removed" "$out"
   chmod 755 "$TMP/state"
 }
@@ -494,7 +495,7 @@ test_a_protected_ancestor_keeps_a_new_file_inside() {
   mkdir -p "$TMP/tmp/x.xcarchive" "$TMP/tmp/r/.git" "$TMP/tmp/Xcode/Archives/k"
   echo x > "$TMP/tmp/x.xcarchive/f"; echo x > "$TMP/tmp/r/.git/f"; echo x > "$TMP/tmp/Xcode/Archives/k/f"
   _sc mark "$R" "$TMP/tmp/x.xcarchive/f" "$TMP/tmp/r/.git/f" "$TMP/tmp/Xcode/Archives/k/f"; _done "$R"
-  out=$(_sc finish "$R"); assert_contains "removed 0" "$out"
+  out=$(_sc finish "$R"); assert_contains "removed 1" "$out"
   [ -f "$TMP/tmp/x.xcarchive/f" ] && [ -f "$TMP/tmp/r/.git/f" ] && [ -f "$TMP/tmp/Xcode/Archives/k/f" ]; assert_exit 0 $? "all stay"
 }
 
@@ -678,13 +679,13 @@ test_names_with_other_spellings_of_protected_parts_stay() {
   mkdir -p "$TMP/tmp/App.XCARCHIVE" "$TMP/tmp/r/.GIT" "$TMP/tmp/xcode/archives/k"
   echo x > "$TMP/tmp/App.XCARCHIVE/f"; echo x > "$TMP/tmp/r/.GIT/f"; echo x > "$TMP/tmp/xcode/archives/k/f"
   _sc mark "$R" "$TMP/tmp/App.XCARCHIVE/f" "$TMP/tmp/r/.GIT/f" "$TMP/tmp/xcode/archives/k/f"; _done "$R"
-  out=$(_sc finish "$R"); assert_contains "removed 0" "$out"
+  out=$(_sc finish "$R"); assert_contains "removed 1" "$out"
   [ -f "$TMP/tmp/App.XCARCHIVE/f" ] && [ -f "$TMP/tmp/r/.GIT/f" ] && [ -f "$TMP/tmp/xcode/archives/k/f" ]; assert_exit 0 $? "all stay"
   # a new folder that holds one, spelled another way
   _proj; R=$(_run); _sc snap "$R" >/dev/null
   mkdir -p "$TMP/tmp/hold/App.XCARCHIVE" "$TMP/tmp/hold2/sub/.GIT"
   _sc mark "$R" "$TMP/tmp/hold" "$TMP/tmp/hold2"; _done "$R"
-  out=$(_sc finish "$R"); assert_contains "removed 0" "$out"
+  out=$(_sc finish "$R"); assert_contains "removed 1" "$out"
   [ -d "$TMP/tmp/hold" ] && [ -d "$TMP/tmp/hold2" ]; assert_exit 0 $? "both stay"
 }
 
@@ -778,4 +779,16 @@ test_finish_list_says_keep_for_every_run_and_skips_unfinished_new_entries() {
   rm -f "$B/keep"; rm -f "$A/koji-done"; rm "$B/koji-done"
   out=$(_sc finish "$A" "$B" --list); assert_not_contains "new, not marked" "$out" "unfinished runs"
   _done "$A"; out=$(_sc finish "$A" --list); assert_contains "new, not marked" "$out" "a finished run lists it"
+}
+
+test_finish_counts_the_run_folders_it_removes() {
+  _proj
+  local A B C out d; A=$(_run); B=$(_run); C=$(_run)
+  for d in "$A" "$B" "$C"; do _sc snap "$d" >/dev/null; dd if=/dev/zero of="$d/data" bs=1024 count=2048 2>/dev/null; done
+  _done "$A"; _done "$B"; _done "$C"
+  out=$(_sc finish "$A" "$B"); _gone "$A" && _gone "$B"; assert_exit 0 $? "both go"
+  assert_contains "removed 2 (4 MB)" "$out" "each run folder once, with its size"
+  d=$(mktemp -d "$TMP/tmp/new.XXXXXX"); _sc mark "$C" "$d"; : > "$C/keep"
+  assert_contains "kept everything" "$(_sc finish "$C")"; rm "$C/keep"
+  assert_contains "removed 2 (2 MB)" "$(_sc finish "$C")" "a marked folder and the run folder"
 }

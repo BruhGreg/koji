@@ -99,7 +99,7 @@ agents:                      # 工作階段條目的標籤
 wrap:
   starter_prompt: true       # 為下個工作階段印出 starter prompt
   commit_gate: auto          # auto = 有的話跑 `npm run lint:check` | none | "<指令>"
-  commit_gate_timeout: 300   # 提交閘門逾時秒數（正整數）
+  commit_gate_timeout: 1800  # 提交閘門逾時秒數（正整數）
 gate_checks:                 # /duet-impl 在每個關卡依變更的檔案執行這些檢查
   - "*.md => none"           # 樣式 => 指令；`*` 也會比對 /，`none` 表示不需檢查
   - "web/* => npm test --prefix web"   # 沒有規則涵蓋的檔案會執行全部指令
@@ -109,7 +109,7 @@ gate_checks:                 # /duet-impl 在每個關卡依變更的檔案執�
 
 ## 重要功能
 
-**審查與復原。** 在[審查選項](references/reviewer-backend.md#reviewer-options)中，分別設定各提供者的模型、推理強度與逾時秒數（單次審查與各角度）；說「只用這一次」就不會改動已儲存的設定。可先規劃[檔案分組](duet-impl/references/gate-areas.md)，或讓獨立任務各用[一個工作樹](duet-impl/references/parallel-slices.md)，也可在關卡審查期間用它先做下一段。在原工作樹執行 `bin/koji-run-record progress "$RUN_DIR"` 可查看進度。`resume` 會顯示已驗證的下一步，若狀態過期則停止。審查者到了時限仍在工作時會獲得更多時間，最多為時限的兩倍。`/duet-review` 以多位審查者審查超過 5,000 行的變更時，每位審查者各讀一組檔案；若有一組無人讀過，結論即為 REJECT。
+**審查與復原。** 在[審查選項](references/reviewer-backend.md#reviewer-options)中，分別設定各提供者的模型、推理強度與逾時秒數（單次審查與各角度）；說「只用這一次」就不會改動已儲存的設定。可先規劃[檔案分組](duet-impl/references/gate-areas.md)，或讓獨立任務各用[一個工作樹](duet-impl/references/parallel-slices.md)，也可在關卡審查期間用它先做下一段。若這一段與審查修正衝突，`koji-slices land --3way` 會留下衝突標記讓你處理。在原工作樹執行 `bin/koji-run-record progress "$RUN_DIR"` 可查看進度。`resume` 會顯示已驗證的下一步，若狀態過期則停止。審查者到了時限仍在工作時會獲得更多時間，最多為時限的兩倍。`/duet-review` 以多位審查者審查超過 5,000 行的變更時，每位審查者各讀一組檔案；若有一組無人讀過，結論即為 REJECT。
 
 **工作階段選項。** 用 `guide.md#setup` 載入指定章節，加上 `<!-- pin -->` 保留啟動項目。`/wrap` 會建議相關測試，並附上清理報告連結。可用 `bin/koji-checks pre-push '測試指令'` 比對推送前與 `/wrap` 的檢查。它會記錄耗時，保留原指令的結束狀態，不會安裝 Git 掛鉤。
 
@@ -125,7 +125,7 @@ gate_checks:                 # /duet-impl 在每個關卡依變更的檔案執�
 
 **Duet 工作流程。** 不會卡住使用者的跨模型代理協作。`/duet-plan` 執行多輪 Claude↔外部聲音對話直到共識,鎖定計畫。`/duet-impl` 依關卡逐步走過計畫,每關都有關卡審查（由誰審查依下方的 duet 設定）,接著針對鎖定計畫中每一項明確承諾稽核累積 diff——這是與品質審查不同的契約驗證。`/duet-review` 由兩到三個模型家族進行對抗式檢查,任何只有一個家族提出的 medium/high 發現皆觸發嚴重程度感知的交叉審查;硬性閘門、`-PRELIMINARY` 後綴,加上由 `/duet-impl` 內聯驅動時的呼叫端事後檢查,確保交叉審查不會被悄悄略過。三個技能皆以背景任務執行審查者——進行中你可以繼續工作；`/duet-impl` 的中間關卡從不卡住。`/duet-review` 的 Claude 端會隨你選的功夫調整深度（預設扇出時）：在 `max`（或明確說「完整審查」、「扇出」、「深度審查」）時，會扇出成五個角度審查者（正確性、移除行為、跨檔呼叫、重用簡化、設計高度），由主代理綜整成單一發現集；`xhigh` 與 `high` 則跑單次整體審查，而說「快一點」、「省 token」即使在 max 下也會強制單次。你指定的外部聲音（兩個都選，或只選一個，例如「codex only」）也能扇出（「fan out claude and agy, agy at high」）；它的各角度發現只以完全相同的指紋合併，絕不經主代理之手，而 duet 設定會記住扇出（說「default fan-out」可還原）。
 
-**會結束的審查迴圈。** 每個發現都要寫出觸發條件與發生的可能性。需要多個罕見條件同時成立的情況會被評為 low，因此不會引發修正回合。`/duet-impl` 的關卡只修正一次，之後只審查修正本身。最終審查只有一輪修正與一次針對修正的審查；之後由仲裁者對每個未解決的點建議 fix、covered 或 accept，由你決定。`/duet-plan` 從第 3 輪起不再因次要問題卡住，第 4 輪先由一位全新的讀者尋找更簡單的根本設計、而不是再打一次補丁，並在第 4 輪後詢問你一次。
+**會結束的審查迴圈。** 每個發現都要寫出觸發條件與發生的可能性。需要多個罕見條件同時成立的情況會被評為 low，因此不會引發修正回合。`/duet-impl` 的關卡只修正一次，之後只審查修正本身。最終審查只有一輪修正與一次針對修正的審查；之後由仲裁者對每個未解決的點建議 fix、covered 或 accept，由你決定。`/duet-plan` 從第 3 輪起不再因次要問題卡住，第 4 輪先由一位全新的讀者尋找更簡單的根本設計、而不是再打一次補丁，並在第 4 輪後詢問你一次。此時或到達輪數上限時，你也可以先鎖定計畫，再由仲裁者裁決未解決的點。
 
 **Duet 設定。** 每次 duet 執行都從一個問題開始：預算怎麼花。選一種審查策略——`both`（Claude 與外部聲音每一輪、每一關都審查；在關卡與最終審查時交叉審查彼此不一致之處）、`claude-then-codex`（全新上下文的 Claude 審查每一輪與每一關，每次鎖定或通過由一次外部聲音呼叫確認）、`codex`（外部聲音審查一切），或 `claude`（完全不用外部聲音——同一模型家族、訊號較弱，是配額耗盡時的逃生口）——再加上 Claude 與外部聲音各自的功夫層級（`max` / `xhigh` / `high`）、Claude 審查者模型，以及一個或兩個外部聲音：選兩個時，你的兩個外部聲音(Claude Code 下是 agy 與 codex)並排審查，各自是獨立的審查者，所以兩者一致也算共識。選擇會被記住，下一次只需一鍵：沿用或更改。直接在叫用語句裡說出來（「duet impl the oauth plan with both reviewers at max」）就完全不會問。Claude 審查者透過 `setup` 安裝的 `koji-reviewer-*` 代理以你選的功夫執行——永遠是全新上下文，絕不是撰寫端工作階段的 fork；外部聲音則以該功夫執行(agy 會降到其模型提供的最高層級,並註明)。配額規則：當所有外部聲音在「非最終」的審查上都用盡(配額、錯誤或無法啟動)時，koji 會為該次審查改用全新上下文的 Claude 審查者，下一次再試外部聲音；只有最終審查會等待。
 

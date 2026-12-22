@@ -263,7 +263,7 @@ _lock() {   # _lock <seconds to wait> — 0 held, 1 another holds it, 2 cannot w
 
 _record() {   # action KB path reason run purpose
   [ "${DRY:-0}" = 0 ] && [ "$LR" = 0 ] || return 0
-  [ -z "$WHYS" ] || printf '%s\t%s\n' "$3" "$4" >> "$WHYS"
+  [ -z "$WHYS" ] || printf '%s\t%s\t%s\t%s\n' "$3" "$4" "$1" "$2" >> "$WHYS"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$NOW" "$1" "$2" "$3" "$4" "$5" "$REAL_ROOT" "$6" >> "$LOG" || LOG_FAILED=1
 }
 _summary() {
@@ -873,7 +873,8 @@ with it:
       fi
     done
     NEW="$(_new_entries "${RDARR[@]}")"   # before the run dirs go: it reads their snapshots
-    # Each clean below tells this file why it kept or dropped a path. Not the log:
+    # Each clean below tells this file what it did with a path, and why: it runs in a
+    # subshell, so its own counts are lost. Not the log:
     # two runs can share a folder name, and another session writes there too.
     if [ "$LR" = 0 ] && WHYS="$(mktemp "$REG_DIR/.why.XXXXXX" 2>/dev/null)"; then trap 'rm -f "$WHYS"' EXIT; fi
     for D in "${RDARR[@]}"; do
@@ -890,17 +891,23 @@ with it:
           if [ ! -f "$D/.koji-unregistered" ] || [ -L "$D/.koji-unregistered" ]; then WHY="cannot write $REG_DIR"
           else _live_init; _lsof_init; WHY="$(_busy "$D")"; fi
         fi
+        KB="$(_size_kb "$D")"
         [ -n "$WHY" ] || WHY="$(_tree_hold "$D" own)"
         # Last, right before the removal: lsof can take long, and the folder may be another one by
         # now. The marks too: Linux can give a new folder the old one's inode.
         if [ -z "$WHY" ]; then
           if [ -f "$D/koji-done" ] && [ ! -e "$D/keep" ] && [ -n "$origin" ] && [ "$(_origin "$D")" = "$origin" ] && [ "$(head -n 1 "$D/.koji-unregistered")" = "$origin" ]; then
             rm -rf -- "$D" 2>/dev/null || WHY="could not remove"
+            [ -e "$D" ] || [ -L "$D" ] || { REMOVED=$((REMOVED + 1)); REMOVED_KB=$((REMOVED_KB + ${KB:-0})); }
           else WHY="another session's, or replaced since it was registered"; fi
         fi
       fi
       if [ -e "$D" ]; then KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$D (${WHY:-run dir not removed})"; fi
     done
+    if [ -n "$WHYS" ]; then   # once, for every clean above
+      REMOVED=$((REMOVED + $(awk -F'\t' '$3 == "removed" { n++ } END { print n + 0 }' "$WHYS")))
+      REMOVED_KB=$((REMOVED_KB + $(awk -F'\t' '$3 == "removed" { kb += $4 } END { print kb + 0 }' "$WHYS")))
+    fi
     [ "$LR" = 0 ] && _prune_index
     OUT="koji cleanup: removed $REMOVED ($(_human "$REMOVED_KB"))"
     [ "$KEPT" -gt 0 ] && OUT="$OUT · kept: $KEPT_LIST"

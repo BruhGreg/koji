@@ -63,25 +63,6 @@ test_a_deadlock_saves_the_last_real_draft_not_an_empty_body() {
   assert_contains "duet-rounds: 2" "$(_plan)" "the round the plan came from"
 }
 
-test_option_two_saves_the_chosen_version() {
-  _case; _seed
-  printf '# Cache plan\n\nThe reviewer version.\n' > "$TMP/c/run/final-body.md"
-  _save 2
-  assert_contains "The reviewer version." "$(_plan)"
-}
-
-test_an_empty_option_two_version_fails_instead_of_saving_the_draft() {
-  _case; _seed
-  printf '# Cache plan\n\nThe author draft.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
-  : > "$TMP/c/run/final-body.md"
-  local before; before=$(_plan)
-  _save 3
-  assert_exit 1 "$RC"
-  assert_file_contains "SAVE FAILED: no plan body to save" "$TMP/c/out"
-  assert_eq "$before" "$(_plan)" "the saved plan is untouched"
-  if [ -e "$TMP/c/run/keep" ]; then _ok; else _fail "the run dir is not kept"; fi
-}
-
 test_a_new_plan_past_the_limit_saves_its_last_draft() {
   _case
   printf '# One\n\nV1.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
@@ -321,4 +302,24 @@ test_a_newline_only_backend_record_stops_the_save() {
   printf '  \t\n' > "$TMP/c/run/round-2-backend.txt"
   NO_FILL=1 _save 2
   assert_exit 1 "$RC" "whitespace only is empty too"
+}
+
+# The arbiter block of judge.md on a saved plan, with a fake koji-outside-exec.
+test_the_arbiter_comes_from_the_saved_plan_and_keeps_its_own_model() {
+  local d="$TMP/arb" sh out; mkdir -p "$d/koji/bin" "$d/run"
+  ln -s "$KOJI/bin/koji-duet-setup" "$KOJI/bin/koji-lead" "$KOJI/bin/koji-py" "$d/koji/bin/" 2>/dev/null
+  printf '#!/bin/sh\necho "$@ | $KOJI_AGY_MODEL" > "%s/call"\ncat > "%s/prompt"\necho ruling\n' "$d" "$d" > "$d/koji/bin/koji-outside-exec"; chmod +x "$d/koji/bin/koji-outside-exec"
+  awk '/^```bash$/{f=1;next} /^```$/{f=0} f' "$KOJI/duet-plan/references/judge.md" > "$d/block"
+  _arb() { rm -f "$d/call"; printf -- '---\nduet-setup: %s\n---\n\n# Plan\n\n## Open notes\n\n- reviewer: a gap\n' "$1" > "$d/plan.md"
+    out=$(env KOJI_SKILLS="$d/koji" KOJI_STATE_DIR="$d/state" PLAN="$d/plan.md" RUN_DIR="$d/run" PROJECT_ROOT="$d" "$sh" "$d/block" 2>&1); RC=$?; }
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null || continue
+    _arb 'codex|xhigh|max|opus|codex|none'; assert_exit 0 "$RC" "$out"
+    assert_contains "a fresh lead reviewer, effort max, model opus" "$out"; [ ! -e "$d/call" ]; assert_exit 0 $? "no outside call"
+    # The run allows codex only: the arbiter is its own choice, with its own model and effort.
+    _arb 'codex|xhigh|max|opus|codex|none|arbiter=agy:gemini-4-carbon:high'; assert_exit 0 "$RC" "$out"
+    assert_file_contains "1800 high $d $d/run/judge.provider --expect prose --only agy | gemini-4-carbon" "$d/call"
+    assert_file_contains "a gap" "$d/prompt"; assert_eq ruling "$(cat "$d/run/judge.md")"
+    _arb 'not a tuple'; assert_exit 1 "$RC" "no arbiter is guessed"
+  done
 }
