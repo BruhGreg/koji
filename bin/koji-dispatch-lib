@@ -312,7 +312,7 @@ koji_handover_pointer() {   # koji_handover_pointer <task-file> — the short pr
 
 koji_boundary() {   # koji_boundary <root>
   local mem="" note="" m
-  mem=$(cd "$1" 2>/dev/null && "$KOJI_BIN/koji-memory-path" --all 2>/dev/null) || mem=""
+  mem=$(cd "$1" 2>/dev/null && "$KOJI_BIN/koji-memory-path" --all --here 2>/dev/null) || mem=""
   while IFS= read -r m; do
     [ -z "$m" ] || note="$note Do not open $1/$m: it holds the owner's private memory notes."
   done <<< "$mem"

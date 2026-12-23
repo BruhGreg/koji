@@ -79,6 +79,10 @@ case "${FAKE_CODEX_MODE:-ok}" in
   tracing429)
     echo "2026-12-01T00:00:00.000000Z  WARN codex_models_manager: failed to refresh the model catalog: 429 Too Many Requests" >&2
     reply 'not an array' ;;
+  nostart)   # codex refuses to start: its reason is a plain line, after a log line
+    echo "2026-12-01T00:00:00.000000Z  WARN codex_models_manager: failed to refresh the model catalog: 429 Too Many Requests" >&2
+    printf 'Not inside a trusted directory and --skip-git-repo-check was not specified.\n\n' >&2; exit "${FAKE_CODEX_RC:-1}" ;;
+  startlate) start; echo "a plain line on stderr" >&2; exit 1 ;;
   reroute)
     start
     printf '%s\n' '{"type":"item.completed","item":{"id":"item_1","type":"error","message":"model rerouted: gpt-a -> gpt-b (capacity)"}}'
@@ -825,6 +829,20 @@ test_a_recovered_429_then_a_timeout_is_a_timeout() {
   assert_eq TIMEOUT "$(_state)" "not QUOTA"
   if [ -e "$TMP/run/.outside-timeout-codex" ]; then _ok; else _fail "the breaker mark was not set"; fi
   assert_file_contains '"type":"agent_mes' "$TMP/run/x.provider.1.codex.events" "the cut-off event is kept for inspection"
+}
+
+test_the_record_says_why_codex_did_not_start() {
+  _setup codex
+  _run findings FAKE_CODEX_MODE=nostart
+  assert_exit 1 "$RC"; assert_eq ERROR "$(_state)" "a 429 in a startup warning is not a quota"
+  assert_contains "none - — codex: error (exit 1)" "$(_line1)"
+  assert_file_contains "codex: codex did not start: Not inside a trusted directory" "$TMP/run/x.provider"
+  assert_file_not_contains "429" "$TMP/run/x.provider" "no log line in the record"
+  assert_file_not_contains "Not inside" "$TMP/run/x.err" "a note, never an error line the classifier reads"
+  local m; for m in startlate reqerr429 error; do
+    _setup codex; _run findings FAKE_CODEX_MODE="$m"; assert_file_not_contains "did not start" "$TMP/run/x.provider" "$m"
+  done
+  _setup codex; _run findings FAKE_CODEX_MODE=nostart FAKE_CODEX_RC=124; assert_file_not_contains "did not start" "$TMP/run/x.provider" "a timeout has its own reason"
 }
 
 test_codex_s_stderr_tracing_never_reaches_the_classifier() {

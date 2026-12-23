@@ -170,11 +170,13 @@ PARSED_REPLY=$(mktemp "${TMPDIR:-/tmp}/koji-codex-reply.XXXXXX") \
   && PARSED_ERR=$(mktemp "${TMPDIR:-/tmp}/koji-codex-perr.XXXXXX") \
   || { echo "koji-codex-exec: cannot create parser buffers in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }
 
+# --skip-git-repo-check: codex refuses a folder without git, to protect it from its
+# own writes. `-s read-only` already does, and a review can be of a plain folder.
 _codex_call() {
   local t="$1" home="${CODEX_HOME:-$HOME/.codex}" saved=""
   : > "$LAST" 2>/dev/null || true
   "${KOJI_CHILD_ENV[@]}" KOJI_TIMEOUT_ACTIVE="$(koji_active_file "$EVENTS")" "$KOJI_BIN/koji-timeout" "$t" \
-    codex exec - --json -o "$LAST" \
+    codex exec - --skip-git-repo-check --json -o "$LAST" \
       -C "$PROJECT_ROOT" -s read-only ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
       -c "model_reasoning_effort=\"$EFFORT\"" \
     < "$PROMPT_BUF" > "$EVENTS" 2> "$RAWERR"
@@ -199,23 +201,26 @@ print(next(iter(ids)) if len(ids) == 1 and re.fullmatch("[0-9a-fA-F-]+", next(it
 # --- parse the reply and codex's terminal error text, nothing else ----------------
 # stdout: the -o file (empty when the turn failed). stderr: koji-timeout's own
 # lines, codex's `Error: ` lines, one `codex: <message>` line per distinct
-# turn.failed message, and a note for a model reroute. A line that is not JSON —
+# turn.failed message, and a note for a model reroute. When codex never started
+# and gave no such line, its last plain lines become notes: not errors, as the
+# classifier would read a "429" in one as a quota. A line that is not JSON —
 # a final event cut off by a kill — is skipped, and the status is kept as is.
 PARSE_OK=0
 _codex_parse() {
   : > "$PARSED_REPLY"; : > "$PARSED_ERR"
   python3 -c '
-import json, sys
-last, events, rawerr, out_r, out_e = sys.argv[1:6]
+import json, re, sys
+last, events, rawerr, out_r, out_e, rc = sys.argv[1:7]
 def read(p):
     try:
         return open(p, encoding="utf-8", errors="replace").read()
     except OSError:
         return ""
 reply = read(last)
-err = [l for l in read(rawerr).splitlines()
-       if l.startswith(("Error: ", "koji-timeout: ", "usage: koji-timeout"))]
+raw = read(rawerr).splitlines()
+err = [l for l in raw if l.startswith(("Error: ", "koji-timeout: ", "usage: koji-timeout"))]
 seen = set()
+started = False
 for line in read(events).splitlines():
     try:
         e = json.loads(line)
@@ -223,6 +228,7 @@ for line in read(events).splitlines():
         continue
     if not isinstance(e, dict):
         continue
+    started = started or e.get("type") == "thread.started"
     if e.get("type") == "turn.failed":
         m = str((e.get("error") or {}).get("message") or "").strip()
         if m and m not in seen:
@@ -233,10 +239,13 @@ for line in read(events).splitlines():
         m = str(it.get("message") or "")
         if it.get("type") == "error" and m.startswith("model rerouted:"):
             err.append("koji-note: " + m)
+if not (err or started or rc in ("0", "124", "125")):
+    plain = [l.strip() for l in raw if l.strip() and not re.match(r"\d{4}-\d\d-\d\dT", l)]   # no log lines
+    err = ["koji-note: codex did not start: " + l[:300] for l in plain[-3:]]
 if reply:
     open(out_r, "w", encoding="utf-8").write(reply if reply.endswith("\n") else reply + "\n")
 open(out_e, "w", encoding="utf-8").write("".join(l + "\n" for l in err))
-' "$LAST" "$EVENTS" "$RAWERR" "$PARSED_REPLY" "$PARSED_ERR"
+' "$LAST" "$EVENTS" "$RAWERR" "$PARSED_REPLY" "$PARSED_ERR" "$RC"
   if [ "$?" = 0 ]; then PARSE_OK=1; else PARSE_OK=0; fi
 }
 

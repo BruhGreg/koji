@@ -112,6 +112,7 @@ test_fixes_the_sandbox_and_effort_flags() {
   assert_contains 'model_reasoning_effort="max"' "$argv" "effort passed through"
   assert_contains "exec -" "$argv" "prompt read from stdin"
   assert_contains "--json -o " "$argv" "JSONL events, the reply from -o"
+  assert_contains "--skip-git-repo-check" "$argv" "a plain folder can be reviewed: codex runs read-only"
   # No model pin on purpose: it resolves from ~/.codex/config.toml, so a new
   # model needs no koji change and nobody is broken by lacking a pinned one.
   assert_not_contains "-c model=" "$argv" "model stays unpinned"
@@ -310,6 +311,18 @@ test_boundary_names_every_harness_dir() {
   local path; path=$(_fake_codex)
   printf 'PROMPT-BODY\n' | env PATH="$path" "$EXEC" 60 xhigh "$KOJI" >/dev/null 2>&1
   assert_file_contains "~/.gemini/" "$TMP/stdin.txt" "agy's config dir is off-limits like ~/.codex/"
+}
+
+test_boundary_names_the_memory_folders_of_a_plain_folder() {
+  local path d="$TMP/plain" m; path=$(_fake_codex); rm -rf "$d"; mkdir -p "$d/docs/memory" "$d/.koji/memory" "$d/notes/memory"
+  echo x > "$d/a.py"; echo private > "$d/docs/memory/MEMORY.md"
+  _plain() { printf 'PROMPT-BODY\n' | env GIT_CEILING_DIRECTORIES="$TMP" PATH="$path" "$@" "$EXEC" 60 xhigh "$d" >/dev/null 2>&1; }
+  _plain
+  assert_file_contains "Do not open $d/docs/memory: it holds the owner's private memory notes" "$TMP/stdin.txt"
+  assert_file_not_contains "Do not open $d/.koji/memory" "$TMP/stdin.txt" "a folder without notes is not named"
+  echo private > "$d/.koji/memory/MEMORY.md"; echo private > "$d/notes/memory/MEMORY.md"; echo 'docs_dir: notes' > "$d/.koji.yaml"; _plain
+  for m in docs/memory .koji/memory notes/memory; do assert_file_contains "Do not open $d/$m:" "$TMP/stdin.txt"; done
+  _plain KOJI_MEMORY_EXCLUDE=private/notes; assert_file_contains "Do not open $d/private/notes:" "$TMP/stdin.txt" "an explicit folder"
 }
 
 test_dispatch_actually_runs_under_koji_timeout() {
