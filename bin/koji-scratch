@@ -359,9 +359,9 @@ _holds_external() {
 
 # Why this checkout's registered run has to stay, or nothing. Only a bare `clean`
 # lets an unfinished run expire, after 7 days and with no record to lose.
-_run_stays() {   # _run_stays <run dir> <registered at> <inode> [birth time]
-  # Outside a bare clean, a run whose folder is gone or replaced keeps nothing.
-  [ "${RUNS-}" = " " ] || _same_path "$1" "${3:-}" "${4:-}" || return 0
+_run_stays() {   # _run_stays <run dir> <registered at> <inode> <birth time or ""> <name>
+  # `clean --run` of its own name: a run whose folder is gone or replaced keeps nothing.
+  case "${RUNS-}" in *" $5 "*) _same_path "$1" "${3:-}" "${4:-}" || return 0 ;; esac
   local fin=0; [ -f "$1/koji-done" ] && _same_path "$1" "${3:-}" "${4:-}" && fin=1
   if [ "$fin" = 0 ] && { [ "${RUNS-}" != " " ] || [ $((NOW - ${2:-0})) -le 604800 ]; }; then echo "run not finished"
   elif [ -f "$1/keep" ]; then echo "has a keep file"
@@ -379,7 +379,7 @@ _open_runs() {
   while IFS="$TAB" read -r ts run kind p _pu _se ino birth; do
     [ "${kind:-}" = run ] && [ "${run:--}" != - ] || continue
     KNOWN_RUNS="$KNOWN_RUNS$run "
-    [ -z "$(_run_stays "$p" "$ts" "$ino" "$birth" </dev/null)" ] || OPEN_RUNS="$OPEN_RUNS$run "
+    [ -z "$(_run_stays "$p" "$ts" "$ino" "$birth" "$run" </dev/null)" ] || OPEN_RUNS="$OPEN_RUNS$run "
   done < "$REG"
 }
 
@@ -986,7 +986,7 @@ with it:
       if [ "$RUNS" != " " ]; then
         case "$RUNS" in *" $run "*) ;; *) printf '%s\n' "$line" >> "$KEEP"; continue ;; esac
       fi
-      if [ "$kind" = run ]; then WAIT="$(_run_stays "$p" "$ts" "$ino" "$birth" </dev/null)"
+      if [ "$kind" = run ]; then WAIT="$(_run_stays "$p" "$ts" "$ino" "$birth" "$run" </dev/null)"
       elif [ "$run" != - ] && case "$KNOWN_RUNS" in *" $run "*) true ;; *) false ;; esac; then
         case "$OPEN_RUNS" in *" $run "*) WAIT="its run is not finished, or is kept" ;; esac
       elif [ "$RUNS" = " " ] && { [ "$sess" != "$SID" ] || [ "$SID" = - ]; }; then
