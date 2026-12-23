@@ -372,7 +372,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     while IFS= read -r CHK <&3; do
       CHK_CMD="${GATE_CHECK_CMD:-$CHK}"; CHK_RC=0
       ( cd "$PROJECT_ROOT" && sh -c "$CHK_CMD" ) < /dev/null 3<&- || CHK_RC=$?
-      CHANGED=0; ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot checked "$TREE_REC" "$CHK" ) || CHANGED=$?
+      CHANGED=0; ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot checked "$TREE_REC" "$CHK" "$G.extra" ) || CHANGED=$?
       [ "$CHANGED" != 5 ] || { WHY="a check changes files on every run (named above)"; _no_review; }
       [ "$CHANGED" = 0 ] || exit 1
       "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" \
@@ -1110,7 +1110,7 @@ After all segments are processed (or a `FROM_GATE` resume reaches the end), the 
 - **3a Promise audit** — extracts every explicit contract promise from the locked plan and verifies each one in the cumulative diff. Skipped when `NO_PROMISE_AUDIT` or `NO_FINAL_REVIEW` is set.
 - **3b Final `/duet-review`** — two-reviewer adversarial review on the cumulative diff. Skipped when `NO_FINAL_REVIEW` is set.
 
-Both sub-steps build `$RUN_DIR/final-diff.patch` from the cumulative Git diff and the selected external files. The combined external text limit is 2 MiB. Alongside the patch, the first writer also captures `$RUN_DIR/final-diff.numstat` — the `koji-diff-numstat "$START_SHA"` add/delete counts at the **final-review snapshot**, BEFORE Step 4 reconciliation and Step 5 convention-doc edits land. Step 6's code-delta ratio reads this snapshot so it measures the reviewed code, not the later bookkeeping edits.
+Both sub-steps build `$RUN_DIR/final-diff.patch` from the cumulative Git diff and the selected external files. The combined external text limit is 2 MiB. Alongside the patch, each also writes `$RUN_DIR/final-diff.numstat` — the `koji-diff-numstat "$START_SHA"` add/delete counts at the **final-review snapshot**, BEFORE Step 4 reconciliation and Step 5 convention-doc edits land. Step 6's code-delta ratio reads this snapshot so it measures the reviewed code, not the later bookkeeping edits.
 
 **Stage the cumulative work first — once, here.** Before any diff is computed, stage everything so a single, complete change-set feeds the promise audit, the code-delta numstat, AND the final `/duet-review`. Untracked new files are invisible to `git diff` until staged, and the review must see them:
 
@@ -1200,7 +1200,7 @@ else
   ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$START_SHA" "$TREE" --extra "$G" 0 ) > "$G-attempt-0.checks" || exit 1
   while IFS= read -r CHK <&3; do
     CHK_RC=0; ( cd "$PROJECT_ROOT" && sh -c "$CHK" ) < /dev/null 3<&- || CHK_RC=$?
-    CHANGED=0; ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot checked "$RUN_DIR/final.tree" "$CHK" ) || CHANGED=$?
+    CHANGED=0; ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot checked "$RUN_DIR/final.tree" "$CHK" "$RUN_DIR/external.final" ) || CHANGED=$?
     if [ "$CHANGED" = 5 ] && [ -f "$RUN_DIR/unattended" ]; then
       echo "BLOCKED (final review: a check changes files on every run)" > "$RUN_DIR/final-result"
       echo "Unattended: the final review does not start — finish via Steps 4 & 6."
@@ -1209,10 +1209,9 @@ else
     "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" \
       --check "$CHK" --cmd "$CHK" --exit "$CHK_RC" --listed || exit 1
   done 3< "$G-attempt-0.checks"
-  # Snapshot code-delta counts at the final-review point if 3a didn't already
-  # (same rationale: measure reviewed code, before Step 4/5 bookkeeping edits).
-  [ -f "$RUN_DIR/final-diff.numstat" ] \
-    || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-numstat "$START_SHA" "$TREE" > "$RUN_DIR/final-diff.numstat" \
+  # Code-delta counts of the reviewed tree, before Step 4/5 bookkeeping edits. 3a's
+  # can be older: a check may have changed files since.
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-numstat "$START_SHA" "$TREE" > "$RUN_DIR/final-diff.numstat" \
     || echo "WARN: final-review numstat snapshot failed; Step 6 will fall back to a live diff" >&2
   FINAL_SETUP="$RUN_DIR/duet-setup.final"
   [ -f "$FINAL_SETUP" ] || FINAL_SETUP="$RUN_DIR/duet-setup"

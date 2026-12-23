@@ -616,6 +616,18 @@ test_drop_closes_the_record_whatever_the_worktree_holds() {
 }
 
 # The search for marks says "none" only when it has read every file Git could commit.
+test_marks_in_a_utf16_file_hold_a_slice_open() {
+  local how; _u16() { iconv -f UTF-8 -t UTF-16LE; }
+  for how in land drop; do
+    _ahead "u16-$how" || { _fail setup; return; }
+    echo 'old working-tree-encoding=UTF-16LE' > "$L/.git/info/attributes"
+    echo slice | _u16 > "$A/old"; echo lead | _u16 > "$L/old"; _close
+    _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+    iconv -f UTF-16LE -t UTF-8 "$L/old" > "$TMP/old8"; assert_file_contains "<<<<<<< lead" "$TMP/old8" "git wrote the marks in UTF-16"
+    RC=0; _from "$L" "$how" "$A" > "$TMP/out" 2>&1 || RC=$?; assert_exit 1 "$RC" "$how: the marks are still there"; assert_file_contains "  old" "$TMP/out"
+    echo lead | _u16 > "$L/old"; RC=0; _from "$L" "$how" "$A" > "$TMP/out" 2>&1 || RC=$?; assert_exit 0 "$RC" "$how: $(cat "$TMP/out")"
+  done
+}
 test_a_search_for_marks_that_fails_never_closes_a_slice() {
   local how n; _slice() { RC=0; _from "$L" "$1" "$A" > "$TMP/out" 2>&1 || RC=$?; }
   for how in land drop; do

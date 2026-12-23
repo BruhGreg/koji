@@ -68,7 +68,7 @@ printf 'original\n' > "$tmp/Outside File"
   printf '1\t-\tbuild\t%s\t-\t-\t42\n' "$(cygpath -au "$PWD/held")" > "$reg"
   out=$("${watcher[@]}" scan preview)
   printf '%s\n' "$out"
-  [[ "$out" == "new ignored output"$'\t'*\\build && "$out" != *$'\n'* ]]
+  [[ "$out" == "new ignored output"$'\t'*[\\/]build && "$out" != *$'\n'* ]]   # a MinGW Python writes /
   if (unset TMPDIR && "${watcher[@]}" start /tmp) 2>"$tmp/shared-error"; then exit 1; fi
   grep -F 'private output directory' "$tmp/shared-error"
   export TMPDIR="$tmp"
@@ -133,7 +133,9 @@ printf 'original\n' > "$tmp/Outside File"
   running "$(cygpath -am "$r" | tr '[:upper:]' '[:lower:]')"
   dos="$(cygpath -d "$tmp/Live Run" 2>/dev/null || :)"
   [ -z "$dos" ] || running "$(cygpath -u "$dos")/x.provider"
-  if running "$tmp/Live Run/y.provider"; then exit 1; fi
+  # The same live process, but its command line names x: only the path tells them apart.
+  mkdir "$tmp/Live Run/y.provider.1.active"; cp "$r.dispatch.json" "$tmp/Live Run/y.provider.dispatch.json"
+  if running "$tmp/Live Run/y.provider"; then echo "another record counts as this one" >&2; exit 1; fi
   journal "$other"
   if running "$r"; then echo "a reused process id counts as the review" >&2; exit 1; fi
   journal "$live"; : > "$tmp/live/koji-outside-exec.stop"; wait "$live"

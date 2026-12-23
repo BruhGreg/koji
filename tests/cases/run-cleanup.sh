@@ -345,6 +345,10 @@ test_a_build_waits_while_its_run_stays() {
     _done "$R"; rm -f "$R/keep"; if [ "$how" = finish ]; then out=$(_sc finish "$R"); else out=$(_sc clean); fi
     _gone "$b" && _gone "$R"; assert_exit 0 $? "$how, $why: then both go: $out"
   done; done
+  # Named by the owner, and nothing is left of its folder: nothing keeps the build.
+  _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b"; _sc add "$b" --run "$(basename "$R")"; rm -r "$R"
+  out=$(_sc clean); [ -d "$b" ]; assert_exit 0 $? "a bare clean waits its 7 days: $out"
+  out=$(_sc clean --run "$(basename "$R")"); _gone "$b"; assert_exit 0 $? "clean --run, its folder gone: $out"
   # An old run that has no records to lose expires, and its build goes with it. One with marks stays, and so does its build.
   for why in plain marks; do
     _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b" "$TMP/tmp/m"; _sc add "$b" --run "$(basename "$R")"

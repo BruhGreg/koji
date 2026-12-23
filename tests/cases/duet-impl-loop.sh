@@ -1413,12 +1413,25 @@ test_a_check_that_changes_files_stops_the_final_review() {
   _checks "echo tidy > tidy.txt"; _final
   assert_exit 1 "$RC"; assert_file_contains "the check 'echo tidy > tidy.txt' changed files" "$TMP/out"; assert_file_not_contains "Running /duet-review" "$TMP/out"
   [ ! -e "$TMP/run/gate-final-fixes-0-receipts.json" ] && [ ! -e "$TMP/run/final-diff.numstat" ]; assert_exit 0 $? "nothing is recorded for a review that did not start"
+  echo "9 9" > "$TMP/run/final-diff.numstat"   # 3a counted before the check wrote its file
   _final; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "Running /duet-review" "$TMP/out"
   assert_file_contains "+tidy" "$TMP/run/final-diff.patch" "a file no one staged"; assert_eq "2 0" "$(cat "$TMP/run/final-diff.numstat")" "the counts are of the tree under review"
   _checks "echo more >> a.txt"; _final; assert_exit 1 "$RC"; _final; assert_exit 1 "$RC"; assert_file_contains "on every run" "$TMP/out"
   [ ! -e "$TMP/run/final-result" ]; assert_exit 0 $? "attended: the owner decides"
   : > "$TMP/run/unattended"; _final; assert_exit 1 "$RC"
   assert_eq "BLOCKED (final review: a check changes files on every run)" "$(cat "$TMP/run/final-result")"; rm "$TMP/run/unattended" "$TMP/run/final-result"
+}
+
+test_a_check_that_changes_a_selected_external_file_stops_too() {
+  _final_fixture; _cut "$C2" 1 "$TMP/2c.sh"; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"; echo .koji.yaml > "$P/.git/info/exclude"
+  local file="$(cd "$TMP" && pwd -P)/outside"; echo before > "$file"; printf '%s\n' "$file" > "$TMP/run/gate-g1-extra-paths"
+  ( cd "$P" && "$KOJI/bin/koji-extra-paths" start "$TMP/run/gate-g1" ) || { _fail baseline; return; }
+  echo x >> "$P/a.txt"; echo edit > "$file"; _checks "echo more >> '$file'"
+  _run "$TMP/2c.sh"; assert_exit 1 "$RC"; _no_gate_review "external"; assert_file_contains "changed files" "$TMP/out"; assert_file_contains "outside the checkout" "$TMP/out"
+  _run "$TMP/2c.sh"; assert_exit 0 "$RC"; _no_gate_review "external, twice"; assert_file_contains "NO review is dispatched" "$TMP/out"
+  _checks "grep -q tidy '$file' || echo tidy >> '$file'"
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 1 "$RC"; assert_file_not_contains "Running /duet-review" "$TMP/out"
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "+tidy" "$TMP/run/final-diff.patch"
 }
 
 test_manual_receipt_follows_the_freeze_and_rejects_concurrent_changes() {

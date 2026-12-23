@@ -197,7 +197,9 @@ unresolved() {
   git ls-files -z -co --exclude-standard > "$group/.files" || die "cannot list the files of the lead"
   "$BIN/koji-py" - "$group/.files" "<<<<<<< lead $(mark_tag)" ">>>>>>> slice $(mark_tag)" <<'PY' || die "cannot search the lead for conflict marks"
 import os, stat, sys
-marks = [os.fsencode(mark) for mark in sys.argv[2:]]
+# Git writes a file with a UTF-16 working-tree-encoding in UTF-16, its marks too.
+marks = [mark.encode(code, "surrogateescape" if code == "utf-8" else "surrogatepass")
+         for mark in sys.argv[2:] for code in ("utf-8", "utf-16-le", "utf-16-be")]
 with open(sys.argv[1], "rb") as names:
     paths = sorted(set(names.read().split(b"\0")) - {b""})
 for path in paths:

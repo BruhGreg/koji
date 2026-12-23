@@ -18,7 +18,7 @@
 #                                         Prints `1` when the run is stale (now or
 #                                         earlier — the latch is never cleared),
 #                                         nothing otherwise. Exit 0.
-#   koji-tree-snapshot checked <record> <check>
+#   koji-tree-snapshot checked <record> <check> [<external snapshot>]
 #                                         after a project check ran on the frozen tree,
 #                                         before its receipt: did the check change files?
 #                                           0  no
@@ -28,6 +28,8 @@
 #                                              again does not help
 #                                           3, 4  as for same
 #                                         <record>.moved lists the checks that did.
+#                                         The snapshot, when it exists, is of the owner's
+#                                         selected files outside the checkout.
 #   Exit 2 on a usage error.
 #   For detached slices only, capture and same also accept --omit <paths>.
 #   One repo-relative path per line replaces the normal memory exclusions.
@@ -53,8 +55,8 @@ case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
 BIN="$(cd "$BIN" 2>/dev/null && pwd)" || { echo "koji-tree-snapshot: cannot resolve its own directory" >&2; exit 1; }
 
 MODE="${1:-}"; ARG="${2:-}"
-_usage() { echo "usage: koji-tree-snapshot capture|same <record> | checked <record> <check> | stale <run-dir>" >&2; exit 2; }
-case "$MODE" in capture|same|stale) ;; checked) [ "$#" = 3 ] && [ -n "$3" ] || _usage ;; *) _usage ;; esac
+_usage() { echo "usage: koji-tree-snapshot capture|same <record> | checked <record> <check> [<external snapshot>] | stale <run-dir>" >&2; exit 2; }
+case "$MODE" in capture|same|stale) ;; checked) { [ "$#" = 3 ] || [ "$#" = 4 ]; } && [ -n "$3" ] || _usage ;; *) _usage ;; esac
 [ -n "$ARG" ] || _usage
 OMIT=""
 if [ "$MODE" != checked ] && [ "${3:-}" = --omit ]; then
@@ -159,12 +161,16 @@ case "$MODE" in
     ;;
   checked)
     _same "$ARG" 2>/dev/null; RC=$?
-    MOVED="$ARG.moved"
+    MOVED="$ARG.moved"; OUTSIDE=""
+    if [ "$RC" = 0 ] && [ -f "${4:-}" ] && ! "$(dirname "$0")/koji-extra-paths" check "$4" 2>/dev/null; then
+      RC=1; OUTSIDE="  a selected file outside the checkout"
+    fi
     case "$RC" in
       0) [ ! -f "$MOVED" ] || { LEFT=$(grep -vxF -- "$3" "$MOVED"); printf '%s' "${LEFT:+$LEFT$'\n'}" > "$MOVED"; } ;;
       1)
         echo "⚠ the check '$3' changed files, or HEAD, so reviewers would not read what it checked:" >&2
-        git diff-tree -r --name-only --no-renames "$WANT_TREE" "$NOW_TREE" 2>/dev/null | sed -n '1,10s/^/  /p' >&2
+        if [ -n "$OUTSIDE" ]; then echo "$OUTSIDE" >&2
+        else git diff-tree -r --name-only --no-renames "$WANT_TREE" "$NOW_TREE" 2>/dev/null | sed -n '1,10s/^/  /p' >&2; fi
         if grep -qxF -- "$3" "$MOVED" 2>/dev/null; then
           echo "It does so on every run. No review can start until the check itself is fixed." >&2; RC=5
         else

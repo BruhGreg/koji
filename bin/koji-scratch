@@ -360,6 +360,8 @@ _holds_external() {
 # Why this checkout's registered run has to stay, or nothing. Only a bare `clean`
 # lets an unfinished run expire, after 7 days and with no record to lose.
 _run_stays() {   # _run_stays <run dir> <registered at> <inode> [birth time]
+  # Named by the owner or by its own finish, and nothing is left of it.
+  [ "${RUNS-}" = " " ] || [ -e "$1" ] || [ -L "$1" ] || return 0
   local fin=0; [ -f "$1/koji-done" ] && _same_path "$1" "${3:-}" "${4:-}" && fin=1
   if [ "$fin" = 0 ] && { [ "${RUNS-}" != " " ] || [ $((NOW - ${2:-0})) -le 604800 ]; }; then echo "run not finished"
   elif [ -f "$1/keep" ]; then echo "has a keep file"
