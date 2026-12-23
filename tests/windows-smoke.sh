@@ -113,6 +113,34 @@ printf 'original\n' > "$tmp/Outside File"
   echo "Windows gate checks OK"
 )
 
+# A review that still runs, seen through /proc: Git Bash's ps shows no command lines.
+(
+  mkdir "$tmp/live" "$tmp/Live Run"
+  r="$tmp/Live Run/x.provider"
+  printf '#!/usr/bin/env bash\nwhile [ ! -e "$0.stop" ] && [ "$SECONDS" -lt 60 ]; do sleep .2; done\n' > "$tmp/live/koji-outside-exec"
+  cp "$tmp/live/koji-outside-exec" "$tmp/live/another-program"
+  bash "$tmp/live/koji-outside-exec" 900 high /repo "$r" --expect findings & live=$!
+  bash "$tmp/live/another-program" 900 high /repo "$r" & other=$!
+  trap ': > "$tmp/live/koji-outside-exec.stop"; : > "$tmp/live/another-program.stop"; wait' EXIT
+  journal() { printf '{"walk_done": false, "dispatch_id": "%s-%s-1"}\n' "$1" "$(date +%s)" > "$r.dispatch.json"; }
+  running() { "$root/bin/koji-run-record" running "$1" | grep -F 'PENDING — this call is still running'; }
+  mkdir "$r.1.active"
+  journal "$live"
+  for ((i=0; i<50; i++)); do grep -q koji-outside-exec "/proc/$live/cmdline" && break; sleep 0.1; done
+  running "$r"
+  running "$(cygpath -am "$r")"
+  running "$tmp/Live Run//x.provider"
+  running "$(cygpath -am "$r" | tr '[:upper:]' '[:lower:]')"
+  dos="$(cygpath -d "$tmp/Live Run" 2>/dev/null || :)"
+  [ -z "$dos" ] || running "$(cygpath -u "$dos")/x.provider"
+  if running "$tmp/Live Run/y.provider"; then exit 1; fi
+  journal "$other"
+  if running "$r"; then echo "a reused process id counts as the review" >&2; exit 1; fi
+  journal "$live"; : > "$tmp/live/koji-outside-exec.stop"; wait "$live"
+  if running "$r"; then echo "an ended review counts as running" >&2; exit 1; fi
+  echo "Windows running review OK"
+)
+
 # This requires a real Windows power request. The worker reports readiness
 # only after the OS accepts it. Limit its lifetime even if the test aborts.
 export KOJI_KEEPAWAKE_BACKSTOP=30 KOJI_KEEPAWAKE_POLL=0.1

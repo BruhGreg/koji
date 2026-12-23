@@ -22,8 +22,7 @@ Subcommands:
   progress <run_dir>     observed checks, next action and liveness evidence
   resume <run_dir>       same, but exit 1 without a verified handoff
   running <record>       exit 0 and one PENDING line while the koji-outside-exec
-                         call that writes <record> is alive; else exit 1 (on
-                         Windows always 1: ps there shows no command lines).
+                         call that writes <record> is alive; else exit 1.
                          Spell <record> as the call did
   receipt <run_dir> <gate_id> --attempt <n> --tree <tree_file> --cmd <cmd> --exit <rc>
         [--check <name>] [--expected-tests] [--tests <n>] [--skips <n>]
@@ -1482,6 +1481,27 @@ def next_check(d, rec):
     return gate + step, done, wake
 
 
+def windows_live(pid, record):
+    """Does Git Bash process pid run koji-outside-exec for this record?
+
+    Git Bash's ps shows no command lines, its /proc does. Each spelling of a path
+    (/c/x, C:/x, a short 8.3 name, another letter case) must give the same file.
+    """
+    rc, line, _ = run_cmd(["cat", "/proc/%s/cmdline" % pid], timeout=5)
+    words = [w for w in line.split("\0") if w and "\n" not in w]
+    names = [re.split(r"[/\\]", w)[-1] for w in words]
+    if rc or "koji-outside-exec" not in names:
+        return False
+    paths = [record] + words[names.index("koji-outside-exec") + 1:]
+    try:
+        done = subprocess.run(["cygpath", "-aw", "-C", "UTF8", "-f", "-"], input=os.fsencode("\n".join(paths) + "\n"),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+        same = [os.path.normcase(os.path.realpath(p)) for p in done.stdout.decode("utf-8").splitlines()]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and len(same) == len(paths) and same[0] in same[1:]
+
+
 def live_dispatch(journal):
     """(pid, start epoch, record) of the live call behind a dispatch journal, else None.
 
@@ -1497,12 +1517,14 @@ def live_dispatch(journal):
     record = str(journal)[:-len(".dispatch.json")]
     if not os.path.isdir(record + "." + n + ".active"):
         return None
+    if os.name == "nt":
+        return (pid, int(start), record) if windows_live(pid, record) else None
     rc, cmd, _ = run_cmd(["ps", "-ww", "-p", pid, "-o", "command="], timeout=2)
     if rc == 0:
         # A run dir under macOS's TMPDIR can hold "//", which a normalized path does not.
         cmd, want = (re.sub("/{2,}", "/", x) + " " for x in (cmd, record))
         return (pid, int(start), record) if "koji-outside-exec " in cmd and want in cmd else None
-    if run_cmd(["ps", "-ww", "-p", str(os.getpid()), "-o", "command="], timeout=2)[0] == 0 or os.name == "nt":
+    if run_cmd(["ps", "-ww", "-p", str(os.getpid()), "-o", "command="], timeout=2)[0] == 0:
         return None   # ps works, so the process is gone
     if time.time() - int(start) > 6 * 3600:
         return None
