@@ -349,6 +349,11 @@ test_a_build_waits_while_its_run_stays() {
   _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b"; _sc add "$b" --run "$(basename "$R")"; rm -r "$R"
   out=$(_sc clean); [ -d "$b" ]; assert_exit 0 $? "a bare clean waits its 7 days: $out"
   out=$(_sc clean --run "$(basename "$R")"); _gone "$b"; assert_exit 0 $? "clean --run, its folder gone: $out"
+  # Another folder has taken its place: it holds nothing of this name open, and it is never koji's to remove.
+  _proj; R="$TMP/tmp/dup"; b="$TMP/tmp/a-build"; mkdir -p "$R" "$TMP/tmp/sub/dup" "$TMP/tmp/new" "$b"
+  _sc snap "$R" >/dev/null; _sc snap "$TMP/tmp/sub/dup" >/dev/null; _sc add "$b" --run dup
+  rm -r "$R"; mv "$TMP/tmp/new" "$R"; _done "$TMP/tmp/sub/dup"
+  out=$(_sc finish "$TMP/tmp/sub/dup"); _gone "$b" && _gone "$TMP/tmp/sub/dup" && [ -d "$R" ]; assert_exit 0 $? "finish, the other folder replaced: $out"
   # An old run that has no records to lose expires, and its build goes with it. One with marks stays, and so does its build.
   for why in plain marks; do
     _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b" "$TMP/tmp/m"; _sc add "$b" --run "$(basename "$R")"
