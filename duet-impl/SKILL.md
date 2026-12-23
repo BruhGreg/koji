@@ -285,7 +285,7 @@ Concretely the agent should:
 
 ### 2c. Gate review at this gate (background)
 
-Set up the attempt — common to every strategy. The record (`$REC`) holds the attempt's legs, one per line. A pending confirm is **resumable**: it is never re-armed and never re-snapshotted, so the outside legs review exactly what you reviewed. If the tree cannot be frozen (the capture fails twice), the block stops with `NO review is dispatched`: record the deferral `reviewed tree not recorded` (template in 2d), run the deferred snapshot lines of "After the consult", and go to the next gate — no leg, no 2d. A review that could never pass is not paid for.
+Set up the attempt — common to every strategy. The record (`$REC`) holds the attempt's legs, one per line. A pending confirm is **resumable**: it is never re-armed and never re-snapshotted, so the outside legs review exactly what you reviewed. If the tree cannot be frozen (the capture fails twice, or a check changes files on every run), the block stops with `NO review is dispatched`: record the deferral `reviewed tree not recorded` (template in 2d), run the deferred snapshot lines of "After the consult", and go to the next gate — no leg, no 2d. A review that could never pass is not paid for.
 
 ```bash
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"   # the tree capture below runs in the project root
@@ -331,6 +331,21 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     # with bypass on) or concurrent work can move the working tree mid-review. A
     # capture is retried once; one that fails twice dispatches no review at all.
     TREE_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree"
+    _no_review() {   # $WHY says why — no leg and no 2d: the gate is deferred, or BLOCKED
+      rm "$TREE_REC" 2>/dev/null || :
+      if [ -f "$RUN_DIR/gate-${gate_id}.blocking" ]; then
+        echo "BLOCKING gate $gate_name: $WHY — preserve prior HIGHs"
+        if [ -f "$RUN_DIR/unattended" ]; then
+          printf 'BLOCKED (gate %s: reviewed tree not recorded)\n' "$gate_name" > "$RUN_DIR/final-result"
+          echo "Unattended blocking gate stopped — skip Step 3 and finish via Steps 4 & 6."
+        else
+          echo "Attended blocking gate: ask once — (1) Fix/re-review (koji-loop grant), (2) Override & defer, or (3) Stop BLOCKED."
+        fi
+        exit 0
+      fi
+      echo "⚠ gate $gate_name: $WHY — NO review is dispatched: record the deferral 'reviewed tree not recorded' and go to the next gate"
+      exit 0
+    }
     if TREE=$( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot capture "$TREE_REC" ) \
        || TREE=$( sleep 2; cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot capture "$TREE_REC" ); then
       # A fix review reads only the fix: the diff from the tree reviewed before it.
@@ -340,19 +355,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
         || { rm "$SEGMENT_DIFF_FILE" 2>/dev/null || :; echo "ERROR: cannot build the gate's diff (git's reason is above)" >&2; exit 1; }
       ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths diff "$RUN_DIR/gate-$gate_id" "$attempt" ) >> "$SEGMENT_DIFF_FILE" || exit 1
     else
-      rm "$TREE_REC" 2>/dev/null || :
-      if [ -f "$RUN_DIR/gate-${gate_id}.blocking" ]; then
-        echo "BLOCKING gate $gate_name: cannot freeze the tree for review, twice — preserve prior HIGHs"
-        if [ -f "$RUN_DIR/unattended" ]; then
-          printf 'BLOCKED (gate %s: reviewed tree not recorded)\n' "$gate_name" > "$RUN_DIR/final-result"
-          echo "Unattended blocking gate stopped — skip Step 3 and finish via Steps 4 & 6."
-        else
-          echo "Attended blocking gate: ask once — (1) Fix/re-review (koji-loop grant), (2) Override & defer, or (3) Stop BLOCKED."
-        fi
-        exit 0
-      fi
-      echo "⚠ gate $gate_name: cannot freeze the tree for review, twice (git's reason is above) — NO review is dispatched: record the deferral 'reviewed tree not recorded' and go to the next gate"
-      exit 0
+      WHY="cannot freeze the tree for review, twice (git's reason is above)"; _no_review
     fi
     # The gate's checks, each with a receipt bound to (attempt, $TREE_REC): GATE_CHECK_CMD, else the commands
     # .koji.yaml's gate_checks lists for the files of the whole segment. $G.checks names them: a pass needs each.
@@ -369,6 +372,9 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     while IFS= read -r CHK <&3; do
       CHK_CMD="${GATE_CHECK_CMD:-$CHK}"; CHK_RC=0
       ( cd "$PROJECT_ROOT" && sh -c "$CHK_CMD" ) < /dev/null 3<&- || CHK_RC=$?
+      CHANGED=0; ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot checked "$TREE_REC" "$CHK" ) || CHANGED=$?
+      [ "$CHANGED" != 5 ] || { WHY="a check changes files on every run (named above)"; _no_review; }
+      [ "$CHANGED" = 0 ] || exit 1
       "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" \
         --check "$CHK" --cmd "$CHK_CMD" --exit "$CHK_RC" ${LISTED:+--listed} --review-command "${GATE_REVIEW_COMMAND:-}" || exit 1
     done 3< "$G.checks"
@@ -1175,33 +1181,39 @@ fi
 if [ "$NO_FINAL_REVIEW" = "1" ]; then
   echo "Skipping final /duet-review (NO_FINAL_REVIEW set)"
 else
+  # Backstop for the embedded review's own tree binding: freeze the tree the
+  # final review is given. Step 3b-gate requires it unchanged when the verdict
+  # passes — a passing verdict applies no fix, so the tree has no reason to move.
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot capture "$RUN_DIR/final.tree" >/dev/null \
+    || { rm "$RUN_DIR/final.tree" 2>/dev/null || :; echo "ERROR: cannot freeze the final-review tree (git's reason is above) — not starting the final review: a passing verdict could not be accepted. Fix it and re-run Step 3b." >&2; exit 1; }
+  G="$RUN_DIR/gate-final-fixes-0"; read -r TREE _ < "$RUN_DIR/final.tree"
   # Recompute on re-entry so an earlier external snapshot cannot be reused.
-  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-diff "$START_SHA" > "$RUN_DIR/final-diff.patch" \
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-diff "$START_SHA" "$TREE" > "$RUN_DIR/final-diff.patch" \
     || { rm "$RUN_DIR/final-diff.patch" 2>/dev/null || :; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths final "$RUN_DIR" || exit 1
   if [ -f "$RUN_DIR/external.patch" ]; then
     cat "$RUN_DIR/external.patch" >> "$RUN_DIR/final-diff.patch" || exit 1
     echo "External patch: $RUN_DIR/external.patch"
   fi
-  # Snapshot code-delta counts at the final-review point if 3a didn't already
-  # (same rationale: measure reviewed code, before Step 4/5 bookkeeping edits).
-  [ -f "$RUN_DIR/final-diff.numstat" ] \
-    || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-numstat "$START_SHA" > "$RUN_DIR/final-diff.numstat" \
-    || echo "WARN: final-review numstat snapshot failed; Step 6 will fall back to a live diff" >&2
-  # Backstop for the embedded review's own tree binding: freeze the tree the
-  # final review is given. Step 3b-gate requires it unchanged when the verdict
-  # passes — a passing verdict applies no fix, so the tree has no reason to move.
-  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot capture "$RUN_DIR/final.tree" >/dev/null \
-    || { rm "$RUN_DIR/final.tree" 2>/dev/null || :; echo "ERROR: cannot freeze the final-review tree (git's reason is above) — not starting the final review: a passing verdict could not be accepted. Fix it and re-run Step 3b." >&2; exit 1; }
   # The last segment has no gate: what .koji.yaml's gate_checks lists for the whole diff runs here. Step 3c fixes a failure.
   : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-  G="$RUN_DIR/gate-final-fixes-0"; read -r TREE _ < "$RUN_DIR/final.tree"
   ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate-checks "$START_SHA" "$TREE" --extra "$G" 0 ) > "$G-attempt-0.checks" || exit 1
   while IFS= read -r CHK <&3; do
     CHK_RC=0; ( cd "$PROJECT_ROOT" && sh -c "$CHK" ) < /dev/null 3<&- || CHK_RC=$?
+    CHANGED=0; ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot checked "$RUN_DIR/final.tree" "$CHK" ) || CHANGED=$?
+    if [ "$CHANGED" = 5 ] && [ -f "$RUN_DIR/unattended" ]; then
+      echo "BLOCKED (final review: a check changes files on every run)" > "$RUN_DIR/final-result"
+      echo "Unattended: the final review does not start — finish via Steps 4 & 6."
+    fi
+    [ "$CHANGED" = 0 ] || exit 1
     "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record receipt "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" \
       --check "$CHK" --cmd "$CHK" --exit "$CHK_RC" --listed || exit 1
   done 3< "$G-attempt-0.checks"
+  # Snapshot code-delta counts at the final-review point if 3a didn't already
+  # (same rationale: measure reviewed code, before Step 4/5 bookkeeping edits).
+  [ -f "$RUN_DIR/final-diff.numstat" ] \
+    || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-numstat "$START_SHA" "$TREE" > "$RUN_DIR/final-diff.numstat" \
+    || echo "WARN: final-review numstat snapshot failed; Step 6 will fall back to a live diff" >&2
   FINAL_SETUP="$RUN_DIR/duet-setup.final"
   [ -f "$FINAL_SETUP" ] || FINAL_SETUP="$RUN_DIR/duet-setup"
   TUPLE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup validate "$(head -n1 "$FINAL_SETUP")") || exit 1   # include any reviewer overrides

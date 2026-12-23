@@ -1376,6 +1376,51 @@ test_gate_checks_of_the_config_get_one_receipt_each() {
   _run "$TMP/2c.sh"; assert_exit 1 "$RC" "a list koji cannot read starts no review"
 }
 
+# A formatter among the checks: the reviewers must read the tree that the checks saw.
+_checks() { { echo gate_checks:; printf '  - "*.txt => %s"\n' "$@"; } > "$P/.koji.yaml"; }
+_no_gate_review() {   # _no_gate_review <label> — no receipt, no prompt, no legs
+  [ ! -e "$TMP/run/gate-g1-receipts.json" ] && [ ! -e "$TMP/run/prompt-g1-attempt-0.txt" ] && [ ! -e "$TMP/run/gate-g1-attempt-0-backend.txt" ]
+  assert_exit 0 $? "$1: $(cat "$TMP/out")"
+}
+test_a_gate_check_that_changes_files_stops_before_the_review() {
+  local c f=a.txt; _cut "$C2" 1 "$TMP/2c.sh"
+  for c in "grep -q tidy a.txt || echo tidy >> a.txt" "echo tidy > tidy.txt"; do
+    _repo; echo .koji.yaml > "$P/.git/info/exclude"; printf 'line two\n' >> "$P/a.txt"; _checks "$c" "test -e a.txt"
+    _run "$TMP/2c.sh"; assert_exit 1 "$RC" "$c"; _no_gate_review "$c"
+    assert_file_contains "the check '$c' changed files" "$TMP/out"; assert_file_contains "run this block again" "$TMP/out"
+    assert_file_contains "  $f" "$TMP/out" "it names the file"; f=tidy.txt
+    _run "$TMP/2c.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq 2 "$(grep -c '"status": "passed"' "$TMP/run/gate-g1-receipts.json")" "both passed on the new tree"
+    assert_file_contains "+tidy" "$TMP/run/diff-g1-attempt-0.patch" "the reviewers read what the check wrote"
+  done
+}
+
+test_a_gate_check_that_changes_files_on_every_run_defers_the_gate() {
+  _cut "$C2" 1 "$TMP/2c.sh"
+  _repo; echo .koji.yaml > "$P/.git/info/exclude"; _checks "echo more >> a.txt"; echo x >> "$P/a.txt"
+  _run "$TMP/2c.sh"; assert_exit 1 "$RC"
+  _run "$TMP/2c.sh"; assert_exit 0 "$RC"; _no_gate_review "twice"
+  assert_file_contains "NO review is dispatched: record the deferral 'reviewed tree not recorded'" "$TMP/out"; [ ! -e "$TMP/run/gate-g1-attempt-0.tree" ]; assert_exit 0 $? "2d cannot pass it"
+  : > "$TMP/run/gate-g1.blocking"; : > "$TMP/run/unattended"; _run "$TMP/2c.sh"
+  assert_eq "BLOCKED (gate g1: reviewed tree not recorded)" "$(cat "$TMP/run/final-result")" "a blocking gate, with nobody to ask"
+  # Two checks that undo each other never settle either.
+  _repo; echo .koji.yaml > "$P/.git/info/exclude"; _checks "echo a > a.txt" "echo b > a.txt"; echo a > "$P/a.txt"
+  _run "$TMP/2c.sh"; assert_exit 1 "$RC"; _run "$TMP/2c.sh"; assert_exit 1 "$RC"; _run "$TMP/2c.sh"; assert_exit 0 "$RC"; assert_file_contains "NO review is dispatched" "$TMP/out"
+}
+
+test_a_check_that_changes_files_stops_the_final_review() {
+  _final_fixture; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"; echo .koji.yaml > "$P/.git/info/exclude"; echo new >> "$P/a.txt"
+  _final() { _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; }
+  _checks "echo tidy > tidy.txt"; _final
+  assert_exit 1 "$RC"; assert_file_contains "the check 'echo tidy > tidy.txt' changed files" "$TMP/out"; assert_file_not_contains "Running /duet-review" "$TMP/out"
+  [ ! -e "$TMP/run/gate-final-fixes-0-receipts.json" ] && [ ! -e "$TMP/run/final-diff.numstat" ]; assert_exit 0 $? "nothing is recorded for a review that did not start"
+  _final; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "Running /duet-review" "$TMP/out"
+  assert_file_contains "+tidy" "$TMP/run/final-diff.patch" "a file no one staged"; assert_eq "2 0" "$(cat "$TMP/run/final-diff.numstat")" "the counts are of the tree under review"
+  _checks "echo more >> a.txt"; _final; assert_exit 1 "$RC"; _final; assert_exit 1 "$RC"; assert_file_contains "on every run" "$TMP/out"
+  [ ! -e "$TMP/run/final-result" ]; assert_exit 0 $? "attended: the owner decides"
+  : > "$TMP/run/unattended"; _final; assert_exit 1 "$RC"
+  assert_eq "BLOCKED (final review: a check changes files on every run)" "$(cat "$TMP/run/final-result")"; rm "$TMP/run/unattended" "$TMP/run/final-result"
+}
+
 test_manual_receipt_follows_the_freeze_and_rejects_concurrent_changes() {
   _repo; _cut "$C2" 1 "$TMP/2c.sh"
   local r="$TMP/run" file="$(cd "$TMP" && pwd -P)/manual file"

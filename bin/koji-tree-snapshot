@@ -18,6 +18,16 @@
 #                                         Prints `1` when the run is stale (now or
 #                                         earlier — the latch is never cleared),
 #                                         nothing otherwise. Exit 0.
+#   koji-tree-snapshot checked <record> <check>
+#                                         after a project check ran on the frozen tree,
+#                                         before its receipt: did the check change files?
+#                                           0  no
+#                                           1  yes (stderr names them): freeze again,
+#                                              then run the checks again
+#                                           5  yes, and so did its last run: freezing
+#                                              again does not help
+#                                           3, 4  as for same
+#                                         <record>.moved lists the checks that did.
 #   Exit 2 on a usage error.
 #   For detached slices only, capture and same also accept --omit <paths>.
 #   One repo-relative path per line replaces the normal memory exclusions.
@@ -43,11 +53,11 @@ case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
 BIN="$(cd "$BIN" 2>/dev/null && pwd)" || { echo "koji-tree-snapshot: cannot resolve its own directory" >&2; exit 1; }
 
 MODE="${1:-}"; ARG="${2:-}"
-_usage() { echo "usage: koji-tree-snapshot capture|same <record> | stale <run-dir>" >&2; exit 2; }
-case "$MODE" in capture|same|stale) ;; *) _usage ;; esac
+_usage() { echo "usage: koji-tree-snapshot capture|same <record> | checked <record> <check> | stale <run-dir>" >&2; exit 2; }
+case "$MODE" in capture|same|stale) ;; checked) [ "$#" = 3 ] && [ -n "$3" ] || _usage ;; *) _usage ;; esac
 [ -n "$ARG" ] || _usage
 OMIT=""
-if [ "${3:-}" = --omit ]; then
+if [ "$MODE" != checked ] && [ "${3:-}" = --omit ]; then
   [ "$MODE" != stale ] && [ -n "${4:-}" ] || _usage
   OMIT="$4"
 fi
@@ -113,6 +123,7 @@ _now() {   # "<tree> <head>" of the everything-staged state; 1 when git fails
   printf '%s %s\n' "$tree" "$head"
 }
 
+WANT_TREE=""; NOW_TREE=""   # _same's two trees, for `checked`
 _same() {   # _same <record> — the exit codes documented above
   local rec="$1" want_tree="" want_head="" now now_tree now_head
   [ -r "$rec" ] || return 3
@@ -122,7 +133,7 @@ _same() {   # _same <record> — the exit codes documented above
   case "${#want_tree}" in 40|64) ;; *) return 3 ;; esac
   case "$want_head" in unborn) ;; ''|*[!0-9a-f]*) return 3 ;; esac
   now=$(_now) || return 4
-  now_tree="${now%% *}"; now_head="${now#* }"
+  now_tree="${now%% *}"; now_head="${now#* }"; WANT_TREE="$want_tree"; NOW_TREE="$now_tree"
   if [ "$now_head" != "$want_head" ]; then
     echo "koji-tree-snapshot: HEAD moved ($want_head → $now_head)" >&2
     return 1
@@ -146,6 +157,23 @@ case "$MODE" in
     [ "$RC" = 4 ] && echo "koji-tree-snapshot: cannot stage the tree or write it as an object" >&2
     exit "$RC"
     ;;
+  checked)
+    _same "$ARG" 2>/dev/null; RC=$?
+    MOVED="$ARG.moved"
+    case "$RC" in
+      0) [ ! -f "$MOVED" ] || { LEFT=$(grep -vxF -- "$3" "$MOVED"); printf '%s' "${LEFT:+$LEFT$'\n'}" > "$MOVED"; } ;;
+      1)
+        echo "⚠ the check '$3' changed files, or HEAD, so reviewers would not read what it checked:" >&2
+        git diff-tree -r --name-only --no-renames "$WANT_TREE" "$NOW_TREE" 2>/dev/null | sed -n '1,10s/^/  /p' >&2
+        if grep -qxF -- "$3" "$MOVED" 2>/dev/null; then
+          echo "It does so on every run. No review can start until the check itself is fixed." >&2; RC=5
+        else
+          printf '%s\n' "$3" >> "$MOVED" || exit 1
+          echo "Keep the change, or undo it (what a check only leaves behind: delete it, or ignore it in Git). Then run this block again: it freezes the tree as it is now." >&2
+        fi ;;
+      *) echo "koji-tree-snapshot: cannot compare the tree with $ARG after the check '$3'" >&2 ;;
+    esac
+    exit "$RC" ;;
   stale)
     [ -d "$ARG" ] || _usage
     # The latch is never cleared, so once it is set there is nothing to check.
