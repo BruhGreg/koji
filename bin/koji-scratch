@@ -44,11 +44,12 @@
 #     until then it may hold the only copy of the run's records. After 7 days
 #     an unfinished run may expire only without keep, marks or external baselines;
 #   - a build path tied to a run (`--run <id>`, where that run's dir is
-#     registered too): when that run is done;
+#     registered too): when that run goes. The id is only the name of the run's
+#     folder: where two runs share it, when both go;
 #   - any other build path: at the end of the session that registered it, or
 #     after 24 hours.
-# `clean --run <id>` is the run's own cleanup: every path of that run goes (its
-# run dir still needs koji-done). A bare `clean` (/wrap) takes what is done.
+# `clean --run <id>` is the run's own cleanup: every path of that run goes, once
+# its run dir has koji-done. A bare `clean` (/wrap) takes what is done.
 # A path that fails a rule stays registered and is reported as kept, with the
 # reason.
 #
@@ -356,13 +357,38 @@ _holds_external() {
     { [ ! -f "$1/koji-done" ] || [ -f "$1/keep" ]; }
 }
 
+# Why this checkout's registered run has to stay, or nothing. Only a bare `clean`
+# lets an unfinished run expire, after 7 days and with no record to lose.
+_run_stays() {   # _run_stays <run dir> <registered at> <inode> [birth time]
+  local fin=0; [ -f "$1/koji-done" ] && _same_path "$1" "${3:-}" "${4:-}" && fin=1
+  if [ "$fin" = 0 ] && { [ "${RUNS-}" != " " ] || [ $((NOW - ${2:-0})) -le 604800 ]; }; then echo "run not finished"
+  elif [ -f "$1/keep" ]; then echo "has a keep file"
+  elif _holds_external "$1"; then echo "unfinished run with external baselines"
+  elif _open_slices "$1"; then echo "has slices that have not landed"
+  elif [ "$fin" = 0 ] && [ -s "$1/made" ]; then echo "unfinished run with marked paths"
+  fi
+}
+# KNOWN_RUNS: the names of this checkout's registered runs. OPEN_RUNS: those where
+# at least one run stays, so what is registered for the name stays too.
+_open_runs() {
+  local ts run kind p _pu _se ino birth
+  KNOWN_RUNS=" "; OPEN_RUNS=" "
+  [ -f "$REG" ] || return 0
+  while IFS="$TAB" read -r ts run kind p _pu _se ino birth; do
+    [ "${kind:-}" = run ] && [ "${run:--}" != - ] || continue
+    KNOWN_RUNS="$KNOWN_RUNS$run "
+    [ -z "$(_run_stays "$p" "$ts" "$ino" "$birth" </dev/null)" ] || OPEN_RUNS="$OPEN_RUNS$run "
+  done < "$REG"
+}
+
 # Other live runs: index entries whose dir exists without koji-done, or with a
 # keep file. One on the same finish line counts too.
-LIVE_DONE=""; LIVE_PATHS=""; LIVE_ERROR=""; OTHER_CLAIMS="$NL"
+LIVE_DONE=""; LIVE_PATHS=""; LIVE_ERROR=""; OTHER_CLAIMS="$NL"; OPEN_RUNS=""
 _live_init() {
   [ -z "$LIVE_DONE" ] || return 0
   LIVE_DONE=1
-  local f dir ck paths _ts _id kind _rest
+  local f dir ck paths _ts id kind _rest
+  [ -n "$OPEN_RUNS" ] || _open_runs
   # An old-style build can have an add entry without a run or a made file.
   # Only that checkout's clean can decide when its registration is finished.
   # A checkout named .worktree has a hidden registry.
@@ -371,9 +397,11 @@ _live_init() {
     if [ "$f" = "$REG" ]; then
       # A registered parent must not remove a nested recovery folder,
       # even when this checkout never wrote the run index.
-      while IFS="$TAB" read -r _ts _id kind dir _rest; do
-        [ "$kind" = run ] || continue
-        ! _holds_external "$dir" || LIVE_PATHS="$LIVE_PATHS$dir$NL"
+      # Nor may the marks of a finished run take the build of an open one.
+      while IFS="$TAB" read -r _ts id kind dir _rest; do
+        if [ "$kind" = run ]; then _holds_external "$dir" || continue
+        else case "$OPEN_RUNS" in *" $id "*) ;; *) continue ;; esac; fi
+        LIVE_PATHS="$LIVE_PATHS$dir$NL"
       done < "$f"
       continue
     fi
@@ -939,15 +967,7 @@ with it:
     fi
     KEEP="$(mktemp "$REG_DIR/.keep.XXXXXX")" || { echo "koji cleanup: skipped — cannot write in $REG_DIR"; exit 0; }
     trap 'rm -f "$KEEP"' EXIT
-    # The linked builds of a run that has to stay must wait too.
-    DONE_RUNS=" "; KNOWN_RUNS=" "
-    while IFS="$TAB" read -r ts run kind p _pu _se _ino birth; do
-      [ "${kind:-}" = run ] && [ "${run:--}" != - ] || continue
-      KNOWN_RUNS="$KNOWN_RUNS$run "
-      _holds_external "$p" && continue
-      _open_slices "$p" && continue
-      if { [ -f "$p/koji-done" ] && _same_path "$p" "${_ino:-}" "$birth"; } || [ $((NOW - ${ts:-0})) -gt 604800 ]; then DONE_RUNS="$DONE_RUNS$run "; fi
-    done < "$REG"
+    _open_runs   # the linked builds of a run that has to stay must wait too
     REMOVED=0; REMOVED_KB=0; GONE=0; DROPPED=0; KEPT=0; KEPT_LIST=""
     while IFS="$TAB" read -r ts run kind p purpose sess ino birth; do
       [ -n "${p:-}" ] || continue
@@ -963,20 +983,15 @@ with it:
       fi
       if [ "$RUNS" != " " ]; then
         case "$RUNS" in *" $run "*) ;; *) printf '%s\n' "$line" >> "$KEEP"; continue ;; esac
-        [ "$kind" = run ] && [ ! -f "$p/koji-done" ] && WAIT="run not finished"
-      elif [ "$kind" = run ]; then   # its own koji-done, or 7 days
-        [ -f "$p/koji-done" ] || [ "$age" -gt 604800 ] || WAIT="run not finished"
+      fi
+      if [ "$kind" = run ]; then WAIT="$(_run_stays "$p" "$ts" "$ino" "$birth" </dev/null)"
       elif [ "$run" != - ] && case "$KNOWN_RUNS" in *" $run "*) true ;; *) false ;; esac; then
-        case "$DONE_RUNS" in *" $run "*) ;; *) WAIT="its run is not finished" ;; esac
-      elif [ "$sess" != "$SID" ] || [ "$SID" = - ]; then
+        case "$OPEN_RUNS" in *" $run "*) WAIT="its run is not finished, or is kept" ;; esac
+      elif [ "$RUNS" = " " ] && { [ "$sess" != "$SID" ] || [ "$SID" = - ]; }; then
         [ "$age" -gt 86400 ] || WAIT="another session's, under a day old"
       fi
-      if [ -z "$WAIT" ] && [ "$kind" = run ]; then   # a run that is done, or 7 days old
-        if [ -f "$p/keep" ]; then WAIT="has a keep file"
-        elif _holds_external "$p"; then WAIT="unfinished run with external baselines"
-        elif _open_slices "$p"; then WAIT="has slices that have not landed"
-        elif [ ! -f "$p/koji-done" ] && [ -s "$p/made" ]; then WAIT="unfinished run with marked paths"
-        elif [ -f "$p/koji-done" ]; then _process_made "$p"; fi
+      if [ "$kind" = run ] && [ "$WAIT" != "run not finished" ]; then   # a run that is done, or 7 days old
+        [ -n "$WAIT" ] || [ ! -f "$p/koji-done" ] || _process_made "$p"
         if [ -n "$WAIT" ]; then   # named in the line, whoever's it is
           _record kept - "$p" "$WAIT" "$run" "$purpose"
           printf '%s\n' "$line" >> "$KEEP"; KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p ($WAIT)"; continue

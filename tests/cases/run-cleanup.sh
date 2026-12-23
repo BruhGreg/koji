@@ -321,6 +321,40 @@ test_an_unfinished_run_on_the_same_line_still_protects_what_it_marked() {
   _done "$B"; out=$(_sc finish "$B"); _gone "$y" && _gone "$B"; assert_exit 0 $? "B finishes: both go: $out"
 }
 
+# Two runs can have one folder name. A build names its run by that name only.
+test_a_build_waits_until_every_run_with_its_name_is_done() {
+  local how A B b out
+  for how in finish clean; do
+    _proj; A="$TMP/tmp/dup"; B="$TMP/tmp/sub/dup"; b="$TMP/tmp/dup-build"; mkdir -p "$A" "$B"
+    _sc snap "$A" >/dev/null; _sc snap "$B" >/dev/null; mkdir "$b"
+    _sc add "$b" --run dup; _sc mark "$A" "$b"; _done "$A"
+    if [ "$how" = finish ]; then out=$(_sc finish "$A"); else out=$(_sc clean); fi
+    [ -d "$b" ] && _gone "$A"; assert_exit 0 $? "$how: A goes, the build of B stays, also when A marked it: $out"
+    _done "$B"; if [ "$how" = finish ]; then out=$(_sc finish "$B"); else out=$(_sc clean); fi
+    _gone "$b" && _gone "$B"; assert_exit 0 $? "$how: both are done: $out"
+  done
+}
+
+test_a_build_waits_while_its_run_stays() {
+  local how why R b out
+  for how in finish clean; do for why in unfinished keep; do
+    _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b"; _sc add "$b" --run "$(basename "$R")"
+    case "$why" in keep) _done "$R"; : > "$R/keep" ;; esac
+    if [ "$how" = finish ]; then out=$(_sc finish "$R"; _sc clean --run "$(basename "$R")"); else out=$(_sc clean); fi
+    [ -d "$b" ] && [ -d "$R" ]; assert_exit 0 $? "$how, $why: both stay: $out"
+    _done "$R"; rm -f "$R/keep"; if [ "$how" = finish ]; then out=$(_sc finish "$R"); else out=$(_sc clean); fi
+    _gone "$b" && _gone "$R"; assert_exit 0 $? "$how, $why: then both go: $out"
+  done; done
+  # An old run that has no records to lose expires, and its build goes with it. One with marks stays, and so does its build.
+  for why in plain marks; do
+    _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b" "$TMP/tmp/m"; _sc add "$b" --run "$(basename "$R")"
+    [ "$why" = plain ] || _sc mark "$R" "$TMP/tmp/m"
+    for out in "$TMP/state/scratch"/*.tsv; do awk -F'\t' -v OFS='\t' '{ $1 -= 700000; print }' "$out" > "$TMP/reg" && cat "$TMP/reg" > "$out"; done
+    out=$(_sc clean)
+    if [ "$why" = plain ]; then _gone "$b" && _gone "$R"; else [ -d "$b" ] && [ -d "$R" ]; fi; assert_exit 0 $? "over 7 days, $why: $out"
+  done
+}
+
 test_a_finished_runs_marks_go_through_the_rules_at_the_sweep() {
   _proj
   local R out d keepme; R=$(_run); _sc snap "$R" >/dev/null
