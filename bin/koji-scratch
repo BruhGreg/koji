@@ -145,8 +145,7 @@ _nested() {   # _nested <entry that was found> — ": <its folder>", nothing for
 
 # A snap that timed out can leave a marker even while this cleanup holds
 # the lock. Check after du, and after the nested checkouts.
-# A run inside $1 that is not finished, or that has a keep file. `finish` takes
-# the runs on its line out of the live list, so the live list cannot tell this.
+# A run inside $1 that is not finished, or that has a keep file.
 _open_run_inside() {
   local f dir
   { [ ! -f "$REG" ] || awk -F'\t' '$3 == "run" {print $4}' "$REG"
@@ -357,9 +356,9 @@ _holds_external() {
     { [ ! -f "$1/koji-done" ] || [ -f "$1/keep" ]; }
 }
 
-# Other live runs: index entries whose dir exists without koji-done, minus the
-# run dirs on this command line ($EXCL, newline-wrapped real paths).
-EXCL="$NL"; LIVE_DONE=""; LIVE_PATHS=""; LIVE_ERROR=""; OTHER_CLAIMS="$NL"
+# Other live runs: index entries whose dir exists without koji-done, or with a
+# keep file. One on the same finish line counts too.
+LIVE_DONE=""; LIVE_PATHS=""; LIVE_ERROR=""; OTHER_CLAIMS="$NL"
 _live_init() {
   [ -z "$LIVE_DONE" ] || return 0
   LIVE_DONE=1
@@ -389,7 +388,6 @@ _live_init() {
     [ -n "$dir" ] || continue
     if [ ! -d "$dir" ]; then [ "${DRY:-0}" = 1 ] || rm -f "$f"; continue; fi   # the run dir is gone: prune the entry (not in a dry run)
     [ -f "$dir/koji-done" ] && [ ! -f "$dir/keep" ] && continue
-    case "$EXCL" in *"$NL$dir$NL"*) continue ;; esac
     # Keep the checkout field on run index entries only. A build or a mark
     # can name the very same directory and must still block its removal.
     LIVE_PATHS="$LIVE_PATHS$dir$TAB$ck$NL"
@@ -821,7 +819,7 @@ with it:
     while [ $# -gt 0 ]; do
       case "$1" in
         --list) LIST=1 ;;
-        *) if D="$(_real_dir "$1")"; then RDS="$RDS$D$NL"; EXCL="$EXCL$D$NL"; else echo "koji-scratch: finish: no such run dir: $1" >&2; fi ;;
+        *) if D="$(_real_dir "$1")"; then RDS="$RDS$D$NL"; else echo "koji-scratch: finish: no such run dir: $1" >&2; fi ;;
       esac
       shift
     done

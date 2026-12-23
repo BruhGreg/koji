@@ -307,16 +307,18 @@ test_finish_list_changes_nothing() {
   assert_eq "$before" "$(cat "$R/made")" "made unchanged"
 }
 
-test_two_run_dirs_on_one_line_do_not_protect_each_other() {
+test_an_unfinished_run_on_the_same_line_still_protects_what_it_marked() {
   _proj
-  local A B A2 out x; A=$(_run); B=$(_run); A2=$(_run)
+  local A B A2 out x y; A=$(_run); B=$(_run); A2=$(_run)
   _sc snap "$A" >/dev/null; _sc snap "$B" >/dev/null; _sc snap "$A2" >/dev/null
-  x="$B/work/x"; mkdir -p "$x"
-  _sc mark "$A" "$x"; _sc mark "$A2" "$x"; _done "$A"; _done "$A2"
+  x="$B/work/x"; mkdir -p "$x"; y=$(mktemp -d "$TMP/tmp/new.XXXXXX")
+  _sc mark "$A" "$x"; _sc mark "$A2" "$x" "$y"; _sc mark "$B" "$y"; _done "$A"; _done "$A2"
   out=$(_sc finish "$A"); assert_contains "another run's" "$out"; [ -d "$x" ]; assert_exit 0 $? "alone: kept (B is live and holds it)"
-  out=$(_sc finish "$A2" "$B"); assert_contains "removed 2" "$out"
-  _gone "$x"; assert_exit 0 $? "with B on the line, the mark goes"
+  assert_not_contains "would remove" "$(_sc finish "$A2" "$B" --list | grep marked)" "the list says the same"
+  out=$(_sc finish "$A2" "$B"); assert_contains "removed 1" "$out" "only the run folder of A2"
+  [ -d "$x" ] && [ -d "$y" ]; assert_exit 0 $? "with B on the line too: $out"
   [ -d "$B" ]; assert_exit 0 $? "B has no koji-done: stays"
+  _done "$B"; out=$(_sc finish "$B"); _gone "$y" && _gone "$B"; assert_exit 0 $? "B finishes: both go: $out"
 }
 
 test_a_finished_runs_marks_go_through_the_rules_at_the_sweep() {
