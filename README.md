@@ -100,7 +100,7 @@ wrap:
   starter_prompt: true       # print a starter prompt for the next session
   commit_gate: auto          # auto = `npm run lint:check` if present | none | "<command>"
   commit_gate_timeout: 1800  # seconds before the commit gate times out (positive int)
-gate_checks:                 # /duet-impl runs these at each gate, for the files it changed
+gate_checks:                 # /duet-impl runs these at each gate, for the files it changed (one that edits files on every run stops the review)
   - "*.md => none"           # PATTERN => COMMAND; `*` also matches /, `none` needs no check
   - "web/* => npm test --prefix web"   # a file that no rule covers runs every command
 ```

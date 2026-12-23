@@ -100,7 +100,7 @@ wrap:
   starter_prompt: true       # 為下個工作階段印出 starter prompt
   commit_gate: auto          # auto = 有的話跑 `npm run lint:check` | none | "<指令>"
   commit_gate_timeout: 1800  # 提交閘門逾時秒數（正整數）
-gate_checks:                 # /duet-impl 在每個關卡依變更的檔案執行這些檢查
+gate_checks:                 # /duet-impl 在每個關卡依變更的檔案執行這些檢查（每次執行都會改動檔案的檢查會使審查停止）
   - "*.md => none"           # 樣式 => 指令；`*` 也會比對 /，`none` 表示不需檢查
   - "web/* => npm test --prefix web"   # 沒有規則涵蓋的檔案會執行全部指令
 ```
