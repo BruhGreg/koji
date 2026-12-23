@@ -615,6 +615,25 @@ test_drop_closes_the_record_whatever_the_worktree_holds() {
   _from "$L" drop "$(dirname "$A")/nope" > "$TMP/out" 2>&1; assert_exit 1 $? "no such slice"
 }
 
+# The search for marks says "none" only when it has read every file Git could commit.
+test_a_search_for_marks_that_fails_never_closes_a_slice() {
+  local how n; _slice() { RC=0; _from "$L" "$1" "$A" > "$TMP/out" 2>&1 || RC=$?; }
+  for how in land drop; do
+    _ahead "search-$how" two bin gone || { _fail setup; return; }
+    echo slice > "$A/old"; echo lead > "$L/old"; _close
+    _from "$L" land --3way "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"; assert_file_contains "<<<<<<< lead" "$L/old"
+    # What holds no text: a deleted file, a folder in a file's place, a link to nothing, one to a folder, a binary file.
+    rm "$L/gone" "$L/two"; mkdir "$L/two"; ln -s nowhere "$L/dangling"; ln -s . "$L/loop"; printf 'a\0\377b\n' > "$L/bin"
+    if [ "$(id -u)" != 0 ]; then
+      mv "$L/old" "$L/hidden"; chmod 000 "$L/hidden"; _slice "$how"; chmod 644 "$L/hidden"; mv "$L/hidden" "$L/old"
+      assert_exit 1 "$RC" "$how: a file it cannot read"; assert_file_contains "hidden" "$TMP/out" "$how names it"
+      assert_contains "$A" "$("$SLICES" left "$R")" "$how: still open"
+    fi
+    _slice "$how"; assert_exit 1 "$RC" "$how: the marks are still there"; assert_file_contains "  old" "$TMP/out"
+    echo lead > "$L/old"; _slice "$how"; assert_exit 0 "$RC" "$how: $(cat "$TMP/out")"; assert_eq "" "$("$SLICES" left "$R")"
+  done
+}
+
 test_a_merge_with_marks_never_loses_the_only_copy() {
   local n; _ahead undo || { _fail setup; return; }
   sed 's/^5$/slice/;s/^30$/clean/' "$L/long" > "$A/long"; sed 's/^5$/fix/' "$L/long" > "$TMP/l"; cp "$TMP/l" "$L/long"; _close

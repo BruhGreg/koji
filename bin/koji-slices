@@ -191,10 +191,28 @@ PY
 marked_paths() { sed -n "s/^$1	//p" "$marks"; }   # marked_paths marked|kept
 # Files of the lead where the marks of this slice still stand: every file Git could commit, as a
 # conflicted file can have moved. The tag is this slice's own, so nothing else can match.
+# A file it cannot read stops the caller: "no marks" is only said of files that were read.
 mark_tag() { printf '(koji %s/%s)' "${group##*.}" "$(basename "$slice")"; }
 unresolved() {
   git ls-files -z -co --exclude-standard > "$group/.files" || die "cannot list the files of the lead"
-  xargs -0 grep -lsF -e "<<<<<<< lead $(mark_tag)" -e ">>>>>>> slice $(mark_tag)" -- /dev/null < "$group/.files" | LC_ALL=C sort -u | sed 's/^/  /' || :
+  "$BIN/koji-py" - "$group/.files" "<<<<<<< lead $(mark_tag)" ">>>>>>> slice $(mark_tag)" <<'PY' || die "cannot search the lead for conflict marks"
+import os, stat, sys
+marks = [os.fsencode(mark) for mark in sys.argv[2:]]
+with open(sys.argv[1], "rb") as names:
+    paths = sorted(set(names.read().split(b"\0")) - {b""})
+for path in paths:
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            continue
+        with open(path, "rb") as f:
+            data = f.read()
+    except (FileNotFoundError, NotADirectoryError):
+        continue   # deleted in the lead
+    except OSError as error:
+        sys.exit("koji-slices: cannot read %s: %s" % (os.fsdecode(path), error.strerror))
+    if any(mark in data for mark in marks):
+        sys.stdout.buffer.write(b"  " + path + b"\n")
+PY
 }
 # The landed or dropped worktree goes, unless something would be lost. $1: keep the patch.
 remove_slice() {
