@@ -56,6 +56,7 @@ test_agy_declaration_is_per_conversation() {
 test_family_of_is_strict() {
   local m want
   for m in gemini-4-neon:gemini gemini-pro-orchestrator-neon:unknown claude-opus-5-5:claude \
+           gemini-helium:gemini gemini-helium-xhigh:gemini gemini-heliumfake:unknown gemini-helium-orchestrator:unknown gemini-pro:unknown \
            claude-orchestrator:unknown gpt-5.2:gpt gpt-oss-120b:gpt o4-mini:gpt auto:unknown GPT:gpt; do
     want="${m##*:}"; m="${m%:*}"
     assert_eq "$want" "$("$KL" family-of "$m")" "family-of $m"

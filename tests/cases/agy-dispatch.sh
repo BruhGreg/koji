@@ -875,6 +875,8 @@ test_a_pinned_effort_suffix_is_the_base_model() {
   _setup
   _run xhigh KOJI_AGY_MODEL=gemini-4-carbon-high
   assert_contains "--model gemini-4-carbon " "$(cat "$TMP/rec/stream.argv")"
+  _run xhigh KOJI_AGY_MODEL=gemini-helium-high
+  assert_exit 0 "$RC"; assert_contains "--model gemini-helium " "$(cat "$TMP/rec/stream.argv")" "a Gemini model with no number in its name"
 }
 
 test_a_pinned_non_gemini_model_is_refused() {

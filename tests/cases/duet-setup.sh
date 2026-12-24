@@ -241,7 +241,8 @@ test_critic_option() {
   assert_eq "" "$(KOJI_LEAD_FAMILY=claude _ds resolve "$b|critic=agy:gemini-4-neon:high" critic)" "another family than the lead's: not used"
   assert_contains "not of the lead's family (claude)" "$(KOJI_LEAD_FAMILY=claude "$DS" resolve "$b|critic=agy:gemini-4-neon:high" critic 2>&1)" "and says why"
   assert_eq "lead high opus 900" "$(_ds resolve "$b|critic=agy:claude-opus-5-5:xhigh" arbiter)" "the arbiter never reads it"
-  for o in agy:opus:high agy:claude:high agy:inherit:high agy:claude-opus-5-5 agy:claude-opus-5-5:low agy:claude-router-5:high codex:gpt-5.5:high lead 'agy:claude-opus-5-5;x:high'; do
+  assert_eq "agy high gemini-helium 1800" "$(KOJI_LEAD_FAMILY=gemini _ds resolve "$b|critic=agy:gemini-helium:high" critic)" "a Gemini model with no number in its name"
+  for o in agy:opus:high agy:claude:high agy:inherit:high agy:claude-opus-5-5 agy:claude-opus-5-5:low agy:claude-router-5:high agy:claude-opus:high agy:gemini-pro:high agy:gemini-helium-router:high codex:gpt-5.5:high lead 'agy:claude-opus-5-5;x:high'; do
     _ds validate "$b|critic=$o" >/dev/null && _fail "critic=$o was accepted" || _ok
   done
 }

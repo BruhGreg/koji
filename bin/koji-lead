@@ -46,7 +46,7 @@ _family_of() {
   case "$m" in *orchestrator*|*router*|*auto*) echo unknown; return ;; esac
   case "$m" in
     claude|gpt|gemini)          printf '%s\n' "$m" ;;
-    gemini-[0-9]*)              echo gemini ;;
+    gemini-[0-9]*|gemini-helium|gemini-helium-*) echo gemini ;;
     claude-*[0-9]*)             echo claude ;;
     gpt-[0-9]*|gpt-oss*|o[0-9]*) echo gpt ;;
     *)                          echo unknown ;;

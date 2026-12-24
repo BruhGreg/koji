@@ -163,7 +163,7 @@ _options() {   # validate an overlay before replacing matching keys from its bas
           agy:*|claude:*|codex:*) _reviewer "${val%%:*}" "${val#*:}" || return 1 ;;
           *) return 1 ;;
         esac ;;
-      critic) [[ $val =~ ^agy:(claude|gpt|gemini)-[a-z0-9._-]*[0-9][a-z0-9._-]*:(high|xhigh|max)$ ]] \
+      critic) [[ $val =~ ^agy:(claude|gpt|gemini)-[a-z0-9._-]+:(high|xhigh|max)$ ]] \
                 && [ "$("$KB/koji-lead" family-of "$(printf '%s' "$val" | cut -d: -f2)")" != unknown ] || return 1 ;;
       agy.[1-5]|codex.[1-5]|claude.[1-5]|agy.all|codex.all|claude.all|agy.single|codex.single|claude.single)
         [[ $val =~ ^(high|xhigh|max):[1-9][0-9]{0,8}$ ]] || return 1 ;;
