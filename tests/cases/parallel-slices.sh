@@ -480,9 +480,10 @@ test_a_later_slice_cannot_hide_what_landed_before() {
 test_ahead_gives_each_slice_a_scratch_folder_in_the_run() {
   local out n; _ahead scratch || { _fail setup; return; }
   out=$(_from "$L" ahead "$R" g1 api ui 2>"$TMP/err"); assert_exit 0 $? "$(cat "$TMP/err")"
-  for n in next api ui; do [ -d "$R/work/$n" ]; assert_exit 0 $? "$n"; done
-  assert_file_contains "scratch files go in $R/work/<name>" "$TMP/err"; assert_file_contains "docker run --rm" "$TMP/err"
+  for n in "$A" $(basename "$(dirname "$out")")/api; do n="$R/work/$(basename "$(dirname "$n")" | sed 's/.*\.//')/$(basename "$n")"; [ -d "$n" ]; assert_exit 0 $? "$n"; done
+  assert_file_contains "scratch files go in $R/work/" "$TMP/err"; assert_file_contains "docker run --rm" "$TMP/err"
   assert_eq "api ui" "$(printf '%s\n' "$out" | sed 's,.*/,,' | tr '\n' ' ' | sed 's/ $//')" "stdout has the slice paths only"
+  _from "$L" ahead "$R" g1 api > /dev/null 2>&1; assert_eq 2 "$(ls -d "$R"/work/*/api | wc -l | tr -d ' ')" "the same name again never shares a folder"
   _from "$L" start one two > /dev/null 2>"$TMP/err"; assert_file_not_contains "scratch files" "$TMP/err" "no run, no folder"
   rm -rf "$R/work"; echo x > "$R/work"; out=$(_from "$L" ahead "$R" g1 late 2>/dev/null); assert_exit 1 $?
   assert_eq "" "$out"; assert_not_contains "/late " "$("$SLICES" left "$R")" "no half-made record"

@@ -4,13 +4,15 @@
 # The gate setup owns this choice. A separate final-review setup ends at 3b.
 # Only a validated outside reply lands in the ruling file. Exit 75 means no
 # ruling. Exit 78 or 79 stops the run like any other refused or invalid call.
+# Exit 1: a selected file outside the project changed. Its STOP text says what to do.
 set -uo pipefail
 if [ "$#" != 3 ] || [ ! -d "$3" ]; then
   echo "usage: koji-arbiter <run_dir> <round> <project_root>" >&2; exit 79
 fi
 BIN=$(cd "$(dirname "$0")" && pwd) || exit 79
 RUN="$1"; N="$2"; SETUP="$RUN/duet-setup"; X="$RUN/arbiter-$N"
-( cd "$3" && "$BIN/koji-final-bound" "$RUN" outside "final-fixes-$N" ) >&2 || exit 79   # before a ruling is paid for
+RUN_ABS=$(cd "$RUN" && pwd) || exit 79
+( cd "$3" && "$BIN/koji-final-bound" "$RUN_ABS" outside "final-fixes-$N" ) >&2 || exit 1   # before a ruling is paid for
 T=$(head -n1 "$SETUP") || exit 79
 PICK=$("$BIN/koji-duet-setup" resolve "$T" arbiter) || exit 79
 read -r CLI EFFORT MODEL TIMEOUT <<< "$PICK"

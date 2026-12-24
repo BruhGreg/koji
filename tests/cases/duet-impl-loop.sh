@@ -1537,8 +1537,10 @@ test_a_final_fix_round_stops_before_the_review_when_a_file_outside_the_project_c
   echo reviewed > "$FILE"; _fx 2d; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "PASS" "$TMP/out"
   # After it (a consult, the owner's time to decide): no arbiter is paid for, and no result is recorded.
   "$KL" start "$r" final final; echo late > "$FILE"
-  "$KOJI/bin/koji-arbiter" "$r" 1 "$P" > "$TMP/out" 2>&1; assert_exit 79 $? "$(cat "$TMP/out")"; assert_file_contains "is not as the final review read it" "$TMP/out"
+  ( cd "$TMP" && "$KOJI/bin/koji-arbiter" run 1 "$P" ) > "$TMP/out" 2>&1; assert_exit 1 $? "not 79, a call that koji refused: $(cat "$TMP/out")"; assert_file_contains "is not as the final review read it" "$TMP/out"
   for bad in as-is before-apply; do ( cd "$P" && "$FB" "$r" "$bad" ) > "$TMP/out"; assert_exit 1 $? "$bad"; assert_file_contains "is not as the final review read it" "$TMP/out"; done
+  # The owner's rulings are applied, and one changed the file. An undo and Record again would call it applied.
+  ( cd "$P" && "$FB" "$r" apply ) > "$TMP/out"; assert_exit 1 $?; assert_file_contains "ask the owner again" "$TMP/out"; assert_file_not_contains "run this block again" "$TMP/out"
   echo reviewed > "$FILE"; ( cd "$P" && "$FB" "$r" as-is ) > "$TMP/out"; assert_exit 0 $? "$(cat "$TMP/out")"
 }
 
@@ -1562,6 +1564,7 @@ test_a_final_fix_round_without_a_sound_record_of_the_files_outside_stops_too() {
   assert_file_not_contains "Undo the change" "$TMP/out" "one instruction, not two"; assert_eq stale "$(cat "$r/promise-audit.status")" "Record, which writes this, is skipped"
   assert_file_contains "BLOCKED (final fixes 1: a selected file outside the project changed)" "$r/final-result"; assert_file_contains "Finish via Steps 4 & 6" "$TMP/out"
   [ -s "$r/keep" ]; assert_exit 0 $? "the folder with the only copy stays"
+  echo "BLOCKED (gate one: 1 unresolved HIGH)" > "$r/final-result"; _fx 2c; assert_exit 1 "$RC"; assert_eq "BLOCKED (gate one: 1 unresolved HIGH)" "$(cat "$r/final-result")" "the first reason stays"
   # Another gate has its own list, and a run with files in Git only has nothing to compare.
   _final_outside; echo "the next segment" > "$FILE"; echo "Gate 2." > "$r/gate-g2-phase.md"; _run "$TMP/2c.sh" gate_id=g2 gate_name=g2; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   _repo; echo fixed >> "$P/a.txt"; echo "Final fixes." > "$r/gate-final-fixes-1-phase.md"; _fx 2c; assert_exit 0 "$RC" "Git only: $(cat "$TMP/out")"
