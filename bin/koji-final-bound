@@ -9,25 +9,41 @@
 # must have passed. Otherwise it says what to repeat, exit 1.
 # before-apply: the same test, before the owner's `fix` rulings are applied.
 # apply: after it. Only then may the checkout differ, and only with such a ruling.
-# outside: at a gate of Step 3c, the owner's selected files outside the project must be as the
-# final review read them (<check> just ran), else exit 1. No fix round reviews a change to them.
+# outside: at a gate of Step 3c, only this: the owner's selected files outside the project must be
+# as the final review read them (<check> just ran). No fix round reviews a change to them. The
+# other modes ask it too.
 set -u
 BIN=$(cd "$(dirname "$0")" && pwd -P)
-if [ "${2:-}" = outside ] && [ "$#" -ge 3 ] && [ "$#" -le 4 ] && [ -d "$1" ]; then
-  case "$3" in final-fixes-[0-9]*) ;; *) exit 0 ;; esac
-  why=$("$BIN/koji-extra-paths" unchanged "$1" 2>&1) && exit 0
-  if [ -n "${4:-}" ]; then echo "STOP: the check '$4' changed a selected file outside the project."
-  else echo "STOP: a selected file outside the project is not as the final review read it."; fi
+outside() {   # outside <round> [<check>]
+  local why what todo
+  why=$("$BIN/koji-extra-paths" unchanged "$run" 2>&1) && return 0
+  todo="Undo the change, then run this block again. To keep it, repeat the affected gate and Step 3b."
+  case "$why" in
+    *"external files changed"*)
+      what="a selected file outside the project changed"
+      if [ -n "${2:-}" ]; then echo "STOP: the check '$2' changed a selected file outside the project."; todo="Correct the check. $todo"
+      else echo "STOP: a selected file outside the project is not as the final review read it."; fi ;;
+    *)
+      what="the selected files outside the project cannot be compared"
+      echo "STOP: the selected files outside the project cannot be compared with what the final review read."
+      todo="Correct this and run this block again, or repeat Step 3b." ;;
+  esac
   echo "$why"
-  echo "Undo the change, then run this block again. To keep it, repeat the affected gate and Step 3b."
-  [ -f "$1/unattended" ] || exit 1
-  [ -e "$1/keep" ] || [ -L "$1/keep" ] || echo "Blocked external review. Keep until recovery is verified." > "$1/keep"
-  echo "BLOCKED (final fixes ${3#final-fixes-}: a selected file outside the project changed)" > "$1/final-result"
+  if [ ! -f "$run/unattended" ]; then echo "$todo"; exit 1; fi
+  [ -e "$run/keep" ] || [ -L "$run/keep" ] || echo "Blocked external review. Keep until recovery is verified." > "$run/keep"
+  echo "BLOCKED (final fixes $1: $what)" > "$run/final-result"
+  [ ! -f "$run/promise-audit.ran" ] || echo stale > "$run/promise-audit.status"   # Record would write it
   echo "Unattended: the fix round ends here. Finish via Steps 4 & 6."
   exit 1
+}
+run="${1:-}"
+if [ "${2:-}" = outside ] && [ "$#" -ge 3 ] && [ "$#" -le 4 ] && [ -d "$run" ]; then
+  case "$3" in final-fixes-[0-9]*) outside "${3#final-fixes-}" "${4:-}" ;; esac
+  exit 0
 fi
-[ "$#" -eq 2 ] && [ -d "$1" ] || { echo "usage: koji-final-bound <run-dir> as-is|before-apply|apply | outside <gate-id> [<check>]" >&2; exit 2; }
-run="$1"; n=$("$BIN/koji-loop" get "$run" final round) || exit 1; fx="$run/final-fixes-$n"
+[ "$#" -eq 2 ] && [ -d "$run" ] || { echo "usage: koji-final-bound <run-dir> as-is|before-apply|apply | outside <gate-id> [<check>]" >&2; exit 2; }
+n=$("$BIN/koji-loop" get "$run" final round) || exit 1; fx="$run/final-fixes-$n"
+outside "$n"
 [ ! -e "$fx.unreviewed" ] || exit 0   # already an open finding: the owner decides on it
 if [ -f "$run/gate-final-fixes-$n-attempt-0.base" ]; then k="$n"
 elif [ -f "$fx.from" ]; then k=$(cat "$fx.from")   # nothing to fix: step 1 wrote the last reviewed round, 0 for the final review

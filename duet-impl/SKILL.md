@@ -1573,7 +1573,7 @@ Every link below cites `$KEPT` when it is not empty, else `$RUN_DIR`. Then recon
 The run's verdict is `$RUN_DIR/final-result` when Step 3c (or a blocking gate) wrote one, else the final `/duet-review` verdict.
 
 - **The run's verdict is PASS**: run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --set-status "$PLAN_FILE" completed` (never edit `status: completed` directly — the helper enforces `walks:` and `pending-checks:`). If it exits 2, leave `status` unchanged and note the open checks in the blockquote. Then edit the plan to add `implemented: <today>`, `final-review: <verdict>`, and a top blockquote with the reviewer-pass tally (1 foundation gate + `N` post-foundation reviews) + verdict + `git log $START_SHA..HEAD`. Append `## Deviations from this plan` only if material drift happened — skip on a clean run.
-- **The run's verdict is BLOCKED**: leave `status` alone (for a walk, call `--set-walk "$PLAN_FILE" <walk id> "BLOCKED"`). Add `executed: <today>`, `final-review: BLOCKED`. Top blockquote notes the blocking gate and links to `$KEPT/deferred-findings.md`.
+- **The run's verdict is BLOCKED**: leave `status` alone (for a walk, call `--set-walk "$PLAN_FILE" <walk id> "BLOCKED"`). Add `executed: <today>`, `final-review: BLOCKED`. Top blockquote notes the blocking gate and links to `$KEPT/deferred-findings.md`, or to `$KEPT/final-result` when there is none.
 - **The run's verdict is REJECT**: leave `status` alone (the implementation is
   not complete). Add `executed: <today>`, `final-review: <verdict>`. Top
   blockquote notes: stages executed but the review surfaced unresolved

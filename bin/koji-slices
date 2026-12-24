@@ -129,7 +129,7 @@ def record(name):
         return [line for line in f.read().splitlines() if line]
 def git(*args, **env):
     return subprocess.check_output(["git", "-C", path, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false"]
-                                   + list(args), env=dict(os.environ, **env))
+                                   + list(args), env=dict(os.environ, **env), timeout=60)
 def names(*args, **env):
     return {os.fsdecode(name) for name in git(*args, **env).split(b"\0") if name}
 try:
@@ -141,7 +141,7 @@ try:
         ours = names("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", base, "--", GIT_INDEX_FILE=index)
         ours |= names("ls-files", "--others", "--exclude-standard", "-z", GIT_INDEX_FILE=index)
     both = ours & names("diff-tree", "-r", "--name-only", "--no-renames", "-z", base, tree, "--")
-except (OSError, IndexError, subprocess.CalledProcessError) as error:
+except (OSError, IndexError, subprocess.SubprocessError) as error:
     sys.exit("koji-slices: %s" % error)
 sys.stdout.buffer.write(os.fsencode(", ".join(sorted(p for p in both if not (p.casefold() + "/").startswith(private)))))
 PY

@@ -206,7 +206,7 @@ test_wrap_commit_gate_timeout_config_and_prune_list_only() {
 
 test_a_gate_that_times_out_names_the_worktrees_inside_the_project() {
   _setup
-  ( cd "$M" && G worktree add -q "$M/.wt/gone" -b gone && rm -rf .wt/gone && G worktree add -q "$M/.wt/in side" -b inside )   # $W is next to the project, not in it
+  ( cd "$M" && G worktree add -q "$M/.wt/gone" -b gone && rm -rf .wt/gone && G worktree add -q "$M/.wt/in side" -b inside && G worktree add -q "$M/.wt/two" -b two )   # $W is next to the project, not in it
   _cut 'TREE_BEFORE=$(' 1 "$TMP/gate.sh"
   printf 'wrap:\n  commit_gate: sleep 20\n  commit_gate_timeout: 1\n' > "$M/.koji.yaml"
   out=$(_run "$M" "$TMP/gate.sh")
@@ -216,7 +216,7 @@ test_a_gate_that_times_out_names_the_worktrees_inside_the_project() {
   assert_not_contains ".wt/gone" "$out" "its folder is gone"; assert_not_contains "scan it too: $W" "$out"; assert_not_contains "scan it too: $M"$'\n' "$out"
   printf 'wrap:\n  commit_gate: exit 1\n' > "$M/.koji.yaml"
   assert_not_contains "scan it too" "$(_run "$M" "$TMP/gate.sh")" "only for a timeout"
-  ( cd "$M" && G worktree remove --force "$M/.wt/in side" ); printf 'wrap:\n  commit_gate: sleep 20\n  commit_gate_timeout: 1\n' > "$M/.koji.yaml"
+  ( cd "$M" && G worktree remove --force "$M/.wt/in side" && G worktree remove --force "$M/.wt/two" ); printf 'wrap:\n  commit_gate: sleep 20\n  commit_gate_timeout: 1\n' > "$M/.koji.yaml"
   out=$(_run "$M" "$TMP/gate.sh"); assert_contains "TIMED OUT" "$out"; assert_not_contains "Exclude it" "$out" "no worktree in the project"
 }
 

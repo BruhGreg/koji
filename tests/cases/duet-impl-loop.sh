@@ -1526,7 +1526,7 @@ _fx() { _run "$TMP/$1.sh" gate_id=final-fixes-1 "gate_name=final fixes 1"; }
 _no_leg() { [ ! -e "$TMP/run/gate-final-fixes-1-attempt-0-backend.txt" ]; assert_exit 0 $? "$1: no review is paid for"; }
 
 test_a_final_fix_round_stops_before_the_review_when_a_file_outside_the_project_changed() {
-  local r="$TMP/run"
+  local r="$TMP/run" bad
   _final_outside; echo "a fix" > "$FILE"
   _fx 2c; assert_exit 1 "$RC" "a fix changed it"; assert_file_contains "is not as the final review read it" "$TMP/out"; _no_leg "a fix"
   [ ! -e "$r/final-result" ] && [ ! -e "$r/keep" ]; assert_exit 0 $? "the lead can still undo it"
@@ -1535,13 +1535,18 @@ test_a_final_fix_round_stops_before_the_review_when_a_file_outside_the_project_c
   echo '[]' > "$r/findings-final-fixes-1-attempt-0.json"; echo "a reviewer" > "$FILE"
   _fx 2d; assert_exit 1 "$RC"; assert_file_contains "is not as the final review read it" "$TMP/out"; assert_file_not_contains "PASS" "$TMP/out"
   echo reviewed > "$FILE"; _fx 2d; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "PASS" "$TMP/out"
+  # After it (a consult, the owner's time to decide): no arbiter is paid for, and no result is recorded.
+  "$KL" start "$r" final final; echo late > "$FILE"
+  "$KOJI/bin/koji-arbiter" "$r" 1 "$P" > "$TMP/out" 2>&1; assert_exit 79 $? "$(cat "$TMP/out")"; assert_file_contains "is not as the final review read it" "$TMP/out"
+  for bad in as-is before-apply; do ( cd "$P" && "$FB" "$r" "$bad" ) > "$TMP/out"; assert_exit 1 $? "$bad"; assert_file_contains "is not as the final review read it" "$TMP/out"; done
+  echo reviewed > "$FILE"; ( cd "$P" && "$FB" "$r" as-is ) > "$TMP/out"; assert_exit 0 $? "$(cat "$TMP/out")"
 }
 
 test_a_check_of_a_final_fix_round_that_changes_a_file_outside_the_project_is_named() {   # alone, or with a file in Git
   local bad
   for bad in "echo check > $FILE" "echo check > $FILE; echo check >> a.txt"; do
     _final_outside; printf 'gate_checks:\n  - "* => %s"\n' "$bad" > "$P/.koji.yaml"
-    _fx 2c; assert_exit 1 "$RC" "$bad"; assert_file_contains "the check '$bad' changed a selected file" "$TMP/out"; _no_leg "$bad"
+    _fx 2c; assert_exit 1 "$RC" "$bad"; assert_file_contains "the check '$bad' changed a selected file" "$TMP/out"; assert_file_contains "Correct the check" "$TMP/out" "an undo alone repeats this forever"; _no_leg "$bad"
     _fx 2c; assert_exit 1 "$RC" "$bad, kept"; assert_file_contains "is not as the final review read it" "$TMP/out"; _no_leg "$bad, kept"
     echo reviewed > "$FILE"; rm "$P/.koji.yaml"; _fx 2c; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   done
@@ -1550,13 +1555,16 @@ test_a_check_of_a_final_fix_round_that_changes_a_file_outside_the_project_is_nam
 test_a_final_fix_round_without_a_sound_record_of_the_files_outside_stops_too() {
   local r="$TMP/run"
   _final_outside; mv "$r/external.final" "$r/moved"; _fx 2c; assert_exit 1 "$RC" "no record"; _no_leg "no record"
+  assert_file_contains "cannot be compared" "$TMP/out"; assert_file_not_contains "Undo the change" "$TMP/out" "no change to undo"
   ln -s "$r/moved" "$r/external.final"; _fx 2c; assert_exit 1 "$RC" "a link"; _no_leg "a link"
   # Unattended: the run ends here, and its records stay.
-  _final_outside; : > "$r/unattended"; echo "a fix" > "$FILE"; _fx 2c; assert_exit 1 "$RC"; _no_leg unattended
+  _final_outside; : > "$r/unattended"; : > "$r/promise-audit.ran"; echo "a fix" > "$FILE"; _fx 2c; assert_exit 1 "$RC"; _no_leg unattended
+  assert_file_not_contains "Undo the change" "$TMP/out" "one instruction, not two"; assert_eq stale "$(cat "$r/promise-audit.status")" "Record, which writes this, is skipped"
   assert_file_contains "BLOCKED (final fixes 1: a selected file outside the project changed)" "$r/final-result"; assert_file_contains "Finish via Steps 4 & 6" "$TMP/out"
   [ -s "$r/keep" ]; assert_exit 0 $? "the folder with the only copy stays"
-  # Another gate has its own list, and a run with files in Git only has none.
+  # Another gate has its own list, and a run with files in Git only has nothing to compare.
   _final_outside; echo "the next segment" > "$FILE"; echo "Gate 2." > "$r/gate-g2-phase.md"; _run "$TMP/2c.sh" gate_id=g2 gate_name=g2; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  _repo; echo fixed >> "$P/a.txt"; echo "Final fixes." > "$r/gate-final-fixes-1-phase.md"; _fx 2c; assert_exit 0 "$RC" "Git only: $(cat "$TMP/out")"
 }
 
 test_blocked_final_review_names_and_holds_its_private_run() {

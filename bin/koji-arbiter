@@ -10,6 +10,7 @@ if [ "$#" != 3 ] || [ ! -d "$3" ]; then
 fi
 BIN=$(cd "$(dirname "$0")" && pwd) || exit 79
 RUN="$1"; N="$2"; SETUP="$RUN/duet-setup"; X="$RUN/arbiter-$N"
+( cd "$3" && "$BIN/koji-final-bound" "$RUN" outside "final-fixes-$N" ) >&2 || exit 79   # before a ruling is paid for
 T=$(head -n1 "$SETUP") || exit 79
 PICK=$("$BIN/koji-duet-setup" resolve "$T" arbiter) || exit 79
 read -r CLI EFFORT MODEL TIMEOUT <<< "$PICK"
