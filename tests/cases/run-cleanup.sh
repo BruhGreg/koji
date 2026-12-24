@@ -353,10 +353,15 @@ test_a_build_waits_while_its_run_stays() {
   for why in plain marks; do
     _proj; R="$TMP/tmp/dup"; A="$TMP/tmp/sub/dup"; b="$TMP/tmp/a-build"; mkdir -p "$R" "$A" "$TMP/tmp/new"
     _sc snap "$R" >/dev/null; _sc snap "$A" >/dev/null; mkdir "$b"; _sc add "$b" --run dup; [ "$why" = plain ] || _sc mark "$A" "$b"
-    rm -r "$R"; mv "$TMP/tmp/new" "$R"; _done "$A"; out=$(_sc finish "$A")
-    if [ "$why" = marks ]; then [ -d "$b" ]; assert_exit 0 $? "a marked one is kept once, and named"; assert_contains "$b" "$out"; out=$(_sc clean --run dup); fi
-    _gone "$b" && _gone "$A" && [ -d "$R" ]; assert_exit 0 $? "the other folder replaced, $why: $out"
+    rm -r "$R"; mv "$TMP/tmp/new" "$R"; _done "$A"
+    [ "$why" = plain ] || assert_contains "would remove"$'\t'"$b" "$(_sc finish --list "$A")" "the list says the same"
+    out=$(_sc finish "$A"); _gone "$b" && _gone "$A" && [ -d "$R" ]; assert_exit 0 $? "the other folder replaced, $why: $out"
+    assert_not_contains "kept" "$out" "$why: nothing is left for a later cleanup"
   done
+  # The new folder is not a run of koji, also when it says that it is done: the marks of A free nothing of the gone one.
+  _proj; R="$TMP/tmp/dup"; A=$(_run); b="$TMP/tmp/a-build"; mkdir -p "$R" "$TMP/tmp/new"; _sc snap "$R" >/dev/null; _sc snap "$A" >/dev/null
+  mkdir "$b"; _sc add "$b" --run dup; _sc mark "$A" "$b"; rm -r "$R"; mv "$TMP/tmp/new" "$R"; _done "$R"; _done "$A"
+  out=$(_sc finish "$A" "$R"); [ -d "$b" ] && _gone "$A" && [ -d "$R" ]; assert_exit 0 $? "a folder that only took the name: $out"
   # The folder of a run with another name is gone: a finished run that marked its build cannot remove it.
   _proj; R=$(_run); A=$(_run); _sc snap "$R" >/dev/null; _sc snap "$A" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b"; _sc add "$b" --run "$(basename "$R")"
   _sc mark "$A" "$b"; rm -r "$R"; _done "$A"; out=$(RUNS=" $(basename "$R") " _sc finish "$A"; _sc clean --run "$(basename "$A")"); [ -d "$b" ] && _gone "$A"; assert_exit 0 $? "another run's build, also with a RUNS from the caller's shell: $out"
@@ -368,6 +373,10 @@ test_a_build_waits_while_its_run_stays() {
     out=$(_sc clean)
     if [ "$why" = plain ]; then _gone "$b" && _gone "$R"; else [ -d "$b" ] && [ -d "$R" ]; fi; assert_exit 0 $? "over 7 days, $why: $out"
   done
+  # Only a bare clean lets it expire: the finish of another run does not.
+  _proj; R=$(_run); A=$(_run); _sc snap "$R" >/dev/null; _sc snap "$A" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b"; _sc add "$b" --run "$(basename "$R")"; _sc mark "$A" "$b"
+  for out in "$TMP/state/scratch"/*.tsv; do awk -F'\t' -v OFS='\t' '{ $1 -= 700000; print }' "$out" > "$TMP/reg" && cat "$TMP/reg" > "$out"; done
+  _done "$A"; out=$(_sc finish "$A"); [ -d "$b" ] && [ -d "$R" ] && _gone "$A"; assert_exit 0 $? "over 7 days, the finish of another run: $out"
 }
 
 test_a_finished_runs_marks_go_through_the_rules_at_the_sweep() {
@@ -460,6 +469,13 @@ test_a_read_only_state_dir_says_why_a_run_dir_stays() {
   R7=$(_run); _sc snap "$R7" --allow-unregistered >/dev/null 2>&1; _done "$R7"
   printf '#!/bin/sh\nrm -f "%s/koji-done"\nexec "%s" "$@"\n' "$R7" "$TMP/fakebin/lsof.real" > "$TMP/fakebin/lsof"
   out=$(_sc finish "$R7"); [ -d "$R7" ]; assert_exit 0 $? "an unfinished run on the same inode stays: $out"
+  chmod 755 "$TMP/state/scratch"
+}
+test_a_read_only_registry_never_frees_the_build_around_a_run() {
+  _proj; local R b D out; R="$TMP/tmp/dup"; b="$TMP/tmp/a-build"; D="$b/dup"; mkdir "$R"; _sc snap "$R" >/dev/null; mkdir "$b"; _sc add "$b" --run dup; rm -r "$R"
+  _ro "$TMP/state/scratch" || { _ok; return; }
+  mkdir "$D"; _sc snap "$D" --allow-unregistered >/dev/null 2>&1; _done "$D"
+  out=$(_sc finish "$D"); [ -d "$D" ]; assert_exit 0 $? "its name frees nothing that the registry still holds"; assert_contains "another run's ($b)" "$out"
   chmod 755 "$TMP/state/scratch"
 }
 test_an_unwritable_registry_folder_fails_at_once() {

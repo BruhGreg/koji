@@ -860,6 +860,11 @@ with it:
       D="${rest%%"$NL"*}"; case "$rest" in *"$NL"*) rest="${rest#*"$NL"}" ;; *) rest="" ;; esac
       [ -n "$D" ] && RDARR+=("$D")
     done
+    # The marks follow the rule of the `clean --run` below: a gone or replaced run with the name of
+    # one that ends here holds nothing open. Never one space only: that is a bare clean.
+    for D in "${RDARR[@]}"; do
+      if [ "$LR" = 0 ] && [ "${D##*/}" != - ] && [ -f "$D/koji-done" ] && _registered_run "$D"; then RUNS="${RUNS:- }${D##*/} "; fi
+    done
     if [ "$LIST" = 1 ]; then
       DRY=1; REMOVED=0; REMOVED_KB=0; KEPT=0; KEPT_LIST=""
       KEEPER=""; for D in "${RDARR[@]}"; do [ -f "$D/keep" ] && { KEEPER="$D"; break; }; done
