@@ -714,9 +714,9 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
           echo "  Configure wrap.commit_gate_timeout (seconds) or a faster wrap.commit_gate in .koji.yaml, or set it to none."
           # A linter walks every folder of the project: a worktree in it can double the work.
           TOP=$(git -C "$PROJECT_ROOT" rev-parse --show-toplevel)
-          git -C "$PROJECT_ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r W; do
-            [ ! -d "$W" ] || case "$W" in "$TOP"/*) echo "  This worktree is inside the project, so the gate may scan it too: $W" ;; esac
-          done
+          git -C "$PROJECT_ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | { IN=""; while IFS= read -r W; do
+            [ ! -d "$W" ] || case "$W" in "$TOP"/*) IN=1; echo "  This worktree is inside the project, so the gate may scan it too: $W" ;; esac
+          done; [ -z "$IN" ] || echo "  Exclude it in the gate's own ignore list, or move it out of the project."; }
           ;;
      125) # Only the SUPERVISOR's own 125. koji-timeout passes a command's status
           # through unchanged, and docker run and git bisect both exit 125 — so a
@@ -740,9 +740,9 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    (The checksum covers the staged tree and unstaged changes to *tracked* files only, so a linter writing an untracked `.eslintcache` is not mistaken for a formatter.) Decide:
 
    - `GATE_EXIT=0` and `GATE_TOUCHED=no` → **pass**. Print nothing more.
+   - `GATE_EXIT=124` → **failed (deadline)**, whatever the log shows. The block above already printed the reason; do **not** repeat the generic line. Show the gate log the block printed and abort exactly as the failed case below does.
    - `GATE_EXIT=127` or the log tail shows `command not found` (any gate), or — **only when the gate is a Node command** (`auto`, or a configured command starting with `npm` / `npx` / `node` / `pnpm` / `yarn`) — the log tail shows `Cannot find module` / `ENOENT`, or `package.json` exists but `$PROJECT_ROOT/node_modules` does not → **gate unavailable — skipped**. One warning line; continue as if there were no gate. An unavailable gate never aborts a wrap (a fresh clone must not lose its session log to a missing `node_modules`). A failing `cargo test` or `make check` is never waved through on a Node heuristic.
    - `GATE_TOUCHED=yes` (the gate formatted files) → restage the same set and re-run the gate block **once**: `if [ -n "$(git -C "$PROJECT_ROOT" diff --cached --name-only)" ]; then git -C "$PROJECT_ROOT" diff --cached --name-only -z | xargs -0 git -C "$PROJECT_ROOT" add --; fi`. A second `yes`, or a non-zero exit, → **failed**.
-   - `GATE_EXIT=124` → **failed (deadline)**. The block above already printed the reason; do **not** repeat the generic line. Show the gate log the block printed and abort exactly as the failed case below does.
    - Any other non-zero exit → **failed**. Show the gate log the block printed, then **abort**: `Commit gate failed (exit $GATE_EXIT) — nothing committed; changes remain staged.` Skip to sub-step 7 (its leftover cleanup still runs) and **skip sub-step 8** — nothing was committed, so the session-start sentinel and per-session state stay in place for the wrap that eventually lands the commit. Autonomy never means committing a red tree.
 
    Include the tree ID, elapsed time and any repeat in the summary. Never skip a repeated check. Leave hooks alone during wrap.
