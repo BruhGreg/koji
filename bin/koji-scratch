@@ -1070,7 +1070,7 @@ with it:
 esac
 }
 
-NOW="$(date +%s)"; LR=0; DRY=0; LOG_FAILED=0; WHYS=""
+NOW="$(date +%s)"; LR=0; DRY=0; LOG_FAILED=0; WHYS=""; RUNS=""   # never a RUNS from the environment
 # A skipped or interrupted wrap must never clear its watch using the last
 # wrap's scan. Revoke only that permission before waiting for the lock.
 case " $* " in

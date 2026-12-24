@@ -359,7 +359,7 @@ test_a_build_waits_while_its_run_stays() {
   done
   # The folder of a run with another name is gone: a finished run that marked its build cannot remove it.
   _proj; R=$(_run); A=$(_run); _sc snap "$R" >/dev/null; _sc snap "$A" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b"; _sc add "$b" --run "$(basename "$R")"
-  _sc mark "$A" "$b"; rm -r "$R"; _done "$A"; out=$(_sc finish "$A"; _sc clean --run "$(basename "$A")"); [ -d "$b" ] && _gone "$A"; assert_exit 0 $? "another run's build: $out"
+  _sc mark "$A" "$b"; rm -r "$R"; _done "$A"; out=$(RUNS=" $(basename "$R") " _sc finish "$A"; _sc clean --run "$(basename "$A")"); [ -d "$b" ] && _gone "$A"; assert_exit 0 $? "another run's build, also with a RUNS from the caller's shell: $out"
   # An old run that has no records to lose expires, and its build goes with it. One with marks stays, and so does its build.
   for why in plain marks; do
     _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"; mkdir "$b" "$TMP/tmp/m"; _sc add "$b" --run "$(basename "$R")"
