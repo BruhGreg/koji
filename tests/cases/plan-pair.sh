@@ -191,22 +191,27 @@ test_a_timed_out_provider_gets_one_more_try_in_a_later_round() {
 }
 
 test_the_retry_limit_counts_real_calls() {
-  # Three rounds with a codex that always hangs: one first try and one retry, in either slot.
-  local R="$TMP/run" n slot
+  # Three rounds with a codex that times out each time: one first try and one retry, in either slot.
+  # It exits 124 at once, as at a deadline. A real 1 s deadline can end a new script before its first
+  # line: macOS checks a file on its first start, for up to a second on a busy computer.
+  local R="$TMP/run" n f
   _run_dir; mkdir -p "$R/outside2" "$TMP/repo"; git -C "$TMP/repo" init -q
   rm -rf "$TMP/hang"; mkdir -p "$TMP/hang"; : > "$TMP/hang/calls"
-  printf '#!/usr/bin/env bash\necho call >> "%s"\nsleep 30\n' "$TMP/hang/calls" > "$TMP/hang/codex"; chmod +x "$TMP/hang/codex"
+  printf '#!/usr/bin/env bash\necho call >> "%s"\nexit 124\n' "$TMP/hang/calls" > "$TMP/hang/codex"; chmod +x "$TMP/hang/codex"
   for n in 1 2 3; do
     if _call begin "$R" "$n" && [ "$RC" = 0 ]; then
-      printf 'review\n' | env PATH="$TMP/hang:$(_clean_sys_path)" "$KOJI/bin/koji-outside-exec" 1 high "$TMP/repo" \
+      printf 'review\n' | env PATH="$TMP/hang:$(_clean_sys_path)" "$KOJI/bin/koji-outside-exec" 60 high "$TMP/repo" \
         "$R/outside2/round-$n.md.provider" --expect verdict --only codex > "$R/outside2/round-$n.md.raw" 2> "$R/outside2/round-$n.md.err"
       echo $? > "$R/outside2/round-$n.md.exit"; _main_done "$n" agy; _call collect "$R" "$n"
     fi
     # The main walk, with only codex left in its order.
-    printf 'review\n' | env PATH="$TMP/hang:$(_clean_sys_path)" "$KOJI/bin/koji-outside-exec" 1 high "$TMP/repo" \
-      "$R/round-$n-critique.md.provider" --expect verdict >/dev/null 2>&1 || true
+    printf 'review\n' | env PATH="$TMP/hang:$(_clean_sys_path)" "$KOJI/bin/koji-outside-exec" 60 high "$TMP/repo" \
+      "$R/round-$n-critique.md.provider" --expect verdict >/dev/null 2> "$R/main-$n.err" || true
   done
   # Round 1: both slots. Round 2: the retry, both slots. Round 3: none.
+  for f in "$R/round-1-critique.md" "$R/outside2/round-1.md" "$R/round-2-critique.md" "$R/outside2/round-2.md"; do
+    assert_eq 124 "$(cat "$f.provider.1.codex.exit" 2>&1)" "${f#"$R/"} called codex: $(cat "$R"/main-?.err "$R"/outside2/*.err)"
+  done
   assert_eq 4 "$(grep -c call "$TMP/hang/calls")" "no codex call after its second timeout"
 }
 
