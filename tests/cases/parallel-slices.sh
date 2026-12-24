@@ -477,6 +477,41 @@ test_a_later_slice_cannot_hide_what_landed_before() {
   assert_file_contains "it holds manual.patch" "$TMP/out"; assert_eq mine "$(cat "$(dirname "$B")/manual.patch")" "someone else's file stays"
 }
 
+_both() {   # what the lead, frozen now as 2c does, and the open slices both changed
+  T=$(cd "$L" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/now.tree"); RC=0
+  _from "$L" overlap "$R" "$T" > "$TMP/out" 2> "$TMP/err" || RC=$?
+}
+_prints() { git -C "$L" count-objects -v; find "$(git -C "$L" rev-parse --absolute-git-dir)" -name '*index*' -exec cksum {} +; }
+
+test_overlap_names_what_the_lead_and_a_slice_both_changed() {
+  local B before; _ahead both 'sp é' || { _fail setup; return; }
+  B=$(_from "$L" ahead "$R" g1 other 2>/dev/null)
+  _both; assert_exit 0 "$RC"; assert_eq "" "$(cat "$TMP/out" "$TMP/err")" "no change, no line"
+  echo fix >> "$L/one"; echo fix >> "$L/sp é"; echo fix > "$L/added"; rm "$L/long"; echo fix >> "$L/old"
+  echo slice >> "$A/sp é"; echo slice > "$A/added"; echo slice >> "$A/long"; echo slice > "$A/mine"
+  touch -t 203001010000 "$A/old"   # a new time only: not a change, and git diff wants to note it in the index
+  T=$(cd "$L" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/now.tree"); before=$(_prints)
+  _from "$L" overlap "$R" "$T" > "$TMP/out" 2> "$TMP/err"; assert_exit 0 $?
+  assert_eq "$before" "$(_prints)" "it only reads: no new object, and each index as it was"
+  assert_eq "⚠ both the lead and the slice $A changed: added, long, sp é" "$(cat "$TMP/out" "$TMP/err")" "and nothing for the other slice"
+  # Private files are never named, whatever the settings are now.
+  for d in "$L" "$A"; do mkdir -p "$d/.claude" "$d/docs/memory"; echo "{\"autoMemoryDirectory\":\"nested\", \"at\":\"$d\"}" > "$d/.claude/settings.local.json"; echo "$d" > "$d/docs/memory/MEMORY.md"; done
+  git -C "$L" add -f docs/memory; _commit "$L"; echo docs/memory >> "$(dirname "$A")/.omit"   # as if the notes were there before the slice
+  _both; assert_exit 0 "$RC"; assert_eq "⚠ both the lead and the slice $A changed: added, long, sp é" "$(cat "$TMP/out" "$TMP/err")"
+}
+
+test_overlap_goes_on_after_a_slice_it_cannot_read() {
+  local B C; _ahead unread || { _fail setup; return; }
+  B=$(_from "$L" ahead "$R" g1 gone 2>/dev/null); printf 'g1 no tab\n' >> "$R/ahead"; C=$(_from "$L" ahead "$R" g1 last 2>/dev/null)
+  echo fix >> "$L/one"; for d in "$A" "$B" "$C"; do echo slice >> "$d/one"; done
+  echo "$A" > "$R/ahead.landed"; mv "$B" "$TMP/moved"
+  _both; assert_exit 0 "$RC" "a help never stops a gate: $(cat "$TMP/err")"
+  assert_eq "⚠ both the lead and the slice $C changed: one" "$(cat "$TMP/out")" "a landed slice is not open"
+  assert_file_contains "cannot compare this slice with the lead: $B" "$TMP/err"; assert_file_contains "cannot read this line of $R/ahead: g1 no tab" "$TMP/err"
+  "$SLICES" left "$R" > /dev/null 2>&1; assert_exit 1 $? "for the end of the run it is still an error"
+  rm "$R/ahead"; _both; assert_exit 0 "$RC"; assert_eq "" "$(cat "$TMP/out" "$TMP/err")" "a run that built nothing ahead"
+}
+
 test_open_slices_survive_a_hand_edit() {
   local B; _ahead edit || { _fail setup; return; }
   printf '%s' "$(cat "$R/ahead")" > "$R/ahead"   # an editor dropped the last newline

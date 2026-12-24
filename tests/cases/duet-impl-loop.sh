@@ -125,6 +125,15 @@ test_fix_review_prompt_holds_only_the_fix_and_the_earlier_findings() {
   [ ! -e "$TMP/run/prompt-g1-attempt-1.txt" ]; assert_exit 0 $? "no prompt is written"
 }
 
+test_a_fix_review_names_the_files_a_slice_built_ahead_changed_too() {
+  local a; _repo; _cut "$C2" 1 "$TMP/2c.sh"; printf 'line two\n' >> "$P/a.txt"
+  _run "$TMP/2c.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_not_contains "both the lead" "$TMP/out"
+  a=$(cd "$P" && "$KOJI/bin/koji-slices" ahead "$TMP/run" g1 next 2>"$TMP/err") || { _fail "$(cat "$TMP/err")"; return; }
+  echo ahead >> "$a/a.txt"; echo "the fix" >> "$P/a.txt"
+  cp "$TMP/run/gate-g1-attempt-0.tree" "$TMP/run/gate-g1-attempt-1.base"; echo '[]' > "$TMP/run/gate-g1-attempt-1.prior.json"; "$KL" next "$TMP/run" gate-g1 > /dev/null
+  _run "$TMP/2c.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "⚠ both the lead and the slice $a changed: a.txt" "$TMP/out"
+}
+
 test_first_attempt_is_a_full_segment_review() {
   _repo; _cut "### 2c. Gate review at this gate (background)" 1 "$TMP/2c.sh"
   printf 'line two\n' >> "$P/a.txt"

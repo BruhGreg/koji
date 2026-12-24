@@ -355,6 +355,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
       "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review-diff -C "$PROJECT_ROOT" "$FROM" "$TREE" > "$SEGMENT_DIFF_FILE" \
         || { rm "$SEGMENT_DIFF_FILE" 2>/dev/null || :; echo "ERROR: cannot build the gate's diff (git's reason is above)" >&2; exit 1; }
       ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-extra-paths diff "$RUN_DIR/gate-$gate_id" "$attempt" ) >> "$SEGMENT_DIFF_FILE" || exit 1
+      ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-slices overlap "$RUN_DIR" "$TREE" ) || :   # a slice built ahead changed the same files
     else
       WHY="cannot freeze the tree for review, twice (git's reason is above)"; _no_review
     fi

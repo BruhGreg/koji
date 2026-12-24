@@ -13,6 +13,8 @@
 #       marks in the lead. The slice stays open; the next `land` closes it.
 #   drop <slice>                       give a slice up: close its record, keep its patch
 #   left <run-dir>                     each slice of `ahead` that has not landed
+#   overlap <run-dir> <tree>           names the files that both the lead, as frozen in <tree>, and
+#       an open slice of `ahead` changed. A help before the landing: it only reads, exit 0
 #   earlier <run-dir>                  names the open slices of this checkout's other runs.
 #       They stay with those runs
 set -euo pipefail
@@ -20,7 +22,8 @@ unset CDPATH
 BIN=$(cd "$(dirname "$0")" && pwd -P)
 SNAP="$BIN/koji-tree-snapshot"
 die() { echo "koji-slices: $*" >&2; exit 1; }
-usage() { echo "usage: koji-slices start <name> <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | left <run-dir> | earlier <run-dir>" >&2; exit 2; }
+warn() { echo "⚠ koji-slices: $*" >&2; }
+usage() { echo "usage: koji-slices start <name> <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | left <run-dir> | overlap <run-dir> <tree> | earlier <run-dir>" >&2; exit 2; }
 
 # A worker may lack the local settings that identify the lead's private notes.
 # Always carry the lead exclusions forward, including on a later patch export.
@@ -103,15 +106,44 @@ add_line() {   # add_line <file> <line>: an edit by hand can drop the last newli
   [ ! -s "$1" ] || [ -z "$(tail -c 1 "$1")" ] || echo >> "$1"
   printf '%s\n' "$2" >> "$1"
 }
-open_slices() {   # open_slices <run-dir> — "<gate-id><tab><path>" of each slice that has not landed
+open_slices() {   # open_slices <run-dir> [warn] — "<gate-id><tab><path>" of each slice that has not landed
   [ -f "$1/ahead" ] || return 0
   local gate path
   while IFS=$'\t' read -r gate path || [ -n "$gate" ]; do
     path="${path%$'\r'}"   # an editor on Windows
     [ -n "${gate%$'\r'}$path" ] || continue
-    [ -n "$path" ] || die "cannot read this line of $1/ahead: $gate"
+    [ -n "$path" ] || { "${2:-die}" "cannot read this line of $1/ahead: $gate"; continue; }
     grep -qxF -- "$path" "$1/ahead.landed" 2>/dev/null || printf '%s\t%s\n' "$gate" "$path"
   done < "$1/ahead"
+}
+# The files that the lead (its tree $2) and the slice $1 both changed since the slice's base, as one
+# line. The worker still edits there, so this writes nothing: no objects, and git diff, which can
+# update the index even with --no-optional-locks, gets a copy of it.
+both_changed() {
+  "$BIN/koji-py" - "$1" "$2" <<'PY'
+import os, shutil, subprocess, sys, tempfile
+path, tree = sys.argv[1:]
+def record(name):
+    with open(os.path.join(os.path.dirname(path), name), errors="surrogateescape") as f:
+        return [line for line in f.read().splitlines() if line]
+def git(*args, **env):
+    return subprocess.check_output(["git", "-C", path, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false"]
+                                   + list(args), env=dict(os.environ, **env))
+def names(*args, **env):
+    return {os.fsdecode(name) for name in git(*args, **env).split(b"\0") if name}
+try:
+    base = record(".base")[0]
+    private = tuple(p.rstrip("/").casefold() + "/" for p in record(".omit"))
+    with tempfile.TemporaryDirectory() as tmp:
+        index = os.path.join(tmp, "index")
+        shutil.copy2(os.path.join(os.fsdecode(git("rev-parse", "--absolute-git-dir")).rstrip("\r\n"), "index"), index)
+        ours = names("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", base, "--", GIT_INDEX_FILE=index)
+        ours |= names("ls-files", "--others", "--exclude-standard", "-z", GIT_INDEX_FILE=index)
+    both = ours & names("diff-tree", "-r", "--name-only", "--no-renames", "-z", base, tree, "--")
+except (OSError, IndexError, subprocess.CalledProcessError) as error:
+    sys.exit("koji-slices: %s" % error)
+sys.stdout.buffer.write(os.fsencode(", ".join(sorted(p for p in both if not (p.casefold() + "/").startswith(private)))))
+PY
 }
 # Closed: landed or dropped. The group has its own record, for a slice with no run folder.
 is_closed() { grep -qxF -- "$slice" "$group/.landed" 2>/dev/null || { [ -n "$run" ] && grep -qxF -- "$slice" "$run/ahead.landed" 2>/dev/null; }; }
@@ -448,6 +480,13 @@ case "${1:-}" in
     base=$(cat "$group/.base")
     tree_diff "$base" "$tree" > "$patch"
     remove_slice 1
+    ;;
+  overlap)
+    [ "$#" -eq 3 ] && [ -d "$2" ] || usage
+    { open_slices "$2" warn || :; } | while IFS=$'\t' read -r gate path; do
+      both=$(both_changed "$path" "$3") || { warn "cannot compare this slice with the lead: $path"; continue; }
+      [ -z "$both" ] || echo "⚠ both the lead and the slice $path changed: $both"
+    done
     ;;
   earlier)
     [ "$#" -eq 2 ] && [ -d "$2" ] || usage
