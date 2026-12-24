@@ -1558,6 +1558,7 @@ test_a_final_fix_round_without_a_sound_record_of_the_files_outside_stops_too() {
   local r="$TMP/run"
   _final_outside; mv "$r/external.final" "$r/moved"; _fx 2c; assert_exit 1 "$RC" "no record"; _no_leg "no record"
   assert_file_contains "cannot be compared" "$TMP/out"; assert_file_not_contains "Undo the change" "$TMP/out" "no change to undo"
+  "$KL" start "$r" final final; ( cd "$P" && "$FB" "$r" apply ) > "$TMP/out"; assert_exit 1 $?; assert_file_contains "ask the owner again" "$TMP/out" "after the rulings, for each reason"
   ln -s "$r/moved" "$r/external.final"; _fx 2c; assert_exit 1 "$RC" "a link"; _no_leg "a link"
   # Unattended: the run ends here, and its records stay.
   _final_outside; : > "$r/unattended"; : > "$r/promise-audit.ran"; echo "a fix" > "$FILE"; _fx 2c; assert_exit 1 "$RC"; _no_leg unattended

@@ -18,8 +18,6 @@ outside() {   # outside <round> [<check>]
   local why what todo
   why=$("$BIN/koji-extra-paths" unchanged "$run" 2>&1) && return 0
   todo="Undo the change, then run this block again. To keep it, repeat the affected gate and Step 3b."
-  # After the owner's rulings an undo is not enough: Record would call that fix applied.
-  [ "$mode" != apply ] || todo="Repeat the affected gate and Step 3b, or undo every applied fix and ask the owner again (step 5)."
   case "$why" in
     *"external files changed"*)
       what="a selected file outside the project changed"
@@ -30,6 +28,8 @@ outside() {   # outside <round> [<check>]
       echo "STOP: the selected files outside the project cannot be compared with what the final review read."
       todo="Correct this and run this block again, or repeat Step 3b." ;;
   esac
+  # After the owner's rulings an undo is not enough: Record would call that fix applied.
+  [ "$mode" != apply ] || todo="Repeat the affected gate and Step 3b, or undo every applied fix and ask the owner again (step 5)."
   echo "$why"
   if [ ! -f "$run/unattended" ]; then echo "$todo"; exit 1; fi
   [ -e "$run/keep" ] || [ -L "$run/keep" ] || echo "Blocked external review. Keep until recovery is verified." > "$run/keep"
