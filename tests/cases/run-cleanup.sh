@@ -46,6 +46,14 @@ _has_birth() {   # does this filesystem give birth times?
 }
 _gone() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 
+test_finish_removes_the_scratch_files_of_a_slice_built_ahead() {
+  _proj; local R A; R=$(_run); _sc snap "$R" > /dev/null
+  ( cd "$P" && "$KOJI/bin/koji-loop" start "$R" gate-g1 gate 1 && "$KOJI/bin/koji-tree-snapshot" capture "$R/gate-g1-attempt-0.tree" ) > /dev/null
+  A=$(cd "$P" && "$KOJI/bin/koji-slices" ahead "$R" g1 api 2>/dev/null) || { _fail "ahead"; return; }
+  mkdir "$R/work/api/db" && echo big > "$R/work/api/db/data"; assert_exit 0 $? "its scratch folder is there"; ( cd "$P" && "$KOJI/bin/koji-slices" drop "$A" ) > /dev/null 2>&1
+  _done "$R"; _sc finish "$R" > "$TMP/out" 2>&1; _gone "$R"; assert_exit 0 $? "$(cat "$TMP/out")"
+}
+
 test_snap_writes_the_snapshot_started_work_and_the_index() {
   _proj; echo x > "$P/loose.txt"; mkdir "$TMP/tmp/before"
   local R out; R=$(_run)

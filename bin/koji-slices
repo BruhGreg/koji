@@ -5,7 +5,8 @@
 #   start <name> <name>...             worktrees for work inside one gate
 #   patch|verify <slice>               its changes; the lead must not have moved
 #   ahead <run-dir> <gate-id> <name>...  worktrees for the next segment while that
-#       gate is under review; the lead must still be the tree under review
+#       gate is under review; the lead must still be the tree under review. Each gets a
+#       scratch folder <run-dir>/work/<name>, which goes with the run
 #   land [--3way] <slice>              merge a slice into the lead, which may have moved
 #       (review fixes). A slice of `ahead` waits until its gate is closed (passed or
 #       deferred). All of it or nothing; then it removes the worktree, unless something
@@ -341,6 +342,7 @@ case "${1:-}" in
       die "cannot put slices inside an enclosing repository"
     fi
     omit=$(exclusions) || die "cannot resolve private paths"
+    if [ -n "$run" ]; then for name in "$@"; do mkdir -p "$run/work/$name"; done; fi
     group=$(mktemp -d "${parent%/}/.koji-slices.XXXXXX")   # `/` or `C:/` ends in a slash already
     echo "koji-slices: keeping worktrees and records in $group" >&2
     printf '%s\n' "$lead" > "$group/.lead"
@@ -366,6 +368,7 @@ case "${1:-}" in
     verify_lead "the lead changed while the worktrees were made: drop them and run this again"
     if [ -n "$run" ]; then
       for name in "$@"; do add_line "$run/ahead" "$gate"$'\t'"$group/$name"; done
+      echo "koji-slices: a slice's scratch files go in $run/work/<name>, they go with the run. Start its throwaway containers with docker run --rm" >&2
     fi
     for name in "$@"; do printf '%s/%s\n' "$group" "$name"; done
     ;;

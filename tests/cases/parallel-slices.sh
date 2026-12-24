@@ -477,6 +477,17 @@ test_a_later_slice_cannot_hide_what_landed_before() {
   assert_file_contains "it holds manual.patch" "$TMP/out"; assert_eq mine "$(cat "$(dirname "$B")/manual.patch")" "someone else's file stays"
 }
 
+test_ahead_gives_each_slice_a_scratch_folder_in_the_run() {
+  local out n; _ahead scratch || { _fail setup; return; }
+  out=$(_from "$L" ahead "$R" g1 api ui 2>"$TMP/err"); assert_exit 0 $? "$(cat "$TMP/err")"
+  for n in next api ui; do [ -d "$R/work/$n" ]; assert_exit 0 $? "$n"; done
+  assert_file_contains "scratch files go in $R/work/<name>" "$TMP/err"; assert_file_contains "docker run --rm" "$TMP/err"
+  assert_eq "api ui" "$(printf '%s\n' "$out" | sed 's,.*/,,' | tr '\n' ' ' | sed 's/ $//')" "stdout has the slice paths only"
+  _from "$L" start one two > /dev/null 2>"$TMP/err"; assert_file_not_contains "scratch files" "$TMP/err" "no run, no folder"
+  rm -rf "$R/work"; echo x > "$R/work"; out=$(_from "$L" ahead "$R" g1 late 2>/dev/null); assert_exit 1 $?
+  assert_eq "" "$out"; assert_not_contains "/late " "$("$SLICES" left "$R")" "no half-made record"
+}
+
 _both() {   # what the lead, frozen now as 2c does, and the open slices both changed
   T=$(cd "$L" && "$KOJI/bin/koji-tree-snapshot" capture "$TMP/now.tree"); RC=0
   _from "$L" overlap "$R" "$T" > "$TMP/out" 2> "$TMP/err" || RC=$?
@@ -484,7 +495,7 @@ _both() {   # what the lead, frozen now as 2c does, and the open slices both cha
 _prints() { git -C "$L" count-objects -v; find "$(git -C "$L" rev-parse --absolute-git-dir)" -name '*index*' -exec cksum {} +; }
 
 test_overlap_names_what_the_lead_and_a_slice_both_changed() {
-  local B before; _ahead both 'sp é' || { _fail setup; return; }
+  local B before d; _ahead both 'sp é' || { _fail setup; return; }
   B=$(_from "$L" ahead "$R" g1 other 2>/dev/null)
   _both; assert_exit 0 "$RC"; assert_eq "" "$(cat "$TMP/out" "$TMP/err")" "no change, no line"
   echo fix >> "$L/one"; echo fix >> "$L/sp é"; echo fix > "$L/added"; rm "$L/long"; echo fix >> "$L/old"
@@ -501,7 +512,7 @@ test_overlap_names_what_the_lead_and_a_slice_both_changed() {
 }
 
 test_overlap_goes_on_after_a_slice_it_cannot_read() {
-  local B C; _ahead unread || { _fail setup; return; }
+  local B C d; _ahead unread || { _fail setup; return; }
   B=$(_from "$L" ahead "$R" g1 gone 2>/dev/null); printf 'g1 no tab\n' >> "$R/ahead"; C=$(_from "$L" ahead "$R" g1 last 2>/dev/null)
   echo fix >> "$L/one"; for d in "$A" "$B" "$C"; do echo slice >> "$d/one"; done
   echo "$A" > "$R/ahead.landed"; mv "$B" "$TMP/moved"
