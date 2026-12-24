@@ -128,7 +128,7 @@ def record(name):
     with open(os.path.join(os.path.dirname(path), name), errors="surrogateescape") as f:
         return [line for line in f.read().splitlines() if line]
 def git(*args, **env):
-    return subprocess.check_output(["git", "-C", path, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false"]
+    return subprocess.check_output(["git", "-C", path, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false"]
                                    + list(args), env=dict(os.environ, **env), timeout=60)
 def names(*args, **env):
     return {os.fsdecode(name) for name in git(*args, **env).split(b"\0") if name}

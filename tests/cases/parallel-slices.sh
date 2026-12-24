@@ -510,6 +510,8 @@ test_overlap_names_what_the_lead_and_a_slice_both_changed() {
   for d in "$L" "$A"; do mkdir -p "$d/.claude" "$d/docs/memory"; echo "{\"autoMemoryDirectory\":\"nested\", \"at\":\"$d\"}" > "$d/.claude/settings.local.json"; echo "$d" > "$d/docs/memory/MEMORY.md"; done
   git -C "$L" add -f docs/memory; _commit "$L"; echo docs/memory >> "$(dirname "$A")/.omit"   # as if the notes were there before the slice
   _both; assert_exit 0 "$RC"; assert_eq "⚠ both the lead and the slice $A changed: added, long, sp é" "$(cat "$TMP/out" "$TMP/err")"
+  git -C "$L" config core.autocrlf true   # the default on Windows: a warning of git for each file would hide the line
+  _both; assert_exit 0 "$RC"; assert_eq "⚠ both the lead and the slice $A changed: added, long, sp é" "$(cat "$TMP/out" "$TMP/err")"
 }
 
 test_overlap_goes_on_after_a_slice_it_cannot_read() {
