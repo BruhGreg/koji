@@ -299,6 +299,7 @@ REC="$G-backend.txt"
 BASE_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}.base"   # present = a fix review: the tree before the fix (2d, Step 3c)
 SEGMENT_DIFF_FILE="$RUN_DIR/diff-${gate_id}-attempt-${attempt}.patch"
 PROMPT_TXT="$RUN_DIR/prompt-${gate_id}-attempt-${attempt}.txt"
+( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final-bound "$RUN_DIR" outside "$gate_id" ) || exit 1   # Step 3c's gates only
 case "$(head -n1 "$REC" 2>/dev/null)" in
   claude+codex-confirm)
     # Confirm re-entry (2d armed it): the outside legs must review the SAME snapshot
@@ -372,6 +373,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     while IFS= read -r CHK <&3; do
       CHK_CMD="${GATE_CHECK_CMD:-$CHK}"; CHK_RC=0
       ( cd "$PROJECT_ROOT" && sh -c "$CHK_CMD" ) < /dev/null 3<&- || CHK_RC=$?
+      ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final-bound "$RUN_DIR" outside "$gate_id" "$CHK" ) || exit 1
       CHANGED=0; ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-snapshot checked "$TREE_REC" "$CHK" "$G.extra" ) || CHANGED=$?
       [ "$CHANGED" != 5 ] || { WHY="a check changes files on every run (named above)"; _no_review; }
       [ "$CHANGED" = 0 ] || exit 1
@@ -750,6 +752,7 @@ A_SLOT="$RUN_DIR/findings-${gate_id}-attempt-${attempt}-$LEAD_CLI.json"   # the 
 REC="$G-backend.txt"; V="$G-verdict.json"
 TREE_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree"           # the tree object this attempt reviewed (2c)
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
+( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final-bound "$RUN_DIR" outside "$gate_id" ) || exit 1   # Step 3c's gates only
 RECORD=$(cat "$REC")
 STRATEGY=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 1) || exit 1
 # HIGHs come from $FINDINGS; mediums from $V, plus the lead's archive under a confirm

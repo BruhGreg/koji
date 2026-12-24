@@ -2,15 +2,31 @@
 # /duet-impl Step 3c: does the result still belong to the code that was reviewed?
 #
 #   koji-final-bound <run-dir> as-is|before-apply|apply
+#   koji-final-bound <run-dir> outside <gate-id> [<check>]
 #
 # Run it in the project root. The checkout must be the tree that the last review
 # read (the final review, or the review of a fix round), and that review's checks
 # must have passed. Otherwise it says what to repeat, exit 1.
 # before-apply: the same test, before the owner's `fix` rulings are applied.
 # apply: after it. Only then may the checkout differ, and only with such a ruling.
+# outside: at a gate of Step 3c, the owner's selected files outside the project must be as the
+# final review read them (<check> just ran), else exit 1. No fix round reviews a change to them.
 set -u
 BIN=$(cd "$(dirname "$0")" && pwd -P)
-[ "$#" -eq 2 ] && [ -d "$1" ] || { echo "usage: koji-final-bound <run-dir> as-is|before-apply|apply" >&2; exit 2; }
+if [ "${2:-}" = outside ] && [ "$#" -ge 3 ] && [ "$#" -le 4 ] && [ -d "$1" ]; then
+  case "$3" in final-fixes-[0-9]*) ;; *) exit 0 ;; esac
+  why=$("$BIN/koji-extra-paths" unchanged "$1" 2>&1) && exit 0
+  if [ -n "${4:-}" ]; then echo "STOP: the check '$4' changed a selected file outside the project."
+  else echo "STOP: a selected file outside the project is not as the final review read it."; fi
+  echo "$why"
+  echo "Undo the change, then run this block again. To keep it, repeat the affected gate and Step 3b."
+  [ -f "$1/unattended" ] || exit 1
+  [ -e "$1/keep" ] || [ -L "$1/keep" ] || echo "Blocked external review. Keep until recovery is verified." > "$1/keep"
+  echo "BLOCKED (final fixes ${3#final-fixes-}: a selected file outside the project changed)" > "$1/final-result"
+  echo "Unattended: the fix round ends here. Finish via Steps 4 & 6."
+  exit 1
+fi
+[ "$#" -eq 2 ] && [ -d "$1" ] || { echo "usage: koji-final-bound <run-dir> as-is|before-apply|apply | outside <gate-id> [<check>]" >&2; exit 2; }
 run="$1"; n=$("$BIN/koji-loop" get "$run" final round) || exit 1; fx="$run/final-fixes-$n"
 [ ! -e "$fx.unreviewed" ] || exit 0   # already an open finding: the owner decides on it
 if [ -f "$run/gate-final-fixes-$n-attempt-0.base" ]; then k="$n"

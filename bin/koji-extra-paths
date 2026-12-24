@@ -9,6 +9,7 @@ koji-extra-paths carry <run-dir> <prior-run|--prior-run-git-only>  restore skipp
 koji-extra-paths check <snapshot>              verify an embedded checkpoint
 koji-extra-paths final <run-dir>               freeze all gates for final review
 koji-extra-paths verify <run-dir> <review-patch>  require exact coverage
+koji-extra-paths unchanged <run-dir>           as the final review read them?
 The prefix is <run-dir>/gate-<id>. Snapshots stay in the private run directory.
 """
 import contextlib
@@ -213,7 +214,7 @@ def carry(run, source):
     store(run / "external-gates.json", list(gates))
 
 
-def final_scope(run, review=None):
+def final_scope(run, review=None, compare=False):
     gates = baselines(run)
     embedded = review.with_name("external.final") if review is not None else None
     if gates is None:
@@ -239,17 +240,19 @@ def final_scope(run, review=None):
     with contextlib.redirect_stdout(io.StringIO()) as out:
         patch(before, now)
     expected = out.getvalue().encode("utf-8")
-    if review is None:
+    if review is None and not compare:
         store(frozen, now)
         with tempfile.NamedTemporaryFile(dir=run, delete=False) as tmp:
             tmp.write(expected)
         os.replace(tmp.name, diff)
     else:
-        if any(p.is_symlink() or not p.is_file() for p in (frozen, diff, embedded, review)):
+        if any(p.is_symlink() or not p.is_file() for p in (frozen, diff, embedded, review) if p):
             stop("missing or linked final review snapshot or patch")
         captured = frozen.read_bytes()
         if now != json.loads(captured) or expected != diff.read_bytes():
-            stop("external files changed during the final review")
+            stop("external files changed since the final review began")
+        if review is None:
+            return
         # Re-entering Step 3b replaces the parent snapshot. A delayed verdict
         # must still describe that exact scope, even when no edits remain.
         if embedded.read_bytes() != captured:
@@ -275,6 +278,8 @@ def main():
         return
     if op == "final" and len(sys.argv) == 3:
         return final_scope(Path(prefix))
+    if op == "unchanged" and len(sys.argv) == 3:
+        return final_scope(Path(prefix), compare=True)
     if op == "verify" and len(sys.argv) == 4:
         return final_scope(Path(prefix), Path(sys.argv[3]))
     manifest = Path(prefix + "-extra-paths")

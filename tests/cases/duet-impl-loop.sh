@@ -1503,6 +1503,53 @@ test_restarting_final_review_rejects_a_delayed_external_verdict() {
   assert_exit 1 "$RC" "losing the parent snapshot cannot skip the final check"
 }
 
+FILE="$TMP/outside.txt"
+_final_outside() {   # Step 3b has read $FILE, outside the project; then the fix round 1 begins
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; _cut "$D2" 1 "$TMP/2d.sh"; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"
+  local r="$TMP/run"; echo .koji.yaml > "$P/.git/info/exclude"
+  printf '%s\n' "$FILE" > "$r/gate-g1-extra-paths"; echo before > "$FILE"
+  ( cd "$P" && "$KOJI/bin/koji-extra-paths" start "$r/gate-g1" ); echo reviewed > "$FILE"; echo work >> "$P/a.txt"
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  cp "$r/final.tree" "$r/gate-final-fixes-1-attempt-0.base"; echo '[]' > "$r/gate-final-fixes-1-attempt-0.prior.json"
+  echo "Final fixes." > "$r/gate-final-fixes-1-phase.md"; "$KL" start "$r" gate-final-fixes-1 gate 0; echo fixed >> "$P/a.txt"
+}
+_fx() { _run "$TMP/$1.sh" gate_id=final-fixes-1 "gate_name=final fixes 1"; }
+_no_leg() { [ ! -e "$TMP/run/gate-final-fixes-1-attempt-0-backend.txt" ]; assert_exit 0 $? "$1: no review is paid for"; }
+
+test_a_final_fix_round_stops_before_the_review_when_a_file_outside_the_project_changed() {
+  local r="$TMP/run"
+  _final_outside; echo "a fix" > "$FILE"
+  _fx 2c; assert_exit 1 "$RC" "a fix changed it"; assert_file_contains "is not as the final review read it" "$TMP/out"; _no_leg "a fix"
+  [ ! -e "$r/final-result" ] && [ ! -e "$r/keep" ]; assert_exit 0 $? "the lead can still undo it"
+  echo reviewed > "$FILE"; _fx 2c; assert_exit 0 "$RC" "after the undo: $(cat "$TMP/out")"; [ -s "$r/prompt-final-fixes-1-attempt-0.txt" ]; assert_exit 0 $?
+  # The review runs now. A change under it stops 2d, whatever the reviewers say.
+  echo '[]' > "$r/findings-final-fixes-1-attempt-0.json"; echo "a reviewer" > "$FILE"
+  _fx 2d; assert_exit 1 "$RC"; assert_file_contains "is not as the final review read it" "$TMP/out"; assert_file_not_contains "PASS" "$TMP/out"
+  echo reviewed > "$FILE"; _fx 2d; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "PASS" "$TMP/out"
+}
+
+test_a_check_of_a_final_fix_round_that_changes_a_file_outside_the_project_is_named() {   # alone, or with a file in Git
+  local bad
+  for bad in "echo check > $FILE" "echo check > $FILE; echo check >> a.txt"; do
+    _final_outside; printf 'gate_checks:\n  - "* => %s"\n' "$bad" > "$P/.koji.yaml"
+    _fx 2c; assert_exit 1 "$RC" "$bad"; assert_file_contains "the check '$bad' changed a selected file" "$TMP/out"; _no_leg "$bad"
+    _fx 2c; assert_exit 1 "$RC" "$bad, kept"; assert_file_contains "is not as the final review read it" "$TMP/out"; _no_leg "$bad, kept"
+    echo reviewed > "$FILE"; rm "$P/.koji.yaml"; _fx 2c; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  done
+}
+
+test_a_final_fix_round_without_a_sound_record_of_the_files_outside_stops_too() {
+  local r="$TMP/run"
+  _final_outside; mv "$r/external.final" "$r/moved"; _fx 2c; assert_exit 1 "$RC" "no record"; _no_leg "no record"
+  ln -s "$r/moved" "$r/external.final"; _fx 2c; assert_exit 1 "$RC" "a link"; _no_leg "a link"
+  # Unattended: the run ends here, and its records stay.
+  _final_outside; : > "$r/unattended"; echo "a fix" > "$FILE"; _fx 2c; assert_exit 1 "$RC"; _no_leg unattended
+  assert_file_contains "BLOCKED (final fixes 1: a selected file outside the project changed)" "$r/final-result"; assert_file_contains "Finish via Steps 4 & 6" "$TMP/out"
+  [ -s "$r/keep" ]; assert_exit 0 $? "the folder with the only copy stays"
+  # Another gate has its own list, and a run with files in Git only has none.
+  _final_outside; echo "the next segment" > "$FILE"; echo "Gate 2." > "$r/gate-g2-phase.md"; _run "$TMP/2c.sh" gate_id=g2 gate_name=g2; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+}
+
 test_blocked_final_review_names_and_holds_its_private_run() {
   _final_fixture
   _cut "If a final fix changes a selected external file" 1 "$TMP/verify-final.sh"
