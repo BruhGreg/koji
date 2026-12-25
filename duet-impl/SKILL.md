@@ -522,7 +522,7 @@ LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exi
 - `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` (e.g. `koji-reviewer-max`) when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose`. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, re-dispatch with `general-purpose`.
 - `description`: `Duet-impl gate '<gate_name>' attempt <attempt+1>: <lead leg> review`
 - `model`: **omit this parameter** when `$CLAUDE_MODEL` is `inherit`; otherwise pass its value (`fable` / `opus` / `sonnet`)
-- `prompt`: the contents of `$PROMPT_TXT` — the same filled prompt the outside legs read — followed by the **read-only clause** from `../references/reviewer-backend.md`
+- `prompt`: `Read <$PROMPT_TXT>, all of it, in parts if it is long: it is your whole task.` (the file the outside legs read), followed by the **read-only clause** from `../references/reviewer-backend.md`
 - `run_in_background`: `true`
 
 Tell the user: *"Gate '$gate_name' attempt $((attempt+1)): <lead leg> reviewing in the background."* Then return control. When the notification arrives, extract the JSON array from the response and Write it to `$S-$LEAD_CLI.json.tmp` (no parseable array: write nothing), and the raw response to `$G-$LEAD_CLI.txt` so a bad extraction can be debugged. **Do not run `koji-codex-classify` on it** — its quota-marker scan over review prose would misfire — and there is no `.exit` file to read. Then publish it:

@@ -179,7 +179,7 @@ Claude reasoning effort is set in an agent definition's frontmatter, not on the 
 - `subagent_type`: `koji-reviewer-<effort>` — `CLAUDE_EFFORT`, or for a `/duet-review` angle what `koji-duet-backend fanout … claude` prints — unless that is `inherit` or `session`; then `general-purpose`
 - `model`: **omitted** when `CLAUDE_MODEL` is `inherit`; otherwise its value (`fable` / `opus` / `sonnet`)
 - `run_in_background`: `true`
-- `prompt`: the **same filled template the outside voice uses**, followed by the read-only clause below (`koji-angle-prompt` writes `/duet-review`'s, clause included)
+- `prompt`: the **same filled template the outside voice uses**, or the path of its file (`Read <file>: it is your whole task.`), followed by the read-only clause below (`koji-angle-prompt` writes `/duet-review`'s, clause included)
 
 If the call fails because the agent type is unknown (definitions not installed): print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, and re-dispatch with `general-purpose`. Reports print `claude <effort>/<model>` from the tuple plus ` (fell back to inherit — agents not installed)` when that file exists.
 
