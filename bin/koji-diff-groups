@@ -27,8 +27,9 @@ import re
 import sys
 
 # Bytes. In real reviews agy began to compact its context at a 379 KB prompt; a group's prompt
-# is up to 41 KB bigger than its patch. A /duet-impl gate is never cut: its reviewer also checks
-# that the whole step is done, and past gates above this size missed no more bugs than small ones.
+# is up to 41 KB bigger than its patch. The /duet-impl gates before the final review are never
+# cut: a gate's reviewer also checks that the whole step is done, and past gates above this size
+# missed about as many bugs for each KB as small ones.
 LIMIT = 300000
 
 

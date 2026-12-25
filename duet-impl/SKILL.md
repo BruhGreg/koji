@@ -68,7 +68,7 @@ The plan file path comes from the user's invocation. Examples:
 
 ## Duet setup
 
-Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. To change it during the run: `koji-run-record final-setup "$RUN_DIR" "<tuple>" --reason "<the owner's words>"`; never edit `duet-setup.final` by hand. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), agy and codex in parallel under `VOICES=both`, or the one provider the owner named ("codex only"), never another. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
+Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. To change it during the run: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record final-setup "$RUN_DIR" "<tuple>" --reason "<the owner's words>"`; never edit `duet-setup.final` by hand. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), agy and codex in parallel under `VOICES=both`, or the one provider the owner named ("codex only"), never another. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
 
 - **`codex`** (default) — the outside legs review the gate; when none answers, a fresh-context reviewer of your own family substitutes for that gate.
 - **`claude`** — a **fresh-context reviewer of your own family** (never a fork) reviews the gate. No outside voice until the final review, which is `$LEAD_CLI-b` too — same-model caveat in the report.
@@ -509,7 +509,7 @@ echo "Gate $gate_name attempt $((attempt+1)): $LEG leg = $STATE"
 
 #### 2c — lead leg (`$LEAD_CLI`, or a substitute)
 
-The lead's leg is a fresh-context reviewer of your own family: the `Agent` tool under Claude Code; under a Codex or agy lead, the same prompt through `koji-lead-exec` (`../references/agent-leads.md`). Record the tree state first — this backend has no `-s read-only` sandbox, only an instruction, so the run detects (not prevents) a reviewer that edits:
+The lead's leg is a fresh-context reviewer of your own family: the `Agent` tool under Claude Code; under a Codex or agy lead, `koji-lead-exec … < "$PROMPT_TXT"` (`../references/agent-leads.md`). Record the tree state first — this backend has no `-s read-only` sandbox, only an instruction, so the run detects (not prevents) a reviewer that edits:
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}" "${gate_id:?gate_id unset}" "${attempt:?attempt unset}"   # an empty prefix would write ".fp" into the repo root

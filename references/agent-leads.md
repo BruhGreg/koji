@@ -20,7 +20,7 @@ Each CLI serves one family as an outside voice (agy = Gemini, codex = GPT, claud
 
 ## Tool equivalents
 
-- **Agent tool** (a reviewer, an angle, a cross-review or a consult, often `run_in_background`) → run the same prompt through `koji-lead-exec`, as a background job, and keep its exit status. One block starts every job of the step, then runs `wait`:
+- **Agent tool** (a reviewer, an angle, a cross-review or a consult, often `run_in_background`) → run the same prompt through `koji-lead-exec`, as a background job, and keep its exit status. When the Agent prompt is `Read <file>`, send that file itself: a CLI reviewer cannot read outside the repo. One block starts every job of the step, then runs `wait`:
   ```bash
   for PROMPT_FILE in "$RUN_DIR"/*.prompt; do
     OUT="${PROMPT_FILE%.prompt}.out"
