@@ -27,7 +27,8 @@ import re
 import sys
 
 # Bytes. In real reviews agy began to compact its context at a 379 KB prompt; a group's prompt
-# is up to 41 KB bigger than its patch. koji-gate-prompt warns at the same size.
+# is up to 41 KB bigger than its patch. A /duet-impl gate is never cut: its reviewer also checks
+# that the whole step is done, and past gates above this size missed no more bugs than small ones.
 LIMIT = 300000
 
 
