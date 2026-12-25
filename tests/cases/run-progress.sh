@@ -437,10 +437,12 @@ test_embedded_resume_checks_live_external_inputs() {
   _status resume 1 'checkpoint inputs changed'
 }
 
-test_a_lost_final_setup_stops_the_resume() {
-  _progress_setup lost-final duet-impl
-  printf 'codex|high|high|inherit|codex|auto\n' > "$R/duet-setup.final"
-  _rr start "$R" --skill duet-impl --setup "$R/duet-setup" --final-setup "$R/duet-setup.final" >/dev/null
+_final_ready() {   # _final_ready <name> [final tuple] — a gate that waits for Step 2d
+  _progress_setup "$1" duet-impl
+  if [ -n "${2:-}" ]; then
+    printf '%s\n' "$2" > "$R/duet-setup.final"
+    _rr start "$R" --skill duet-impl --setup "$R/duet-setup" --final-setup "$R/duet-setup.final" >/dev/null
+  fi
   local g="$R/gate-core-attempt-0"
   "$B/koji-loop" start "$R" gate-core gate 0
   ( cd "$P" && "$B/koji-tree-snapshot" capture "$g.tree" ) >/dev/null
@@ -448,10 +450,80 @@ test_a_lost_final_setup_stops_the_resume() {
   printf 'claude\n' > "$g-backend.txt"; echo '[]' > "$R/findings-core-attempt-0-claude.json"
   _block duet-impl 'the merged HIGHs failed the check'
   _status resume 0 'Step 2d'
+}
+
+test_a_lost_final_setup_stops_the_resume() {
+  _final_ready lost-final 'codex|high|high|inherit|codex|auto'
   mv "$R/duet-setup.final" "$TMP/kept"
-  _status resume 1 "final review setup changed"
+  _status resume 1 "final review setup changed (recorded: codex|high|high|inherit|codex|auto)" "koji-run-record final-setup"
   sed 's/high/max/' "$TMP/kept" > "$R/duet-setup.final"
   _status resume 1 "final review setup changed"
+}
+
+OLD_FINAL='codex|high|high|inherit|codex|auto'; NEW_FINAL='codex|max|high|inherit|one|none'
+_final() { RC=0; _rr final-setup "$@" > "$TMP/out" 2>&1 || RC=$?; }
+
+test_final_setup_records_new_reviewers_in_a_running_walk() {
+  local how from why='codex has no quota; "agy" goes on'
+  for how in same changed lost none; do
+    from="$OLD_FINAL"; [ "$how" != none ] || from=""
+    _final_ready "final-$how" "$from"
+    case "$how" in changed) echo "$NEW_FINAL" > "$R/duet-setup.final" ;; lost) rm "$R/duet-setup.final" ;; esac
+    cp "$R/run-record.json" "$TMP/before.json"
+    _final "$R" "$NEW_FINAL" --reason "$why"
+    assert_exit 0 "$RC" "$how: $(cat "$TMP/out")"; assert_file_contains "(changed)" "$TMP/out" "$how"
+    assert_eq "$NEW_FINAL" "$(cat "$R/duet-setup.final")" "$how"
+    _status resume 0 'Step 2d'
+    _final "$R" --check; assert_exit 0 "$RC" "$how: the file and the record agree"
+    cp "$R/run-record.json" "$TMP/after.json"
+    _rr start "$R" --skill duet-impl --setup "$R/duet-setup" --final-setup "$R/duet-setup.final" >/dev/null
+    "$B/koji-py" - "$TMP/before.json" "$TMP/after.json" "$R/run-record.json" "$from" "$NEW_FINAL" "$why" > "$TMP/out" 2>&1 <<'PY'
+import json, sys
+before, after, again = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:4])
+old, new, why = sys.argv[4] or None, sys.argv[5], sys.argv[6]
+s = after["setup"]
+assert (s["final_tuple"], s["final_source"], s["review_legs"]) == (new, "changed", ["outside"]), s
+assert s["final_summary"] and s["tuple"] == before["setup"]["tuple"], s
+assert after["checkpoint"] == before["checkpoint"]
+row, = after["final_setup_changes"]
+assert (row["from"], row["to"], row["reason"], row["lead"]) == (old, new, why, "claude") and row["at"], row
+assert again["final_setup_changes"] == [row], "a second start keeps it"
+PY
+    assert_exit 0 $? "$how: $(cat "$TMP/out")"
+  done
+}
+
+test_final_setup_refuses_and_changes_nothing() {
+  local how n=0; _files() { ( cd "$R" && find . -type f ! -name .run-record.lock | LC_ALL=C sort | while IFS= read -r f; do echo "$f $(git hash-object "$f")"; done ); }
+  for how in tuple blank noreason cannot closed lead branch skill; do
+    _final_ready "refuse-$how" "$OLD_FINAL"
+    case "$how" in closed) : > "$R/koji-done" ;; branch) git -C "$P" checkout -qb other ;;
+      skill) sed 's/"skill": "duet-impl"/"skill": "duet-review"/' "$R/run-record.json" > "$TMP/r" && cp "$TMP/r" "$R/run-record.json" ;; esac
+    _files > "$TMP/before"
+    case "$how" in
+      tuple) _final "$R" 'codex|loud|high|inherit|one|none' --reason why ;;
+      blank) _final "$R" "$NEW_FINAL" --reason '  ' ;;
+      noreason) _final "$R" "$NEW_FINAL" ;;
+      cannot) _final "$R" 'codex|max|high|inherit|agy|none' --reason why; assert_file_contains "not on PATH" "$TMP/out" ;;
+      lead) export KOJI_LEAD_FAMILY=gpt; _final "$R" "$NEW_FINAL" --reason why; unset KOJI_LEAD_FAMILY ;;
+      *) _final "$R" "$NEW_FINAL" --reason why ;;
+    esac
+    assert_exit 1 "$RC" "$how: $(cat "$TMP/out")"; assert_file_not_contains Traceback "$TMP/out" "$how"
+    _files > "$TMP/after"; cmp -s "$TMP/before" "$TMP/after"; assert_exit 0 $? "$how changed a file: $(diff "$TMP/before" "$TMP/after")"
+  done
+  _final "$TMP/no such run" "$NEW_FINAL" --reason why; assert_exit 1 "$RC"
+  [ ! -e "$TMP/no such run" ]; assert_exit 0 $? "a missing run dir is not made"
+}
+
+test_final_setup_check_compares_the_file_with_the_record() {
+  _final_ready check-final "$OLD_FINAL"
+  _final "$R" --check; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  echo "$NEW_FINAL" > "$R/duet-setup.final"; _final "$R" --check
+  assert_exit 1 "$RC" "changed"; assert_file_contains "recorded: $OLD_FINAL" "$TMP/out"
+  rm "$R/duet-setup.final"; _final "$R" --check; assert_exit 1 "$RC" "lost"
+  echo '{"receipts": []}' > "$R/run-record.json"; _final "$R" --check
+  assert_exit 0 "$RC" "start never recorded a setup: $(cat "$TMP/out")"
+  rm "$R/run-record.json"; _final "$R" --check; assert_exit 0 "$RC" "no record at all"
 }
 
 test_receipt_in_parent_and_replaced_round_metadata() {

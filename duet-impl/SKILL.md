@@ -68,7 +68,7 @@ The plan file path comes from the user's invocation. Examples:
 
 ## Duet setup
 
-Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), agy and codex in parallel under `VOICES=both`, or the one provider the owner named ("codex only"), never another. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
+Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. To change it during the run: `koji-run-record final-setup "$RUN_DIR" "<tuple>" --reason "<the owner's words>"`; never edit `duet-setup.final` by hand. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), agy and codex in parallel under `VOICES=both`, or the one provider the owner named ("codex only"), never another. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
 
 - **`codex`** (default) — the outside legs review the gate; when none answers, a fresh-context reviewer of your own family substitutes for that gate.
 - **`claude`** — a **fresh-context reviewer of your own family** (never a fork) reviews the gate. No outside voice until the final review, which is `$LEAD_CLI-b` too — same-model caveat in the report.
@@ -1217,6 +1217,7 @@ else
   # can be older: a check may have changed files since.
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-numstat "$START_SHA" "$TREE" > "$RUN_DIR/final-diff.numstat" \
     || echo "WARN: final-review numstat snapshot failed; Step 6 will fall back to a live diff" >&2
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record final-setup "$RUN_DIR" --check || exit 1   # a lost file would hand this review to the gates' reviewers
   FINAL_SETUP="$RUN_DIR/duet-setup.final"
   [ -f "$FINAL_SETUP" ] || FINAL_SETUP="$RUN_DIR/duet-setup"
   TUPLE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup validate "$(head -n1 "$FINAL_SETUP")") || exit 1   # include any reviewer overrides

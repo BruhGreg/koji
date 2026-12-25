@@ -189,6 +189,16 @@ PY
   _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "no reviewed tree to compare with: $(cat "$TMP/out")"
 }
 
+test_the_final_review_does_not_start_on_a_lost_final_setup() {
+  _final_fixture; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"
+  printf 'codex|high|high|inherit|one|auto\n' > "$TMP/run/duet-setup"; printf 'codex|max|max|opus|one|none\n' > "$TMP/run/duet-setup.final"
+  ( cd "$P" && "$KOJI/bin/koji-run-record" start "$TMP/run" --skill duet-impl --setup "$TMP/run/duet-setup" --final-setup "$TMP/run/duet-setup.final" ) >/dev/null
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "duet setup: codex|max|max|opus|one|none" "$TMP/out"
+  rm "$TMP/run/duet-setup.final"
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 1 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "final review setup changed" "$TMP/out"; assert_file_not_contains "Running /duet-review" "$TMP/out" "never on the gates' reviewers"
+}
+
 test_final_review_runs_the_listed_checks_for_the_last_segment() {
   _final_fixture; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"
   printf '{"verdict":"PASS","high_consensus":[],"high_contested":[],"medium":[],"low":[]}' > "$TMP/run/verdict.json"

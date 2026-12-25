@@ -19,6 +19,10 @@ Subcommands:
   final-scope <run_dir> <verdict_json>  bind Step 3c rounds to one embedded review
   consult <run_dir> <gate_id> <attempt>  retain decisions and prepare remaining findings
   consult-scope <run_dir> <gate_id> <attempt>  verify and print the external snapshot digest
+  final-setup <run_dir> <tuple> --reason <text>   other reviewers for the final review of
+                         a running /duet-impl walk: writes duet-setup.final and records
+                         who, when and why. The checkpoint stays
+  final-setup <run_dir> --check   exit 1 when duet-setup.final is not the recorded one
   progress <run_dir>     observed checks, next action and liveness evidence
   resume <run_dir>       same, but exit 1 without a verified handoff
   running <record>       exit 0 and one PENDING line while the koji-outside-exec
@@ -1181,7 +1185,15 @@ def read(path):
     return path.read_text(encoding="utf-8").strip()
 
 
-def check_run(d, rec):
+def check_final(d, rec):
+    final = d / "duet-setup.final"   # lost, it would hand the final review to the gates' reviewers
+    recorded = rec["setup"].get("final_tuple")
+    require((read(final) if final.exists() else None) == recorded,
+            "final review setup changed (recorded: %s). To set it: koji-run-record final-setup <run_dir> <tuple> --reason <text>"
+            % (recorded or "none"))
+
+
+def check_run(d, rec, final=True):
     require(rec.get("started_at") and rec.get("run_id") == d.name, "missing run identity")
     require(not rec.get("finished_at") and not any((d / n).exists() for n in
             ("koji-done", "final-result", "snapshot.stale")), "run closed or snapshot stale")
@@ -1193,8 +1205,45 @@ def check_run(d, rec):
     rc, branch, _ = run_cmd(["git", "symbolic-ref", "-q", "--short", "HEAD"])
     require(rc in (0, 1) and (branch or "DETACHED") == rec["branch"], "branch changed")
     require(read(d / "duet-setup") == rec["setup"]["tuple"], "setup changed")
-    final = d / "duet-setup.final"   # lost, it would hand the final review to the gates' reviewers
-    require((read(final) if final.exists() else None) == rec["setup"].get("final_tuple"), "final review setup changed")
+    if final:
+        check_final(d, rec)
+
+
+def cmd_final_setup(args):
+    d = Path(args.run_dir).absolute()
+    if args.check:
+        rec = load_record(d)
+        if rec.get("setup"):   # `start` may have failed: then nothing is recorded to compare with
+            check_final(d, rec)
+        return
+    reason = " ".join((args.reason or "").split())
+    require(args.tuple and reason, "final-setup needs a setup tuple and a --reason")
+    require((d / "run-record.json").is_file(), "missing run record")   # before the lock, which makes the folder
+    with locked_dir(d):
+        rec = load_record(d)
+        require(rec.get("skill") == "duet-impl", "only a /duet-impl run has a final setup")
+        check_run(d, rec, final=False)
+        rc, new, err = run_cmd([os.path.join(KOJI_BIN, "koji-duet-setup"), "validate", args.tuple])
+        require(rc == 0 and new, err or "invalid setup")
+        env = dict(os.environ, KOJI_EXCLUDE_DIR=d.as_posix())
+        tmp = d / ".duet-setup.final.tmp"   # in the run dir: the backend reads exclude-families beside it
+        try:
+            tmp.write_bytes((new + "\n").encode("utf-8"))   # bytes: bash reads it, and Windows text mode writes \r\n
+            rc, legs, err = run_cmd([os.path.join(KOJI_BIN, "koji-duet-backend"), "review-legs", str(tmp)], env=env)
+            require(rc == 0 and legs, err or "these reviewers cannot run")
+            if err:
+                print(err, file=sys.stderr)   # why a pair falls back to one voice
+            _, summary, _ = run_cmd([os.path.join(KOJI_BIN, "koji-duet-setup"), "summary", str(tmp)], env=env)
+            os.replace(tmp, d / "duet-setup.final")   # before the record: after a crash here, the same command repairs the run
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        # Top level: `start` replaces the whole setup block.
+        rec.setdefault("final_setup_changes", []).append({
+            "at": now_utc(), "lead": rec["lead"]["cli"], "from": rec["setup"].get("final_tuple"), "to": new, "reason": reason})
+        rec["setup"].update(final_tuple=new, final_source="changed", final_summary=summary, review_legs=legs.splitlines())
+        save_record(d, rec)
+    print(format_start_summary(rec))
 
 
 def gate_inputs(d, cp):
@@ -1633,6 +1682,11 @@ def main():
     pc.add_argument("--gate")
     pc.add_argument("--attempt", type=int)
     pc.add_argument("--name")
+    pc = sub.add_parser("final-setup")
+    pc.add_argument("run_dir")
+    pc.add_argument("tuple", nargs="?")
+    pc.add_argument("--reason")
+    pc.add_argument("--check", action="store_true")
     pc = sub.add_parser("collected")
     pc.add_argument("run_dir")
     pc.add_argument("result")
@@ -1706,12 +1760,14 @@ def main():
     pap.add_argument("--out")
 
     args = p.parse_args()
-    if args.subcmd in ("progress", "resume", "checkpoint", "collected", "consult-scope"):
+    if args.subcmd in ("progress", "resume", "checkpoint", "collected", "consult-scope", "final-setup"):
         try:
             if args.subcmd == "consult-scope":
                 digest = gate_external_sha256(Path(args.run_dir).absolute(), args.gate_id, args.attempt)
                 if digest:
                     print("External snapshot SHA-256: " + digest)
+            elif args.subcmd == "final-setup":
+                cmd_final_setup(args)
             elif args.subcmd in ("progress", "resume"):
                 cmd_progress(args)
             else:
