@@ -4,7 +4,7 @@
 # each provider's adapter until one gives a usable reply, and records who
 # answered.
 #
-#   koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect <kind> [--leg <leg> | --only <provider>] [--setup <file> [--angle single|1-5]] [--replay]
+#   koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect <kind> [--leg <leg> | --only <provider>] [--setup <file> [--angle single|N]] [--replay]
 #                                          # prompt on stdin, reply on stdout
 #   koji-outside-exec --order              # the effective order, space-separated
 #   koji-outside-exec --available          # installed providers in order; exit 1 if none
@@ -102,7 +102,7 @@ koji_harness_guard koji-outside-exec || exit $?
 
 REPLAY=0
 if [ "${1:-}" = "--replay" ]; then REPLAY=1; shift; fi
-USAGE="usage: koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect findings|cross|consult|arbiter|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude] [--setup <file> [--angle single|1-5]] [--replay]
+USAGE="usage: koji-outside-exec [--replay] <timeout> <effort> <root> <record> --expect findings|cross|consult|arbiter|verdict|prose [--leg outside|agy|codex|claude | --only agy|codex|claude] [--setup <file> [--angle single|N]] [--replay]
   --expect verdict: the last VERDICT line of the reply must say AGREE, PARTIAL or DISAGREE"
 [ "$#" -ge 4 ] || { echo "$USAGE" >&2; exit 79; }
 TIMEOUT="$1"; EFFORT="$2"; PROJECT_ROOT="$3"; RECORD="$4"; shift 4
@@ -116,7 +116,8 @@ while [ "$#" -gt 0 ]; do
       SETUP=$("$KOJI_BIN/koji-duet-setup" validate "$(head -n1 "$2")") || exit 79
       shift 2 ;;
     --angle)
-      case "${2:-}" in single|[1-5]) ANGLE="$2" ;; *) echo "$USAGE" >&2; exit 79 ;; esac
+      case "${2:-}" in single) ;; ''|0*|*[!0-9]*) echo "$USAGE" >&2; exit 79 ;; esac
+      ANGLE="$2"
       shift 2 ;;
     --expect|--only|--leg)
       [ "$#" -ge 2 ] || { echo "koji-outside-exec: $1 needs a value" >&2; exit 79; }

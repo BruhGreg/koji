@@ -3,7 +3,7 @@
 Each block below is an **angle lens**. When a family fans out in `/duet-review` (your own family, or an
 outside voice that the setup names: both outside voices, or one alone), `koji-angle-prompt`
 builds each of its five angle prompts from the shared framing, ONE lens, and the **full text of
-`reviewer-prompt.md`**. A diff above 5,000 lines is cut into file groups instead, without a lens. The
+`reviewer-prompt.md`**. A diff above 300 KB is cut into file groups instead, without a lens. The
 lens changes ONLY *where the reviewer spends attention*. The output schema, severity guide,
 dead-code carve-outs, codebase-fit rule, and fingerprint canonicalization are governed entirely by
 `reviewer-prompt.md` and are identical across every angle. Each angle still returns the standard

@@ -38,6 +38,7 @@ test_step_3_refuses_claudes_raw_angles() {
   printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/claude-angle-1.json"
   printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/agy-angle-1.json"
   printf '[]' > "$TMP/run/codex.json"
+  printf 'claude 1\nagy 1\ncodex single\n' > "$TMP/run/calls"
   _run "$TMP/s3.sh"
   assert_exit 1 "$RC" "$(cat "$TMP/out")"
   assert_file_contains "run Step 2e, then Step 3" "$TMP/out"
@@ -298,22 +299,24 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
     _setup; echo 'codex|xhigh|max|opus|both|agy:high+codex:high' > "$TMP/run/duet-setup"
-    python3 -c 'print("".join("diff --git a/%s b/%s\n" % (n, n) + "+x\n" * 4000 for n in "abc"), end="")' > "$TMP/run/diff.patch"
+    python3 -c 'print("".join("diff --git a/%s b/%s\n" % (n, n) + ("+" + "x" * 98 + "\n") * 2000 for n in "abc"), end="")' > "$TMP/run/diff.patch"
     RC=0
     ( export KOJI RUN_DIR="$TMP/run" PATH="$TMP/voices:$PATH"; cd "$TMP/proj" && "$sh" "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
     assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
-    assert_eq "$(printf 'claude single\nagy 1\nagy 2\nagy 3\ncodex 1\ncodex 2\ncodex 3')" "$(cat "$TMP/run/calls")" "$sh: one call for each group"
+    assert_eq "$(printf '%s\n' claude\ 1 claude\ 2 claude\ 3 agy\ 1 agy\ 2 agy\ 3 codex\ 1 codex\ 2 codex\ 3)" "$(cat "$TMP/run/calls")" "$sh: one call for each group"
     assert_file_contains "agy: 3 file groups, " "$TMP/run/shapes"
+    assert_file_contains "claude: 3 file groups, agent koji-reviewer-max" "$TMP/run/shapes" "$sh: a family that does not fan out reads groups too"
     assert_file_contains "diff.group-2.patch" "$TMP/run/run-record.json" "$sh: the checkpoint pins the groups"
   done
-  # claude failed, and no one else read group 2: a quota there is worth the wait, although outside calls answered.
+  # The lead read every group, but no outside voice read group 2: a quota there is worth the wait, although outside calls answered.
   _cut "### 2d" 2 "$TMP/2d.sh"; printf '900 2\n' > "$TMP/run/quota"
   ( cd "$TMP" && "$KOJI/bin/koji-tree-fingerprint" ) > "$TMP/run/calls.fp" 2>/dev/null
-  echo ERROR > "$TMP/run/claude.failed"; echo '[]' > "$TMP/run/agy-angle-1.json"; echo QUOTA > "$TMP/run/agy-angle-2.failed"
+  for sh in 1 2 3; do echo '[]' > "$TMP/run/claude-angle-$sh.json"; done; echo '[]' > "$TMP/run/agy-angle-1.json"; echo QUOTA > "$TMP/run/agy-angle-2.failed"
   for sh in agy-angle-3 codex-angle-1 codex-angle-2; do echo ERROR > "$TMP/run/$sh.failed"; done; echo '[]' > "$TMP/run/codex-angle-3.json"
   _run "$TMP/2d.sh"; assert_file_contains "BACKOFF 1/2" "$TMP/out" "$(cat "$TMP/out")"; assert_file_contains "re-run: agy/2" "$TMP/out"
   rm "$TMP/run"/*.wake.* "$TMP/run/calls.waits"; echo ERROR > "$TMP/run/agy-angle-2.failed"; echo QUOTA > "$TMP/run/codex-angle-1.failed"
-  _run "$TMP/2d.sh"; assert_file_contains "DONE:" "$TMP/out" "a quota on a group that was read is not"
+  _run "$TMP/2d.sh"; assert_file_contains "DONE:" "$TMP/out" "a quota on a group that an outside voice read is not"
+  _run "$TMP/s6.sh"; assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out" "the report names it"
   rm "$TMP/run"/*.failed "$TMP/run"/*-angle-*.json
   echo '[]' > "$TMP/run/agy-angle-1.json"; printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-3.json"
   _run "$TMP/s3.sh"
@@ -329,7 +332,8 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   echo '[]' > "$TMP/run/agy-angle-2.json"
   _run "$TMP/s3.sh"
   assert_file_not_contains "verdict: REJECT" "$TMP/out" "all three groups are read"
-  echo 'koji-note: ⚠ claude compacted its context 3 time(s)' > "$TMP/run/claude.out.err"   # a lead call by CLI
+  _run "$TMP/s6.sh"; assert_file_not_contains "No outside voice" "$TMP/out"
+  echo 'koji-note: ⚠ claude compacted its context 3 time(s)' > "$TMP/run/claude-angle-1.out.err"   # a lead call by CLI
   _run "$TMP/s6.sh"; assert_file_not_contains "NOT READ" "$TMP/out"
   assert_file_contains "claude compacted its context 3 time(s)" "$TMP/out"
 }
@@ -367,7 +371,7 @@ test_step_3_names_a_codex_leads_slot_and_refuses_its_raw_angles() {
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
     _setup; printf 'codex\nagy\n' > "$TMP/run/legs"
-    printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-1.json"; printf '[]' > "$TMP/run/agy.json"
+    printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-1.json"; printf '[]' > "$TMP/run/agy.json"; printf 'codex 1\nagy single\n' > "$TMP/run/calls"
     _runl "$sh" "$TMP/s3.sh"
     assert_exit 1 "$RC" "$sh: $(cat "$TMP/out")"
     assert_file_contains "the lead's angles are not consolidated" "$TMP/out"
@@ -428,4 +432,88 @@ test_step_1_embedded_review_includes_parent_external_patch() {
   rm "$patch"
   _step1 WORKTREE=1 EMBEDDED=1 SINCE=main EXTERNAL_PATCH_FROM="$patch"
   assert_exit 1 "$RC" "missing parent patch"
+}
+
+_big() {   # _big <groups> — a diff that is cut into that many file groups
+  python3 -c 'import sys; print("".join("diff --git a/f%s b/f%s\n" % (n, n) + ("+" + "x" * 98 + "\n") * 2000 for n in range(1, int(sys.argv[1]) + 1)), end="")' "$1" > "$TMP/run/diff.patch"
+}
+
+test_without_fan_out_every_family_reads_the_groups() {
+  local sh
+  _proj; _cut_plan; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"; _cut "### 4c." 1 "$TMP/4c.sh"
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _setup; echo 'codex|xhigh|high|opus|one|none' > "$TMP/run/duet-setup"; _big 7
+    RC=0; ( export KOJI RUN_DIR="$TMP/run" BASE="" HEAD_SHA=""; cd "$TMP/proj" && "$sh" "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
+    assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
+    assert_eq "$(for n in 1 2 3 4 5 6 7; do echo "claude $n"; done; for n in 1 2 3 4 5 6 7; do echo "outside $n"; done)" "$(cat "$TMP/run/calls")" "$sh"
+    assert_file_contains "claude: 7 file groups, agent koji-reviewer-high" "$TMP/run/shapes"
+    # Two providers answered the groups of the one-voice leg: each file goes under its own name.
+    for n in 1 2 3 4 5 6 7; do echo '[]' > "$TMP/run/claude-angle-$n.json"; echo '[]' > "$TMP/run/outside-angle-$n.json"; echo 'codex xhigh — ok' > "$TMP/run/outside-angle-$n.provider"; done
+    echo 'agy xhigh — ok' > "$TMP/run/outside-angle-1.provider"; printf '[%s]' "$(_f high 1 bug)" > "$TMP/run/outside-angle-1.json"
+    RC=0; ( export KOJI RUN_DIR="$TMP/run" BASE="" HEAD_SHA=""; cd "$TMP/proj" && "$sh" "$TMP/s3.sh" ) > "$TMP/out" 2>&1 || RC=$?
+    assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
+    assert_file_contains "agy=$TMP/run/outside-angle-1.json" "$TMP/run/slots"; assert_file_contains "codex=$TMP/run/outside-angle-7.json" "$TMP/run/slots"
+    assert_file_contains "claude=$TMP/run/claude-angle-7.json" "$TMP/run/slots" "$sh: the lead's groups merge by script"
+    assert_file_contains "(cross_review_required=true)" "$TMP/out"
+  done
+  # A run started on 0.21.0 keeps what it consolidated.
+  echo '[]' > "$TMP/run/claude.json"; _run "$TMP/s3.sh"
+  assert_file_contains "claude=$TMP/run/claude.json" "$TMP/run/slots"; assert_file_not_contains "claude-angle" "$TMP/run/slots"
+  rm "$TMP/run/claude.json" "$TMP/run"/*-angle-6.json; _run "$TMP/s3.sh"
+  assert_file_contains "First-pass verdict: REJECT" "$TMP/out" "no one read group 6"
+  assert_file_contains '"unread_groups": [' "$TMP/run/verdict.json"
+}
+
+# 2a and 4b with a fake koji-outside-exec that records its arguments.
+_fake_dispatch() {
+  rm -rf "$TMP/k"; mkdir -p "$TMP/k"; cp -R "$KOJI/bin" "$KOJI/references" "$KOJI/duet-review" "$TMP/k/"
+  printf '#!/bin/sh\necho "$@" > "%s/args"\necho "[]"\n' "$TMP" > "$TMP/k/bin/koji-outside-exec"
+}
+_dispatch() {   # _dispatch <shell> <script> <leg or family> [n]
+  sed "s/<outside | agy | codex | claude>/$3/; s/<agy | codex | claude>/$3/; s/<single | N>/${4:-}/" "$2" > "$TMP/d.sh"; rm -f "$TMP/args"; RC=0
+  ( export KOJI="$TMP/k" RUN_DIR="$TMP/run" PROJECT_ROOT="$TMP/proj"; cd "$TMP/proj" && "$1" "$TMP/d.sh" ) > "$TMP/out" 2>&1 || RC=$?
+}
+
+test_a_group_keeps_the_settings_of_its_leg() {
+  local sh
+  _proj; _cut "### 2a. An outside call" 1 "$TMP/2a.sh"; _fake_dispatch
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _setup; _big 7; "$KOJI/bin/koji-diff-groups" "$TMP/run" >/dev/null
+    echo 'codex|high|max|opus|one|none' > "$TMP/run/duet-setup"; _dispatch "$sh" "$TMP/2a.sh" outside 7
+    assert_file_contains "900 high" "$TMP/args" "$sh: $(cat "$TMP/out")"; assert_file_contains "--angle single" "$TMP/args" "$sh: the walk takes no angle"
+    assert_file_contains "You have group 7 of 7" "$TMP/run/outside-angle-7.prompt"; assert_eq 0 "$(cat "$TMP/run/outside-angle-7.exit")"
+    echo 'codex|high|max|opus|both|agy:xhigh' > "$TMP/run/duet-setup"; _dispatch "$sh" "$TMP/2a.sh" codex 6
+    assert_file_contains "900 high" "$TMP/args"; assert_file_contains "--angle single" "$TMP/args" "$sh: no fan-out for codex"
+    _dispatch "$sh" "$TMP/2a.sh" agy 6
+    assert_file_contains "1800 xhigh" "$TMP/args"; assert_file_contains "--angle 6" "$TMP/args" "$sh: agy fans out"
+  done
+}
+
+test_the_finder_is_never_asked_to_check_itself() {
+  local sh
+  _proj; _cut "### 4b. Dispatch every cross leg" 1 "$TMP/4b.sh"; _fake_dispatch
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _setup; printf 'claude\noutside\n' > "$TMP/run/legs"; echo 'codex|high|max|opus|one|none' > "$TMP/run/duet-setup"; echo x > "$TMP/run/codex.cross.prompt"
+    printf -- '--slot\nclaude=%s/claude-angle-1.json\n--slot\ncodex=%s/outside-angle-1.json\n--slot\ncodex=%s/outside-angle-2.json\n' "$TMP/run" "$TMP/run" "$TMP/run" > "$TMP/run/slots"
+    _dispatch "$sh" "$TMP/4b.sh" codex; assert_file_contains "--leg outside" "$TMP/args" "$sh: one provider: the walk stays open: $(cat "$TMP/out")"
+    printf -- '--slot\nagy=%s/outside-angle-3.json\n' "$TMP/run" >> "$TMP/run/slots"
+    _dispatch "$sh" "$TMP/4b.sh" codex; assert_file_contains "--leg codex" "$TMP/args" "$sh: two providers: the checker is pinned"
+    printf 'claude\ncodex\nagy\n' > "$TMP/run/legs"; : > "$TMP/run/slots"
+    _dispatch "$sh" "$TMP/4b.sh" codex; assert_file_contains "--leg codex" "$TMP/args" "$sh: the pair"
+  done
+}
+
+test_strategy_claude_reads_the_groups_twice() {
+  _proj; _cut_plan; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"; _cut "## Step 6 — Output" 1 "$TMP/s6.sh"
+  _setup; echo 'claude|high|high|inherit|one|none' > "$TMP/run/duet-setup"; _big 3
+  RC=0; ( export KOJI RUN_DIR="$TMP/run"; cd "$TMP/proj" && bash "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$(printf 'claude 1\nclaude 2\nclaude 3\nclaude-b 1\nclaude-b 2\nclaude-b 3')" "$(cat "$TMP/run/calls")"
+  local n; for n in 1 2 3; do echo '[]' > "$TMP/run/claude-angle-$n.json"; echo '[]' > "$TMP/run/claude-b-angle-$n.json"; done
+  _run "$TMP/s3.sh"; assert_file_contains "First-pass verdict: PASS" "$TMP/out" "$(cat "$TMP/out")"
+  assert_file_contains "claude-b=$TMP/run/claude-b-angle-3.json" "$TMP/run/slots"
+  : > "$TMP/run/cross-calls"; _run "$TMP/s6.sh"; assert_file_not_contains "No outside voice" "$TMP/out" "no outside voice was asked"
 }

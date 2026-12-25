@@ -1035,6 +1035,10 @@ test_angle_settings_stay_on_the_selected_call() {
   assert_exit 81 "$RC" "replay may not substitute another angle"
   _runleg findings --setup "$s" --leg agy --angle 1
   assert_file_contains '--effort xhigh' "$TMP/rec/stream.argv"
+  _runleg findings --setup "$s" --leg agy --angle 12
+  assert_exit 0 "$RC" "a file group above 5: $(cat "$TMP/run/x.err")"
+  _runleg findings --setup "$s" --leg agy --angle 0
+  assert_exit 79 "$RC"
   _runleg cross --setup "$s" --leg agy
   assert_file_contains '--effort high' "$TMP/rec/stream.argv"
   _runleg findings --setup "$s" --leg claude --angle 1 -- CODEX_THREAD_ID=t

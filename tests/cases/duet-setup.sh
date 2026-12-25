@@ -21,6 +21,9 @@ test_outside_choices_per_gate_and_final() {
   assert_eq 'agy high gemini-4-neon 600' "$(_ds resolve "$final" agy 1)"
   assert_eq 'agy max gemini-4-neon 2400' "$(_ds resolve "$final" agy 2)"
   assert_eq 'codex xhigh inherit 1800' "$(_ds resolve "$final" codex 2)"
+  assert_eq 'agy high gemini-4-neon 600' "$(_ds resolve "$final" agy 12)" "file group 12: the .all option"
+  _ds fixed-deadline "$final" agy 12; assert_exit 0 $?; _ds fixed-deadline "$final" codex 12; assert_exit 1 $? "no option for it"
+  local n; for n in 0 01 1x ''; do _ds resolve "$final" agy "$n" >/dev/null 2>&1; assert_exit 2 $? "[$n]"; done
   assert_eq 'codex high gpt-5.5 900' "$(_ds resolve "$gate,codex=gpt-5.5:high" codex)"
   assert_eq 'claude high sonnet 900' "$(_ds resolve "$gate,claude=sonnet:high" claude)"
   assert_eq 'agy max gemini-4-neon 1800' "$(_ds resolve 'both|high|high|inherit|both|agy:max|agy=gemini-4-neon:high' agy 4)"

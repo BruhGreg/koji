@@ -1238,7 +1238,7 @@ def review_calls(d, phase):
     for line in read(d / phase).splitlines():
         leg, n = line.split()
         require(re.fullmatch(FAMILY + "|outside", leg) and
-                (n == "cross" if phase == "cross-calls" else n in ("single", "1", "2", "3", "4", "5")),
+                (n == "cross" if phase == "cross-calls" else re.fullmatch(r"single|[1-9][0-9]*", n)),
                 "bad call plan")
         calls.append(leg + (".cross" if n == "cross" else "" if n == "single" else "-angle-" + n))
     require(calls and len(calls) == len(set(calls)), "empty or duplicate calls")
@@ -1249,7 +1249,7 @@ def first_pass_files(d):
     # The synthesizer writes the targets, and Step 4c reuses the first-pass
     # slots. Neither can be rebuilt from a changed file after interruption.
     return {p.name: sha256_file(p) for p in d.iterdir() if p.name == "slots" or
-            re.fullmatch(r"(?:" + FAMILY + r"|outside)(?:-angle-[1-5])?(?:\.(?:json|exit|provider|failed)|-cross-targets\.json)", p.name)}
+            re.fullmatch(r"(?:" + FAMILY + r"|outside)(?:-angle-[1-9][0-9]*)?(?:\.(?:json|exit|provider|failed)|-cross-targets\.json)", p.name)}
 
 
 def evidence(d, rec, cp):
@@ -1269,7 +1269,7 @@ def evidence(d, rec, cp):
         calls = review_calls(d, phase)
         files = ["diff.patch", "legs", "calls", "calls.fp", "quota"]
         optional = ["embedded", "no-auto-apply", "external.final", "diff.groups"]
-        optional += ["diff.group-%d.patch" % n for n in range(1, 6)]
+        optional += sorted(p.name for p in d.glob("diff.group-*.patch"))
         if (d / "embedded").exists():
             files.append("review.tree")
         if phase == "cross-calls":

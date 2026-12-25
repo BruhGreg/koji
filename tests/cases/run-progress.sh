@@ -29,7 +29,7 @@ assert len(blocks) == 1, sys.argv[2]
 block = blocks[0]
 for key in ("<leg, or a cross leg's checker family>", "<outside | agy | codex | claude>", "<agy | codex | claude>"):
     block = block.replace(key, sys.argv[5])
-block = block.replace("<single | 1-5 | cross>", sys.argv[4]).replace("<single | 1-5>", sys.argv[4])
+block = block.replace("<single | N | cross>", sys.argv[4]).replace("<single | N>", sys.argv[4])
 open(sys.argv[3],"w").write(block.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
   local rc=0
@@ -154,6 +154,17 @@ test_review_slots_and_progress() {
   echo '[] ' > "$R/claude.json"
   _status resume 1 'unverified result'
   echo other >> "$R/diff.patch"
+  _status resume 1 'checkpoint inputs changed'
+}
+
+test_a_plan_with_many_file_groups() {
+  _review_setup groups before-checkpoint
+  printf 'claude 12\nagy 12\n' > "$R/calls"; echo '{}' > "$R/diff.groups"; echo part > "$R/diff.group-7.patch"
+  _rr checkpoint "$R" calls
+  _status resume 0 'claude-angle-12 (check job)' 'agy-angle-12 (check job)'
+  echo '[]' > "$R/claude-angle-12.json"; _rr collected "$R" "$R/claude-angle-12.json"
+  _status resume 0 'claude-angle-12 validated'
+  echo other > "$R/diff.group-7.patch"
   _status resume 1 'checkpoint inputs changed'
 }
 

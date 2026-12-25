@@ -67,7 +67,7 @@ import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 i = s.index("```bash\n", s.index("### 2a. An outside call")) + 8
 b = s[i:s.index("\n```", i)].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
-b = b.replace("<outside | agy | codex | claude>", "agy").replace("<single | 1-5>", "3")
+b = b.replace("<outside | agy | codex | claude>", "agy").replace("<single | N>", "3")
 open(sys.argv[2], "w").write(b + "\n")
 PY
   env FAKE_AGY_MODE=hang PATH="$FPATH_TEST" "$BIN/koji-timeout" 20 bash "$TMP/review.sh" > "$TMP/out" 2>&1

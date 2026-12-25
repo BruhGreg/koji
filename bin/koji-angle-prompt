@@ -35,7 +35,7 @@ set -euo pipefail
 USAGE="usage: koji-angle-prompt <run_dir> <claude|claude-b|agy|agy-b|codex|codex-b|outside> <single|N>"
 [ "$#" -eq 3 ] || { echo "$USAGE" >&2; exit 2; }
 case "$2" in claude|claude-b|agy|agy-b|codex|codex-b|outside) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
-case "$3" in single|[1-9]) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+case "$3" in single) ;; ''|0*|*[!0-9]*) echo "$USAGE" >&2; exit 2 ;; esac
 BIN="$(cd "$(dirname "$0")" && pwd)"
 
 exec "$BIN/koji-py" - "$BIN/.." "$1" "$2" "$3" <<'PY'

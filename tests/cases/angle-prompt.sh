@@ -74,7 +74,7 @@ test_a_file_group_replaces_the_angle() {
   _run_dir
   python3 - "$TMP/run/diff.patch" <<'PY'
 import sys
-open(sys.argv[1], "w").write("".join("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -0,0 +1 @@\n" % ((n,) * 4) + "+%s\n" % n * 3000 for n in ("one", "two")))
+open(sys.argv[1], "w").write("".join("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -0,0 +1 @@\n" % ((n,) * 4) + "+%s\n" % n * 40000 for n in ("one", "two")))
 PY
   "$KOJI/bin/koji-diff-groups" "$TMP/run" > /dev/null
   "$AP" "$TMP/run" codex 2 > /dev/null; "$AP" "$TMP/run" claude 1 > /dev/null; "$AP" "$TMP/run" codex single > /dev/null
@@ -88,6 +88,12 @@ PY
   assert_file_contains "diff --git a/one b/one" "$TMP/run/codex.prompt"; assert_file_contains "diff --git a/two b/two" "$TMP/run/codex.prompt" "one pass reads it all"
   local rc=0; "$AP" "$TMP/run" codex 3 > "$TMP/o" 2>&1 || rc=$?
   assert_exit 1 "$rc"; assert_file_contains "there is no file group 3" "$TMP/o"
+  python3 - "$TMP/run/diff.patch" <<'PY'
+import sys
+open(sys.argv[1], "w").write("".join("diff --git a/f%s b/f%s\n" % (n, n) + "+%s\n" % ("x" * 99) * 2000 for n in range(1, 13)))
+PY
+  "$KOJI/bin/koji-diff-groups" "$TMP/run" > /dev/null; "$AP" "$TMP/run" codex 12 > /dev/null
+  assert_file_contains "You have group 12 of 12" "$TMP/run/codex-angle-12.prompt"
 }
 
 test_claude_legs_get_the_diff_by_path_and_the_read_only_clause() {
@@ -153,14 +159,14 @@ test_an_empty_or_missing_diff_writes_nothing() {
 test_usage_errors() {
   _run_dir
   local rc args
-  for args in "outside" "gemini single" "agy 0" "agy 10" "agy all"; do
+  for args in "outside" "gemini single" "agy 0" "agy 01" "agy 1x" "agy all"; do
     rc=0
     # shellcheck disable=SC2086
     "$AP" "$TMP/run" $args >/dev/null 2>&1 || rc=$?
     assert_exit 2 "$rc" "[$args]"
   done
-  rc=0; "$AP" "$TMP/run" agy 6 >/dev/null 2>"$TMP/u.err" || rc=$?
-  assert_exit 1 "$rc" "no lens 6"
+  rc=0; "$AP" "$TMP/run" agy 12 >/dev/null 2>"$TMP/u.err" || rc=$?
+  assert_exit 1 "$rc" "no lens 12"
   assert_file_contains "lenses: 1, 2, 3, 4, 5" "$TMP/u.err"
 }
 

@@ -33,9 +33,9 @@
 #                                           OVERRIDES merge by key. Use clear in that field to remove all.
 #   koji-duet-setup summary <tuple|file>    one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"
 #   koji-duet-setup field <tuple> <1-6>     one field
-#   koji-duet-setup resolve <tuple> <agy|codex|claude|arbiter> [single|base|1-5]  → CLI effort model seconds
+#   koji-duet-setup resolve <tuple> <agy|codex|claude|arbiter> [single|base|N]  → CLI effort model seconds
 #   koji-duet-setup resolve <tuple> critic  the same line; nothing when no critic is set for this lead's family
-#   koji-duet-setup fixed-deadline <tuple> <agy|codex|claude|arbiter> [single|1-5]  exit 0 when the owner set
+#   koji-duet-setup fixed-deadline <tuple> <agy|codex|claude|arbiter> [single|N]  exit 0 when the owner set
 #       this call's seconds: a hard limit. Any other deadline gives a call that still works more time (koji-timeout).
 #
 # This is the only place tuple syntax is known. Every consumer (saved pick,
@@ -186,7 +186,7 @@ _option() {   # one key in the validated tuple, else empty
 }
 
 _resolve() {   # one outside candidate. An arbiter may select the lead instead.
-  # n: single (one pass), 1-5 (an angle), base (the provider's own effort, no per-pass option)
+  # n: single (one pass), a number (an angle, or a file group), base (the provider's own effort, no per-pass option)
   local p="$1" n="$2" arb="" opt m=inherit e="$F2" t="" fam item
   if [ "$p" = arbiter ]; then
     [ "$n" = single ] || return 2
@@ -284,7 +284,7 @@ case "${1:-}" in
   resolve)
     [ $# -eq 3 ] || [ $# -eq 4 ] || _usage
     case "$3" in agy|codex|claude|arbiter) ;; critic) T="$(_validate "$2")" || exit 1; _split "$T"; _critic; exit 0 ;; *) _usage ;; esac
-    case "${4-single}" in single|base|[1-5]) ;; *) _usage ;; esac
+    case "${4-single}" in single|base) ;; ''|0*|*[!0-9]*) _usage ;; esac
     T="$(_validate "$2")" || exit 1
     _split "$T"; _resolve "$3" "${4-single}"
     ;;

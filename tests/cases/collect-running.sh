@@ -15,7 +15,7 @@ p = s.index(sys.argv[2]); j = s.rindex("```bash\n", 0, p) + 8; k = s.index("\n``
 b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
 for key in ("<leg, or a cross leg's checker family>", "<outside | agy | codex | claude>", "<agy | codex | claude>"):
     b = b.replace(key, "agy")
-open(sys.argv[3], "w", encoding="utf-8").write(b.replace("<single | 1-5 | cross>", "single") + "\n")
+open(sys.argv[3], "w", encoding="utf-8").write(b.replace("<single | N | cross>", "single") + "\n")
 PY
 }
 

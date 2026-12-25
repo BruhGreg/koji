@@ -2,18 +2,20 @@
 ''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
 """koji-diff-groups: cut a big review diff into groups of files.
 
-  koji-diff-groups <run-dir>          above 5,000 lines, cut <run-dir>/diff.patch
-      at its `diff ` headers into two to five groups of about equal size, in patch
-      order; never inside a file. Writes diff.group-<N>.patch and diff.groups
-      (JSON: the diff's SHA-256, then each group's lines, SHA-256 and files), and
-      prints the number of groups. A smaller diff, or one that ends up as a single
-      group, writes and prints nothing, and leaves no earlier groups behind.
-  koji-diff-groups unread <run-dir>   the groups that no planned call (<run-dir>/calls)
-      read, as "2,3"; nothing when all were read. A call counts only with a
-      validated reply; one pass reads every group. It exits 1 when the diff or a
+  koji-diff-groups <run-dir>          above 300 KB, cut <run-dir>/diff.patch at its
+      `diff ` headers into as many groups of at most 300 KB as it needs, in patch
+      order; never inside a file, so a bigger file is a group of its own. Writes
+      diff.group-<N>.patch and diff.groups (JSON: the diff's SHA-256, then each
+      group's lines, SHA-256 and files), and prints the number of groups. A smaller
+      diff, or a single file, writes and prints nothing, and leaves no earlier
+      groups behind.
+  koji-diff-groups unread <run-dir> [<lead-cli>]   the groups that no planned call
+      (<run-dir>/calls) read, as "2,3"; nothing when all were read. A call counts
+      only with a validated reply; one pass reads every group. With the lead's CLI,
+      its own calls (<cli> and <cli>-b) do not count. It exits 1 when the diff or a
       group changed since the cut.
 
-/duet-review gives each reviewer of a family that fans out one group, in place of
+/duet-review gives each reviewer of a cut diff one group, in place of one pass or
 one angle over the whole diff. Groups come from size alone, before any call: a
 prompt that a provider refused is never sent again in pieces.
 """
@@ -24,8 +26,9 @@ import os
 import re
 import sys
 
-LIMIT = 5000
-MOST = 5
+# Bytes. In real reviews agy began to compact its context at a 379 KB prompt; a group's prompt
+# is up to 41 KB bigger than its patch. koji-gate-prompt warns at the same size.
+LIMIT = 300000
 
 
 def unquote(name):
@@ -79,9 +82,9 @@ def cut(run):
             os.remove(os.path.join(run, old))
     with open(os.path.join(run, "diff.patch"), "rb") as fh:
         data = fh.read()
-    lines = re.findall(rb"[^\n]*\n|[^\n]+$", data)   # by \n only: splitlines() also splits at a lone \r
-    if len(lines) <= LIMIT:
+    if len(data) <= LIMIT:
         return
+    lines = re.findall(rb"[^\n]*\n|[^\n]+$", data)   # by \n only: splitlines() also splits at a lone \r
     sections = []
     for line in lines:
         if line.startswith(b"diff ") and not (sections and sections[-1][0] == line):   # a file that became a link has two
@@ -89,26 +92,29 @@ def cut(run):
         elif not sections:
             raise ValueError("the diff does not start with a `diff ` header")
         sections[-1].append(line)
-    want = min(MOST, -(-len(lines) // LIMIT))
-    groups, start = {}, 0
-    for section in sections:   # the share that holds the section's middle
-        groups.setdefault(int((start + len(section) / 2) * want / len(lines)), []).append(section)
-        start += len(section)
+    groups, size = [], 0
+    for section in sections:
+        length = sum(map(len, section))
+        if not groups or size + length > LIMIT:
+            groups.append([])
+            size = 0
+        groups[-1].append(section)
+        size += length
     if len(groups) < 2:
         return
     rows = []
-    for n, key in enumerate(sorted(groups), 1):
-        body = b"".join(b"".join(s) for s in groups[key])
+    for n, group in enumerate(groups, 1):
+        body = b"".join(b"".join(s) for s in group)
         with open(os.path.join(run, "diff.group-%d.patch" % n), "wb") as fh:
             fh.write(body)
-        rows.append({"n": n, "lines": sum(len(s) for s in groups[key]), "sha256": hashlib.sha256(body).hexdigest(),
-                     "files": [text(f) for s in groups[key] for f in files_of(s)]})
+        rows.append({"n": n, "lines": sum(len(s) for s in group), "sha256": hashlib.sha256(body).hexdigest(),
+                     "files": [text(f) for s in group for f in files_of(s)]})
     with open(os.path.join(run, "diff.groups"), "w", encoding="utf-8") as fh:
         json.dump({"diff_sha256": hashlib.sha256(data).hexdigest(), "groups": rows}, fh, indent=1)
     print(len(rows))
 
 
-def unread(run):
+def unread(run, lead=None):
     manifest = os.path.join(run, "diff.groups")
     if not os.path.isfile(manifest):
         return
@@ -121,6 +127,8 @@ def unread(run):
     with open(os.path.join(run, "calls"), encoding="utf-8") as fh:
         for line in fh:
             leg, n = line.split()
+            if lead and leg in (lead, lead + "-b"):
+                continue
             if os.path.isfile(os.path.join(run, leg + (".json" if n == "single" else "-angle-%s.json" % n))):
                 left -= left if n == "single" else {int(n)}
     if left:
@@ -129,9 +137,9 @@ def unread(run):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if len(args) not in (1, 2) or (len(args) == 2 and args[0] != "unread"):
-        sys.exit("usage: koji-diff-groups [unread] <run-dir>")
+    if len(args) != 1 and not (len(args) in (2, 3) and args[0] == "unread"):
+        sys.exit("usage: koji-diff-groups <run-dir> | unread <run-dir> [<lead-cli>]")
     try:
-        (unread if len(args) == 2 else cut)(args[-1])
+        cut(args[0]) if len(args) == 1 else unread(*args[1:])
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit("koji-diff-groups: %s" % error)
