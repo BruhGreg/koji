@@ -203,7 +203,7 @@ SETUP_SOURCE="${SETUP_SOURCE:-saved}"; [ "${SETUP_RUN_ONLY:-}" != 1 ] || SETUP_S
 RECORD_BASE="${BASE:-HEAD}"
 [ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --review-state "$REVIEW_STATE" || exit 1
-echo "Diff: $DIFF_LINES lines, $(($(wc -c < "$DIFF_FILE") / 1000)) KB → $DIFF_FILE"
+echo "Diff: $DIFF_LINES lines, $((($(wc -c < "$DIFF_FILE") + 999) / 1000)) KB → $DIFF_FILE"
 
 if [ "$DIFF_LINES" = "0" ]; then
   echo "No diff to review. Exiting."
@@ -482,13 +482,14 @@ while IFS= read -r LEG; do
         outside) FAM=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend provider "$X.provider") ;;
       esac
       ARGS+=(--slot "$FAM=$X.json")
-    done < "$RUN_DIR/calls"
+    done < "$RUN_DIR/calls" || exit 1
   fi
   [ "${#ARGS[@]}" = "$N0" ] && ARGS+=(--unavailable "$LEG")
 done < "$RUN_DIR/legs"
 # A file group that no call read makes the verdict REJECT: no finding can show what no one read.
 UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR") || exit 1
 [ -z "$UNREAD" ] || ARGS+=("--unread=$UNREAD")
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI" > "$RUN_DIR/unread.outside" || exit 1   # for Step 6
 printf '%s\n' "${ARGS[@]}" > "$RUN_DIR/slots"
 # Embedded final review only: is this still the tree Step 1 bound it to? A moved
 # tree latches snapshot.stale. STALE stays UNQUOTED below: empty adds no argument.
@@ -772,7 +773,7 @@ UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "import json
 [ -z "$UNREAD" ] || echo "⚠ NOT READ: no reviewer read file group(s) $UNREAD of $RUN_DIR/diff.groups — the verdict is forced to REJECT; re-run the review"
 LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1
 if grep -qvxF -e "$LEAD_CLI" -e "$LEAD_CLI-b" "$RUN_DIR/legs"; then   # an outside voice was asked
-  UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI") || UNREAD="unknown"
+  UNREAD=$(cat "$RUN_DIR/unread.outside" 2>/dev/null)
   [ -z "$UNREAD" ] || echo "⚠ No outside voice read file group(s) $UNREAD of $RUN_DIR/diff.groups"
 fi
 # Each call: validated or failed, and line 1 of its outside record (the provider
@@ -840,7 +841,7 @@ Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
 | `both outside voices asked, but … not on PATH` | `VOICES=both` with one CLI missing | `review-legs` fell back to one voice, and the line says which CLI is missing. Install it for the pair. |
 | `⚠ SNAPSHOT STALE`, verdict REJECT with `snapshot_stale: true` | An embedded (`/duet-impl`) review: the tree changed between Step 1's capture and a synthesizer call — a reviewer with shell access, or concurrent work | The verdict fails closed and Step 5 applies nothing. Re-run the final review on the tree as it is now. |
 | An outside call exits 124 | The last provider tried hit the timeout. xhigh's 30-min wall per attempt isn't enough for very large diffs. | Re-run with smaller scope (name a closer `BASE`), or ask for verdict-only (`NO_AUTO_APPLY`) to at least get the report. |
-| Outside-voice quota/rate-limit reply | No outside call could answer, and one hit its quota (5-hour limit). A quota on one provider alone moves a one-voice call to the next; in the pair, the other family still answers. | The call fails as `QUOTA`, never `[]`. Only when no outside call answered, or when a file group of a big diff has no outside reader, does the step back off `QUOTA_BACKOFF`s, once for the whole step, up to `QUOTA_MAX_WAITS`; at the cap the outside family is unavailable and the degraded banner says so. |
+| Outside-voice quota/rate-limit reply | No outside call could answer, and one hit its quota (5-hour limit). A quota on one provider alone moves a one-voice call to the next; in the pair, the other family still answers. | The call fails as `QUOTA`, never `[]`. Only when no outside call answered, or when a file group of a big diff has no outside reader, does the step back off `QUOTA_BACKOFF`s, once for the whole step, up to `QUOTA_MAX_WAITS`; at the cap a family with no answer is unavailable and the degraded banner says so; Step 6 names each group without an outside reader. |
 | Outside voice exits 127 | No outside CLI your lead may use is on PATH (the preflight warns at run start) | `ERROR` → the outside family is unavailable → the degraded banner. Install one, or choose your own family as Reviewer B. |
 | A lead reviewer returns prose, an array that fails `koji-duet-findings-check`, or never notifies | Prompt drift, or the model chose to chat | One retry per call with the format reminder; then that call fails and is left out, never `[]`. A family with no validated call is unavailable; with no family at all there is no verdict. Never run `koji-codex-classify` on a lead reviewer's output. |
 | `⚠ working tree changed while a read-only reviewer was in flight` | A lead reviewer edited despite the read-only clause, or the user kept working | Unattributed by design. Inspect `git status`; if a reviewer edited, re-run the review on the intended snapshot. |

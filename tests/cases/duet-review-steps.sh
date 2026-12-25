@@ -316,7 +316,9 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   _run "$TMP/2d.sh"; assert_file_contains "BACKOFF 1/2" "$TMP/out" "$(cat "$TMP/out")"; assert_file_contains "re-run: agy/2" "$TMP/out"
   rm "$TMP/run"/*.wake.* "$TMP/run/calls.waits"; echo ERROR > "$TMP/run/agy-angle-2.failed"; echo QUOTA > "$TMP/run/codex-angle-1.failed"
   _run "$TMP/2d.sh"; assert_file_contains "DONE:" "$TMP/out" "a quota on a group that an outside voice read is not"
-  _run "$TMP/s6.sh"; assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out" "the report names it"
+  _run "$TMP/s3.sh"; echo '[]' > "$TMP/run/codex-angle-2.json"   # a late reply again
+  _run "$TMP/s6.sh"; assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out" "the report names what the verdict lacks"
+  assert_file_not_contains "NOT READ" "$TMP/out" "the lead read it"
   rm "$TMP/run"/*.failed "$TMP/run"/*-angle-*.json
   echo '[]' > "$TMP/run/agy-angle-1.json"; printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-3.json"
   _run "$TMP/s3.sh"
@@ -457,6 +459,8 @@ test_without_fan_out_every_family_reads_the_groups() {
     assert_file_contains "claude=$TMP/run/claude-angle-7.json" "$TMP/run/slots" "$sh: the lead's groups merge by script"
     assert_file_contains "(cross_review_required=true)" "$TMP/out"
   done
+  mv "$TMP/run/calls" "$TMP/run/calls.gone"; _run "$TMP/s3.sh"; mv "$TMP/run/calls.gone" "$TMP/run/calls"
+  assert_exit 1 "$RC" "without the plan no family may look unavailable"
   # A run started on 0.21.0 keeps what it consolidated.
   echo '[]' > "$TMP/run/claude.json"; _run "$TMP/s3.sh"
   assert_file_contains "claude=$TMP/run/claude.json" "$TMP/run/slots"; assert_file_not_contains "claude-angle" "$TMP/run/slots"

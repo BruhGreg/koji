@@ -140,8 +140,8 @@ elif files and len(files) == len(re.findall(r'^diff --git ', diff, re.M)) and al
           % (name, len(files), p('gate-%s-note.md' % gid)), file=sys.stderr)
 
 write(p('prompt-%s-attempt-%s.txt' % (gid, n)), out)
-size = len(out.encode('utf-8'))
-print('gate %s: the prompt is %d KB' % (name, size // 1000))
+size = os.path.getsize(p('prompt-%s-attempt-%s.txt' % (gid, n)))
+print('gate %s: the prompt is %d KB' % (name, -(-size // 1000)))
 if size > 300000:   # koji-diff-groups cuts the final review's diff at this size
     print('⚠ gate %s: above 300 KB a reviewer may forget a part of the diff. Give the next gate fewer steps' % name,
           file=sys.stderr)

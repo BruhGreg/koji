@@ -99,8 +99,12 @@ test_warns_on_an_empty_or_docs_only_patch() {
 test_the_size_of_the_prompt_is_printed() {
   _run_dir; _gp
   assert_file_contains "gate parser: the prompt is " "$TMP/out"; assert_file_not_contains "above 300 KB" "$TMP/out"
-  python3 -c 'print("+" + "x" * 300000)' >> "$R/diff-g1-attempt-0.patch"; _gp
+  local base; base=$(wc -c < "$R/prompt-g1-attempt-0.txt")
+  python3 -c 'import sys; print("+" + "x" * (300000 - 2 - int(sys.argv[1])))' "$base" >> "$R/diff-g1-attempt-0.patch"; _gp
+  assert_file_contains "the prompt is 300 KB" "$TMP/out"; assert_file_not_contains "above 300 KB" "$TMP/out" "exactly at the limit"
+  python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s[:-1] + "x\n")' "$R/diff-g1-attempt-0.patch"; _gp
   assert_exit 0 "$RC" "a warning, never a stop"
+  assert_file_contains "the prompt is 301 KB" "$TMP/out" "one byte more shows"
   assert_file_contains "⚠ gate parser: above 300 KB" "$TMP/out"
   assert_contains "$(sed -n 's/^LIMIT = //p' "$KOJI/bin/koji-diff-groups")" "$(grep '^if size > ' "$GP")" "the size at which the final review cuts its diff"
 }

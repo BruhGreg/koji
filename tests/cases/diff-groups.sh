@@ -42,7 +42,7 @@ test_no_cap_and_a_file_above_the_limit_is_its_own_group() {
   { _sec small 10; _sec huge 700; _sec tail 10; _sec end 10; } | _diff
   assert_eq 3 "$("$DG" "$R")"
   assert_eq "[['small'], ['huge'], ['tail', 'end']]" "$(_j '[g["files"] for g in d["groups"]]')"
-  { _sec a 200; _sec b 200; } | _diff
+  { _sec a 200; _sec b 200; } > "$R/diff.patch"   # the same run, a new diff
   assert_eq 2 "$("$DG" "$R")"; assert_eq "diff.group-1.patch diff.group-2.patch" "$(cd "$R" && echo diff.group-*)" "no group of the earlier cut stays"
 }
 
