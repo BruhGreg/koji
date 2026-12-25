@@ -773,7 +773,7 @@ UNREAD=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c "import json
 [ -z "$UNREAD" ] || echo "⚠ NOT READ: no reviewer read file group(s) $UNREAD of $RUN_DIR/diff.groups — the verdict is forced to REJECT; re-run the review"
 LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1
 if grep -qvxF -e "$LEAD_CLI" -e "$LEAD_CLI-b" "$RUN_DIR/legs"; then   # an outside voice was asked
-  UNREAD=$(cat "$RUN_DIR/unread.outside" 2>/dev/null)
+  UNREAD=$(cat "$RUN_DIR/unread.outside" 2>/dev/null || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI") || UNREAD="unknown"
   [ -z "$UNREAD" ] || echo "⚠ No outside voice read file group(s) $UNREAD of $RUN_DIR/diff.groups"
 fi
 # Each call: validated or failed, and line 1 of its outside record (the provider

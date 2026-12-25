@@ -319,6 +319,8 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   _run "$TMP/s3.sh"; echo '[]' > "$TMP/run/codex-angle-2.json"   # a late reply again
   _run "$TMP/s6.sh"; assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out" "the report names what the verdict lacks"
   assert_file_not_contains "NOT READ" "$TMP/out" "the lead read it"
+  rm "$TMP/run/unread.outside" "$TMP/run/codex-angle-2.json"; _run "$TMP/s6.sh"   # Step 3 ran on an earlier koji
+  assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out"
   rm "$TMP/run"/*.failed "$TMP/run"/*-angle-*.json
   echo '[]' > "$TMP/run/agy-angle-1.json"; printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-3.json"
   _run "$TMP/s3.sh"
