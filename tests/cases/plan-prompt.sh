@@ -156,7 +156,7 @@ test_lead_and_stepback_modes_append_readonly_clause_and_exact_critiques() {
   _pp lead "$R" 2 --project-root "$TMP/proj"
   assert_exit 0 "$RC"
   assert_file_contains "Lead critique r1." "$TMP/out"
-  assert_file_contains "You are a REVIEWER, not an implementer" "$TMP/out" "lead mode appends read-only clause"
+  assert_eq "You are a REVIEWER, not an implementer." "$(tail -n1 "$TMP/out" | cut -c1-39)" "lead mode ends with the read-only clause, not with a warning"
 
   # stepback on round 2 (reads round 1 draft + critiques): both + counted pair -> all 3 critiques
   printf 'counted codex\n' > "$R/round-1-pair.txt"
@@ -166,7 +166,12 @@ test_lead_and_stepback_modes_append_readonly_clause_and_exact_critiques() {
   assert_file_contains "Outside critique r1." "$R/stepback.prompt"
   assert_file_contains "Lead critique r1." "$R/stepback.prompt" "included under prev=both"
   assert_file_contains "Second outside critique r1." "$R/stepback.prompt" "included under counted pair"
-  assert_file_contains "You are a REVIEWER, not an implementer" "$R/stepback.prompt" "stepback appends read-only clause"
+  assert_eq "You are a REVIEWER, not an implementer." "$(tail -n1 "$R/stepback.prompt" | cut -c1-39)" "stepback ends with it too"
+  # A heading whose clause was deleted must not borrow the next quote in its section.
+  rm -rf "$TMP/k"; mkdir -p "$TMP/k/references" "$TMP/k/duet-plan"; cp -R "$KOJI/bin" "$TMP/k/bin"; cp -R "$KOJI/duet-plan/references" "$TMP/k/duet-plan/"
+  sed '/^> You are a REVIEWER/d' "$KOJI/references/reviewer-backend.md" > "$TMP/k/references/reviewer-backend.md"
+  local real="$PP"; PP="$TMP/k/bin/koji-plan-prompt"; _pp lead "$R" 2 --project-root "$TMP/proj"; PP="$real"
+  assert_exit 79 "$RC" "no clause under its heading"; assert_file_contains "no quote under" "$TMP/err"
 
   # stepback when prev=both:codex-unavailable must NOT duplicate lead critique (slot already holds it)
   printf 'both:codex-unavailable\n' > "$R/round-1-backend.txt"

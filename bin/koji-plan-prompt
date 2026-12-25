@@ -83,18 +83,11 @@ def extract_fenced_block(md_text, heading_regex, label):
 def extract_readonly_clause():
     p = os.path.join(KOJI_ROOT, "references", "reviewer-backend.md")
     txt = read_file(p, required=True, label="references/reviewer-backend.md")
-    m = re.search(r"^### Read-only clause[^\n]*\n(.*?)(?=^### |\Z)", txt, re.M | re.S)
-    if not m:
-        die("missing '### Read-only clause' in references/reviewer-backend.md")
-    lines = []
-    for ln in m.group(1).splitlines():
-        if ln.startswith("> "):
-            lines.append(ln[2:])
-        elif ln == ">":
-            lines.append("")
-    clause = "\n".join(lines).strip()
+    # Only the quote right under the heading: the section quotes a warning further down.
+    m = re.search(r"^### Read-only clause[^\n]*\n(?:[ \t]*\n)*((?:>[^\n]*\n)+)", txt, re.M)
+    clause = re.sub(r"^> ?", "", m.group(1), flags=re.M).strip() if m else ""
     if not clause:
-        die("empty '### Read-only clause' in references/reviewer-backend.md")
+        die("no quote under '### Read-only clause' in references/reviewer-backend.md")
     return clause
 
 
