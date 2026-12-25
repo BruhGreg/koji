@@ -96,6 +96,15 @@ test_warns_on_an_empty_or_docs_only_patch() {
   assert_file_not_contains "⚠" "$TMP/out" "a code diff gives no warning"
 }
 
+test_the_size_of_the_prompt_is_printed() {
+  _run_dir; _gp
+  assert_file_contains "gate parser: the prompt is " "$TMP/out"; assert_file_not_contains "above 300 KB" "$TMP/out"
+  python3 -c 'print("+" + "x" * 300000)' >> "$R/diff-g1-attempt-0.patch"; _gp
+  assert_exit 0 "$RC" "a warning, never a stop"
+  assert_file_contains "⚠ gate parser: above 300 KB" "$TMP/out"
+  assert_contains "$(sed -n 's/^LIMIT = //p' "$KOJI/bin/koji-diff-groups")" "$(grep '^if size > ' "$GP")" "the size at which the final review cuts its diff"
+}
+
 test_a_patch_without_a_b_prefixes_is_not_called_empty() {
   _run_dir; printf 'diff --git README.md README.md\n+x\n' > "$TMP/run/diff-g1-attempt-0.patch"; _gp
   assert_exit 0 "$RC"

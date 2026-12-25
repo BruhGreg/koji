@@ -24,10 +24,10 @@
 # array), the patch and known-issues.md, into
 # gate-<gate_id>-attempt-<n>-<family>.cross.prompt.
 #
-# Exit 0: written (a warning on stderr when the patch is empty or touches
-# docs only). Exit 1: a missing template block or placeholder, an empty phase
-# file (or targets file), a missing patch, or a write failure; nothing is
-# written. Exit 2: usage.
+# Exit 0: written; it prints the prompt's size (a warning on stderr when the
+# patch is empty or touches docs only, or the prompt is above 300 KB). Exit 1:
+# a missing template block or placeholder, an empty phase file (or targets
+# file), a missing patch, or a write failure; nothing is written. Exit 2: usage.
 set -euo pipefail
 
 USAGE="usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross claude|claude-b|agy|agy-b|codex|codex-b]"
@@ -140,4 +140,9 @@ elif files and len(files) == len(re.findall(r'^diff --git ', diff, re.M)) and al
           % (name, len(files), p('gate-%s-note.md' % gid)), file=sys.stderr)
 
 write(p('prompt-%s-attempt-%s.txt' % (gid, n)), out)
+size = len(out.encode('utf-8'))
+print('gate %s: the prompt is %d KB' % (name, size // 1000))
+if size > 300000:   # koji-diff-groups cuts the final review's diff at this size
+    print('⚠ gate %s: above 300 KB a reviewer may forget a part of the diff. Give the next gate fewer steps' % name,
+          file=sys.stderr)
 PY
