@@ -13,6 +13,7 @@
 #   FAKE_AGY_MODEL        /model id            (default gemini-4-neon-high)
 #   FAKE_AGY_EFFORTS      /effort available    (default low,medium,high,xhigh)
 #   FAKE_AGY_USAGE        Gemini 5h remaining_fraction for /usage (default 0.9)
+#   FAKE_AGY_USAGE_3P     the same for the weekly limit of its Claude and GPT models
 #   FAKE_AGY_LOOKUP_FAIL  model|effort|usage — that lookup exits 1
 #   FAKE_AGY_ON_EFFORT    a shell command run at the /effort lookup (a lead that declares again mid-call)
 #   FAKE_AGY_LOOKUP_FAIL_ONCE  model — the first /model lookup exits 1, the next ones answer
@@ -63,8 +64,8 @@ print(json.dumps({"status":"SUCCESS","command":{"name":"effort","data":{"adjusta
   "-p /usage "*)
     echo usage >> "$D/lookups"
     [ "${FAKE_AGY_LOOKUP_FAIL:-}" = usage ] && exit 1
-    python3 -c 'import json,os; f=float(os.environ.get("FAKE_AGY_USAGE","0.9"))
-print(json.dumps({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":f,"reset_time":"2026-11-27T07:00:00Z"}]}]}}}))' | _emit
+    python3 -c 'import json,os; f=float(os.environ.get("FAKE_AGY_USAGE","0.9")); c=float(os.environ.get("FAKE_AGY_USAGE_3P","0.9"))
+print(json.dumps({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":f,"reset_time":"2026-11-27T07:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":c,"reset_time":"2026-11-30T07:00:00Z"}]}]}}}))' | _emit
     exit 0 ;;
   "conversations clean "*)
     printf '%s\n' "$ARGS" >> "$D/clean.log"

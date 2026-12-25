@@ -690,19 +690,20 @@ if m:
     k = m.group(0).lower()
     print(next((l.strip() for l in t.splitlines() if k in l.lower()), m.group(0))[:240])' "$AGY_ERROR" "$RAWERR" "$QUOTA_RE" 2>/dev/null)
 [ -n "$QUOTA_LINE" ] && echo "koji-agy-exec: agy quota exhausted: $QUOTA_LINE" >&2
-# Advisory: name the window when a Gemini quota bucket is empty.
+# Advisory: name the window when a quota bucket of the model's family is empty
+# (agy's groups: "Gemini Models", "Claude and GPT models").
 if _lookup "$WORK/usage.json" /usage; then
   _cmd_data "$WORK/usage.json" | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)
     for g in d.get("groups") or []:
-        if "gemini" not in (g.get("name") or "").lower():
+        if sys.argv[1] not in (g.get("name") or "").lower():
             continue
         for b in g.get("buckets") or []:
             if (b.get("remaining_fraction") is not None) and b["remaining_fraction"] <= 0:
                 print("koji-agy-exec: agy quota exhausted (%s window, resets %s)" % (b.get("window"), b.get("reset_time")))
 except Exception:
-    pass' >&2
+    pass' "$MODEL_FAM" >&2
 fi
 exit 75
 }

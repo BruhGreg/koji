@@ -25,7 +25,7 @@ _setup() {
   rm -f "$TMP/rec/"*
   rm -rf "$TMP/att"; mkdir -p "$TMP/att"   # KOJI_ATTEMPT_EVENTS files, as koji-outside-exec names them
   export FAKE_AGY_DIR="$TMP/rec"
-  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY \
+  unset FAKE_AGY_MODE FAKE_AGY_MODEL FAKE_AGY_EFFORTS FAKE_AGY_USAGE FAKE_AGY_USAGE_3P FAKE_AGY_LOOKUP_FAIL FAKE_AGY_REPLY \
     FAKE_AGY_LOOKUP_FAIL_ONCE FAKE_AGY_LOOKUP_SLOW FAKE_AGY_NET_ERR FAKE_AGY_NET_TOOL FAKE_AGY_NET_DENIED FAKE_AGY_ON_EFFORT FAKE_AGY_CONV FAKE_AGY_CLEAN_FAIL
   PATH_FAKE="$TMP/fake:$(_clean_sys_path)"
   printf 'REVIEW-PROMPT-HEAD\nReview the diff.\nREVIEW-PROMPT-TAIL\n' > "$TMP/prompt"
@@ -940,6 +940,17 @@ test_agy_runs_the_lead_family_critic_on_a_named_model() {
   _setup; _critic 'both|high|high|opus|one|auto'
   assert_exit 79 "$RC" "no critic set: Claude Code uses its Agent tool, as before"
   [ ! -e "$TMP/rec/stream.argv" ]; assert_exit 0 $? "and agy is not called"
+}
+
+test_an_empty_limit_is_named_for_the_model_that_ran() {
+  local t='both|high|high|opus|one|auto|critic=agy:claude-opus-5-5:high'
+  _setup; _critic "$t" FAKE_AGY_MODE=error FAKE_AGY_USAGE_3P=0
+  assert_exit 75 "$RC"; assert_file_contains "agy quota exhausted (weekly window, resets 2026-11-30T07:00:00Z)" "$TMP/err"
+  assert_eq QUOTA "$(_classify --json-out "$TMP/j")" "a Claude critic without quota"
+  _setup; _critic "$t" FAKE_AGY_MODE=error FAKE_AGY_USAGE=0
+  assert_file_not_contains "agy quota exhausted" "$TMP/err" "Gemini's limit is not this critic's"
+  _setup; _run high FAKE_AGY_MODE=error FAKE_AGY_USAGE_3P=0
+  assert_file_not_contains "agy quota exhausted" "$TMP/err" "and the other way round"
 }
 
 test_a_claude_model_stays_out_of_every_outside_slot() {
