@@ -329,6 +329,24 @@ test_an_unfinished_run_on_the_same_line_still_protects_what_it_marked() {
   _done "$B"; out=$(_sc finish "$B"); _gone "$y" && _gone "$B"; assert_exit 0 $? "B finishes: both go: $out"
 }
 
+# The folder of a run is gone: its builds still wait 7 days, but the report does not call the run "not finished".
+test_a_bare_clean_does_not_report_a_missing_run_folder() {
+  local how R b out
+  for how in alone build; do
+    _proj; R=$(_run); _sc snap "$R" >/dev/null; b="$TMP/tmp/a-build"
+    [ "$how" = alone ] || { mkdir "$b"; _sc add "$b" --run "$(basename "$R")"; }
+    rm -r "$R"; out=$(_sc clean)
+    assert_not_contains "$R" "$out" "$how"; assert_not_contains "run not finished" "$out" "$how"
+    assert_contains "$R" "$(_sc list)" "$how: it stays registered"
+    assert_contains "its folder is gone; its builds wait 7 days" "$(cat "$TMP"/state/scratch/*.log)" "$how: the record says why"
+    if [ "$how" = alone ]; then assert_not_contains "kept" "$out"
+    else
+      [ -d "$b" ]; assert_exit 0 $? "its build stays: $out"
+      assert_contains "kept 1: $b (its run is not finished or is kept, or its folder is gone)" "$out"
+    fi
+  done
+}
+
 # Two runs can have one folder name. A build names its run by that name only.
 test_a_build_waits_until_every_run_with_its_name_is_done() {
   local how A B b out

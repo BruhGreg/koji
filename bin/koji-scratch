@@ -993,7 +993,7 @@ with it:
       fi
       if [ "$kind" = run ]; then WAIT="$(_run_stays "$p" "$ts" "$ino" "$birth" "$run" </dev/null)"
       elif [ "$run" != - ] && case "$KNOWN_RUNS" in *" $run "*) true ;; *) false ;; esac; then
-        case "$OPEN_RUNS" in *" $run "*) WAIT="its run is not finished, or is kept" ;; esac
+        case "$OPEN_RUNS" in *" $run "*) WAIT="its run is not finished or is kept, or its folder is gone" ;; esac
       elif [ "$RUNS" = " " ] && { [ "$sess" != "$SID" ] || [ "$SID" = - ]; }; then
         [ "$age" -gt 86400 ] || WAIT="another session's, under a day old"
       fi
@@ -1005,6 +1005,10 @@ with it:
         fi
       fi
       if [ -n "$WAIT" ]; then   # this session's own waits are reported; others' stay quiet
+        if [ "$kind" = run ] && [ ! -e "$p" ] && [ ! -L "$p" ]; then   # nothing to keep or to report: the entry only holds the run's builds
+          _record kept - "$p" "its folder is gone; its builds wait 7 days" "$run" "$purpose"
+          printf '%s\n' "$line" >> "$KEEP"; continue
+        fi
         _record kept - "$p" "$WAIT" "$run" "$purpose"
         printf '%s\n' "$line" >> "$KEEP"
         if [ "$sess" = "$SID" ] && [ "$SID" != - ]; then KEPT=$((KEPT + 1)); KEPT_LIST="$KEPT_LIST${KEPT_LIST:+, }$p ($WAIT)"; fi
