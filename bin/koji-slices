@@ -2,7 +2,7 @@
 # Start detached worktrees from one reviewable tree. Export the changes in
 # each as a patch. The commands run from anywhere in the lead checkout.
 #
-#   start <name> <name>...             worktrees for work inside one gate
+#   start <name>...                    worktrees for work inside one gate
 #   patch|verify <slice>               its changes; the lead must not have moved
 #   ahead <run-dir> <gate-id> <name>...  worktrees for the next segment while that
 #       gate is under review; the lead must still be the tree under review. Each gets a
@@ -24,7 +24,7 @@ BIN=$(cd "$(dirname "$0")" && pwd -P)
 SNAP="$BIN/koji-tree-snapshot"
 die() { echo "koji-slices: $*" >&2; exit 1; }
 warn() { echo "⚠ koji-slices: $*" >&2; }
-usage() { echo "usage: koji-slices start <name> <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | left <run-dir> | overlap <run-dir> <tree> | earlier <run-dir>" >&2; exit 2; }
+usage() { echo "usage: koji-slices start <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | left <run-dir> | overlap <run-dir> <tree> | earlier <run-dir>" >&2; exit 2; }
 
 # A worker may lack the local settings that identify the lead's private notes.
 # Always carry the lead exclusions forward, including on a later patch export.
@@ -323,7 +323,7 @@ case "${1:-}" in
       shift 3
     else
       shift
-      [ "$#" -ge 2 ] || usage
+      [ "$#" -ge 1 ] || usage
     fi
     seen=" "
     for name in "$@"; do

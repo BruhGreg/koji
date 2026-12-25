@@ -116,6 +116,8 @@ test_worker_links_stay_inside_their_slice() {
   assert_exit 1 $? "relative link leaves slice"
   rm "$main/nested/escape"
   ln -s ../old "$main/nested/local"
+  [ "$(_from "$main" start alone 2>/dev/null | wc -l | tr -d ' ')" = 1 ] && _ok || _fail "one name is enough"
+  _from "$main" start 2>/dev/null; assert_exit 2 $? "no name"
   list=$(_from "$main" start one two) || { _fail 'internal link'; return; }
   first=$(printf '%s\n' "$list" | head -1)
   echo changed > "$first/nested/local"
