@@ -75,8 +75,29 @@ test_a_fix_review_lists_the_findings_with_severity() {
   assert_file_contains "- [high] src/p.c:1:correctness: returns 0 on error" "$P"
   assert_file_contains "- [medium] src/p.c:1:style: comment names the plan" "$P"
   assert_file_not_contains "appends this section" "$P" "the note to maintainers stays out"
+  assert_file_not_contains "  ARBITER:" "$P" "no arbiter ruled here"
   rm "$TMP/run/gate-g1-attempt-1.prior.json"; _gp 1
   assert_exit 1 "$RC" "a fix review with no list stops"
+}
+
+test_a_fix_review_shows_the_ruling_that_the_fix_follows() {
+  _run_dir
+  printf 'tree head\n' > "$TMP/run/gate-g1-attempt-1.base"
+  cp "$TMP/run/diff-g1-attempt-0.patch" "$TMP/run/diff-g1-attempt-1.patch"
+  cat > "$TMP/run/gate-g1-attempt-1.prior.json" <<'JSON'
+[{"severity":"high","file":"a.js","line":1,"category":"logic","description":"one","ruling":"fix","reason":"the binding is read aloud","fix":"Add the label.\n- Keep the disabled binding.\n"},
+ {"severity":"high","file":"a.js","line":2,"category":"logic","description":"two","ruling":"accept","reason":"flaky","fix":""},
+ {"severity":"high","file":"a.js","line":3,"category":"logic","description":"three"}]
+JSON
+  _gp 1; P="$TMP/run/prompt-g1-attempt-1.txt"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  # A ruling that Step 3c did not take (`accept` on a finding still in the list) is not shown.
+  assert_eq '- [high] a.js:1:logic: one
+  ARBITER: Add the label.
+    - Keep the disabled binding.
+  Reason: the binding is read aloud
+- [high] a.js:2:logic: two
+- [high] a.js:3:logic: three' "$(sed -n '/^FINDINGS TO FIX:/,$p' "$P" | sed 1d)"
 }
 
 test_stops_without_a_phase_file_or_a_patch() {

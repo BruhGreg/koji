@@ -16,7 +16,7 @@
 # duet-impl/references/gate-review-prompt.md with every placeholder filled in
 # one pass, so placeholder text inside a diff or a note is never filled again.
 # A fix review then gets the template's FIX REVIEW text and the findings, each
-# with its severity.
+# with its severity and, when an arbiter ruled `fix`, that ruling and its reason.
 #
 # --cross <family> (claude, agy or codex, each with a -b form) writes that family's cross leg prompt
 # instead: the template's "## Cross-review prompt" block, filled from
@@ -128,8 +128,12 @@ if os.path.isfile(base) and os.path.getsize(base):
     except (OSError, ValueError):
         die('a fix review without a readable list of the findings to fix')
     out += '\n' + fix.group(0).rstrip('\n') + '\n'
-    out += ''.join('- [%s] %s:%s:%s: %s\n' % (f.get('severity'), f.get('file'), f.get('line'),
-                                              f.get('category'), f.get('description')) for f in prior)
+    for f in prior:
+        out += '- [%s] %s:%s:%s: %s\n' % (f.get('severity'), f.get('file'), f.get('line'), f.get('category'), f.get('description'))
+        # Only `fix`: Step 3c did not take another ruling on a finding that is still in this list.
+        for label, k in (('ARBITER', 'fix'), ('Reason', 'reason')) if f.get('ruling') == 'fix' else ():
+            text = '\n    '.join(str(f.get(k) or '').split('\n')).rstrip()
+            out += '  %s: %s\n' % (label, text) if text else ''
 
 files = re.findall(r'^diff --git a/(.*?) b/', diff, re.M)
 if not diff.strip():

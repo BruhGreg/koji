@@ -129,6 +129,6 @@ Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category
 
 `bin/koji-gate-prompt` appends this section, then the findings to fix, to a fix review's prompt: the attempt after a fix, and the review of the final review's fixes. It must stay the last section of this file.
 
-FIX REVIEW. The diff above is only the fix for the findings listed below; the round had to fix each one. Check three things: is each one fixed, and does its fix work; does a fix add a new defect; does the same need exist on a sibling path the fix missed (another caller or reader of the same state or function: read the repository to find them)? Report only those. A listed finding that is not fixed, or whose fix does not work, is a finding again. `[]` is a good answer.
+FIX REVIEW. The diff above is only the fix for the findings listed below; the round had to fix each one. Check three things: is each one fixed, and does its fix work; does a fix add a new defect; does the same need exist on a sibling path the fix missed (another caller or reader of the same state or function: read the repository to find them)? Report only those. A listed finding that is not fixed, or whose fix does not work, is a finding again. `[]` is a good answer. An ARBITER line under a finding is the ruling that the fix must follow: do not ask again for what it refuses. A defect that the ruling causes is still a finding.
 
 FINDINGS TO FIX:
