@@ -31,7 +31,7 @@
 #   koji-duet-setup merge <base> <overlay>  field-wise: overlay field when non-empty, else base; validated.
 #                                           A FANOUT overlay `+fam[:eff]…` adds to the base list instead.
 #                                           OVERRIDES merge by key. Use clear in that field to remove all.
-#   koji-duet-setup summary <tuple|file>    one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"
+#   koji-duet-setup summary <tuple|file>    one human line, e.g. "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high (file groups instead above 300 KB)"
 #   koji-duet-setup field <tuple> <1-6>     one field
 #   koji-duet-setup resolve <tuple> <agy|codex|claude|arbiter> [single|base|N]  → CLI effort model seconds
 #   koji-duet-setup resolve <tuple> critic  the same line; nothing when no critic is set for this lead's family
@@ -335,7 +335,7 @@ case "${1:-}" in
       for p in agy codex; do case " $EL " in *" $p "*) ;; *) OMIT="$OMIT|$p" ;; esac; done
       ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -v -E "^($OMIT)(:|$)" | paste -s -d '+' - || true)
     fi
-    case "$ACTIVE" in auto) FAN="fan-out auto" ;; none|"") FAN="no fan-out" ;; *) FAN="fan-out $ACTIVE" ;; esac
+    case "$ACTIVE" in auto) FAN="fan-out auto" ;; none|"") FAN="no fan-out" ;; *) FAN="fan-out $ACTIVE (file groups instead above 300 KB)" ;; esac
     if [ "$LEAD" = Claude ]; then SELF="claude $F3/$F4"; else SELF="$(printf '%s' "$LEAD" | tr '[:upper:]' '[:lower:]') lead $F3"; fi
     printf '%s · outside %s%s · %s · %s%s\n' "$(_label "$F1" "$LEAD")" "$F2" "$VOICES" "$SELF" "$FAN" "${F7:+ · overrides $F7}"
     ;;

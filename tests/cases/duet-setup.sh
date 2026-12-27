@@ -149,7 +149,7 @@ test_one_voice_keeps_an_outside_fanout_saved() {
   assert_eq "codex|max|xhigh|opus|one|claude+agy:high" "$out" "kept: fanout ignores it under one voice"
   assert_eq "0" "$(grep -c . "$TMP/ds.err")" "no stderr line"
   assert_eq "codex|max|xhigh|opus|both|agy+codex:max" "$(_ds validate 'codex|max|xhigh|opus|both|agy+codex:max')" "kept with both voices"
-  assert_contains "fan-out claude ·" "$(_ds summary 'codex|max|xhigh|opus|one|claude+agy:high') ·" "the summary shows only what this run uses"
+  assert_contains "fan-out claude (file groups instead above 300 KB) ·" "$(_ds summary 'codex|max|xhigh|opus|one|claude+agy:high') ·" "the summary shows only what this run uses"
   assert_contains "no fan-out" "$(_ds summary 'claude|max|xhigh|opus|both|agy:high')" "an outside entry under strategy claude"
 }
 
@@ -218,7 +218,7 @@ test_summary() {
   # outside_order setting, so one voice is never named.
   assert_eq "both families · outside max (one voice) · claude max/inherit · fan-out auto"                         "$(PATH="$p" _ds summary 'both|max|max|inherit')"
   assert_eq "Claude reviews, outside voice confirms · outside xhigh (one voice) · claude high/opus · fan-out auto" "$(PATH="$p" _ds summary 'claude-then-codex|xhigh|high|opus')"
-  assert_eq "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high"        "$(PATH="$p" _ds summary 'codex|max|xhigh|opus|both|claude+agy:high')"
+  assert_eq "outside voice only · outside max (agy + codex) · claude xhigh/opus · fan-out claude+agy:high (file groups instead above 300 KB)"        "$(PATH="$p" _ds summary 'codex|max|xhigh|opus|both|claude+agy:high')"
   assert_eq "Claude only · outside high · claude inherit/sonnet · no fan-out"                                     "$(PATH="$p" _ds summary 'claude|high|inherit|sonnet|both|none')"
 }
 
@@ -228,7 +228,7 @@ test_one_named_provider() {
     assert_eq "codex|max|max|opus|$v|auto" "$(_ds validate "codex|max|max|opus|$v|auto")" "$v"
   done
   t='both|max|xhigh|opus|codex|claude+agy:max+codex:high'
-  assert_eq "both families · outside max (codex only) · claude xhigh/opus · fan-out claude+codex:high" "$(PATH="$p" _ds summary "$t")" "its own fan-out entry runs, agy's waits"
+  assert_eq "both families · outside max (codex only) · claude xhigh/opus · fan-out claude+codex:high (file groups instead above 300 KB)" "$(PATH="$p" _ds summary "$t")" "its own fan-out entry runs, agy's waits"
   assert_contains "fan-out claude:max+claude-cli:high" "$(PATH="$p" KOJI_LEAD_FAMILY=gpt "$DS" summary 'both|max|xhigh|opus|claude|claude:max+agy+claude-cli:high')" "the same under a Codex lead"
   # "codex only" over a saved lead-only setup must bring an outside review back.
   assert_eq 'codex|high|high|opus|codex|auto' "$(_ds merge 'claude|high|high|opus|one|auto' '||||codex|')"

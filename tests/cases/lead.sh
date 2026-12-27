@@ -172,9 +172,9 @@ _lead_bin() {   # a dir of fake CLIs on PATH: _lead_bin agy codex claude
 
 test_summary_names_the_lead() {
   local S="$KOJI/bin/koji-duet-setup"
-  assert_eq "both families · outside xhigh (agy + codex) · claude high/opus · fan-out agy:high+codex:high" \
+  assert_eq "both families · outside xhigh (agy + codex) · claude high/opus · fan-out agy:high+codex:high (file groups instead above 300 KB)" \
     "$(_lead PATH="$(_lead_bin agy codex claude)" -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "claude: unchanged"
-  assert_eq "both families · outside xhigh (agy + claude) · codex lead high · fan-out codex:high+agy:high" \
+  assert_eq "both families · outside xhigh (agy + claude) · codex lead high · fan-out codex:high+agy:high (file groups instead above 300 KB)" \
     "$(_lead CODEX_THREAD_ID=t PATH="$(_lead_bin agy codex claude)" -- "$S" summary 'both|xhigh|high|opus|both|codex:high+agy:high')" "codex lead: agy + claude"
   assert_eq "Codex only · outside xhigh · codex lead inherit · fan-out auto" \
     "$(_lead CODEX_THREAD_ID=t PATH="$(_lead_bin agy codex claude)" -- "$S" summary 'claude|xhigh|inherit|opus|one|auto')" "codex only"
