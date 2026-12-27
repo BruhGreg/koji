@@ -682,7 +682,7 @@ Pick the top 3 heaviest docs from the size block's list (use the top 2 for the n
 
 Options:
 - **A) Continue** — proceed with kick-off (default). No write. Warning will fire again next kick-off if still over.
-- **B) Trim** — show the full per-doc size list, prompt the user for which bullets to remove from `## Load on Kick-Off` in `agent-session.md`. Edit the file to drop the chosen bullets, then do 2c again from its first block: this kick-off does not read them. Does NOT touch the docs themselves.
+- **B) Trim** — show the full per-doc size list, prompt the user for which bullets to remove from `## Load on Kick-Off` in `agent-session.md`. Edit the file to drop the chosen bullets, then run 2c's first block and the size block again, also when no bullet is left: this kick-off does not read them. Does NOT touch the docs themselves.
 - **C) Raise threshold** — bump `budget_warn_tokens` in `.koji.yaml` to `$RAISE_TO`. Show the user the exact diff first, then apply on confirm.
 - **D) Silence** — set `budget_silent: true` in `.koji.yaml`. Future kick-offs still show size but no menu. Show diff, confirm, apply.
 

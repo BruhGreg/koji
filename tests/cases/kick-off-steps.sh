@@ -92,6 +92,8 @@ RAISE_TO=3000
 100 bytes  docs/small.md' "$out" "$shell: largest first"
     ( cd "$TMP/r" && "$shell" "$TMP/one.sh" ) >/dev/null 2>&1
     assert_eq "Context loaded: ~40 tokens (0.1 KB; largest: load-on-kick-off ~40)" "$(_run "$TMP/tot.sh")" "$shell: the trimmed document is gone"
+    ( cd "$TMP/r" && "$shell" "$TMP/load.sh" ) >/dev/null 2>&1   # no bullet is left
+    assert_eq "Context loaded: ~0 tokens (0.0 KB; largest: load-on-kick-off ~0)" "$(_run "$TMP/tot.sh")" "$shell: an empty list counts nothing"
   done
 }
 
