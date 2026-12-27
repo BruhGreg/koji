@@ -156,7 +156,8 @@ command -v agy >/dev/null 2>&1 || { echo "koji-agy-exec: agy is not on PATH — 
 CAP="${KOJI_AGY_LOOKUP_CAP:-60}"
 _lookup() {   # _lookup <out-file> <slash-command> [agy args...] — koji-timeout's status
   local out="$1"; shift
-  ( cd "$PROJECT_ROOT" && exec "${KOJI_CHILD_ENV[@]}" "$KOJI_BIN/koji-timeout" "$CAP" agy -p "$@" --output-format json ) \
+  # Git Bash would hand a native agy `/usage` as C:/Program Files/Git/usage. Other systems ignore the variable.
+  ( cd "$PROJECT_ROOT" && exec "${KOJI_CHILD_ENV[@]}" MSYS2_ARG_CONV_EXCL='/usage;/model;/effort' "$KOJI_BIN/koji-timeout" "$CAP" agy -p "$@" --output-format json ) \
     < /dev/null > "$out" 2>/dev/null
 }
 # One parser for all three lookups: scan for JSON objects with raw_decode and keep

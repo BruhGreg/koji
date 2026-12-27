@@ -101,6 +101,27 @@ printf 'original\n' > "$tmp/Outside File"
   fi
 )
 
+# agy's free lookups, with a native agy.exe that prints its second argument.
+(
+  mkdir "$tmp/native"
+  export KOJI_TEST_EXE="$(cygpath -aw "$tmp/native/agy.exe")"
+  powershell.exe -NoProfile -NonInteractive -Command - <<'PS'
+$ErrorActionPreference = 'Stop'
+Add-Type -OutputType ConsoleApplication -OutputAssembly $env:KOJI_TEST_EXE -TypeDefinition 'public class A { public static void Main(string[] a) { System.Console.Write(a[1]); } }'
+PS
+  export PATH="$tmp/native:$PATH"
+  KOJI_BIN="$root/bin" CAP=60
+  source "$KOJI_BIN/koji-dispatch-lib"
+  sed -n '/^_lookup() {/,/^}$/p' "$KOJI_BIN/koji-agy-exec" > "$tmp/lookup.sh"
+  source "$tmp/lookup.sh"
+  [[ "$(agy -p /usage)" == *[\\/]usage && "$(agy -p /usage)" != /usage ]]   # without the fix, Git Bash changes it
+  for command in /usage /model /effort; do
+    _lookup "$tmp/lookup.out" "$command"
+    [ "$(cat "$tmp/lookup.out")" = "$command" ]
+  done
+  echo "Windows agy lookups OK"
+)
+
 # A native Python helper that starts a Bash helper, and a list with a BOM.
 (
   mkdir "$tmp/Checks Repo"
