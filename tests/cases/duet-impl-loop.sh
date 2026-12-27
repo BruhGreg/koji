@@ -189,6 +189,21 @@ PY
   _run "$TMP/3c-2.sh"; CHOICE=as-is _run "$TMP/3c-4.sh"; assert_exit 0 "$RC" "no reviewed tree to compare with: $(cat "$TMP/out")"
 }
 
+test_a_gate_and_the_arbiter_stop_on_an_edited_setup() {
+  _repo; _cut "### 2c. Gate review at this gate (background)" 1 "$TMP/2c.sh"; _cut "### 2d. Decide PASS / FIX / DEFER" 1 "$TMP/2d.sh"
+  printf 'claude-then-codex|high|high|inherit|one|auto\n' > "$TMP/run/duet-setup"; echo two >> "$P/a.txt"
+  ( cd "$P" && "$KOJI/bin/koji-run-record" start "$TMP/run" --skill duet-impl --setup "$TMP/run/duet-setup" ) >/dev/null
+  _run "$TMP/2c.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "legs = claude | setup: Claude reviews, outside voice confirms" "$TMP/out"
+  # The lead found nothing. With the edited strategy the gate would pass with no outside confirm.
+  echo '[]' > "$TMP/run/findings-g1-attempt-0-claude.json"; echo '[]' > "$TMP/run/findings-g1-attempt-0.json"
+  cp "$TMP/run/duet-setup" "$TMP/setup"; printf 'codex|high|high|inherit|one|auto\n' > "$TMP/run/duet-setup"
+  _run "$TMP/2d.sh"; assert_exit 1 "$RC"; assert_file_contains "setup changed (recorded: claude-then-codex|" "$TMP/out"; assert_file_not_contains "PASS" "$TMP/out"
+  _run "$TMP/2c.sh"; assert_exit 1 "$RC"; assert_file_contains "setup changed" "$TMP/out"
+  ( cd "$P" && "$KOJI/bin/koji-arbiter" "$TMP/run" 1 "$P" ) > "$TMP/out" 2>&1; assert_exit 1 $?; assert_file_contains "setup changed" "$TMP/out"
+  cp "$TMP/setup" "$TMP/run/duet-setup"; _run "$TMP/2d.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "the outside voice confirms" "$TMP/out"
+}
+
 test_the_final_review_does_not_start_on_a_lost_final_setup() {
   _final_fixture; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"
   printf 'codex|high|high|inherit|one|auto\n' > "$TMP/run/duet-setup"; printf 'codex|max|max|opus|one|none\n' > "$TMP/run/duet-setup.final"

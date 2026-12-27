@@ -68,7 +68,7 @@ The plan file path comes from the user's invocation. Examples:
 
 ## Duet setup
 
-Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. To change it during the run: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record final-setup "$RUN_DIR" "<tuple>" --reason "<the owner's words>"`; never edit `duet-setup.final` by hand. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), agy and codex in parallel under `VOICES=both`, or the one provider the owner named ("codex only"), never another. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
+Choose providers, models, effort, final fan-out and arbiter **at run start**. Use the gate tuple for the arbiter. A distinct final tuple applies only in Step 3b. To change one during the run: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-setup|final-setup "$RUN_DIR" "<tuple>" --reason "<the owner's words>"` (`gate-setup` between attempts only); never edit `duet-setup` or `duet-setup.final` by hand. Full contract (the tuple, the resolution order, the dialog, agent definitions, mapping table, read-only clause, slot rule, quota rule): [`../references/reviewer-backend.md`](../references/reviewer-backend.md). Resolve it **before Step 1's block**: baseline (last pick, else defaults) → phrase overlay → if the strategy is still open and the run is not unattended, ask (*reuse* the last setup, or the dialog) → `EFFECTIVE`. The **outside legs** are one voice (agy, then codex: `outside_order`), agy and codex in parallel under `VOICES=both`, or the one provider the owner named ("codex only"), never another. The four strategies at gates 1..N-1 (gate N is the embedded `/duet-review`, which receives the final tuple):
 
 - **`codex`** (default) — the outside legs review the gate; when none answers, a fresh-context reviewer of your own family substitutes for that gate.
 - **`claude`** — a **fresh-context reviewer of your own family** (never a fork) reviews the gate. No outside voice until the final review, which is `$LEAD_CLI-b` too — same-model caveat in the report.
@@ -300,6 +300,7 @@ BASE_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}.base"   # present = a fix 
 SEGMENT_DIFF_FILE="$RUN_DIR/diff-${gate_id}-attempt-${attempt}.patch"
 PROMPT_TXT="$RUN_DIR/prompt-${gate_id}-attempt-${attempt}.txt"
 ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final-bound "$RUN_DIR" outside "$gate_id" ) || exit 1   # Step 3c's gates only
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-setup "$RUN_DIR" --check || exit 1
 case "$(head -n1 "$REC" 2>/dev/null)" in
   claude+codex-confirm)
     # Confirm re-entry (2d armed it): the outside legs must review the SAME snapshot
@@ -393,7 +394,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     LEGS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend gate-legs "$RUN_DIR/duet-setup") || exit 1
     printf '%s\n' "$LEGS" > "$REC" ;;
 esac
-echo "Gate $gate_name attempt $((attempt+1)): legs = $(printf '%s\n' "$LEGS" | tr '\n' ' ')"
+echo "Gate $gate_name attempt $((attempt+1)): legs = $(printf '%s\n' "$LEGS" | tr '\n' ' ')| setup: $("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup summary "$RUN_DIR/duet-setup")"
 ```
 
 If a provider refuses a review, preserve the refusal and mark the affected scope unreviewed. Never send refused content again in pieces, and never count a partial review as a pass.
@@ -519,7 +520,7 @@ LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exi
 
 **Call the `Agent` tool** — a literal tool call; do not narrate "spawning a reviewer" and write the findings yourself. The reviewer runs in a **fresh Agent context, never a fork** — a fork inherits the implementer's view of the segment, which is exactly the blind spot a gate review exists to catch.
 
-- `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` (e.g. `koji-reviewer-max`) when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose`. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, re-dispatch with `general-purpose`.
+- `subagent_type`: `koji-reviewer-$CLAUDE_EFFORT` (e.g. `koji-reviewer-max`; 2c's `setup:` line has the effort and the model now in use) when `$CLAUDE_EFFORT` is not `inherit`; otherwise `general-purpose`. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, re-dispatch with `general-purpose`.
 - `description`: `Duet-impl gate '<gate_name>' attempt <attempt+1>: <lead leg> review`
 - `model`: **omit this parameter** when `$CLAUDE_MODEL` is `inherit`; otherwise pass its value (`fable` / `opus` / `sonnet`)
 - `prompt`: `Read <$PROMPT_TXT>, all of it, in parts if it is long: it is your whole task.` (the file the outside legs read), followed by the **read-only clause** from `../references/reviewer-backend.md`
@@ -755,6 +756,7 @@ TREE_REC="$RUN_DIR/gate-${gate_id}-attempt-${attempt}.tree"           # the tree
 : "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
 ( cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final-bound "$RUN_DIR" outside "$gate_id" ) || exit 1   # Step 3c's gates only
 RECORD=$(cat "$REC")
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record gate-setup "$RUN_DIR" --check || exit 1
 STRATEGY=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 1) || exit 1
 # HIGHs come from $FINDINGS; mediums from $V, plus the lead's archive under a confirm
 # (a gate with no $V, from before 0.13.0, holds both in $FINDINGS). Mediums never

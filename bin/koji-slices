@@ -16,6 +16,7 @@
 #   left <run-dir>                     each slice of `ahead` that has not landed
 #   overlap <run-dir> <tree>           names the files that both the lead, as frozen in <tree>, and
 #       an open slice of `ahead` changed. A help before the landing: it only reads, exit 0
+#   closed <run-dir> <gate-id>         exit 0 when that gate is over (koji-run-record gate-setup asks)
 #   earlier <run-dir>                  names the open slices of this checkout's other runs.
 #       They stay with those runs
 set -euo pipefail
@@ -24,7 +25,7 @@ BIN=$(cd "$(dirname "$0")" && pwd -P)
 SNAP="$BIN/koji-tree-snapshot"
 die() { echo "koji-slices: $*" >&2; exit 1; }
 warn() { echo "⚠ koji-slices: $*" >&2; }
-usage() { echo "usage: koji-slices start <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | left <run-dir> | overlap <run-dir> <tree> | earlier <run-dir>" >&2; exit 2; }
+usage() { echo "usage: koji-slices start <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | left <run-dir> | closed <run-dir> <gate-id> | overlap <run-dir> <tree> | earlier <run-dir>" >&2; exit 2; }
 
 # A worker may lack the local settings that identify the lead's private notes.
 # Always carry the lead exclusions forward, including on a later patch export.
@@ -94,6 +95,8 @@ for entry in sys.stdin.buffer.read().split(b"\0"):
 gate_closed() {   # gate_closed <run-dir> <gate-id>
   local name id
   [ ! -s "$1/gate-$2-snapshot.txt" ] || return 0
+  # Step 3c's fix gate can end with neither: its open findings are listed then.
+  case "$2" in final-fixes-*) [ ! -f "$1/final-open-${2#final-fixes-}.json" ] || return 0 ;; esac
   [ -f "$1/deferred-findings.md" ] || return 1
   while IFS= read -r name; do
     name="${name#\#\# Gate: }"; name="${name%$'\r'}"
@@ -300,10 +303,14 @@ would_lose() {
   done <<< "$omit"
 }
 
-case "${1:-}" in left)
-  [ "$#" -eq 2 ] && [ -d "$2" ] || usage
-  open_slices "$2" | while IFS=$'\t' read -r gate path; do printf '%s (built ahead of gate %s)\n' "$path" "$gate"; done
-  exit 0 ;;
+case "${1:-}" in
+  left)
+    [ "$#" -eq 2 ] && [ -d "$2" ] || usage
+    open_slices "$2" | while IFS=$'\t' read -r gate path; do printf '%s (built ahead of gate %s)\n' "$path" "$gate"; done
+    exit 0 ;;
+  closed)
+    [ "$#" -eq 3 ] && [ -d "$2" ] || usage
+    gate_closed "$2" "$3" && exit 0 || exit 1 ;;
 esac
 [ -z "${GIT_INDEX_FILE:-}${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_COMMON_DIR:-}" ] ||
   die "run from a checkout without Git directory or index overrides"

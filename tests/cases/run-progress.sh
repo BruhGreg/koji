@@ -494,7 +494,7 @@ PY
 }
 
 test_final_setup_refuses_and_changes_nothing() {
-  local how n=0; _files() { ( cd "$R" && find . -type f ! -name .run-record.lock | LC_ALL=C sort | while IFS= read -r f; do echo "$f $(git hash-object "$f")"; done ); }
+  local how
   for how in tuple blank noreason cannot closed lead branch skill; do
     _final_ready "refuse-$how" "$OLD_FINAL"
     case "$how" in closed) : > "$R/koji-done" ;; branch) git -C "$P" checkout -qb other ;;
@@ -524,6 +524,80 @@ test_final_setup_check_compares_the_file_with_the_record() {
   echo '{"receipts": []}' > "$R/run-record.json"; _final "$R" --check
   assert_exit 0 "$RC" "start never recorded a setup: $(cat "$TMP/out")"
   rm "$R/run-record.json"; _final "$R" --check; assert_exit 0 "$RC" "no record at all"
+}
+
+GATE_OLD='codex|high|high|inherit|one|auto'; GATE_NEW='both|max|high|inherit|one|none'
+_gate() { RC=0; _rr gate-setup "$@" > "$TMP/out" 2>&1 || RC=$?; }
+_files() { ( cd "$R" && find . -type f ! -name .run-record.lock | LC_ALL=C sort | while IFS= read -r f; do echo "$f $(git hash-object "$f")"; done ); }
+_rec() { "$B/koji-py" -c 'import json,sys; r=json.load(open(sys.argv[1],encoding="utf-8")); print(eval(sys.argv[2]))' "$R/run-record.json" "$1"; }
+_open_attempt() {   # _open_attempt <gate id> [round]
+  "$B/koji-loop" start "$R" "gate-$1" gate 1; printf 'outside\n' > "$R/gate-$1-attempt-${2:-0}-backend.txt"
+}
+
+test_gate_setup_changes_the_gates_between_attempts() {
+  local how
+  for how in none between retry deferred unreviewed; do
+    _progress_setup "gates-$how" duet-impl
+    case "$how" in
+      between) _open_attempt core; echo sha > "$R/gate-core-snapshot.txt" ;;
+      retry) _open_attempt core; "$B/koji-loop" next "$R" gate-core ;;
+      deferred) _open_attempt "core-$(printf core | cksum | cut -d' ' -f1)"; printf '## Gate: core\n' > "$R/deferred-findings.md" ;;   # no snapshot
+      unreviewed) _open_attempt final-fixes-1; echo '[]' > "$R/final-open-1.json" ;;
+    esac
+    _gate "$R" "$GATE_NEW" --reason "codex  at max"
+    assert_exit 0 "$RC" "$how: $(cat "$TMP/out")"
+    assert_file_contains "was: $GATE_OLD" "$TMP/out" "$how"; assert_file_contains "The final review uses this setup too." "$TMP/out" "$how"
+    assert_eq "$GATE_NEW" "$(cat "$R/duet-setup")" "$how"; _gate "$R" --check; assert_exit 0 "$RC" "$how"
+    assert_eq "['$GATE_NEW', 'changed', ['claude', 'outside'], ['outside']]" "$(_rec '[r["setup"][k] for k in ("tuple","source","gate_legs","review_legs")]')" "$how"
+    assert_eq "[('$GATE_OLD', '$GATE_NEW', 'codex at max', 'claude')]" "$(_rec '[(x["from"],x["to"],x["reason"],x["lead"]) for x in r["gate_setup_changes"]]')" "$how"
+  done
+}
+
+test_gate_setup_leaves_a_separate_final_setup_alone() {
+  _progress_setup gates-final duet-impl
+  printf '%s\n' "$OLD_FINAL" > "$R/duet-setup.final"
+  _rr start "$R" --skill duet-impl --setup "$R/duet-setup" --final-setup "$R/duet-setup.final" >/dev/null
+  local before; before=$(_rec '[r["setup"][k] for k in ("final_tuple","final_source","review_legs")]')
+  _gate "$R" "$GATE_NEW" --reason why; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_not_contains "The final review uses" "$TMP/out"; assert_eq "$OLD_FINAL" "$(cat "$R/duet-setup.final")"
+  assert_eq "$before" "$(_rec '[r["setup"][k] for k in ("final_tuple","final_source","review_legs")]')"
+}
+
+test_gate_setup_refuses_and_changes_nothing() {
+  local how
+  for how in open confirm tuple noreason voice arbiter closed; do
+    _progress_setup "gates-refuse-$how" duet-impl
+    case "$how" in open) _open_attempt core ;; closed) : > "$R/koji-done" ;;
+      confirm) _open_attempt core; "$B/koji-loop" next "$R" gate-core; printf 'claude+codex-confirm\n' > "$R/gate-core-attempt-1-backend.txt" ;; esac
+    _files > "$TMP/before"
+    case "$how" in
+      tuple) _gate "$R" 'codex|loud|high|inherit|one|none' --reason why ;;
+      noreason) _gate "$R" "$GATE_NEW" ;;
+      voice) _gate "$R" 'codex|max|high|inherit|agy|none' --reason why; assert_file_contains "not on PATH" "$TMP/out" ;;
+      arbiter) _gate "$R" "$GATE_NEW|arbiter=agy" --reason why; assert_file_contains "not on PATH" "$TMP/out" ;;
+      *) _gate "$R" "$GATE_NEW" --reason why ;;
+    esac
+    assert_exit 1 "$RC" "$how: $(cat "$TMP/out")"; assert_file_not_contains Traceback "$TMP/out" "$how"
+    case "$how" in open) assert_file_contains "gate core, attempt 0 is open" "$TMP/out" ;; confirm) assert_file_contains "gate core, attempt 1 is open" "$TMP/out" ;; esac
+    _files > "$TMP/after"; cmp -s "$TMP/before" "$TMP/after"; assert_exit 0 $? "$how changed a file: $(diff "$TMP/before" "$TMP/after")"
+  done
+}
+
+test_the_recorded_gate_setup_repairs_the_file_in_an_open_attempt() {
+  local how
+  _final_ready gates-repair; cp "$R/run-record.json" "$TMP/before.json"
+  for how in edited deleted; do
+    case "$how" in edited) echo "$GATE_NEW" > "$R/duet-setup" ;; deleted) rm "$R/duet-setup" ;; esac
+    _status resume 1 "setup changed (recorded: $GATE_OLD)" "koji-run-record gate-setup"
+    _gate "$R" --check; assert_exit 1 "$RC" "$how"; _final "$R" --check; assert_exit 1 "$RC" "$how: the final review would read this file"
+    _gate "$R" "$GATE_NEW" --reason why; assert_exit 1 "$RC" "$how: the attempt is open"
+    _gate "$R" "$GATE_OLD" --reason back; assert_exit 0 "$RC" "$how: $(cat "$TMP/out")"; assert_file_not_contains "was:" "$TMP/out"
+    cmp -s "$TMP/before.json" "$R/run-record.json"; assert_exit 0 $? "$how: the record stays as it is"
+    _status resume 0 'Step 2d'
+  done
+  _progress_setup gates-crash duet-impl; echo "$GATE_NEW" > "$R/duet-setup"   # it stopped between the file and the record
+  _gate "$R" "$GATE_NEW" --reason why; assert_exit 0 "$RC" "$(cat "$TMP/out")"; _gate "$R" --check; assert_exit 0 "$RC"
+  echo '{"receipts": []}' > "$R/run-record.json"; echo x > "$R/duet-setup"; _gate "$R" --check; assert_exit 0 "$RC" "start never recorded a setup"
 }
 
 test_receipt_in_parent_and_replaced_round_metadata() {
