@@ -443,6 +443,9 @@ _final_ready() {   # _final_ready <name> [final tuple] — a gate that waits for
     printf '%s\n' "$2" > "$R/duet-setup.final"
     _rr start "$R" --skill duet-impl --setup "$R/duet-setup" --final-setup "$R/duet-setup.final" >/dev/null
   fi
+  _merged_gate
+}
+_merged_gate() {
   local g="$R/gate-core-attempt-0"
   "$B/koji-loop" start "$R" gate-core gate 0
   ( cd "$P" && "$B/koji-tree-snapshot" capture "$g.tree" ) >/dev/null
@@ -551,6 +554,12 @@ test_gate_setup_changes_the_gates_between_attempts() {
     assert_eq "['$GATE_NEW', 'changed', ['claude', 'outside'], ['outside']]" "$(_rec '[r["setup"][k] for k in ("tuple","source","gate_legs","review_legs")]')" "$how"
     assert_eq "[('$GATE_OLD', '$GATE_NEW', 'codex at max', 'claude')]" "$(_rec '[(x["from"],x["to"],x["reason"],x["lead"]) for x in r["gate_setup_changes"]]')" "$how"
   done
+}
+
+test_a_gate_after_gate_setup_resumes() {
+  _progress_setup gates-then-merge duet-impl
+  _gate "$R" "$GATE_NEW" --reason why; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  _merged_gate
 }
 
 test_gate_setup_leaves_a_separate_final_setup_alone() {
