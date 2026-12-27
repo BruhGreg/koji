@@ -202,6 +202,10 @@ test_a_gate_and_the_arbiter_stop_on_an_edited_setup() {
   _run "$TMP/2c.sh"; assert_exit 1 "$RC"; assert_file_contains "setup changed" "$TMP/out"
   ( cd "$P" && "$KOJI/bin/koji-arbiter" "$TMP/run" 1 "$P" ) > "$TMP/out" 2>&1; assert_exit 1 $?; assert_file_contains "setup changed" "$TMP/out"
   cp "$TMP/setup" "$TMP/run/duet-setup"; _run "$TMP/2d.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "the outside voice confirms" "$TMP/out"
+  # The gate is over: the next one runs with the reviewers of gate-setup.
+  echo "$START" > "$TMP/run/gate-g1-snapshot.txt"; echo 'Review it.' > "$TMP/run/gate-g2-phase.md"
+  ( cd "$P" && "$KOJI/bin/koji-run-record" gate-setup "$TMP/run" 'both|max|max|opus|one|none' --reason why ) > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  _run "$TMP/2c.sh" gate_id=g2 gate_name=g2; assert_file_contains "legs = claude outside | setup: both families · outside max (one voice) · claude max/opus" "$TMP/out" "$(cat "$TMP/out")"
 }
 
 test_the_final_review_does_not_start_on_a_lost_final_setup() {

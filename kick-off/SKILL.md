@@ -625,6 +625,7 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
         t[os.path.realpath(os.path.join(sys.argv[2], k[5:]))] = int(n)   # one size per plan: the last line wins
 print(sum(t.values()))' "$SESSION_DIR/context-sizes" "$PROJECT_ROOT")
 echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS * 2 / 5)) tokens, not counted"
+echo "RAISE_TO=$(( (TOTAL_TOKENS * 12 / 10 / 1000 + 1) * 1000 ))"   # 2c' option C: the count × 1.2, up to the next 1k
 for d in "${loaded_paths[@]}"; do   # the budget warning names the heaviest
   printf '%s bytes  %s\n' "$("$KOJI_SKILLS/bin/koji-doc-status" --loko-bytes "$d")" "$d"
 done | sort -rn
@@ -666,11 +667,6 @@ If `stale > 0`, `orphan > 0`, or `untagged > 0`, also list specifics on the next
 
 If `$TOTAL_TOKENS > $BUDGET_WARN` **and** `$BUDGET_SILENT` is `false`, warn the user. Otherwise skip this sub-step silently.
 
-Compute the suggested raise-to value:
-```bash
-RAISE_TO=$(( ((TOTAL_TOKENS * 12 / 10) / 1000 + 1) * 1000 ))   # current × 1.2, rounded up to next 1k
-```
-
 Pick the top 3 heaviest docs from the size block's list (use the top 2 for the non-interactive one-liner).
 
 **Interactive mode — fire an `AskUserQuestion` menu:**
@@ -686,7 +682,7 @@ Pick the top 3 heaviest docs from the size block's list (use the top 2 for the n
 
 Options:
 - **A) Continue** — proceed with kick-off (default). No write. Warning will fire again next kick-off if still over.
-- **B) Trim** — show the full per-doc size list, prompt the user for which bullets to remove from `## Load on Kick-Off` in `agent-session.md`. Edit the file to drop the chosen bullets, then run the size block again without them: this kick-off does not read them. Does NOT touch the docs themselves.
+- **B) Trim** — show the full per-doc size list, prompt the user for which bullets to remove from `## Load on Kick-Off` in `agent-session.md`. Edit the file to drop the chosen bullets, then do 2c again from its first block: this kick-off does not read them. Does NOT touch the docs themselves.
 - **C) Raise threshold** — bump `budget_warn_tokens` in `.koji.yaml` to `$RAISE_TO`. Show the user the exact diff first, then apply on confirm.
 - **D) Silence** — set `budget_silent: true` in `.koji.yaml`. Future kick-offs still show size but no menu. Show diff, confirm, apply.
 

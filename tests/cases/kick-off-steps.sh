@@ -87,6 +87,7 @@ test_2c_lists_each_size_and_a_trim_replaces_the_total() {
     : > "$SZ"
     out=$(cd "$TMP/r" && "$shell" "$TMP/two.sh" 2>&1)
     assert_eq 'Counted: ~2040 tokens | working docs: ~0 tokens, not counted
+RAISE_TO=3000
 5000 bytes  docs/big one.md
 100 bytes  docs/small.md' "$out" "$shell: largest first"
     ( cd "$TMP/r" && "$shell" "$TMP/one.sh" ) >/dev/null 2>&1
