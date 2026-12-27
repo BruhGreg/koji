@@ -591,7 +591,7 @@ Use the printed policy and the tab-separated records from `LOKO_REPORT`.
 
 with `status ∈ {fresh, stale, orphan, exempt, untagged, working-doc, missing, malformed}`. The helper already honors `docs.stale_threshold` from `.koji.yaml` (default `10`) when deciding `fresh` vs `stale`. If `$LOKO_REPORT` is empty, the section is absent or has no valid bullets — skip the rest of this step silently.
 
-**For each record — decide load + warning based on `status` and `$STALE_ACTION`:**
+**For each record — decide load + warning based on `status` and `$STALE_ACTION`.** Read nothing yet: the size check comes first.
 
 - `missing` → emit `warn: Load on Kick-Off references <path> (missing)`; do not load.
 - `malformed` → emit `warn: malformed frontmatter in <path>`; Read the file anyway (count as `untagged`).
@@ -604,16 +604,14 @@ with `status ∈ {fresh, stale, orphan, exempt, untagged, working-doc, missing, 
 - `untagged` → Read the file silently; count as `untagged` (loaded but no drift signal).
 - `working-doc` → Read the file silently, unless 2b's auto-load already read it this kick-off; count as `working-doc` (file under `$PLANS_DIR/` or `$RESEARCH_DIR/` — koji working docs, never code-coverage docs; drift bookkeeping doesn't apply).
 
-Read only the printed ranges for each selected document (`path, first line, last line, bytes`, inclusive). For `full`, warn about the missing heading and read the whole file. A document without ranges loads in full. Do not print the contents.
-
-**Compute the load size** after reading. Fill the two arrays with the normalized paths read in Step 2c, quoted separately. Exclude files already read in 2b.
+**Compute the load size** before you read. Fill the two arrays with the normalized paths you will read, quoted separately. Exclude files already read in 2b.
 
 ```bash
 source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 loaded_paths=()       # budgeted documents
 working_doc_paths=()  # additional plans and research
 TOTAL_CHARS=$("$KOJI_SKILLS/bin/koji-doc-status" --loko-bytes "${loaded_paths[@]}")
-TOTAL_TOKENS=$((TOTAL_CHARS / 4))   # standard ~4 chars/token approximation
+TOTAL_TOKENS=$((TOTAL_CHARS * 2 / 5))   # 2.5 bytes per token: measured on large reads of project documents (median 2.4)
 # Working docs stay out of the budget. Step 2b already recorded auto-loaded plans.
 printf 'load-on-kick-off %s\n' "$TOTAL_CHARS" >> "$SESSION_DIR/context-sizes"
 for wd in "${working_doc_paths[@]}"; do
@@ -626,10 +624,11 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     if k.startswith("plan:") and n.strip().isdigit():
         t[os.path.realpath(os.path.join(sys.argv[2], k[5:]))] = int(n)   # one size per plan: the last line wins
 print(sum(t.values()))' "$SESSION_DIR/context-sizes" "$PROJECT_ROOT")
-echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS / 4)) tokens, not counted"
+echo "Counted: ~$TOTAL_TOKENS tokens | working docs: ~$((WORK_CHARS * 2 / 5)) tokens, not counted"
+for d in "${loaded_paths[@]}"; do   # the budget warning names the heaviest
+  printf '%s bytes  %s\n' "$("$KOJI_SKILLS/bin/koji-doc-status" --loko-bytes "$d")" "$d"
+done | sort -rn
 ```
-
-Keep a descending per-doc size list for the budget warning. Use each selected range's byte count. Exclude working docs.
 
 **Read budget config from `.koji.yaml`** (both keys optional). Keys MUST live inside the top-level `docs:` block to be honored. `budget_silent` accepts `true`/`yes`/`on`/`1` (case-insensitive); anything else is false. Read via the `koji-doc-status` helper — NOT an inline awk. The reader needs a *dynamic* `$0 ~ "..."key"..."` match, and the skill renderer strips awk `$N`/`$0` field refs from this body; inlined, it would syntax-error to empty and the fallbacks below would silently win, ignoring your `.koji.yaml` config (the exact failure mode step 2b's helper-script note warns about):
 
@@ -637,7 +636,7 @@ Keep a descending per-doc size list for the budget warning. Use each selected ra
 _kds="${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status
 
 BUDGET_WARN=$("$_kds" --get-docs-key budget_warn_tokens 2>/dev/null | grep -E '^[0-9]+$' || true)
-[ -n "${BUDGET_WARN:-}" ] || BUDGET_WARN=15000
+[ -n "${BUDGET_WARN:-}" ] || BUDGET_WARN=24000
 
 _budget_silent_raw=$("$_kds" --get-docs-key budget_silent 2>/dev/null || true)
 case "$_budget_silent_raw" in
@@ -672,11 +671,11 @@ Compute the suggested raise-to value:
 RAISE_TO=$(( ((TOTAL_TOKENS * 12 / 10) / 1000 + 1) * 1000 ))   # current × 1.2, rounded up to next 1k
 ```
 
-Pick the top 3 heaviest docs from the per-doc size list (use the top 2 for the non-interactive one-liner).
+Pick the top 3 heaviest docs from the size block's list (use the top 2 for the non-interactive one-liner).
 
 **Interactive mode — fire an `AskUserQuestion` menu:**
 
-> ⚠ Load on Kick-Off is consuming ~<ktokens>k tokens (threshold: <BUDGET_WARN/1000>k).
+> ⚠ Load on Kick-Off will take ~<ktokens>k tokens (threshold: <BUDGET_WARN/1000>k).
 >
 > Heaviest docs:
 >   - <path> (~<N>k chars)
@@ -687,7 +686,7 @@ Pick the top 3 heaviest docs from the per-doc size list (use the top 2 for the n
 
 Options:
 - **A) Continue** — proceed with kick-off (default). No write. Warning will fire again next kick-off if still over.
-- **B) Trim** — show the full per-doc size list, prompt the user for which bullets to remove from `## Load on Kick-Off` in `agent-session.md`. Edit the file to drop the chosen bullets. Does NOT touch the docs themselves.
+- **B) Trim** — show the full per-doc size list, prompt the user for which bullets to remove from `## Load on Kick-Off` in `agent-session.md`. Edit the file to drop the chosen bullets, then run the size block again without them: this kick-off does not read them. Does NOT touch the docs themselves.
 - **C) Raise threshold** — bump `budget_warn_tokens` in `.koji.yaml` to `$RAISE_TO`. Show the user the exact diff first, then apply on confirm.
 - **D) Silence** — set `budget_silent: true` in `.koji.yaml`. Future kick-offs still show size but no menu. Show diff, confirm, apply.
 
@@ -720,6 +719,10 @@ Skip the menu. Emit a single actionable line alongside the brief, then continue 
 **Edge case — no `.koji.yaml` exists at all** (rare; file is normally created by `/koji-init`): omit options C and D from the menu. Show A and B only, plus the hint `Run /koji-init to persist koji config.`
 
 **Fail-safe**: if size computation, yaml parsing, or the helper errors out, degrade silently and continue — never block kick-off on doc-loading issues.
+
+### 2c''. Read the documents
+
+Read only the printed ranges for each selected document (`path, first line, last line, bytes`, inclusive). For `full`, warn about the missing heading and read the whole file. A document without ranges loads in full. Do not print the contents.
 
 ---
 
@@ -765,7 +768,7 @@ except OSError:
 if t:
     top = sorted(t.items(), key=lambda kv: -kv[1])[:3]
     tot = sum(t.values())
-    print('Context loaded: ~%d tokens (%.1f KB; largest: %s)' % (tot // 4, tot / 1024.0, ', '.join('%s ~%d' % (k, n // 4) for k, n in top)))
+    print('Context loaded: ~%d tokens (%.1f KB; largest: %s)' % (tot * 2 // 5, tot / 1024.0, ', '.join('%s ~%d' % (k, n * 2 // 5) for k, n in top)))
 " "$SESSION_DIR/context-sizes" "$PROJECT_ROOT" 2>/dev/null || :
 ```
 
