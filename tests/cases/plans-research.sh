@@ -167,6 +167,29 @@ test_set_status_completed_is_refused_until_every_walk_passes() {
   assert_exit 0 "$rc" "a plan without walks is unaffected"
 }
 
+test_a_walk_that_passed_with_notes_completes_the_plan() {
+  local f rc=0
+  f="$(_plan wn1 "status: in-progress" "walks: [A, B]")"
+  "$PR" --set-walk "$f" A PASS-WITH-NOTES >/dev/null
+  assert_eq in-progress "$(_status "$f")" "one walk of two"
+  "$PR" --set-walk "$f" B "PASS after 1 fix round(s)" >/dev/null
+  assert_eq completed "$(_status "$f")" "PASS-WITH-NOTES is a verdict of koji's own synthesizer"
+  "$PR" --check-complete "$f" || rc=$?; assert_exit 0 "$rc" "--check-complete reads it the same way"
+  f="$(_plan wn2 "status: in-progress" "walks: [A]" 'walk-A: "PASS-WITH-NOTES (2 low) 2026-12-27"')"
+  rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?; assert_exit 0 "$rc" "with a remark"
+  local v
+  for v in PASS-WITH-NOTES-PRELIMINARY PASS-PRELIMINARY CONTESTED "REJECT (PASS-WITH-NOTES before)"; do
+    f="$(_plan wn3 "status: in-progress" "walks: [A]")"
+    "$PR" --set-walk "$f" A "$v" >/dev/null
+    rc=0; "$PR" --set-status "$f" completed >/dev/null 2>&1 || rc=$?
+    assert_exit 2 "$rc" "$v is not a pass"
+  done
+  # A pending check is cleared by --clear-check alone, never by a review's verdict.
+  f="$(_plan wn4 "status: in-progress" "walks: [A]" "pending-checks: [phone]" 'check-phone: "PASS-WITH-NOTES 2026-12-27"')"
+  "$PR" --set-walk "$f" A PASS-WITH-NOTES >/dev/null 2>&1
+  assert_eq in-progress "$(_status "$f")" "the open check holds the plan back"
+}
+
 test_walks_prints_each_listed_walk_with_its_scope() {
   local f
   f="$(_plan x1 "status: pending" "walks:" "  A: Parts 1–4" "  B: 'Parts 5, 6'" "next-step: x")"

@@ -357,13 +357,14 @@ for ln in lines[1:]:
 PY
 }
 
-# 0 when the plan lists walks and every one's `walk-<id>` value starts with PASS.
+# 0 when the plan lists walks and every one's `walk-<id>` value is a PASS or a
+# PASS-WITH-NOTES (koji-duet-synthesize's verdicts). A -PRELIMINARY one is not.
 _walks_all_pass() {
   local file="$1" ids id any=0
   ids=$(_fm_walks "$file")
   for id in $ids; do
     any=1
-    case "$(_fm_get "$file" "walk-$id")" in PASS|"PASS "*) ;; *) return 1 ;; esac
+    case "$(_fm_get "$file" "walk-$id")" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
   done
   [ "$any" = 1 ]
 }
@@ -590,7 +591,7 @@ cmd_set_status() {
 
   # A plan walked in parts is completed only when every listed walk passed.
   if [ "$kind" = plan ] && [ "$new_status" = completed ] && [ -n "$(_fm_walks "$abs")" ] && ! _walks_all_pass "$abs"; then
-    printf 'ERROR: %s is walked in parts (walks: %s) and not every walk has a PASS — record each walk with --set-walk\n' \
+    printf 'ERROR: %s is walked in parts (walks: %s) and not every walk has a PASS or PASS-WITH-NOTES — record each walk with --set-walk\n' \
       "${abs#"$PROJECT_ROOT/"}" "$(_fm_walks "$abs" | paste -sd, - | sed 's/,/, /g')" >&2
     return 2
   fi
@@ -775,7 +776,7 @@ cmd_check_bases() {
 
 # --set-walk <plan> <id> <outcome>: record one walk's outcome as `walk-<id>:
 # "<outcome> <date>"`, then derive `status`: completed when the plan lists
-# walks and every one starts with PASS; otherwise pending, when it was completed.
+# walks and every one passed (_walks_all_pass); otherwise pending, when it was completed.
 cmd_set_walk() {
   local input="$1" id="$2" outcome="$3"
   case "$id" in
@@ -1075,7 +1076,7 @@ frontmatter block are refused (exit 3) — this flag never invents one.
 --walks prints the walks a plan lists, one `<id>\t<scope>` line each (any file).
 --set-walk records one walk of a plan that is walked in parts (its frontmatter
 has `walks:`) as `walk-<id>: "<outcome> <date>"`, then derives `status`:
-completed when every listed walk starts with PASS, else pending if it was
+completed when every listed walk has a PASS or PASS-WITH-NOTES, else pending if it was
 completed. --set-status <plan> completed is refused until then.
 
 Filter names:
