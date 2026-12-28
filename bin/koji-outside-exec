@@ -57,7 +57,7 @@
 # Exit codes, so that none of the failure modes can read as a clean review:
 #   0    a usable reply is on stdout (that attempt's stdout and stderr only).
 #        Under findings, cross and consult it is the array the classifier took
-#        from the reply, escapes repaired; the raw reply stays in the .out file.
+#        from the reply, escapes and stray quotes repaired; the raw reply stays in the .out file.
 #   78   a refusal — a review koji started, an agy lead that declared no family
 #        (before any provider is looked at), or a pinned provider of the lead's
 #        own family
@@ -244,7 +244,7 @@ _usable() {   # _usable <attempt-dir> — the reply meets --expect
     *)
       st=$("$KOJI_BIN/koji-codex-classify" "$d/out" "$d/err" "$d/exit" --json-out "$d/array" --note-out "$d/classify-note" 2>/dev/null)
       [ "$st" = OK ] || return 1
-      # The caller gets this copy, escapes repaired: the check below rewrites
+      # The caller gets this copy, repaired: the check below rewrites
       # $d/array (the likelihood cap), and the caller's own check must see the
       # reply as given, so it applies the cap and says so.
       cp "$d/array" "$d/reply" 2>/dev/null || return 1

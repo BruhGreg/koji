@@ -714,9 +714,22 @@ test_a_rare_high_reaches_stdout_uncapped() {
 
 test_findings_that_do_not_parse_are_named_in_the_record() {
   _setup agy codex
-  _run findings FAKE_AGY_REPLY='[{"severity":"high","file":"a.py","line":1,"category":"bug","description":"calls `f("x")` twice"}]'
+  _run findings FAKE_AGY_REPLY='[{"severity":"high","file":"a.py","line":1,"category":"bug","description":"a 5" screen"}]'
   assert_contains "answered after agy: reply did not match --expect findings" "$(_line1)" "the walk still moves on"
   assert_file_contains "agy: its reply holds a findings array that did not parse" "$TMP/run/x.provider" "the findings are not lost silently"
+}
+
+test_stray_quotes_are_mended_for_findings_only() {
+  _setup agy codex
+  _run findings FAKE_AGY_REPLY='[{"severity":"high","file":"a.py","line":1,"category":"bug","description":"calls `f("x")` twice"}]'
+  assert_exit 0 "$RC"
+  assert_contains "agy" "$(_line1)" "agy's own review counts: no second one is paid for"
+  assert_eq 'calls `f("x")` twice' "$(_field description)" "the caller gets the mended array"
+  assert_file_contains "agy: escaped stray quotes in its findings array" "$TMP/run/x.provider" "and the record says so"
+  assert_eq 1 "$(cat "$TMP"/run/x.provider.*.agy.out | grep -c 'f("x")')" "the raw reply is kept as it came"
+  _setup agy codex
+  _run consult FAKE_AGY_REPLY='[{"fingerprint":"a.py:1:bug","verdict":"WITHDRAW","guidance":"says "x""}]'
+  assert_contains "answered after agy: reply did not match --expect consult" "$(_line1)" "a verdict is never mended"
 }
 
 test_an_untouched_tree_gives_no_note() {

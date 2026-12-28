@@ -101,7 +101,8 @@ else
   #    not read as a clean review.
   #    Exit 2: a lone backslash that starts no JSON escape (a Markdown `\|`, a
   #    Windows path) broke the parse, and doubling it gave a valid array; the
-  #    repaired text goes to --json-out, the raw reply stays as it was. Exit 3:
+  #    repaired text goes to --json-out, the raw reply stays as it was. Exit 4:
+  #    the same for stray quotes inside a finding's text (mend, below). Exit 3:
   #    a findings-like array still does not parse, so --note-out says so and the
   #    findings are read by hand, not lost as a silent EMPTY.
   PYRC=0
@@ -147,16 +148,90 @@ try:
         done(v, text, 2)
 except ValueError:
     pass
+# Stray quotes: `emits the "clear" trigger`. A quote ends a value only when the
+# next key, or the end of its object, follows it. Every other one is escaped.
+# Syntax cannot prove such a repair right, and a wrong one could hide a HIGH. So
+# it must keep the shape of the text: findings only (a cross, consult or arbiter
+# reply is short, ask again), each required key exactly once for each object, no
+# repeated key, an even number of quotes inside each value, no `rare` rating on a
+# repaired finding (it lowers a HIGH), and no text left over. Else ask again.
+KEY = re.compile(r'\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:')
+NEXT = re.compile(r'\s*\{\s*"')
+REQUIRED = ('severity', 'file', 'line', 'category', 'description')
+def skip(t, i):
+    while t[i:i+1].isspace():
+        i += 1
+    return i
+def ends_value(t, i):   # i: just after the quote
+    i = skip(t, i)
+    if t[i:i+1] == ',':
+        return bool(KEY.match(t, i + 1))
+    closed = False
+    while t[i:i+1] == '}':
+        closed, i = True, skip(t, i + 1)
+    if closed and t[i:i+1] == ',':
+        return bool(KEY.match(t, i + 1) or NEXT.match(t, i + 1))
+    return closed and t[i:i+1] == ']'
+def once(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError('repeated key')
+    return dict(pairs)
+def mend(t):   # the mended text, or ValueError
+    out, i, depth, item, mended = [], 0, 0, -1, set()
+    while i < len(t):
+        if t[i] != '"':
+            if t[i] == '[' and i:
+                raise ValueError('nested array')
+            if t[i] == '{':
+                depth += 1
+                item += depth == 1
+            depth -= t[i] == '}'
+            out.append(t[i]); i += 1
+            continue
+        m = KEY.match(t, i)
+        if m:
+            out.append(m.group(0)); i = m.end()
+            continue
+        out.append('"'); i += 1
+        quotes = 0
+        while not (t[i:i+1] == '"' and ends_value(t, i + 1)):
+            if i >= len(t):
+                raise ValueError('no end')
+            step = 2 if t[i] == '\\' else 1
+            quotes += t[i+step-1:i+step] == '"'
+            if t[i] == '"':
+                out.append('\\'); mended.add(item)
+            out.append(t[i:i+step]); i += step
+        if quotes % 2:
+            raise ValueError('odd quotes')
+        out.append('"'); i += 1
+    text = ''.join(out)
+    v = json.loads(text, object_pairs_hook=once)
+    if not (v and objects(v)) or any('verdict' in e or 'ruling' in e for e in v):
+        raise ValueError('not findings')
+    for k in REQUIRED:
+        if not all(k in e for e in v) or len(re.findall(r'"%s"\s*:' % k, t)) != len(v):
+            raise ValueError('a key moved')
+    if any(v[n].get('likelihood') == 'rare' for n in mended):
+        raise ValueError('rare')
+    return text
+try:
+    text = mend(fixed)
+except (ValueError, RecursionError):
+    pass
+else:
+    sys.stdout.write(text); sys.exit(4)
 if '"severity"' in s:
     sys.stdout.write(str(err)); sys.exit(3)
 sys.exit(1)
 PY
 )" || PYRC=$?
-  case "$PYRC" in 0|2) HAVE_ARRAY=1 ;; *) HAVE_ARRAY=0 ;; esac
+  case "$PYRC" in 0|2|4) HAVE_ARRAY=1 ;; *) HAVE_ARRAY=0 ;; esac
 
   if [ "$HAVE_ARRAY" = "1" ] && [ "$EXIT" = "0" ]; then
     [ -n "$JSON_OUT" ] && printf '%s' "$ARRAY" > "$JSON_OUT"
     [ "$PYRC" = 2 ] && _note "repaired invalid JSON escapes in its findings array"
+    [ "$PYRC" = 4 ] && _note "escaped stray quotes in its findings array"
     echo OK; exit 0
   fi
   [ "$PYRC" = 3 ] && _note "its reply holds a findings array that did not parse ($ARRAY)"
