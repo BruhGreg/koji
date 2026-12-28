@@ -302,6 +302,33 @@ test_summary_names_the_voices_the_lead_allows() {
   assert_contains "(one voice: under the agy lead only claude may serve)" "$("${e[@]}" ANTIGRAVITY_CONVERSATION_ID=ds-g "$DS" summary "$t")" "agy on GPT"
 }
 
+test_lead_angle_efforts() {
+  local t='codex|xhigh|max|opus|both|claude+agy:high' o p
+  assert_eq "$t|lead.4=high,lead.1=xhigh" "$(_ds validate "$t|lead.4=high,LEAD.1=xhigh")"
+  assert_eq high "$(_ds resolve "$t|lead.4=high" lead 4)"
+  assert_eq "" "$(_ds resolve "$t|lead.4=high" lead 3)" "no option: nothing, the caller keeps the fan-out effort"
+  assert_eq "" "$(_ds resolve "$t|lead.4=high" lead 7)" "file group 7 has no option of its own"
+  assert_eq "$t|lead.1=max,lead.4=xhigh" "$(_ds merge "$t|lead.4=high,lead.1=max" '||||||lead.4=xhigh')"
+  assert_eq "lead max opus 1800" "$(_ds resolve "$t|lead.4=high" arbiter)" "the arbiter never reads it"
+  for o in lead.0=high lead.6=high lead.4=low lead.4=inherit lead.4=high:900 lead.all=high lead.single=high lead=high lead.4=high,lead.4=max; do
+    _ds validate "$t|$o" >/dev/null && _fail "$o was accepted" || _ok
+  done
+  for o in '' 0 single base x; do _ds resolve "$t" lead "$o" >/dev/null 2>&1; assert_exit 2 $? "lead [$o]"; done
+  _ds resolve "$t" lead >/dev/null 2>&1; assert_exit 2 $? "lead needs an angle"
+}
+
+test_summary_names_the_options_this_lead_cannot_use() {
+  # 2026-12-27: claude.4=high:1800 under a Claude lead looked accepted and did nothing.
+  local p; p="$(_with_fake_clis agy codex claude)"
+  local t='codex|max|xhigh|opus|both|claude+agy|claude.4=high:1800,agy.2=high:900,claude.all=max:1800'
+  local e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" PATH="$p")
+  assert_contains "· not used under this lead: claude.4 (use lead.4), claude.all" "$("${e[@]}" "$DS" summary "$t")" "a Claude lead"
+  assert_not_contains "not used" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary "$t")" "a Codex lead uses all three"
+  assert_contains "· not used under this lead: codex.3 (use lead.3)" "$("${e[@]}" CODEX_THREAD_ID=t "$DS" summary "$t,codex.3=high:900")"
+  assert_not_contains "not used" "$("${e[@]}" "$DS" summary 'codex|max|xhigh|opus|both|claude|lead.4=high,arbiter=agy,agy=gemini-4-neon:high')"
+  assert_eq "$t" "$(_ds validate "$t")" "named, not refused: a saved setup can serve another lead"
+}
+
 test_summary_shows_an_active_outside_fanout_entry_under_a_codex_lead() {
   local p; p="$(_with_fake_clis agy codex claude)"
   local e=(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY KOJI_STATE_DIR="$TMP/state" PATH="$p")

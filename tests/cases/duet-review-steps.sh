@@ -291,6 +291,38 @@ test_pair_plan_lists_per_angle_settings_and_a_single_lead() {
   done
 }
 
+test_one_lead_angle_takes_its_own_effort() {
+  local sh t
+  _proj; _cut_plan; sed -i.bak 's/^SESSION_MAX=.*/SESSION_MAX=1/' "$TMP/plan.sh"
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _plan() {   # _plan <tuple> [VAR=value ...]
+      echo "$1" > "$TMP/run/duet-setup"; shift; RC=0
+      ( export KOJI RUN_DIR="$TMP/run"; [ "$#" = 0 ] || export "$@"; cd "$TMP/proj" && "$sh" "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
+      assert_exit 0 "$RC" "$sh: $(cat "$TMP/out")"
+    }
+    _setup; printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
+    _plan 'codex|xhigh|max|opus|one|claude|lead.4=high'
+    assert_file_contains "claude: 5 angles, agent koji-reviewer-max (own effort: 4 high)" "$TMP/run/shapes" "$sh"
+    assert_file_contains "claude 4: agent koji-reviewer-high, prompt $TMP/run/claude-angle-4.prompt" "$TMP/out"
+    assert_file_contains "claude 5: agent koji-reviewer-max, prompt $TMP/run/claude-angle-5.prompt" "$TMP/out"
+    assert_eq "claude 4 high" "$(sed -n 4p "$TMP/run/lead-calls")"; assert_eq "claude 4" "$(sed -n 4p "$TMP/run/calls")" "$sh: calls keeps its two columns"
+    _plan 'codex|xhigh|inherit|opus|one|auto|lead.2=xhigh'
+    assert_file_contains "claude: 5 angles, agent general-purpose (own effort: 2 xhigh)" "$TMP/run/shapes" "$sh: the session's effort for the rest"
+    _plan 'codex|xhigh|max|opus|one|none|lead.4=high'
+    assert_file_contains "claude: one pass, agent koji-reviewer-max" "$TMP/run/shapes"; assert_file_not_contains "own effort" "$TMP/run/shapes" "$sh: no fan-out, no angle"
+    _plan 'codex|xhigh|max|inherit|one|claude|lead.4=high' CODEX_THREAD_ID=t1
+    assert_file_contains "codex: 5 angles, effort max (own effort: 4 high)" "$TMP/run/shapes"
+    assert_file_contains "codex 4: effort high, prompt $TMP/run/codex-angle-4.prompt" "$TMP/out" "$sh: a Codex lead gets the effort"
+    # File groups: the option of group N, as for agy.N. Group 7 has none, and the second reviewer never fans out.
+    _big 7; _plan 'claude|xhigh|max|opus|one|claude|lead.2=high'
+    assert_file_contains "claude: 7 file groups, agent koji-reviewer-max (own effort: 2 high)" "$TMP/run/shapes"
+    assert_file_contains "claude 7: agent koji-reviewer-max" "$TMP/out"
+    assert_file_contains "claude-b: 7 file groups, agent koji-reviewer-max" "$TMP/run/shapes"
+    assert_eq "claude-b 2 max" "$(grep '^claude-b 2 ' "$TMP/run/lead-calls")" "$sh"
+  done
+}
+
 test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   local sh
   _proj; _cut_plan; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"; _cut "### 4c." 1 "$TMP/4c.sh"; _cut "## Step 6 — Output" 1 "$TMP/s6.sh"

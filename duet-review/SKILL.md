@@ -232,7 +232,7 @@ LEAD_NAME=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead name)
 # The run's families and calls, decided once: every later block reads these files.
 # review-legs' stderr says why a pair fell back to one voice: never hide it.
 { echo "$LEAD_CLI"; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup"; } > "$RUN_DIR/legs" || exit 1
-: > "$RUN_DIR/calls"; : > "$RUN_DIR/shapes"
+: > "$RUN_DIR/calls"; : > "$RUN_DIR/shapes"; : > "$RUN_DIR/lead-calls"
 DG=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups "$RUN_DIR") || exit 1   # above 300 KB: the number of file groups; else empty
 while IFS= read -r LEG; do
   SHAPE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1
@@ -244,11 +244,19 @@ while IFS= read -r LEG; do
   if [ -z "$DG" ] && [ "$SHAPE" = single ]; then echo "$LEG single" >> "$RUN_DIR/calls"
   else N=1; while [ "$N" -le "${DG:-5}" ]; do echo "$LEG $N" >> "$RUN_DIR/calls"; N=$((N+1)); done; fi
   [ -z "$DG" ] || KIND="$DG file groups"
-  # A Claude Code lead runs its legs as Agent calls; any other lead runs them as CLI calls (effort).
-  case "$LEG:$EFF:$LEAD_NAME" in "$LEAD_CLI":inherit:Claude|"$LEAD_CLI-b":inherit:Claude) EFF="agent general-purpose" ;; "$LEAD_CLI":*:Claude|"$LEAD_CLI-b":*:Claude) EFF="agent koji-reviewer-$EFF" ;; *) EFF="effort $EFF" ;; esac
   case "$LEG" in
-    "$LEAD_CLI"|"$LEAD_CLI-b") ;;
-    outside) EFF="default $EFF (see setup for provider overrides)" ;;
+    "$LEAD_CLI"|"$LEAD_CLI-b")   # lead.N sets the effort of one angle (or file group); like agy.N, only when the leg fans out
+      OWN=""
+      while IFS=' ' read -r FAMILY N; do
+        [ "$FAMILY" = "$LEG" ] || continue
+        E=""; [ "$SHAPE" = single ] || E=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup resolve "$TUPLE" lead "$N") || exit 1
+        [ -z "$E" ] || OWN="${OWN:+$OWN, }$N $E"
+        echo "$LEG $N ${E:-$EFF}" >> "$RUN_DIR/lead-calls"
+      done < "$RUN_DIR/calls"
+      # A Claude Code lead runs its legs as Agent calls; any other lead runs them as CLI calls (effort).
+      case "$LEAD_NAME:$EFF" in Claude:inherit) EFF="agent general-purpose" ;; Claude:*) EFF="agent koji-reviewer-$EFF" ;; *) EFF="effort $EFF" ;; esac
+      EFF="$EFF${OWN:+ (own effort: $OWN)}" ;;
+    outside) EFF="default effort $EFF (see setup for provider overrides)" ;;
     *)
       EFF=""
       while IFS=' ' read -r FAMILY N; do
@@ -266,10 +274,12 @@ done < "$RUN_DIR/legs"
 echo "Lead model: $("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$TUPLE" 4) (inherit: omit the Agent model param)"
 # The lead's reviewers hold Edit/Write and have no sandbox: fingerprint the tree first.
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint > "$RUN_DIR/calls.fp"
-# Each lead call's prompt file (an outside call builds its own in 2a).
-while IFS=' ' read -r LEG N; do
-  case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-angle-prompt "$RUN_DIR" "$LEG" "$N" || exit 1 ;; esac
-done < "$RUN_DIR/calls"
+# Each lead call: its agent (or effort) and its prompt file (an outside call builds its own in 2a).
+while IFS=' ' read -r LEG N E; do
+  PROMPT_FILE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-angle-prompt "$RUN_DIR" "$LEG" "$N") || exit 1
+  case "$LEAD_NAME:$E" in Claude:inherit) E="agent general-purpose" ;; Claude:*) E="agent koji-reviewer-$E" ;; *) E="effort $E" ;; esac
+  echo "$LEG $N: $E, prompt $PROMPT_FILE"
+done < "$RUN_DIR/lead-calls"
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record checkpoint "$RUN_DIR" calls || exit 1
 ```
 
@@ -328,7 +338,7 @@ fi
 
 For each `$LEAD_CLI` or `$LEAD_CLI-b` line of `$RUN_DIR/calls`, **Call the `Agent` tool** (under a Codex or agy lead, run the prompt with `koji-lead-exec`, per `../references/agent-leads.md`) — a literal call; do not narrate a reviewer and write its findings yourself. Each reviewer runs in a **fresh Agent context, never a fork**: a fork inherits this session's view of the diff, the blind spot a reviewer exists to avoid.
 
-- `subagent_type`: the agent the plan block printed for that family. Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, and re-dispatch with `general-purpose`. Every later lead call of the run uses it too (Claude Code only: other leads have no agents).
+- `subagent_type`: the agent the plan block printed for that line (`$RUN_DIR/lead-calls` keeps each line's effort). Unknown type (agents not installed) → print `⚠ koji-reviewer-<x> not installed — run koji setup; falling back to general-purpose (inherit effort)`, `touch "$RUN_DIR/claude-effort-fallback"`, and re-dispatch with `general-purpose`. Every later lead call of the run uses it too (Claude Code only: other leads have no agents).
 - `model`: omitted when the plan block printed `inherit`; otherwise that value (`fable` / `opus` / `sonnet`)
 - `description`: `Duet review: <leg>`, `Duet review: <leg> angle <N>` or `Duet review: <leg>-b`, where `<leg>` is `$LEAD_CLI` (`claude` under Claude Code)
 - `prompt`: `Read <prompt file>: it is your whole task.` — the path the plan block printed for that line. `koji-angle-prompt` wrote it: the reviewer prompt, the angle's lens, known issues, the diff by path and the read-only clause.
