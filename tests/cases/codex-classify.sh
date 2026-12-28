@@ -285,8 +285,15 @@ test_json_a_repair_that_could_hide_a_high_is_refused() {
 [{"fingerprint":"a:1:bug","verdict":"DISAGREE","reason":"says "x""}]
 [{"fingerprint":"a:1:bug","ruling":"accept","reason":"says "x""}]
 [{"severity":"high","file":"a.py","line":1,"category":"bug","description":"says "x""}, {"severity":"high","file":"b.py
+[{"file":"a","line":1,"category":"race","severity":"high","description":"Stops" "likelihood":"rare"}]
+[{"file":"a","line":1,"category":"race","severity":"high","description":"says "x" twice" "trigger":"a click","caller":"b"}]
+[{"severity":"high","file":"a.py","line":1,"category":"security","description":"unsanitized `","likelihood":"rare"},{"severity":"low","file":"b.py","line":2,"category":"style","description":"emits "clear" on `","trigger":"real trigger"}]
 REPLIES
-  assert_eq 13 "$n"
+  assert_eq 16 "$n"
+  # A finding after the array, which the mended text would leave out.
+  out="$(_run at17 '[{"file":"a","line":1,"category":"race","severity":"low","description":"emits "clear" twice"}]
+{"file":"b","line":7,"category":"race","severity":"high","description":"Loses edits"}' '' 0 --json-out "$TMP/at17.json")"
+  assert_eq EMPTY "$out" "a HIGH outside the array"
 }
 
 test_json_prose_with_brackets_after_the_array_is_ok() {

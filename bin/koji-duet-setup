@@ -287,6 +287,8 @@ case "${1:-}" in
     BASE="$(_validate "$2")" || exit 1
     _split "$BASE"; B1="$F1"; B2="$F2"; B3="$F3"; B4="$F4"; B5="$F5"; B6="$F6"; B7="$F7"
     _split "$3" || exit 1
+    # The lead's angles asked for over a saved lead=off: the lead reviews again. An explicit lead=off in this overlay wins.
+    case "+$F6:,$B7," in *+claude[+:]*,lead=off,*) B7=$(_options lead=on "$B7") || exit 1 ;; esac
     case "$F6" in +?*) F6="$(_fanout_add "$B6" "${F6#+}")" || exit 1 ;; esac   # `+fam…` adds to the saved list
     # "codex only" over a saved lead-only setup: without this no outside review would run.
     case "$B1:$F1:$F5" in claude::agy|claude::codex|claude::claude) F1=codex ;; esac
@@ -339,12 +341,19 @@ case "${1:-}" in
         else VOICES=" (one voice: under the $LEAD lead only ${1:-no CLI} may serve)"; EL=""; fi
       fi
     fi
+    OFF=0; NOLEAD=""   # the same rule as final-legs: EL holds two voices only when both can run
+    case ",$F7," in *,lead=off,*)
+      set -- $EL
+      if [ $# -ge 2 ]; then OFF=1; NOLEAD=" · final review without the lead"; else NOLEAD=" · lead=off not used (it needs two outside voices)"; fi ;;
+    esac
+    case "$OFF:$F6" in 1:auto) F6=none ;; esac   # auto is the lead's fan-out
     ACTIVE="$F6"   # the entries this setup uses: an outside one needs a pinned voice
     if [ "$LEAD" != Claude ]; then   # the lead's review takes one entry, `claude` or its own CLI's: one with an effort wins (as the backend)
       LC=agy; [ "$LEAD" = Codex ] && LC=codex
       case "$F6" in auto|none) ;; *)
         ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC):" | head -n1 || true)
-        [ -n "$ACTIVE" ] || ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC)\$" | head -n1 || true) ;;
+        [ -n "$ACTIVE" ] || ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -E "^(claude|$LC)\$" | head -n1 || true)
+        [ "$OFF" = 0 ] || ACTIVE="" ;;
       esac
       # A pinned outside leg reads its own CLI's entry.
       case "$F6" in auto|none) ;; *)
@@ -355,18 +364,13 @@ case "${1:-}" in
         done ;;
       esac
     else
-      OMIT=claude-cli
+      OMIT=claude-cli; [ "$OFF" = 0 ] || OMIT="$OMIT|claude"
       for p in agy codex; do case " $EL " in *" $p "*) ;; *) OMIT="$OMIT|$p" ;; esac; done
       ACTIVE=$(printf '%s\n' "$F6" | tr '+' '\n' | grep -v -E "^($OMIT)(:|$)" | paste -s -d '+' - || true)
     fi
     case "$ACTIVE" in auto) FAN="fan-out auto" ;; none|"") FAN="no fan-out" ;; *) FAN="fan-out $ACTIVE (file groups instead above 300 KB)" ;; esac
     if [ "$LEAD" = Claude ]; then SELF="claude $F3/$F4"; else SELF="$(printf '%s' "$LEAD" | tr '[:upper:]' '[:lower:]') lead $F3"; fi
     IDLE="$(_idle)" || IDLE=""
-    NOLEAD=""   # the same rule as final-legs: EL holds two voices only when both can run
-    case ",$F7," in *,lead=off,*)
-      set -- $EL
-      if [ $# -ge 2 ]; then NOLEAD=" · final review without the lead"; else NOLEAD=" · lead=off not used (it needs two outside voices)"; fi ;;
-    esac
     printf '%s · outside %s%s · %s · %s%s%s%s\n' "$(_label "$F1" "$LEAD")" "$F2" "$VOICES" "$SELF" "$FAN" "$NOLEAD" "${F7:+ · overrides $F7}" "${IDLE:+ · not used under this lead: $IDLE}"
     ;;
   field)

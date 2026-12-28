@@ -372,7 +372,7 @@ test_lead_off_with_no_answer_names_the_way_back() {
     _in "$sh" "$TMP/sc.sh"; assert_file_contains "NONE: no call answered" "$TMP/out"
     assert_file_contains "start a new review with lead=on" "$TMP/out"; assert_file_not_contains "final-setup" "$TMP/out"
     : > "$TMP/run/embedded"; _in "$sh" "$TMP/sc.sh"
-    assert_file_contains 'koji-run-record final-setup "<the /duet-impl run' "$TMP/out" "$sh: inside /duet-impl"; assert_file_contains "repeat Step 3b" "$TMP/out"
+    assert_file_contains '/bin/koji-run-record" final-setup "<the /duet-impl run' "$TMP/out" "$sh: inside /duet-impl"; assert_file_contains "repeat Step 3b" "$TMP/out"
     echo QUOTA > "$TMP/run/agy.failed"; echo 2 > "$TMP/run/calls.waits"
     _in "$sh" "$TMP/sc.sh"; assert_file_contains "NONE: no call answered" "$TMP/out" "$sh: the cap ends the wait"
     printf 'agy cross\n' > "$TMP/run/cross-calls"; echo ERROR > "$TMP/run/agy.cross.failed"; cp "$TMP/run/calls.fp" "$TMP/run/cross-calls.fp"
@@ -380,6 +380,16 @@ test_lead_off_with_no_answer_names_the_way_back() {
     assert_file_contains "NONE: no call answered" "$TMP/out"; assert_file_not_contains "lead=" "$TMP/out" "$sh: a cross step has a first pass"
     echo claude >> "$TMP/run/legs"; _in "$sh" "$TMP/sc.sh"; assert_file_not_contains "lead=" "$TMP/out" "$sh: the lead was a reviewer"
   done
+}
+
+test_a_digit_in_the_run_path_starts_no_wait() {
+  # A drive letter's colon and any 1 in the path once matched the wait's flag: hours lost.
+  local d="$TMP/C:/test1/run"
+  _setup; _cut "### 2d. On each notification: collect that call" 2 "$TMP/sc.sh"; mkdir -p "$d"
+  cp "$TMP/run/legs" "$TMP/run/quota" "$TMP/run/duet-setup" "$d/"; printf 'claude single\nagy single\ncodex single\n' > "$d/calls"
+  echo '[]' > "$d/claude.json"; echo '[]' > "$d/agy.json"; echo QUOTA > "$d/codex.failed"
+  RC=0; ( export KOJI RUN_DIR="$d"; cd "$TMP" && bash "$TMP/sc.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_file_contains "DONE: claude/single agy/single" "$TMP/out" "agy answered, and the lead reviewed: $(cat "$TMP/out")"
 }
 
 test_lead_off_waits_for_each_file_group() {

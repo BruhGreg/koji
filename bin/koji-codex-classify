@@ -153,8 +153,10 @@ except ValueError:
 # Syntax cannot prove such a repair right, and a wrong one could hide a HIGH. So
 # it must keep the shape of the text: findings only (a cross, consult or arbiter
 # reply is short, ask again), each required key exactly once for each object, no
-# repeated key, an even number of quotes inside each value, no `rare` rating on a
-# repaired finding (it lowers a HIGH), and no text left over. Else ask again.
+# repeated key, an even number of quotes inside each value, and no text left over.
+# Every `"key":` of the whole reply is a key of the result, so none was absorbed
+# into a value. No finding is rated `rare` (it lowers a HIGH), but for a low one
+# that needed no repair. Else ask again.
 KEY = re.compile(r'\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:')
 NEXT = re.compile(r'\s*\{\s*"')
 REQUIRED = ('severity', 'file', 'line', 'category', 'description')
@@ -176,6 +178,10 @@ def once(pairs):
     if len(dict(pairs)) != len(pairs):
         raise ValueError('repeated key')
     return dict(pairs)
+def keys(x):
+    if isinstance(x, dict):
+        return len(x) + sum(map(keys, x.values()))
+    return sum(map(keys, x)) if isinstance(x, list) else 0
 def mend(t):   # the mended text, or ValueError
     out, i, depth, item, mended = [], 0, 0, -1, set()
     while i < len(t):
@@ -210,9 +216,11 @@ def mend(t):   # the mended text, or ValueError
     if not (v and objects(v)) or any('verdict' in e or 'ruling' in e for e in v):
         raise ValueError('not findings')
     for k in REQUIRED:
-        if not all(k in e for e in v) or len(re.findall(r'"%s"\s*:' % k, t)) != len(v):
+        if not all(k in e for e in v) or len(re.findall(r'"%s"\s*:' % k, raw)) != len(v):
             raise ValueError('a key moved')
-    if any(v[n].get('likelihood') == 'rare' for n in mended):
+    if len(KEY.findall(raw)) != keys(v):
+        raise ValueError('a key was absorbed')
+    if any(e.get('likelihood') == 'rare' and (n in mended or e['severity'] != 'low') for n, e in enumerate(v)):
         raise ValueError('rare')
     return text
 try:

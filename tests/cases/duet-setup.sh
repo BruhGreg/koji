@@ -331,6 +331,18 @@ test_lead_off() {
   assert_contains "· final review without the lead · overrides lead=off" "$(PATH="$p" _ds summary "$t|lead=off")"
   assert_contains "· final review without the lead" "$(PATH="$p" KOJI_LEAD_FAMILY=gpt _ds summary "$t|lead=off")"
   assert_not_contains "without the lead" "$(PATH="$p" _ds summary "$t")"
+  # The fan-out it shows is what will run: the lead has none.
+  assert_contains "· no fan-out · final review without the lead" "$(PATH="$p" _ds summary 'codex|xhigh|max|opus|both|auto|lead=off')"
+  assert_contains "· no fan-out · final review without the lead" "$(PATH="$p" _ds summary 'codex|xhigh|max|opus|both|claude|lead=off')"
+  assert_contains "fan-out agy:high (file" "$(PATH="$p" _ds summary 'codex|xhigh|max|opus|both|claude+agy:high|lead=off')"
+  assert_contains "fan-out claude (file" "$(PATH="$p" _ds summary 'codex|xhigh|max|opus|one|claude|lead=off')" "not used: the lead fans out"
+  assert_contains "fan-out agy:high (file" "$(PATH="$p" KOJI_LEAD_FAMILY=gpt _ds summary 'codex|xhigh|max|opus|both|claude:max+agy:high|lead=off')" "a Codex lead"
+  # Asking for the lead's angles over a saved lead=off brings the lead back.
+  assert_eq 'codex|xhigh|max|opus|both|claude' "$(_ds merge "$t|lead=off" '|||||claude')"
+  assert_eq 'codex|xhigh|max|opus|both|claude:max+agy|agy=gemini-4-neon:high' "$(_ds merge 'codex|xhigh|max|opus|both|agy|lead=off,agy=gemini-4-neon:high' '|||||+claude:max')"
+  assert_eq 'codex|xhigh|max|opus|both|claude+agy|lead=off' "$(_ds merge 'codex|xhigh|max|opus|both|claude|lead=off' '|||||+agy')" "agy alone was asked for"
+  assert_eq 'codex|xhigh|max|opus|both|claude-cli|lead=off' "$(_ds merge "$t|lead=off" '|||||claude-cli')" "the outside Claude CLI is not the lead"
+  assert_eq 'codex|xhigh|max|opus|both|claude|lead=off' "$(_ds merge "$t|lead=off" '|||||claude|lead=off')" "an explicit lead=off wins"
   for o in 'codex|xhigh|max|opus|one|none' 'codex|xhigh|max|opus|agy|none' 'claude|xhigh|max|opus|both|none'; do
     assert_contains "lead=off not used (it needs two outside voices)" "$(PATH="$p" _ds summary "$o|lead=off")" "$o"
   done

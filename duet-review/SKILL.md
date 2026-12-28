@@ -424,8 +424,9 @@ if [ "$PENDING" -gt 0 ]; then echo "WAIT: $PENDING call(s) still out"; exit 0; f
 # answered, or when a file group has no outside reader; a cross step waits on any quota (each leg has its own targets).
 # So does a review without the lead: no one else covers the call.
 read -r BACKOFF MAX < "$RUN_DIR/quota"
-NOLEAD=0; case "$CALLS" in *cross-calls) ;; *) grep -qx "$LEAD_CLI" "$RUN_DIR/legs" || NOLEAD=1 ;; esac
-case "$CALLS:$NEED$NOLEAD" in *cross-calls:*|*:*1*) OUT_OK=0 ;; esac
+NOLEAD=0
+case "$CALLS" in *cross-calls) OUT_OK=0 ;; *) grep -qx "$LEAD_CLI" "$RUN_DIR/legs" || NOLEAD=1 ;; esac
+case "$NEED$NOLEAD" in *1*) OUT_OK=0 ;; esac
 if [ "$OUT_OK" = 0 ] && [ "$QUOTA" = 1 ] && [ "$WAITS" -lt "$MAX" ]; then
   # Publish the new wait number only after every promised retry has a marker.
   NOW=$(date +%s) || exit 1
@@ -435,7 +436,7 @@ if [ "$OUT_OK" = 0 ] && [ "$QUOTA" = 1 ] && [ "$WAITS" -lt "$MAX" ]; then
 elif [ -z "$ANSWERED" ]; then
   echo "NONE: no call answered"
   if [ "$NOLEAD" = 0 ]; then :
-  elif [ -e "$RUN_DIR/embedded" ]; then echo "lead=off kept you out. To review too: koji-run-record final-setup \"<the /duet-impl run's folder>\" \"<the tuple without lead=off>\" --reason \"no outside voice answered\", then repeat Step 3b"
+  elif [ -e "$RUN_DIR/embedded" ]; then echo "lead=off kept you out. To review too: \"${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-run-record\" final-setup \"<the /duet-impl run's folder>\" \"<the tuple without lead=off>\" --reason \"no outside voice answered\", then repeat Step 3b"
   else echo "lead=off kept you out. To review too: start a new review with lead=on"; fi
 else echo "DONE:$ANSWERED"; fi
 ```
