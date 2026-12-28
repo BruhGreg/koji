@@ -496,6 +496,35 @@ PY
   done
 }
 
+test_a_review_without_the_lead_resumes() {
+  _review_setup no-lead before-checkpoint
+  printf 'agy\ncodex\n' > "$R/legs"; printf 'agy single\ncodex single\n' > "$R/calls"
+  _rr checkpoint "$R" calls
+  _status resume 0 'agy (check job)' 'codex (check job)'
+  echo '[{"file":"file","line":1,"severity":"medium","category":"bug","description":"broken"}]' > "$R/agy.json"
+  echo 0 > "$R/agy.exit"; echo 'agy high' > "$R/agy.provider"; _rr collected "$R" "$R/agy.json"
+  echo 1 > "$R/codex.exit"; echo QUOTA > "$R/codex.failed"; _rr collected "$R" "$R/codex.failed"
+  _status resume 0 'agy validated' 'codex failed' 'run the step check'
+  _block duet-review 'BACKOFF $((WAITS+1))'; assert_file_contains 'BACKOFF 1/2' "$TMP/report"
+  _status resume 0 'agy validated' 'quota timer' 'codex' '(target)'
+  rm "$R/codex.failed" "$R/codex.wake.1"; echo '[]' > "$R/codex.json"; echo 0 > "$R/codex.exit"; echo 'codex high' > "$R/codex.provider"
+  _rr collected "$R" "$R/codex.json"
+  _block duet-review 'First-pass verdict:'
+  _status resume 0 'Step 4a' 'required cross-review'
+  _block duet-review 'cross-calls.tmp'
+  _status resume 0 'Step 4c' 'codex.cross (check job)'
+}
+
+test_final_setup_brings_the_lead_back() {
+  local t='codex|high|high|inherit|both|none'
+  _final_ready lead-back "$t|lead=off"
+  _final "$R" "$t|lead=on" --reason "no outside voice answered"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "$t" "$(cat "$R/duet-setup.final")"; assert_eq "$t" "$(_rec 'r["setup"]["final_tuple"]')"
+  assert_eq "$t|lead=off" "$(_rec 'r["final_setup_changes"][0]["from"]')"
+  _status resume 0 'Step 2d'
+}
+
 test_final_setup_refuses_and_changes_nothing() {
   local how
   for how in tuple blank noreason cannot closed lead branch skill; do

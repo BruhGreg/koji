@@ -101,7 +101,7 @@ ASKED="$TUPLE"
 RUN_FANOUT="<depth words: +claude, none, or empty>"   # this run only, never saved (Arguments: Fan-out)
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
-WHY=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup" 2>&1 >/dev/null) || { printf '%s\n' "$WHY" >&2; exit 1; }
+WHY=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend final-legs "$RUN_DIR/duet-setup" 2>&1 >/dev/null) || { printf '%s\n' "$WHY" >&2; exit 1; }
 [ "$EMBEDDED" = "1" ] || [ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 printf '%s %s\n' "$QUOTA_BACKOFF" "$QUOTA_MAX_WAITS" > "$RUN_DIR/quota"   # the step checks run in fresh shells
 # Step 5 runs in a fresh shell: the skip lives in a file. Embedded: /duet-impl's Step 3c owns every fix.
@@ -221,7 +221,7 @@ If the diff is above 5,000 lines or 300 KB and `EMBEDDED` is not `1` (a /duet-im
 
 Every reviewer runs as a **background task**. After launching them all, tell the user they are running and that they can keep working; you resume when the tasks notify. Do NOT block on any reviewer.
 
-**First, plan the calls.** The families are `$LEAD_CLI` (you) plus the legs `koji-duet-backend review-legs` prints: `outside` (one voice: the outside_order walk), or the two outside voices your lead may use, each pinned (`agy` and `codex` under Claude Code; `../references/agent-leads.md` has the table), or `$LEAD_CLI-b` (strategy `claude`). `koji-duet-backend fanout` gives each family's shape: one pass, or five angle reviewers (a diff above 300 KB: one reviewer for each file group, for every family). Substitute `SESSION_MAX`: it decides `session`, your `auto` fan-out under `inherit`.
+**First, plan the calls.** `koji-duet-backend final-legs` prints the families: `$LEAD_CLI` (you; absent under `lead=off`: then no 2b and no 2e), then `outside` (one voice: the outside_order walk), or the two outside voices your lead may use, each pinned (`agy` and `codex` under Claude Code; `../references/agent-leads.md` has the table), or `$LEAD_CLI-b` (strategy `claude`). `koji-duet-backend fanout` gives each family's shape: one pass, or five angle reviewers (a diff above 300 KB: one reviewer for each file group, for every family). Substitute `SESSION_MAX`: it decides `session`, your `auto` fan-out under `inherit`.
 
 ```bash
 : "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
@@ -230,8 +230,8 @@ TUPLE=$(head -n1 "$RUN_DIR/duet-setup")
 LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 LEAD_NAME=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead name)
 # The run's families and calls, decided once: every later block reads these files.
-# review-legs' stderr says why a pair fell back to one voice: never hide it.
-{ echo "$LEAD_CLI"; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend review-legs "$RUN_DIR/duet-setup"; } > "$RUN_DIR/legs" || exit 1
+# Its stderr says why a pair fell back to one voice, or why the lead stays: never hide it.
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-backend final-legs "$RUN_DIR/duet-setup" > "$RUN_DIR/legs" || exit 1
 : > "$RUN_DIR/calls"; : > "$RUN_DIR/shapes"; : > "$RUN_DIR/lead-calls"
 DG=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups "$RUN_DIR") || exit 1   # above 300 KB: the number of file groups; else empty
 while IFS= read -r LEG; do
@@ -422,15 +422,21 @@ if [ "$PENDING" -gt 0 ]; then echo "WAIT: $PENDING call(s) still out"; exit 0; f
   || echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
 # Quota: one back-off for the whole step, never one per call. The first pass waits only when no outside call
 # answered, or when a file group has no outside reader; a cross step waits on any quota (each leg has its own targets).
+# So does a review without the lead: no one else covers the call.
 read -r BACKOFF MAX < "$RUN_DIR/quota"
-case "$CALLS:$NEED" in *cross-calls:*|*:1) OUT_OK=0 ;; esac
+NOLEAD=0; case "$CALLS" in *cross-calls) ;; *) grep -qx "$LEAD_CLI" "$RUN_DIR/legs" || NOLEAD=1 ;; esac
+case "$CALLS:$NEED$NOLEAD" in *cross-calls:*|*:*1*) OUT_OK=0 ;; esac
 if [ "$OUT_OK" = 0 ] && [ "$QUOTA" = 1 ] && [ "$WAITS" -lt "$MAX" ]; then
   # Publish the new wait number only after every promised retry has a marker.
   NOW=$(date +%s) || exit 1
   for X in "${RETRIES[@]}"; do echo "$NOW $BACKOFF" > "$X.wake.$((WAITS+1))" || exit 1; done
   echo "$((WAITS+1))" > "$CALLS.waits.$$.tmp" && mv "$CALLS.waits.$$.tmp" "$CALLS.waits" || exit 1
   echo "BACKOFF $((WAITS+1))/$MAX: an outside call hit its quota and no other answer covers it — sleep ${BACKOFF}s once, then re-run:$REDO"
-elif [ -z "$ANSWERED" ]; then echo "NONE: no call answered"
+elif [ -z "$ANSWERED" ]; then
+  echo "NONE: no call answered"
+  if [ "$NOLEAD" = 0 ]; then :
+  elif [ -e "$RUN_DIR/embedded" ]; then echo "lead=off kept you out. To review too: koji-run-record final-setup \"<the /duet-impl run's folder>\" \"<the tuple without lead=off>\" --reason \"no outside voice answered\", then repeat Step 3b"
+  else echo "lead=off kept you out. To review too: start a new review with lead=on"; fi
 else echo "DONE:$ANSWERED"; fi
 ```
 
@@ -848,10 +854,10 @@ Then `exit $EXIT_CODE` where exit code comes from `verdict.json`.
 | `agy reads this N KB prompt from a file` in the provider record | The prompt is over agy's ~190 KB inline limit (koji's cap: `KOJI_AGY_MAX_PROMPT`, 160000 bytes) | Expected: agy reads the whole prompt from a file in the checkout's git directory, removed afterwards. Linked worktrees and submodules too. |
 | `codex reads this N-character prompt from a file` in the provider record | The prompt is over the 1,048,576 characters codex accepts inline (koji's cap: `KOJI_CODEX_MAX_PROMPT`) | Expected: codex reads the whole prompt from a file in the checkout's git directory, removed afterwards. |
 | `agy skipped — … koji cannot write it into a git directory` | A big prompt, and the checkout's git directory is missing or not writable here | One voice: the next provider answers. Both outside voices: that agy call fails. Make the git directory writable for this session. |
-| `both outside voices asked, but … not on PATH` | `VOICES=both` with one CLI missing | `review-legs` fell back to one voice, and the line says which CLI is missing. Install it for the pair. |
+| `both outside voices asked, but … not on PATH` | `VOICES=both` with one CLI missing | `final-legs` fell back to one voice, and the line says which CLI is missing. Install it for the pair. |
 | `⚠ SNAPSHOT STALE`, verdict REJECT with `snapshot_stale: true` | An embedded (`/duet-impl`) review: the tree changed between Step 1's capture and a synthesizer call — a reviewer with shell access, or concurrent work | The verdict fails closed and Step 5 applies nothing. Re-run the final review on the tree as it is now. |
 | An outside call exits 124 | The last provider tried hit the timeout. xhigh's 30-min wall per attempt isn't enough for very large diffs. | Re-run with smaller scope (name a closer `BASE`), or ask for verdict-only (`NO_AUTO_APPLY`) to at least get the report. |
-| Outside-voice quota/rate-limit reply | No outside call could answer, and one hit its quota (5-hour limit). A quota on one provider alone moves a one-voice call to the next; in the pair, the other family still answers. | The call fails as `QUOTA`, never `[]`. Only when no outside call answered, or when a file group of a big diff has no outside reader, does the step back off `QUOTA_BACKOFF`s, once for the whole step, up to `QUOTA_MAX_WAITS`; at the cap a family with no answer is unavailable and the degraded banner says so; Step 6 names each group without an outside reader. |
+| Outside-voice quota/rate-limit reply | No outside call could answer, and one hit its quota (5-hour limit). A quota on one provider alone moves a one-voice call to the next; in the pair, the other family still answers. | The call fails as `QUOTA`, never `[]`. Only when no outside call answered, or when a file group of a big diff has no outside reader (without the lead: on any quota), does the step back off `QUOTA_BACKOFF`s, once for the whole step, up to `QUOTA_MAX_WAITS`; at the cap a family with no answer is unavailable and the degraded banner says so; Step 6 names each group without an outside reader. |
 | Outside voice exits 127 | No outside CLI your lead may use is on PATH (the preflight warns at run start) | `ERROR` → the outside family is unavailable → the degraded banner. Install one, or choose your own family as Reviewer B. |
 | A lead reviewer returns prose, an array that fails `koji-duet-findings-check`, or never notifies | Prompt drift, or the model chose to chat | One retry per call with the format reminder; then that call fails and is left out, never `[]`. A family with no validated call is unavailable; with no family at all there is no verdict. Never run `koji-codex-classify` on a lead reviewer's output. |
 | `⚠ working tree changed while a read-only reviewer was in flight` | A lead reviewer edited despite the read-only clause, or the user kept working | Unattributed by design. Inspect `git status`; if a reviewer edited, re-run the review on the intended snapshot. |

@@ -134,6 +134,17 @@ PS
   echo "Windows gate checks OK"
 )
 
+# Stray quotes in a findings array, mended by the native Python.
+(
+  q="$tmp/quotes"
+  printf '[{"severity":"high","file":"a.py","line":1,"category":"bug","description":"emits the "clear" trigger"}]' > "$q.raw"
+  : > "$q.err"; echo 0 > "$q.exit"
+  [ "$("$root/bin/koji-codex-classify" "$q.raw" "$q.err" "$q.exit" --json-out "$q.json" | tr -d '\r')" = OK ]
+  "$root/bin/koji-duet-findings-check" "$q.json"
+  grep -F 'emits the \"clear\" trigger' "$q.json"
+  echo "Windows quote repair OK"
+)
+
 # A review that still runs, seen through /proc: Git Bash's ps shows no command lines.
 (
   mkdir "$tmp/live" "$tmp/Live Run"

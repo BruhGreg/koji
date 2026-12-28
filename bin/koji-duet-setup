@@ -21,6 +21,8 @@
 #   OVERRIDES       Comma-separated CLI options, e.g. agy=gemini-4-carbon:high,agy.2=xhigh:900,arbiter=agy
 #                   CLI=MODEL:EFFORT, CLI.1..5 or CLI.all=EFFORT:SECONDS (angles), CLI.single=EFFORT:SECONDS
 #                   (every single pass), arbiter=lead|CLI[:MODEL:EFFORT]
+#                   lead=off: the final review runs without the lead, when two outside voices can run
+#                   (final-legs in koji-duet-backend). lead=on, the default, removes it.
 #                   lead.1..5=EFFORT: one of the lead's own angles (no seconds: an Agent call has no clock)
 #                   critic=agy:MODEL:EFFORT: in /duet-plan, agy runs the lead-family critic on this
 #                   full model ID of the lead's own family. Never an outside voice.
@@ -169,6 +171,7 @@ _options() {   # validate an overlay before replacing matching keys from its bas
                 && [ "$("$KB/koji-lead" family-of "$(printf '%s' "$val" | cut -d: -f2)")" != unknown ] || return 1 ;;
       agy.[1-5]|codex.[1-5]|claude.[1-5]|agy.all|codex.all|claude.all|agy.single|codex.single|claude.single)
         [[ $val =~ ^(high|xhigh|max):[1-9][0-9]{0,8}$ ]] || return 1 ;;
+      lead) _in "$val" on off || return 1 ;;
       lead.[1-5]) _in "$val" high xhigh max || return 1 ;;
       *) return 1 ;;
     esac
@@ -190,14 +193,14 @@ _option() {   # one key in the validated tuple, else empty
 
 _resolve() {   # one outside candidate. An arbiter may select the lead instead.
   # n: single (one pass), a number (an angle, or a file group), base (the provider's own effort, no per-pass option)
-  local p="$1" n="$2" arb="" opt m=inherit e="$F2" t="" fam item
+  local p="$1" n="$2" arb="" opt="" m=inherit e="$F2" t="" fam item
   if [ "$p" = arbiter ]; then
     [ "$n" = single ] || return 2
     arb=$(_option arbiter)
     p="${arb%%:*}"; p="${p:-lead}"
     if [ "$p" = lead ]; then m="$F4"; e="$F3"; fi
   fi
-  opt=$(_option "$p")
+  [ "$p" = lead ] || opt=$(_option "$p")   # `lead` is on or off, not a model and effort
   case "$arb" in *:*) opt="${arb#*:}" ;; esac
   if [ -n "$opt" ]; then m="${opt%:*}"; e="${opt##*:}"; fi
   if [ "$n" = single ]; then
@@ -242,6 +245,7 @@ _validate() {
   _in "$F5" $VOICE_COUNTS    || { echo "koji-duet-setup: unknown voices '$F5' (want: $VOICE_COUNTS)" >&2; return 1; }
   F6="$(_fanout "${F6:-auto}")" || return 1
   _options "$F7" >/dev/null || { echo "koji-duet-setup: invalid or duplicate reviewer override in '$F7'" >&2; return 1; }
+  case ",$F7," in *,lead=on,*) F7=",$F7,"; F7="${F7/,lead=on,/,}"; F7="${F7#,}"; F7="${F7%,}" ;; esac   # the default
   printf '%s|%s|%s|%s|%s|%s%s\n' "$F1" "$F2" "$F3" "$F4" "$F5" "$F6" "${F7:+|$F7}"
 }
 
@@ -358,7 +362,12 @@ case "${1:-}" in
     case "$ACTIVE" in auto) FAN="fan-out auto" ;; none|"") FAN="no fan-out" ;; *) FAN="fan-out $ACTIVE (file groups instead above 300 KB)" ;; esac
     if [ "$LEAD" = Claude ]; then SELF="claude $F3/$F4"; else SELF="$(printf '%s' "$LEAD" | tr '[:upper:]' '[:lower:]') lead $F3"; fi
     IDLE="$(_idle)" || IDLE=""
-    printf '%s · outside %s%s · %s · %s%s%s\n' "$(_label "$F1" "$LEAD")" "$F2" "$VOICES" "$SELF" "$FAN" "${F7:+ · overrides $F7}" "${IDLE:+ · not used under this lead: $IDLE}"
+    NOLEAD=""   # the same rule as final-legs: EL holds two voices only when both can run
+    case ",$F7," in *,lead=off,*)
+      set -- $EL
+      if [ $# -ge 2 ]; then NOLEAD=" · final review without the lead"; else NOLEAD=" · lead=off not used (it needs two outside voices)"; fi ;;
+    esac
+    printf '%s · outside %s%s · %s · %s%s%s%s\n' "$(_label "$F1" "$LEAD")" "$F2" "$VOICES" "$SELF" "$FAN" "$NOLEAD" "${F7:+ · overrides $F7}" "${IDLE:+ · not used under this lead: $IDLE}"
     ;;
   field)
     [ $# -eq 3 ] || _usage

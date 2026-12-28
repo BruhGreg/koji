@@ -227,12 +227,12 @@ case "$SKILL" in
       1 'exit 78 ;;'
       1 'exit 79 ;;'
       2 'koji-dispatch-abort'
-      # The families come from the helpers, never re-derived: review-legs once,
+      # The families come from the helpers, never re-derived: final-legs (Steps 1, 2),
       # fanout at the plan and at an angle's dispatch, every first-pass prompt
       # from koji-angle-prompt, the ring's targets from the synthesizer, and the
       # one provider resolver for the one-voice slot (Step 3) and each outside
       # cross leg (4c).
-      1 'koji-duet-backend review-legs "$RUN_DIR/duet-setup"'
+      2 'koji-duet-backend final-legs "$RUN_DIR/duet-setup"'
       2 'koji-duet-backend fanout "$RUN_DIR/duet-setup"'
       2 'koji-angle-prompt "$RUN_DIR"'
       1 '--targets "$RUN_DIR/"'

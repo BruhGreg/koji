@@ -3,7 +3,7 @@
 #
 # Usage: koji-duet-backend <plan-round|impl-gate|review-b> [setup-file]
 #        koji-duet-backend provider <record> | b-provider <run-dir>   (see below)
-#        koji-duet-backend outside-legs|gate-legs|review-legs|fanout …  (the legs, below)
+#        koji-duet-backend outside-legs|gate-legs|review-legs|final-legs|fanout …  (the legs, below)
 #
 # The legs (0.13.0; any lead since 0.15.0). Each prints ONE LEG PER LINE — zsh never word-splits a
 # variable, so a caller loops with `while IFS= read -r LEG`, never `for x in $L`.
@@ -23,6 +23,9 @@
 #       both → $LEAD_CLI + the outside legs; claude-then-codex → $LEAD_CLI (its
 #       confirm runs the outside legs)
 #   review-legs <setup-file>   claude → $LEAD_CLI-b; otherwise the outside legs
+#   final-legs <setup-file>    every leg of the final review: $LEAD_CLI, then review-legs.
+#       lead=off leaves the lead out when two outside voices can run; else it
+#       stays, plus one stderr line saying why.
 #   fanout <setup-file> <leg>  how <leg> reviews at the final review; <leg> is
 #       claude|claude-b|agy|agy-b|codex|codex-b|outside, and a -b other than
 #       $LEAD_CLI-b → exit 2. $LEAD_CLI is the lead's review; every other leg
@@ -98,6 +101,7 @@ b-provider   who filled /duet-review's slot B: agy | codex | claude | none
        koji-duet-backend outside-legs <setup-file> | outside-legs --voices one|both|agy|codex|claude
        koji-duet-backend gate-legs <setup-file>
        koji-duet-backend review-legs <setup-file>
+       koji-duet-backend final-legs <setup-file>
        koji-duet-backend fanout <setup-file> <claude|claude-b|agy|agy-b|codex|codex-b|outside>
 The leg subcommands print one leg per line (outside, agy, codex, or the
 lead's CLI and CLI-b); fanout prints single, an effort, or session.
@@ -169,7 +173,7 @@ _outside_legs() {   # _outside_legs <one|both|agy|codex|claude>
   printf 'outside\n'
 }
 case "$CONTEXT" in
-  outside-legs|gate-legs|review-legs)
+  outside-legs|gate-legs|review-legs|final-legs)
     _need_lead
     if [ "$CONTEXT" = outside-legs ] && [ "$SETUP_FILE" = --voices ]; then
       case "${3:-}" in one|both|agy|codex|claude) _outside_legs "$3"; exit 0 ;; esac
@@ -181,7 +185,7 @@ case "$CONTEXT" in
     STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)
     VOICES=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)
     case "$CONTEXT:$TUPLE" in
-      gate-legs:*[,\|]critic=*|review-legs:*[,\|]critic=*) printf 'koji-duet-backend: the critic= option works in /duet-plan only — ignored here\n' >&2 ;;
+      gate-legs:*[,\|]critic=*|review-legs:*[,\|]critic=*|final-legs:*[,\|]critic=*) printf 'koji-duet-backend: the critic= option works in /duet-plan only — ignored here\n' >&2 ;;
     esac
     case "$CONTEXT:$STRATEGY" in
       outside-legs:claude) ;;
@@ -190,6 +194,13 @@ case "$CONTEXT" in
       gate-legs:claude-then-codex) _outside_legs "$VOICES" >/dev/null; printf '%s\n' "$LEAD_CLI" ;;   # the confirm's legs: say now when the pair cannot run
       gate-legs:both) OUT=$(_outside_legs "$VOICES"); printf '%s\n%s\n' "$LEAD_CLI" "$OUT" ;;
       review-legs:claude) printf '%s-b\n' "$LEAD_CLI" ;;
+      final-legs:*)
+        if [ "$STRATEGY" = claude ]; then OUT="$LEAD_CLI-b"; else OUT=$(_outside_legs "$VOICES"); fi
+        case "$TUPLE," in *[,\|]lead=off,*)
+          if [ "$(printf '%s\n' "$OUT" | wc -l)" -ge 2 ]; then printf '%s\n' "$OUT"; exit 0; fi
+          printf 'koji-duet-backend: lead=off needs two outside voices — the lead reviews too\n' >&2 ;;
+        esac
+        printf '%s\n%s\n' "$LEAD_CLI" "$OUT" ;;
       *) _outside_legs "$VOICES" ;;
     esac
     exit 0 ;;

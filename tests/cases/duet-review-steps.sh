@@ -323,6 +323,83 @@ test_one_lead_angle_takes_its_own_effort() {
   done
 }
 
+_off_plan() {   # _off_plan <shell> — the plan block with lead=off, both voices installed
+  _setup; echo 'codex|xhigh|max|opus|both|none|lead=off' > "$TMP/run/duet-setup"
+  if [ -n "${2:-}" ]; then _big "$2"; else printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"; fi
+  RC=0; ( export KOJI RUN_DIR="$TMP/run" PATH="$TMP/voices:$PATH"; cd "$TMP/proj" && "$1" "$TMP/plan.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$1: $(cat "$TMP/out")"
+}
+_in() {   # _in <shell> <script> [VAR=value ...] — a later block, in the project (the tree must match calls.fp)
+  local sh="$1" script="$2"; shift 2; RC=0
+  ( export KOJI RUN_DIR="$TMP/run" BASE="" HEAD_SHA=""; [ "$#" = 0 ] || export "$@"; cd "$TMP/proj" && "$sh" "$script" ) > "$TMP/out" 2>&1 || RC=$?
+}
+
+test_lead_off_runs_the_final_review_without_the_lead() {
+  local sh
+  _proj; _cut_plan; _cut "### 2d. On each notification: collect that call" 2 "$TMP/sc.sh"; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"
+  _cut "### 4a. Write the cross legs" 1 "$TMP/c4a.sh"; _cut "## Step 6 — Output" 1 "$TMP/s6.sh"
+  mkdir -p "$TMP/voices"; for sh in agy claude codex; do printf '#!/bin/sh\nexit 1\n' > "$TMP/voices/$sh"; chmod +x "$TMP/voices/$sh"; done
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _off_plan "$sh"
+    assert_eq "$(printf 'agy\ncodex')" "$(cat "$TMP/run/legs")" "$sh"; assert_eq "$(printf 'agy single\ncodex single')" "$(cat "$TMP/run/calls")" "$sh"
+    assert_file_not_contains "claude" "$TMP/run/shapes"; [ ! -e "$TMP/run/claude.prompt" ]; assert_exit 0 $? "$sh: no lead prompt"
+    # One voice on quota: the lead did not review, so the answer of the other voice covers nothing.
+    printf '[%s]' "$(_f high 1 bug)" > "$TMP/run/agy.json"; echo QUOTA > "$TMP/run/codex.failed"
+    _in "$sh" "$TMP/sc.sh"; assert_file_contains "BACKOFF 1/2" "$TMP/out" "$sh: $(cat "$TMP/out")"; assert_file_contains "re-run: codex/single" "$TMP/out"
+    # Another failure is final: one voice is left, and it says so.
+    rm "$TMP/run"/*.wake.* "$TMP/run/calls.waits"; echo ERROR > "$TMP/run/codex.failed"
+    _in "$sh" "$TMP/sc.sh"; assert_file_contains "DONE: agy/single" "$TMP/out"
+    _in "$sh" "$TMP/s3.sh"; assert_file_contains "First-pass verdict: CONTESTED" "$TMP/out" "$sh: no one else checks this HIGH"
+    : > "$TMP/run/cross-calls"; _in "$sh" "$TMP/s6.sh"; assert_file_contains "Families: agy | unavailable: codex" "$TMP/out" "$sh: $(cat "$TMP/out")"
+    # Both answer: each checks the other's findings, and the lead is in neither step.
+    rm "$TMP/run/codex.failed" "$TMP/run/cross-calls"; printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/codex.json"
+    _in "$sh" "$TMP/sc.sh"; assert_file_contains "DONE: agy/single codex/single" "$TMP/out"
+    _in "$sh" "$TMP/s3.sh"; assert_file_contains "(cross_review_required=true)" "$TMP/out"
+    _in "$sh" "$TMP/c4a.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+    assert_eq "$(printf 'agy cross\ncodex cross')" "$(cat "$TMP/run/cross-calls")" "$sh"
+    _in "$sh" "$TMP/s6.sh"; assert_file_contains "Families: agy, codex | unavailable: none" "$TMP/out"
+  done
+}
+
+test_lead_off_with_no_answer_names_the_way_back() {
+  local sh
+  _proj; _cut_plan; _cut "### 2d. On each notification: collect that call" 2 "$TMP/sc.sh"
+  mkdir -p "$TMP/voices"; for sh in agy claude codex; do printf '#!/bin/sh\nexit 1\n' > "$TMP/voices/$sh"; chmod +x "$TMP/voices/$sh"; done
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _off_plan "$sh"; echo TIMEOUT > "$TMP/run/agy.failed"; echo ERROR > "$TMP/run/codex.failed"
+    _in "$sh" "$TMP/sc.sh"; assert_file_contains "NONE: no call answered" "$TMP/out"
+    assert_file_contains "start a new review with lead=on" "$TMP/out"; assert_file_not_contains "final-setup" "$TMP/out"
+    : > "$TMP/run/embedded"; _in "$sh" "$TMP/sc.sh"
+    assert_file_contains 'koji-run-record final-setup "<the /duet-impl run' "$TMP/out" "$sh: inside /duet-impl"; assert_file_contains "repeat Step 3b" "$TMP/out"
+    echo QUOTA > "$TMP/run/agy.failed"; echo 2 > "$TMP/run/calls.waits"
+    _in "$sh" "$TMP/sc.sh"; assert_file_contains "NONE: no call answered" "$TMP/out" "$sh: the cap ends the wait"
+    printf 'agy cross\n' > "$TMP/run/cross-calls"; echo ERROR > "$TMP/run/agy.cross.failed"; cp "$TMP/run/calls.fp" "$TMP/run/cross-calls.fp"
+    _in "$sh" "$TMP/sc.sh" CALLS="$TMP/run/cross-calls"
+    assert_file_contains "NONE: no call answered" "$TMP/out"; assert_file_not_contains "lead=" "$TMP/out" "$sh: a cross step has a first pass"
+    echo claude >> "$TMP/run/legs"; _in "$sh" "$TMP/sc.sh"; assert_file_not_contains "lead=" "$TMP/out" "$sh: the lead was a reviewer"
+  done
+}
+
+test_lead_off_waits_for_each_file_group() {
+  local sh n
+  _proj; _cut_plan; _cut "### 2d. On each notification: collect that call" 2 "$TMP/sc.sh"; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"
+  mkdir -p "$TMP/voices"; for sh in agy claude codex; do printf '#!/bin/sh\nexit 1\n' > "$TMP/voices/$sh"; chmod +x "$TMP/voices/$sh"; done
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    _off_plan "$sh" 3
+    assert_eq "$(printf '%s\n' agy\ 1 agy\ 2 agy\ 3 codex\ 1 codex\ 2 codex\ 3)" "$(cat "$TMP/run/calls")" "$sh"
+    for n in 1 2 3; do echo '[]' > "$TMP/run/agy-angle-$n.json"; echo '[]' > "$TMP/run/codex-angle-$n.json"; done
+    rm "$TMP/run/codex-angle-2.json"; echo QUOTA > "$TMP/run/codex-angle-2.failed"
+    _in "$sh" "$TMP/sc.sh"; assert_file_contains "BACKOFF 1/2" "$TMP/out" "$sh: agy read group 2, no one else did: $(cat "$TMP/out")"
+    assert_file_contains "re-run: codex/2" "$TMP/out"
+    rm "$TMP/run"/*.wake.*; echo 2 > "$TMP/run/calls.waits"; _in "$sh" "$TMP/sc.sh"; assert_file_contains "DONE:" "$TMP/out" "$sh: the cap"
+    _in "$sh" "$TMP/s3.sh"; assert_file_contains "First-pass verdict: PASS" "$TMP/out" "$sh: $(cat "$TMP/out")"
+    rm "$TMP/run/agy-angle-2.json"; echo ERROR > "$TMP/run/agy-angle-2.failed"; _in "$sh" "$TMP/s3.sh"; assert_file_contains "First-pass verdict: REJECT" "$TMP/out" "$sh: no one read group 2"
+  done
+}
+
 test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   local sh
   _proj; _cut_plan; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"; _cut "### 4c." 1 "$TMP/4c.sh"; _cut "## Step 6 — Output" 1 "$TMP/s6.sh"

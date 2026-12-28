@@ -317,6 +317,27 @@ test_lead_angle_efforts() {
   _ds resolve "$t" lead >/dev/null 2>&1; assert_exit 2 $? "lead needs an angle"
 }
 
+test_lead_off() {
+  local p t='codex|xhigh|max|opus|both|none' o; p="$(_with_fake_clis agy codex claude)"
+  assert_eq "$t|agy=gemini-4-neon:high,lead=off" "$(_ds validate "$t|agy=gemini-4-neon:high,lead=off")"
+  assert_eq "$t" "$(_ds validate "$t|lead=on")" "on is the default"
+  assert_eq "$t|agy=gemini-4-neon:high,lead.4=high" "$(_ds validate "$t|agy=gemini-4-neon:high,lead=on,lead.4=high")"
+  assert_eq "$t|agy=gemini-4-neon:high" "$(_ds merge "$t|lead=off,agy=gemini-4-neon:high" '||||||lead=on')" "on removes a saved off"
+  assert_eq "$t|agy=gemini-4-neon:high,lead=off" "$(_ds merge "$t|agy=gemini-4-neon:high" '||||||lead=off')"
+  for o in lead= lead=no lead=opus:high lead=off,lead=on; do _ds validate "$t|$o" >/dev/null && _fail "$o was accepted" || _ok; done
+  assert_eq "lead max opus 1800" "$(_ds resolve "$t|lead=off" arbiter)" "the lead still rules"
+  assert_eq "lead max opus 1800" "$(_ds resolve "$t|lead=off,arbiter=lead" arbiter)"
+  assert_eq "agy high gemini-4-neon 1800" "$(_ds resolve "$t|lead=off,arbiter=agy:gemini-4-neon:high" arbiter)"
+  assert_contains "· final review without the lead · overrides lead=off" "$(PATH="$p" _ds summary "$t|lead=off")"
+  assert_contains "· final review without the lead" "$(PATH="$p" KOJI_LEAD_FAMILY=gpt _ds summary "$t|lead=off")"
+  assert_not_contains "without the lead" "$(PATH="$p" _ds summary "$t")"
+  for o in 'codex|xhigh|max|opus|one|none' 'codex|xhigh|max|opus|agy|none' 'claude|xhigh|max|opus|both|none'; do
+    assert_contains "lead=off not used (it needs two outside voices)" "$(PATH="$p" _ds summary "$o|lead=off")" "$o"
+  done
+  mkdir -p "$TMP/off-excl"; echo "$t|lead=off" > "$TMP/off-excl/duet-setup"; echo gpt > "$TMP/off-excl/exclude-families"
+  assert_contains "lead=off not used" "$(PATH="$p" _ds summary "$TMP/off-excl/duet-setup")" "an excluded family, as final-legs"
+}
+
 test_summary_names_the_options_this_lead_cannot_use() {
   # 2026-12-27: claude.4=high:1800 under a Claude lead looked accepted and did nothing.
   local p; p="$(_with_fake_clis agy codex claude)"

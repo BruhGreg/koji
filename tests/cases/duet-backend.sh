@@ -243,7 +243,7 @@ test_a_named_provider_is_the_only_outside_leg() {
   assert_eq "agy"          "$(PATH="$p" "$BE" outside-legs --voices agy)" "from a phrase (/triangulate)"
   assert_eq "high"   "$(printf 'codex|max|xhigh|opus|codex|agy:max+codex:high\n' > "$TMP/duet-setup"; "$BE" fanout "$TMP/duet-setup" codex)" "it fans out like a pinned leg of the pair"
   # Not installed, or the lead's own CLI: stop. Never another provider.
-  for c in outside-legs gate-legs review-legs; do
+  for c in outside-legs gate-legs review-legs final-legs; do
     for v in "$(_clis agy):codex:not on PATH" "$p:claude:cannot be an outside voice of this run"; do
       printf 'codex|max|xhigh|opus|%s|auto\n' "$(printf '%s' "$v" | awk -F: '{print $(NF-1)}')" > "$TMP/duet-setup"
       rc=0; PATH="${v%:*:*}" "$BE" "$c" "$TMP/duet-setup" > "$TMP/be.out" 2> "$TMP/be.err" || rc=$?
@@ -261,7 +261,7 @@ test_a_named_provider_is_the_only_outside_leg() {
 
 test_the_critic_option_is_named_as_ignored_at_gates_and_reviews() {
   local p c; p=$(_clis agy codex)
-  for c in gate-legs review-legs; do
+  for c in gate-legs review-legs final-legs; do
     _legs "$p" 'both|max|xhigh|opus|one|auto|critic=agy:claude-opus-5-5:high' "$c" >/dev/null
     assert_contains "works in /duet-plan only — ignored here" "$(cat "$TMP/be.err")" "$c"
     _legs "$p" 'both|max|xhigh|opus|one|auto' "$c" >/dev/null
@@ -279,7 +279,7 @@ test_legs_are_one_per_line() {
 
 test_legs_with_lost_setup_are_exit_3() {
   local c rc
-  for c in outside-legs gate-legs review-legs; do
+  for c in outside-legs gate-legs review-legs final-legs; do
     rc=0; "$BE" "$c" "$TMP/no-such-setup" >/dev/null 2>&1 || rc=$?
     assert_exit 3 "$rc" "$c, missing file"
     printf 'bogus\n' > "$TMP/bad-setup"
@@ -404,6 +404,40 @@ test_both_voices_are_the_pair_the_lead_allows() {
   assert_eq "outside" "$(_lp codex "$p" one)" "one voice is the walk under any lead"
 }
 
+# _fl <PATH> <tuple> [VAR=value ...] — final-legs, space-joined
+_fl() {
+  local p="$1"; printf '%s\n' "$2" > "$TMP/duet-setup"; shift 2
+  env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID -u KOJI_LEAD_FAMILY \
+    KOJI_STATE_DIR="$TMP/state" "$@" PATH="$p" "$BE" final-legs "$TMP/duet-setup" 2>"$TMP/be.err" | paste -sd ' ' -
+}
+
+test_final_legs_leave_the_lead_out_only_when_two_voices_can_run() {
+  local p s v on off f='max|xhigh|opus'; p=$(_clis agy codex claude)
+  while read -r s v on off; do
+    assert_eq "$(printf '%s' "$on" | tr , ' ')" "$(_fl "$p" "$s|$f|$v|auto|agy=gemini-4-neon:high")" "$s/$v"
+    assert_eq "" "$(cat "$TMP/be.err")" "$s/$v"
+    assert_eq "$(printf '%s' "$off" | tr , ' ')" "$(_fl "$p" "$s|$f|$v|auto|agy=gemini-4-neon:high,lead=off")" "$s/$v, lead=off"
+    case "$off" in *claude*) assert_eq "koji-duet-backend: lead=off needs two outside voices — the lead reviews too" "$(cat "$TMP/be.err")" "$s/$v" ;;
+      *) assert_eq "" "$(cat "$TMP/be.err")" "$s/$v" ;; esac
+  done <<'TABLE'
+codex both claude,agy,codex agy,codex
+both both claude,agy,codex agy,codex
+claude-then-codex both claude,agy,codex agy,codex
+codex one claude,outside claude,outside
+codex codex claude,codex claude,codex
+claude both claude,claude-b claude,claude-b
+TABLE
+  local t="codex|$f|both|auto|lead=off"
+  assert_eq "agy claude" "$(_fl "$p" "$t" CODEX_THREAD_ID=t)" "a Codex lead: its own pair"
+  assert_eq "codex claude" "$(_fl "$p" "$t" KOJI_LEAD_FAMILY=gemini)" "agy on Gemini"
+  assert_eq "claude outside" "$(_fl "$(_clis agy)" "$t")" "one CLI is missing"
+  assert_contains "codex is not on PATH" "$(cat "$TMP/be.err")"; assert_contains "the lead reviews too" "$(cat "$TMP/be.err")"
+  echo gpt > "$TMP/exclude-families"; f="$(_fl "$p" "$t")"; rm "$TMP/exclude-families"
+  assert_eq "claude outside" "$f" "an author's family is excluded"; assert_contains "the lead reviews too" "$(cat "$TMP/be.err")"
+  assert_eq "agy codex" "$(_legs "$p" "$t" gate-legs)" "the gates never read it"
+  assert_eq "claude agy codex" "$(_legs "$p" "${t/codex|/both|}" gate-legs)"
+}
+
 test_the_pair_follows_outside_order_and_a_missing_cli_falls_back() {
   local p; p=$(_clis agy codex claude)
   KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-config" set outside_order claude,agy,codex >/dev/null
@@ -428,7 +462,7 @@ test_the_claude_voice_never_fans_out() {
 test_an_unknown_lead_fails_the_leg_subcommands_but_not_provider() {
   local c rc
   printf 'both|max|xhigh|opus|both|auto\n' > "$TMP/duet-setup"
-  for c in outside-legs gate-legs review-legs; do
+  for c in outside-legs gate-legs review-legs final-legs; do
     rc=0; _ld bogus "$BE" "$c" "$TMP/duet-setup" >/dev/null 2>"$TMP/be.err" || rc=$?
     assert_exit 1 "$rc" "$c under an unknown lead"
     assert_eq 1 "$(grep -c . "$TMP/be.err")" "$c: one stderr line"
