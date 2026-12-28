@@ -119,3 +119,20 @@ test_high_evidence_fields_when_supplied() {
     assert_eq 1 "$(_fc "[$base,\"$field\":[]}]")" "malformed $field"
   done
 }
+
+test_a_repeated_key_is_refused_in_every_mode() {
+  # Python keeps the last one: high, then low, would pass as low. Lead replies come here too, never through the classifier.
+  local n=0 mode body rc
+  while IFS='~' read -r mode body; do
+    n=$((n+1)); rc=0; printf '%s' "$body" > "$TMP/rk.json"
+    # shellcheck disable=SC2086
+    "$KOJI/bin/koji-duet-findings-check" $mode "$TMP/rk.json" 2> "$TMP/rk.err" || rc=$?
+    assert_exit 1 "$rc" "$body"; assert_file_contains "repeated key" "$TMP/rk.err"
+  done <<'ROWS'
+~[{"severity":"high","file":"a","line":1,"category":"race","description":"Loses edits","severity":"low"}]
+--cross~[{"fingerprint":"a:1:bug","verdict":"AGREE-HIGH","verdict":"DISAGREE"}]
+--consult~[{"fingerprint":"a:1:bug","verdict":"RECONFIRM","verdict":"WITHDRAW"}]
+--arbiter~[{"fingerprint":"a:1:bug","ruling":"fix","reason":"x","ruling":"accept"}]
+ROWS
+  assert_eq 4 "$n"
+}

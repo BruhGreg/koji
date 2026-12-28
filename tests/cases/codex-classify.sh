@@ -303,13 +303,13 @@ $b" "[$a]
 [$b]" "$b
 [$a]" "[{\"severity\":\"low\",$FA,\"description\":\"a \\| b\"}] $b"; do
     n=$((n+1)); out="$(_run "ls$n" "$r" '' 0 --json-out "$TMP/ls$n.json" --note-out "$TMP/ls$n.note")"; assert_eq EMPTY "$out" "case $n"
-    assert_file_contains "a finding outside the array" "$TMP/ls$n.note" "case $n"
+    assert_file_contains "an entry outside the array" "$TMP/ls$n.note" "case $n"
   done
-  r="[{\"severity\":\"high\",$FA,\"description\":\"x\",\"severity\":\"low\"}]"; out="$(_run rk "$r" '' 0 --note-out "$TMP/rk.note")"; assert_eq EMPTY "$out" "two severities"
-  assert_file_contains "repeated key" "$TMP/rk.note"
-  r='[{"fingerprint":"a:1:bug","verdict":"RECONFIRM","guidance":"x","verdict":"WITHDRAW"}]'; out="$(_run rv "$r" '' 0)"; assert_eq EMPTY "$out" "two verdicts"
+  for r in '[] [{"fingerprint":"b:7:race","verdict":"AGREE-HIGH"}]' '[{"fingerprint":"a:1:bug","ruling":"accept"}] {"fingerprint":"b:7:race","ruling":"fix"}'; do
+    out="$(_run lv "$r" '' 0)"; assert_eq EMPTY "$out" "a second array of a cross-review, or a ruling after it"
+  done
   # Text that only talks about the key is not a finding.
-  r="I set \"severity\" by impact. [$a] Done [ok]."; out="$(_run tk "$r" '' 0)"; assert_eq OK "$out" "in the prose"
+  r="I set \"severity\" by impact. [$a] Done [ok]. Notes on \"severity\": based on impact."; out="$(_run tk "$r" '' 0)"; assert_eq OK "$out" "in the prose"
   r="[{\"severity\":\"low\",$FA,\"description\":\"drops \\\"severity\\\": high\"}]"; out="$(_run te "$r" '' 0)"; assert_eq OK "$out" "quoted inside a description"
 }
 

@@ -118,26 +118,22 @@ if not m:
         sys.stdout.write('no closing bracket'); sys.exit(3)
     sys.exit(1)
 s = m.group(0)
-SEVERITY = r'"severity"\s*:'
+KIND = r'[{,]\s*"(?:severity|verdict|ruling)"\s*:'   # one for each finding, assessment or ruling; prose has no { or , before it
 def objects(v):
     return isinstance(v, list) and all(isinstance(e, dict) for e in v)
-def once(pairs):   # Python keeps the last of a repeated key: a second severity could lower a HIGH
-    if len(dict(pairs)) != len(pairs):
-        raise ValueError('repeated key')
-    return dict(pairs)
 def first(t):   # the whole slice, else its first complete value (prose after it may hold a `]`)
     try:
-        return json.loads(t, object_pairs_hook=once), t
+        return json.loads(t), t
     except ValueError:
-        v, end = json.JSONDecoder(object_pairs_hook=once).raw_decode(t)
+        v, end = json.JSONDecoder().raw_decode(t)
         return v, t[:end]
 def done(v, text, code):
     # An empty array is a clean review only when the reply holds no finding:
     # else it is a `[]` or `- [ ]` in the prose, or a reply cut off after one.
     if not v and '"severity"' in raw:
         sys.stdout.write('an empty array, but the reply holds findings'); sys.exit(3)
-    if len(re.findall(SEVERITY, raw)) != len(re.findall(SEVERITY, text)):   # a second array, or an object after it
-        sys.stdout.write('a finding outside the array'); sys.exit(3)
+    if len(re.findall(KIND, raw)) != len(re.findall(KIND, text)):   # a second array, or an object after it
+        sys.stdout.write('an entry outside the array'); sys.exit(3)
     sys.stdout.write(text); sys.exit(code)
 try:
     v, text = first(s)
@@ -182,6 +178,10 @@ def ends_value(t, i):   # i: just after the quote
     if closed and t[i:i+1] == ',':
         return bool(KEY.match(t, i + 1) or NEXT.match(t, i + 1))
     return closed and t[i:i+1] == ']'
+def once(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError('repeated key')
+    return dict(pairs)
 def keys(x):
     if isinstance(x, dict):
         return len(x) + sum(map(keys, x.values()))
