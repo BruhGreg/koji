@@ -318,8 +318,44 @@ test_final_unattended_fix_rulings_of_round_two_are_not_applied() {
   printf '[%s]' "$H3_FIX" > "$TMP/run/arbiter-2.json"
   _run "$TMP/3c-3.sh"
   assert_file_contains "take option 3, then Record with CHOICE=as-is" "$TMP/out" "two rounds are the limit"
+  assert_file_not_contains "CHOICE=apply" "$TMP/out" "a HIGH: applying it cannot help"
   CHOICE=apply _run "$TMP/3c-4.sh"
-  assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "a fix no one reviewed never passes, whatever CHOICE says"
+  assert_eq "REJECT (1 applied fix(es) not reviewed) (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "a HIGH fix no one reviewed never passes, whatever CHOICE says"
+  assert_file_contains '`d.txt:4:bug` [high] applied, not reviewed' "$TMP/run/final-fixes.md" "but the record says what was done"
+}
+
+test_final_unattended_applied_mediums_are_recorded_as_applied() {
+  local m='{"severity":"medium","file":"d.txt","line":4,"category":"perf","description":"m4"}'
+  _unattended_round_one "[$H3]" "[$H3_FIX,$M1_OK]"
+  assert_file_not_contains "CHOICE=apply" "$TMP/out" "round 1: one more reviewed round comes first"
+  "$KL" next "$TMP/run" final >/dev/null
+  _run "$TMP/3c-1.sh"
+  _reviewed 2; printf '[%s]' "$m" > "$TMP/run/findings-final-fixes-2-attempt-0.json"
+  _run "$TMP/3c-2.sh"
+  printf '[{"fingerprint":"d.txt:4:perf","ruling":"fix","reason":"cheap","fix":"cache it"}]' > "$TMP/run/arbiter-2.json"
+  _run "$TMP/3c-3.sh"
+  assert_file_contains "take option 3, then Record with CHOICE=as-is" "$TMP/out" "the default stays"
+  assert_file_contains "Only if the owner asked in advance to apply such rulings: option 1, then Record with CHOICE=apply" "$TMP/out"
+  CHOICE=as-is _run "$TMP/3c-4.sh"
+  assert_file_contains '`d.txt:4:perf` [medium] open' "$TMP/run/final-fixes.md" "not applied: open"
+  ( cd "$P" && "$KOJI/bin/koji-final-bound" "$TMP/run" before-apply ) > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  printf 'cached\n' >> "$P/a.txt"
+  CHOICE=apply _run "$TMP/3c-4.sh"
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains '`d.txt:4:perf` [medium] applied, not reviewed' "$TMP/run/final-fixes.md"
+  assert_eq "PASS after 2 fix round(s) (1 applied fix(es) not reviewed) (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
+}
+
+test_final_unattended_unreviewed_fixes_stay_open_whatever_the_ruling() {
+  _final_fixture
+  _run "$TMP/3c-1.sh"
+  _run "$TMP/3c-2.sh"   # the review of the fixes did not run
+  : > "$TMP/run/unattended"
+  printf '[{"fingerprint":"final fixes 1:0:unreviewed","ruling":"fix","reason":"x","fix":"y"},%s]' "$M1_OK" > "$TMP/run/arbiter-1.json"
+  _run "$TMP/3c-3.sh"
+  CHOICE=apply _run "$TMP/3c-4.sh"
+  assert_file_contains '[high] open: The fixes are not verified' "$TMP/run/final-fixes.md" "a ruling cannot verify them"
+  assert_eq "REJECT (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
 }
 
 test_final_unattended_high_without_a_ruling_stays_open() {

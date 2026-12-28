@@ -1464,6 +1464,8 @@ fixes = [f for f in items if f.get('ruling') == 'fix']
 if os.path.exists(sys.argv[3]):
     print('Unattended run: do not ask — ' + ('take option 2, one more fix round' if fixes and sys.argv[4] == '1' else
                                              'take option 3, then Record with CHOICE=as-is'))
+    if fixes and sys.argv[4] != '1' and not any(f['severity'] == 'high' for f in fixes):
+        print('Only if the owner asked in advance to apply such rulings: option 1, then Record with CHOICE=apply')
 else:
     print('Recommended: option %d' % (2 if any(f['severity'] == 'high' for f in fixes) else 1))
 PY
@@ -1494,10 +1496,12 @@ for k in range(1, n + 1):
         r = x.get('ruling', 'no ruling')
         if x['fingerprint'] in sent:
             continue   # fixed and reviewed in round k+1
-        state = ('open' if unattended and (r == 'fix' or x.get('category') == 'unreviewed') else   # no one chose to ship them
-                 'applied, not reviewed' if (k == n and choice == 'apply' and r == 'fix') else
+        applied = k == n and choice == 'apply' and r == 'fix'
+        state = ('open' if unattended and x.get('category') == 'unreviewed' else   # no one chose to ship them
+                 'applied, not reviewed' if applied else
                  'accepted risk' if r == 'accept' else 'covered' if r == 'covered' else 'open')
-        open_high += state == 'open' and x.get('severity') == 'high'
+        # Unattended, a HIGH whose fix no one reviewed still blocks: the label says what was done, not that it passed.
+        open_high += x.get('severity') == 'high' and (state == 'open' or unattended and applied)
         unchecked += state == 'applied, not reviewed'
         lines.append('- round %d `%s` [%s] %s: %s%s' % (k, x['fingerprint'], x.get('severity'), state,
                      x.get('description'), ' (%s)' % x['reason'] if x.get('reason') else ''))
