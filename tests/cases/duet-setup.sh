@@ -339,7 +339,11 @@ test_lead_off() {
   assert_contains "fan-out agy:high (file" "$(PATH="$p" KOJI_LEAD_FAMILY=gpt _ds summary 'codex|xhigh|max|opus|both|claude:max+agy:high|lead=off')" "a Codex lead"
   # Asking for the lead's angles over a saved lead=off brings the lead back.
   assert_eq 'codex|xhigh|max|opus|both|claude' "$(_ds merge "$t|lead=off" '|||||claude')"
-  assert_eq 'codex|xhigh|max|opus|both|claude:max+agy|agy=gemini-4-neon:high' "$(_ds merge 'codex|xhigh|max|opus|both|agy|lead=off,agy=gemini-4-neon:high' '|||||+claude:max')"
+  assert_eq 'codex|xhigh|max|opus|both|claude:max+agy|agy=gemini-4-neon:high' "$(_ds merge "$t|lead=off,agy=gemini-4-neon:high" '|||||claude:max+agy')"
+  assert_eq 'codex|xhigh|max|opus|both|codex:high' "$(KOJI_LEAD_FAMILY=gpt _ds merge "$t|lead=off" '|||||codex:high')" "a Codex lead, by its own name"
+  assert_eq 'codex|xhigh|max|opus|both|codex:high|lead=off' "$(_ds merge "$t|lead=off" '|||||codex:high')" "an outside voice under a Claude lead"
+  # "lead=off, deep review": the depth words come as a second overlay and must not undo the first.
+  assert_eq 'codex|xhigh|max|opus|both|claude|lead=off' "$(_ds merge "$(_ds merge "$t" '||||||lead=off')" '|||||+claude')"
   assert_eq 'codex|xhigh|max|opus|both|claude+agy|lead=off' "$(_ds merge 'codex|xhigh|max|opus|both|claude|lead=off' '|||||+agy')" "agy alone was asked for"
   assert_eq 'codex|xhigh|max|opus|both|claude-cli|lead=off' "$(_ds merge "$t|lead=off" '|||||claude-cli')" "the outside Claude CLI is not the lead"
   assert_eq 'codex|xhigh|max|opus|both|claude|lead=off' "$(_ds merge "$t|lead=off" '|||||claude|lead=off')" "an explicit lead=off wins"

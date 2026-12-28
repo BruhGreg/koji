@@ -296,6 +296,23 @@ REPLIES
   assert_eq EMPTY "$out" "a HIGH outside the array"
 }
 
+test_json_no_finding_is_lost_from_a_valid_array() {
+  local a='{"severity":"low","file":"a","line":1,"category":"race","description":"ok"}' b='{"severity":"high","file":"b","line":7,"category":"race","description":"Loses edits"}' n=0 r out   # out=…: bash 3.2 expands {a,b} in "$(… "{a,b}")" as an argument
+  for r in "[$a]
+$b" "[$a]
+[$b]" "$b
+[$a]" "[{\"severity\":\"low\",$FA,\"description\":\"a \\| b\"}] $b"; do
+    n=$((n+1)); out="$(_run "ls$n" "$r" '' 0 --json-out "$TMP/ls$n.json" --note-out "$TMP/ls$n.note")"; assert_eq EMPTY "$out" "case $n"
+    assert_file_contains "a finding outside the array" "$TMP/ls$n.note" "case $n"
+  done
+  r="[{\"severity\":\"high\",$FA,\"description\":\"x\",\"severity\":\"low\"}]"; out="$(_run rk "$r" '' 0 --note-out "$TMP/rk.note")"; assert_eq EMPTY "$out" "two severities"
+  assert_file_contains "repeated key" "$TMP/rk.note"
+  r='[{"fingerprint":"a:1:bug","verdict":"RECONFIRM","guidance":"x","verdict":"WITHDRAW"}]'; out="$(_run rv "$r" '' 0)"; assert_eq EMPTY "$out" "two verdicts"
+  # Text that only talks about the key is not a finding.
+  r="I set \"severity\" by impact. [$a] Done [ok]."; out="$(_run tk "$r" '' 0)"; assert_eq OK "$out" "in the prose"
+  r="[{\"severity\":\"low\",$FA,\"description\":\"drops \\\"severity\\\": high\"}]"; out="$(_run te "$r" '' 0)"; assert_eq OK "$out" "quoted inside a description"
+}
+
 test_json_prose_with_brackets_after_the_array_is_ok() {
   local out
   out="$(_run r5 'Findings:

@@ -287,8 +287,12 @@ case "${1:-}" in
     BASE="$(_validate "$2")" || exit 1
     _split "$BASE"; B1="$F1"; B2="$F2"; B3="$F3"; B4="$F4"; B5="$F5"; B6="$F6"; B7="$F7"
     _split "$3" || exit 1
-    # The lead's angles asked for over a saved lead=off: the lead reviews again. An explicit lead=off in this overlay wins.
-    case "+$F6:,$B7," in *+claude[+:]*,lead=off,*) B7=$(_options lead=on "$B7") || exit 1 ;; esac
+    # A new fan-out list that names the lead, over a saved lead=off: the lead reviews again. An explicit lead=off in
+    # this overlay wins, and `+claude` (depth words, for one run) never brings it back.
+    case ",$B7," in *,lead=off,*)
+      LC=$("$KB/koji-lead" cli 2>/dev/null) || LC=claude
+      case "$F6" in +*) ;; *) case "+$F6:" in *+claude[+:]*|*+"$LC"[+:]*) B7=$(_options lead=on "$B7") || exit 1 ;; esac ;; esac ;;
+    esac
     case "$F6" in +?*) F6="$(_fanout_add "$B6" "${F6#+}")" || exit 1 ;; esac   # `+fam…` adds to the saved list
     # "codex only" over a saved lead-only setup: without this no outside review would run.
     case "$B1:$F1:$F5" in claude::agy|claude::codex|claude::claude) F1=codex ;; esac
