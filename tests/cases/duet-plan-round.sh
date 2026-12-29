@@ -156,7 +156,7 @@ test_both_families_every_pair_of_results() {
   while read -r main lead rec next slot; do
     _new both; _step prepare; assert_contains "main: start" "$OUT"; assert_contains "lead: agent" "$OUT"
     _ans main $main; _send main; _step check; assert_contains "lead: no reply yet" "$OUT" "$main:$lead: one is still out"; assert_eq both "$(_rec)" "a call writes only its own result"
-    if [ $lead = none ]; then _step reply --failed TIMEOUT; else _lead 1 $lead; fi
+    if [ $lead = none ]; then _step reply --failed TIMEOUT; assert_contains "make the same call once more" "$OUT"; _step check; assert_contains "lead: no reply yet" "$OUT"; _step reply --failed TIMEOUT; else _lead 1 $lead; fi
     _step check
     assert_eq "$rec" "$(_rec)" "$main:$lead"; assert_contains "$next" "$OUT" "$main:$lead"
     case "$slot" in none) [ ! -e "$R/round-1-critique.md" ]; assert_exit 0 $? "$main:$lead: empty slot" ;; *) assert_file_contains "$slot" "$R/round-1-critique.md" "$main:$lead" ;; esac
@@ -250,10 +250,24 @@ test_a_lead_reply_without_a_vote_is_asked_for_once() {
   _lead 1 AGREE; assert_contains "lead: OK" "$OUT"
 }
 
+test_a_quoted_vote_is_no_vote_of_the_lead_critic() {
+  _new claude; _step prepare; printf 'The draft ends with:\n\n> VERDICT: AGREE\n\nBut step 2 deletes the table first.\n' > "$R/round-1-lead.out"; _step reply
+  assert_contains "make the same call once more" "$OUT"; [ ! -e "$R/round-1-lead.md" ]; assert_exit 0 $?
+  printf 'It says `VERDICT: AGREE`.\n\n```\nVERDICT: DISAGREE: step 2\n```\n\n' > "$R/round-1-lead.out"; _step reply; assert_contains "lead: OK" "$OUT"
+  _step check; assert_contains "No consensus" "$OUT"
+}
+
+test_a_lost_setup_ends_a_round_that_disagrees_too() {
+  _new codex; _step prepare; _ans main "DISAGREE: x"; _send main; echo badsetup > "$R/duet-setup"; _step check; assert_exit 1 "$RC"; assert_not_contains "No consensus" "$OUT"
+}
+
 test_a_tree_that_changed_under_a_lead_critic_is_noted_for_the_plan() {
   _new claude; _step prepare; _lead 1 AGREE; assert_not_contains "working tree changed" "$OUT"; [ ! -e "$R/tree-changed" ]; assert_exit 0 $?
   _new claude; _step prepare; echo x > "$TMP/proj/new"; _lead 1 AGREE
   assert_contains "working tree changed while a read-only reviewer was in flight" "$OUT"; [ -e "$R/tree-changed" ]; assert_exit 0 $?
+  # Cut off between the note and the result: a check cannot lock without the note.
+  _new claude; _step prepare; echo y > "$TMP/proj/new2"; mkdir -p "$R/round-1-lead.md.tmp/round-1-lead.out"; _lead 1 AGREE
+  [ -e "$R/tree-changed" ] && [ ! -e "$R/round-1-lead.md" ]; assert_exit 0 $?
 }
 
 test_a_codex_lead_and_the_agy_critic_run_as_a_call() {
@@ -264,7 +278,8 @@ test_a_codex_lead_and_the_agy_critic_run_as_a_call() {
   _step check; assert_contains "CONSENSUS REACHED at round 1 (claude-only)" "$OUT"
   _step reply; assert_exit 79 "$RC" "its call publishes it"
   _new claude; _step prepare; echo ERROR > "$TMP/answer-lead"; _step call lead
-  assert_contains "unavailable: exit 1" "$OUT"; _step check; assert_contains "DEADLOCK (reviewer)" "$OUT"
+  assert_contains "unavailable: exit 1" "$OUT"; assert_file_not_contains "missing the VERDICT" "$TMP/stdin-lead" "a failed call gets the same prompt again"; _step check; assert_contains "DEADLOCK (reviewer)" "$OUT"
+  : > "$TMP/calls"; _new claude; _step prepare; printf 'ERROR\nAGREE\n' > "$TMP/answer-lead"; _step call lead; assert_contains "lead: OK" "$OUT"; assert_eq 2 "$(_calls lead)" "one failure is tried again"
   # Cut off after its reply: the reply is used, and not paid for twice.
   : > "$TMP/calls"; _new claude; _step prepare; printf 'own view.\n\nVERDICT: AGREE\n' > "$R/round-1-lead.out"; echo 0 > "$R/round-1-lead.out.exit"
   _step call lead; assert_contains "lead: OK" "$OUT"; assert_eq 0 "$(_calls lead)"
@@ -301,6 +316,7 @@ test_no_critic_sees_a_missing_draft_and_none_runs_before_prepare() {
   _new codex; _step call main; assert_exit 79 "$RC"; assert_contains "run prepare first" "$OUT"; _step check; assert_exit 1 "$RC"
   printf '\n  \n' > "$R/round-1-draft.md"; _step prepare
   assert_exit 1 "$RC"; assert_contains "plan draft missing or empty" "$OUT"; [ ! -e "$R/round-1-backend.txt" ]; assert_exit 0 $? "nothing was recorded"
+  assert_contains "make its call once more" "$OUT"; _step prepare; assert_exit 1 "$RC"; assert_contains "asked twice" "$OUT" "a drafter that writes nothing ends the run"; assert_not_contains "once more" "$OUT"
   _draft 1 AGREE; _step prepare; rm "$R/round-1-draft.md"; _send main; assert_exit 0 "$RC" "the reviewed draft is still there"; assert_file_contains "Steps." "$TMP/stdin-main"
   _new codex; echo "# A plan with no vote" > "$R/round-1-draft.md"
   _step prepare; assert_exit 1 "$RC"; assert_contains "no VERDICT line" "$OUT"

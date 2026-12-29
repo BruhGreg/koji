@@ -50,7 +50,7 @@ test_start_records_the_voices_the_model_and_the_request() {
   assert_file_contains 'argue strongly for the "convention" position' "$R/round-1-claude.md.prompt"; assert_file_contains 'argue strongly for the "principled" position' "$R/round-1-codex.md.prompt"
   assert_file_contains "Also answering: agy and codex." "$R/round-1-claude.md.prompt"; assert_file_contains "Also answering: Claude and codex." "$R/round-1-agy.md.prompt"; assert_file_contains "Also answering: Claude and agy." "$R/round-1-codex.md.prompt"
   assert_contains "claude: agent general-purpose, prompt $R/round-1-claude.md.prompt; write its reply to $R/round-1-claude.md" "$OUT"
-  assert_contains "call \"$R\" codex" "$OUT"
+  assert_contains "call \"$R\" codex" "$OUT"; assert_contains "Stances: claude argues for convention, the outside voice(s) for principled" "$OUT"
 }
 
 test_one_voice_walks_the_order() {
@@ -134,7 +134,8 @@ test_another_lead_runs_its_own_voice_as_a_call() {
 }
 
 test_a_damaged_run_or_request_stops() {
-  local f; for f in voices stances question.txt; do _start; rm "$R/$f"; _step check; assert_exit 1 "$RC" "$f"; assert_contains "run state lost" "$OUT"; done
+  local f; for f in voices stances question.txt limit; do _start; rm "$R/$f"; _step check; assert_exit 1 "$RC" "$f"; assert_contains "run state lost" "$OUT"; done
+  _start STANCES=a,b; printf 'a\n' > "$R/stances"; _step check; assert_exit 1 "$RC" "half of the stances"
   _start; : > "$R/voices"; _step check; assert_exit 1 "$RC" "no voice is no round"
   _start; : > "$R/round"; _step check; assert_exit 1 "$RC" "no number"; _step finish; assert_exit 0 "$RC"; [ ! -e "$R" ]; assert_exit 0 $? "a run that never began can be cleared: $OUT"
   for f in 08 two 0; do _start ROUNDS=$f; assert_exit 1 "$RC" "ROUNDS=$f"; assert_contains "a number from 1" "$OUT"; done

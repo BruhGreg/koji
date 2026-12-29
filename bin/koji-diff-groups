@@ -195,8 +195,10 @@ def select(patch, targets, out):
     root = project_root() if outside else ""
 
     def resolve(name):   # as the diff spells it; a reviewer may add ./ or git's a/ and b/
-        short = re.sub(r"^(\./)+", "", name)
-        names = (name, short, re.sub(r"^[ab]/", "", short))
+        names = [name]
+        for n in (name, name.replace("\\", "/")):   # and a reviewer on Windows its own separator
+            short = re.sub(r"^(\./)+", "", n)
+            names += [short, re.sub(r"^[ab]/", "", short)]
         found = next((n for n in names if n in known), None)
         return found or next((outside[p] for p in (os.path.realpath(os.path.join(root, n)) for n in names) if p in outside), None)
 

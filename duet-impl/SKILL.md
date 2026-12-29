@@ -85,7 +85,7 @@ A `<!-- gate: NAME -->` marker is a place where a gate may land, not one that mu
 
 To continue the same attempt, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record resume "$RUN_DIR"` **before Step 1**. It names the gate, the attempt and the next action; each step then says what is still missing. Keep every validated reply. Check the harness for a pending call, and start one again only when its job has ended without a result. A missing file is no failure. A blocked resume never clears a gate: keep the run, resolve live jobs, then go on with 2c for an unfinished attempt. A changed lead has the separate cross-lead resume path; an interrupted embedded review has its own run folder and recovery steps.
 
-**More work after the end.** While the run folder is still there, `koji-gate segment` with a new gate name opens the run again (`koji-final bind` does too): what ended goes to `verdict-history/`, and the run needs a new final review. A blocked run, or one whose folder is gone, needs a new run with `FROM_GATE`.
+**More work after the end.** While the run folder is still there, `koji-gate segment` with a new gate name opens the run again (so does `koji-final bind`, when the run has a final review): what ended goes to `verdict-history/`, and the run needs a new final review. A blocked run, or one whose folder is gone, needs a new run with `FROM_GATE`.
 
 ## Step 1 — Identify checkpoints from the plan
 
@@ -146,7 +146,7 @@ It runs the checks that `gate_checks:` in `.koji.yaml` lists. For a check of you
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate receipt "$RUN_DIR" --check "<name>" --cmd "<cmd>" --exit <rc>
 ```
 
-Add `--expected-tests --tests <n>` when tests ran, and `--target`, `--skips` and a sanitized `--review-command` where they say more. Link a fix and each recheck with the same `--fix-id <id>` and a repeated `--finding file:line:category`. A failed, missing or stale receipt keeps the gate closed. Then write the receipts into the prompt, which lists the calls again. Files that changed since the freeze stop it: start over at 1.
+Add `--expected-tests --tests <n>` when tests ran, and `--target`, `--skips` and a sanitized `--review-command` where they say more. Link a fix and each recheck with the same `--fix-id <id>` and one `--finding file:line:category` for each finding that it covers, under every line number that it had. A failed, missing or stale receipt keeps the gate closed. Then write the receipts into the prompt, which lists the calls again. Files that changed since the freeze stop it: start over at 1.
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate refresh "$RUN_DIR"
@@ -322,7 +322,7 @@ With no open finding, record `as-is` too. It writes `final-fixes.md` (every roun
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final record "$RUN_DIR" <apply|as-is>
 ```
 
-If a final fix changed a selected external file, repeat the affected gate and Step 3b. Before you accept the result, compare the external files once more, and stop when it fails:
+If a final fix changed a selected external file, repeat Step 3b, which reads it. Before you accept the result, compare the external files once more, and stop when it fails:
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-final verify-extra "$RUN_DIR"
@@ -343,7 +343,7 @@ The run's verdict is `$RUN_DIR/final-result` when Step 3c (or a blocking gate) w
 - **PASS or PASS-WITH-NOTES**: run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --set-status "$PLAN_FILE" completed`; never write that status by hand, because the helper checks `walks:` and `pending-checks:`. On exit 2, leave `status` and name the open checks in the blockquote. Then add `implemented: <today>`, `final-review: <verdict>`, and a top blockquote: the number of reviewer passes, the verdict and `git log $START_SHA..HEAD`. Add `## Deviations from this plan` only after material drift.
 - **BLOCKED**: leave `status`. Add `executed: <today>`, `final-review: BLOCKED`. The blockquote names the blocking gate and links to `$KEPT/deferred-findings.md`, or to `$KEPT/final-result` when there is none.
 - **REJECT**: leave `status`. Add `executed: <today>`, `final-review: <verdict>`. The blockquote says that the stages ran and what is open: see `$KEPT` (`verdict.json`, `final-fixes.md`).
-- **`NO_FINAL_REVIEW`**: leave `status`. Add `executed: <today>` and `pending: review`.
+- **`NO_FINAL_REVIEW`**: leave `status`. Add `executed: <today>` and `pending: review`. The blockquote names the reviewer passes and says that the final review is pending.
 
 Under any verdict, add these lines to the blockquote when they apply. They inform and change no status: the final review decides about the cumulative diff, which still holds deferred code.
 

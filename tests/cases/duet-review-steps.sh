@@ -119,16 +119,20 @@ test_4a_writes_the_cross_list_only_when_every_prompt_is_written() {
   printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
   printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/agy-cross-targets.json"
   printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/codex-cross-targets.json"
-  mkdir "$TMP/run/codex.cross.prompt"   # its prompt cannot be written
+  mkdir "$TMP/run/codex.cross.prompt.tmp"   # its prompt cannot be written
   _run "$TMP/c4a.sh"
   assert_exit 1 "$RC" "$(cat "$TMP/out")"
   [ ! -e "$TMP/run/cross-calls" ] && _ok || _fail "no cross-calls list after a failed prompt write"
-  rmdir "$TMP/run/codex.cross.prompt"
+  rmdir "$TMP/run/codex.cross.prompt.tmp"
   _run "$TMP/c4a.sh"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "agy cross
 codex cross" "$(cat "$TMP/run/cross-calls")"
   [ ! -e "$TMP/run/cross-calls.tmp" ] && _ok || _fail "the temporary list is renamed, not left behind"
+  assert_file_contains "agy checks 1 finding(s): \"$KOJI/bin/koji-review\" call \"$TMP/run\" agy cross" "$TMP/out"
+  # 4a again: the same question keeps its answer, another one does not.
+  echo '[]' > "$TMP/run/agy.cross.json"; echo 0 > "$TMP/run/agy.cross.exit"; _run "$TMP/c4a.sh"; [ -e "$TMP/run/agy.cross.json" ]; assert_exit 0 $?
+  printf '[%s]' "$(_f high 1 bug)" > "$TMP/run/agy-cross-targets.json"; _run "$TMP/c4a.sh"; [ ! -e "$TMP/run/agy.cross.json" ] && [ ! -e "$TMP/run/agy.cross.exit" ]; assert_exit 0 $?
 }
 
 test_4a_cross_prompt_carries_the_rules_after_known_issues_and_the_disagree_label() {
@@ -427,7 +431,7 @@ test_lead_off_with_no_answer_names_the_way_back() {
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
     _off_plan "$sh"; echo TIMEOUT > "$TMP/run/agy.failed"; echo ERROR > "$TMP/run/codex.failed"
-    _in "$sh" "$TMP/sc.sh"; assert_file_contains "NONE: no call answered" "$TMP/out"
+    _in "$sh" "$TMP/sc.sh"; assert_file_contains "NONE: no call answered" "$TMP/out"; assert_exit 1 "$RC" "$sh: no verdict"
     assert_file_contains "start a new review with lead=on" "$TMP/out"; assert_file_not_contains "final-setup" "$TMP/out"
     : > "$TMP/run/embedded"; _in "$sh" "$TMP/sc.sh"
     assert_file_contains '/bin/koji-run-record" final-setup "<the /duet-impl run' "$TMP/out" "$sh: inside /duet-impl"; assert_file_contains "repeat Step 3b" "$TMP/out"
@@ -500,7 +504,7 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out"
   rm "$TMP/run"/*.failed "$TMP/run"/*-angle-*.json
   echo '[]' > "$TMP/run/agy-angle-1.json"; printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-angle-3.json"
-  _run "$TMP/s3.sh"
+  rm "$TMP/run/verdict.json"; _run "$TMP/s3.sh"   # another review
   assert_file_contains "First-pass verdict: REJECT  (cross_review_required=false)" "$TMP/out" "$(cat "$TMP/out")"
   assert_file_contains '"unread_groups": [' "$TMP/run/verdict.json"
   assert_eq "[]" "$(tr -d ' \n' < "$TMP/run/agy-cross-targets.json")" "no cross-review of a review that must run again"
@@ -511,7 +515,7 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   _run "$TMP/4c.sh"
   assert_file_contains "Post-cross-review verdict: REJECT" "$TMP/out" "a cross-review cannot clear it"
   echo '[]' > "$TMP/run/agy-angle-2.json"
-  _run "$TMP/s3.sh"
+  rm "$TMP/run/verdict.json"; _run "$TMP/s3.sh"   # and another
   assert_file_not_contains "verdict: REJECT" "$TMP/out" "all three groups are read"
   _crossed; _run "$TMP/s6.sh"; assert_file_not_contains "No outside voice" "$TMP/out"
   echo 'koji-note: ⚠ claude compacted its context 3 time(s)' > "$TMP/run/claude-angle-1.out.err"   # a lead call by CLI
@@ -607,9 +611,12 @@ test_a_lead_reply_gets_one_retry() {
   rm "$x.failed" "$x.retried"; _reply claude 1 --failed "NO REPLY"; assert_eq "NO REPLY" "$(cat "$x.failed")"
   _reply claude 2; assert_exit 79 "$RC" "no such call in the plan"
   _reply agy single; assert_exit 79 "$RC" "an outside call publishes its own reply"
+  RC=0; "$KOJI/bin/koji-review" call "$TMP/run" claude 1 > "$TMP/out" 2>&1 || RC=$?; assert_exit 79 "$RC"; [ ! -e "$x.exit" ]; assert_exit 0 $? "call on a lead line records nothing"
+  _reply claude 1 --failed "timed out"; assert_exit 79 "$RC" "a reason that no later step knows"
   echo '[]' > "$TMP/run/agy.json.tmp"; _reply agy merged; assert_exit 79 "$RC"; [ ! -e "$TMP/run/agy.json" ]; assert_exit 0 $? "nor does the lead merge it"
   echo '[]' > "$x.json.tmp"; _reply claude 1 --fail TIMEOUT; assert_exit 79 "$RC" "an unknown word publishes nothing"
   _reply claude 1; [ -e "$x.json" ] && [ ! -e "$x.failed" ]; assert_exit 0 $? "a late reply replaces the failure"
+  : > "$x.retried"; _reply claude 1; assert_exit 0 "$RC"; assert_file_contains "is there already" "$TMP/out"; [ -e "$x.json" ] && [ ! -e "$x.failed" ]; assert_exit 0 $? "the step twice"
 }
 
 test_a_lead_call_by_cli_needs_a_recorded_exit() {
@@ -779,4 +786,14 @@ test_there_is_no_report_while_a_cross_review_is_owed() {
   [ ! -e "$TMP/run/koji-done" ]; assert_exit 0 $? "an open review is not given up to the cleanup"
   echo '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true,"reviewers":["claude","agy"],"yield":{"claude":{"raised":0,"agreed":0}}}' > "$TMP/run/verdict.json"
   _st report "$TMP/run"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -e "$TMP/run/koji-done" ]; assert_exit 0 $?
+  # A late notification of the first pass: the final verdict stays as it is.
+  cp "$TMP/run/verdict.json" "$TMP/verdict.before"; local s; for s in check synth; do _st $s "$TMP/run"; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out" "$s"; assert_file_not_contains DONE "$TMP/out"; done
+  cmp -s "$TMP/verdict.before" "$TMP/run/verdict.json"; assert_exit 0 $?
+}
+
+test_a_setup_that_is_gone_stops_the_review() {
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'agy single\n' > "$TMP/run/calls"; echo x > "$TMP/run/agy.prompt"; rm "$TMP/run/duet-setup"
+  _st() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  _st call "$TMP/run" agy single; assert_exit 79 "$RC"; assert_eq 79 "$(cat "$TMP/run/agy.exit")"
+  _st check "$TMP/run"; assert_exit 79 "$RC" "never ordered again and again"; assert_file_not_contains LOST "$TMP/out"
 }

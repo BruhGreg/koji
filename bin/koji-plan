@@ -45,6 +45,8 @@ _next() { echo "Next: \"$KB/koji-plan\" $1 \"$RUN_DIR\"${2:+ $2}"; }
 _option() { echo "  $1: \"$KB/koji-plan\" $2 \"$RUN_DIR\"${3:+ $3}"; }
 _text() { grep -q '[^[:space:]]' "$1" 2>/dev/null; }   # a file of blanks is no text
 _verdict() { "$KB"/koji-duet-verdict "$1"; }
+# The lead critic's vote is its last line. An earlier VERDICT line may be a quote, with an objection after it.
+_vote() { grep -vE '^[[:space:]]*(```|~~~)?[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | _verdict /dev/stdin; }
 
 step_start() {
 case "$#" in 1|2) ;; *) usage ;; esac
@@ -86,6 +88,7 @@ if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then "$KB"/koji-plan-pair setup "$RU
 "$KB"/koji-loop start "$RUN_DIR" plan plan "${ROUNDS:-5}" || exit 1
 printf '%s %s\n' "${QUOTA_BACKOFF:-900}" "${QUOTA_MAX_WAITS:-20}" > "$RUN_DIR/quota" || exit 1   # only the lock gate waits for quota
 printf 'by=koji-plan\nroot=%s\ndocs=%s\n' "$PROJECT_ROOT" "$DOCS_PATH" > "$RUN_DIR/scope" && echo "$LEAD_LINE" > "$RUN_DIR/lead" || exit 1
+[ -s "$KB/../duet-plan/references/prompt-templates.md" ] || { echo "FATAL: prompt templates missing at $KB/../duet-plan/references/prompt-templates.md" >&2; exit 1; }
 "$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true   # for this run only; finish releases it
 
 echo "Topic: $TOPIC"
@@ -205,7 +208,12 @@ if [ -s "$REC" ]; then   # again: a call that was refused or broken may start an
   done
   [ ! -e "$GATE" ] || { _to_gate; exit 0; }
 else
-  _text "$NEW" || { echo "FATAL: plan draft missing or empty ($NEW) — not dispatching a critique of nothing. When the drafter's reply holds the plan, write it there; else make its call again: \"$KB/koji-plan\" draft \"$RUN_DIR\"" >&2; exit 1; }
+  if ! _text "$NEW"; then
+    echo "FATAL: plan draft missing or empty ($NEW) — not dispatching a critique of nothing. When the drafter's reply holds the plan, write it there." >&2
+    if [ -e "$RUN_DIR/round-$ROUND.asked" ]; then echo "It was asked twice. When its reply holds no plan either: stop, tell the user, and run \"$KB/koji-plan\" finish \"$RUN_DIR\"" >&2
+    else : > "$RUN_DIR/round-$ROUND.asked"; echo "Else make its call once more: \"$KB/koji-plan\" draft \"$RUN_DIR\"" >&2; fi
+    exit 1
+  fi
   if [ "$(_verdict "$NEW")" = UNKNOWN ]; then
     if [ ! -e "$RUN_DIR/round-$ROUND.asked" ]; then
       : > "$RUN_DIR/round-$ROUND.asked"
@@ -274,7 +282,7 @@ _call_lead() {
     # one try; C.agent says that it failed, and the lead's own reviewer takes this round.
     if [ "$(cat "$C.out.exit" 2>/dev/null)" != 0 ]; then
       WHO=(--setup "$RUN_DIR/duet-setup"); [ ! -e "$C.agent" ] || WHO=()
-      ASK="$C.prompt"; [ ! -e "$C.asked" ] || { ASK="$C.again"; { cat "$C.prompt"; printf '\n%s\n' "$VERDICT_AGAIN"; } > "$ASK" || exit 1; }
+      ASK="$C.prompt"; [ ! -e "$C.asked" ] || [ -s "$C.asked" ] || { ASK="$C.again"; { cat "$C.prompt"; printf '\n%s\n' "$VERDICT_AGAIN"; } > "$ASK" || exit 1; }
       _lead_send "$ASK" "$E" ${WHO[@]+"${WHO[@]}"}
     fi
     _refused "the lead critic"
@@ -282,22 +290,28 @@ _call_lead() {
     RC=$(cat "$C.out.exit")
     if [ "$RC" != 0 ]; then
       tail -n 3 "$C.out.err"
-      if [ -e "$C.agent" ] || [ -z "$("$KB"/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic)" ]; then _lead_failed "exit $RC"; break; fi
+      if [ -e "$C.agent" ] || [ -z "$("$KB"/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic)" ]; then
+        if [ -e "$C.asked" ]; then _lead_failed "exit $RC"; break; fi
+        echo "the lead critic ended with exit $RC — the same call once more"; echo failed > "$C.asked"; mv "$C.out.exit" "$C.retried"; continue
+      fi
       echo "⚠ the critic of the setup ended with exit $RC — this round has the lead's own reviewer"
       : > "$C.agent"; mv "$C.out.exit" "$C.retried"; rm "$C.out" "$C.asked" 2>/dev/null   # the other reviewer has its own two tries
       ! _by_agent || { _release; _out new; return; }
-    elif [ "$(_verdict "$C.out")" != UNKNOWN ]; then _put "$C.out" "$C.md"; break
+    elif [ "$(_vote "$C.out")" != UNKNOWN ]; then _lead_put; break
     elif [ -e "$C.asked" ]; then _lead_failed "no VERDICT line after a retry"; break
     else rm "$C.out.exit"; : > "$C.asked"; fi
   done
   _lead_done
 }
-_lead_failed() { _mark "$C.failed" "$1"; echo "⚠ the lead critic is unavailable: $1"; }
-_lead_done() {
+_tree_same() {   # before the result is there: from then on a check may lock
   [ "$("$KB"/koji-tree-fingerprint)" = "$(cat "$C.fp" 2>/dev/null)" ] || {
     : > "$RUN_DIR/tree-changed"   # save notes it in the plan
     echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
   }
+}
+_lead_put() { _tree_same; rm "$C.failed" 2>/dev/null; _put "$C.out" "$C.md"; }
+_lead_failed() { _tree_same; _mark "$C.failed" "$1"; echo "⚠ the lead critic is unavailable: $1"; }
+_lead_done() {
   echo "Round $ROUND, lead: $(if [ -e "$C.md" ]; then echo OK; else echo unavailable; fi)"; _next check
 }
 
@@ -306,11 +320,13 @@ case "$#:${1:-}" in 0:|2:--failed) ;; *) usage ;; esac
 _by_agent || { echo "FATAL: this critic is no Agent call: koji-plan call publishes its reply" >&2; exit 79; }
 [ ! -e "$C.md" ] || { echo "Round $ROUND, lead: its critique is there"; _next check; exit 0; }
 case "$(head -n1 "$REC" 2>/dev/null)" in claude|both|codex-*-substituted) ;; *) echo "FATAL: round $ROUND asks no lead critic. Nothing was published." >&2; exit 79 ;; esac
-if [ "$#" = 2 ]; then _lead_failed "$2"
+if [ "$#" = 2 ]; then   # a failed call has its second try too
+  if [ -e "$C.asked" ]; then _lead_failed "$2"
+  else echo failed > "$C.asked"; echo "The lead critic failed ($2) — make the same call once more"; exit 0; fi
 elif [ ! -e "$C.out" ]; then   # also when this step runs twice for one reply
   echo "ERROR: no new reply in $C.out: write it there first, or say why there is none: --failed <reason>" >&2; exit 1
 # Never koji-codex-classify here: its quota scan would read a critique of rate limits as QUOTA.
-elif [ "$(_verdict "$C.out")" != UNKNOWN ]; then rm "$C.failed" 2>/dev/null; _put "$C.out" "$C.md"
+elif [ "$(_vote "$C.out")" != UNKNOWN ]; then _lead_put
 elif [ ! -e "$C.asked" ]; then
   : > "$C.asked"; mv "$C.out" "$C.first" || exit 1
   echo "The reply has no VERDICT line — make the same call once more, with this line added to its prompt: $VERDICT_AGAIN"; exit 0
@@ -365,7 +381,13 @@ _to_gate() {
   rm "$GATE" || exit 1
   _out new
 }
-_no_reviewer() { _disagree "reviewer returned no VERDICT after retry"; _deadlock reviewer "no critic of round $ROUND gave a verdict"; }
+_no_reviewer() {
+  _disagree "reviewer returned no VERDICT after retry"
+  case "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" in
+    ok|counted*) _deadlock reviewer "only the second outside critic of round $ROUND gave a verdict: $CRITIC3_V" ;;
+    *) _deadlock reviewer "no critic of round $ROUND gave a verdict" ;;
+  esac
+}
 _gate_quota() {
   local WAITS BACKOFF MAX
   if ! "$KB"/koji-loop lockable "$RUN_DIR" plan "$CRITIC3_V"; then   # it counted and blocks: this draft cannot lock
@@ -391,6 +413,7 @@ if [ "$RC" = 3 ]; then   # the main call ran in this round, and the second criti
   case "$RC" in 0) _out new; exit 0 ;; 1) CRITIC3_V=AGREE; RC=0 ;; esac
 fi
 [ "$RC" = 0 ] || exit "$RC"
+local STRATEGY; STRATEGY=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup" 2>/dev/null)" 1) || exit 1   # in each round: a lost setup never passes
 _settle
 
 LEAD_V=$(_verdict "$DRAFT"); CRITIQUE_V=$(_verdict "$SLOT"); B=$(head -n1 "$REC")
@@ -405,7 +428,6 @@ echo "Round $ROUND verdicts: drafter=$LEAD_V reviewer=$CRITIQUE_V$MORE (reviewer
 LOCKABLE=1; [ "$LEAD_V" = AGREE ] || LOCKABLE=0
 for V in "$CRITIQUE_V" "$CRITIC2_V" "$CRITIC3_V"; do "$KB"/koji-loop lockable "$RUN_DIR" plan "$V" || LOCKABLE=0; done
 if [ "$LOCKABLE" = 0 ]; then echo "No consensus at round $ROUND."; _next advance; exit 0; fi
-STRATEGY=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 1) || exit 1
 case "$B:$STRATEGY" in
   # An outside verdict is in the slot, of the round or of its lock gate.
   codex:*|*+lock-gate:*|both:both|both:claude-unavailable:*) _mark "$RUN_DIR/decision" consensus; echo "CONSENSUS REACHED at round $ROUND"; _next save ;;
@@ -581,7 +603,6 @@ echo "First what the owner asked for after the lock (a changed rule, the arbiter
 }
 
 step_finish() {
-"$KB"/koji-keepawake stop "$RUN_DIR/keepawake" || true   # before the run folder goes
 [ ! -f "$RUN_DIR/keep" ] || echo "Process artifacts kept at: $RUN_DIR"
 : > "$RUN_DIR/koji-done"
 "$KB"/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)

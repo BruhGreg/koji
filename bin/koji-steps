@@ -14,6 +14,7 @@ _open_run() {   # _open_run <script and step> <run folder>
   [ "${BY:-$L}" = "$L" ] || { echo "ERROR: $RUN_DIR is a run of $BY, not of $L. Nothing was done." >&2; exit 1; }
   PROJECT_ROOT=$(_scope root); cd "$PROJECT_ROOT" || exit 1
   LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
+  case "$1" in "koji-plan finish"|"koji-plan-votes finish") "$KB"/koji-keepawake stop "$RUN_DIR/keepawake" || true ;; esac   # before the run folder goes, and also when the lead is refused below
   [ -s "$RUN_DIR/lead" ] || return 0
   L=$(_lead_line) || exit 1
   [ "$L" = "$(cat "$RUN_DIR/lead")" ] || { echo "ERROR: this run began under the lead '$(cat "$RUN_DIR/lead")', and this is '$L': two voices could be one family. Go on under that lead (agy: declare its model again), or start a new run." >&2; exit 1; }
@@ -98,6 +99,14 @@ _lead_send() {   # _lead_send <prompt file> <effort> [options]
 
 # The first malformed reply of the lead's own call X. The retry has to record an exit code of its own.
 _retry() { if [ -e "$X.out.exit" ]; then mv "$X.out.exit" "$X.retried" || exit 1; else : > "$X.retried" || exit 1; fi; }
+
+# Call X gets another prompt: a result of the earlier one no longer counts. The provider's journal
+# stays: it is keyed by the prompt, so the same question still finds its answer. Exit 1: X still runs.
+_forget() {
+  _refused "$1"
+  if "$KB"/koji-run-record running "$X.provider" > /dev/null; then echo "$1 still works on an earlier question. Wait for its notification, then run this step again."; return 1; fi
+  rm "$X".{json,json.tmp,failed,exit,retried,retry.prompt,out,out.exit} 2>/dev/null || :
+}
 
 # A run that has ended and goes on. It stops when that is not possible: blocked, another lead or branch, a folder that is gone.
 _reopen() { "$KB"/koji-run-record reopen "$RUN_DIR" || exit 1; }

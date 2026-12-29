@@ -84,7 +84,7 @@ case "$DE" in
 esac
 # An empty reply is refused, never written over a round file.
 grep -q '[^[:space:]]' "$RAW" 2>/dev/null || { echo "FATAL: the drafter returned an empty reply — the drafter wrote no file" >&2; exit 1; }
-mv "$RAW" "$OUT_FILE" || exit 1
+cp "$RAW" "$OUT_FILE" || exit 1   # the raw reply stays: koji-loop split takes the responses out of the draft
 echo "Round $ROUND draft saved: $OUT_FILE ($("$KOJI_BIN/koji-duet-verdict" "$OUT_FILE"))"
 exit $?
 }

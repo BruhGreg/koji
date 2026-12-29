@@ -218,7 +218,7 @@ There is no "update an existing doc" option here for an arbitrary anchor: if the
 
 On **"Save as new plan"** → `new plans/<CONTENT_AREA_SLUG>.md`; on **"Save as new research"** → `new research/<CONTENT_AREA_SLUG>.md`. On **"Append to `<OVERLAP_TARGET>`"** → `topic <OVERLAP_TARGET> "<headline>"`; if the new finding resolves or surfaces open questions, also edit the file's `## Open questions`, and add a related topic to its `## Cross-refs`.
 
-On **"Don't save"** → nothing to write; go to Step 6.
+On **"Don't save"** → nothing to write; go to Step 6. After a save that failed, delete `$RUN_DIR/synthesis.md` first: `finish` keeps the run folder for it.
 
 **Non-interactive fallback — ONLY when `AskUserQuestion` is not callable** in this runtime (the tool is absent from the available tool list, or the session is in a spawned/headless mode that lacks prompt support). Do NOT use this branch just because the save choice looks obvious — if `AskUserQuestion` is callable, fire it. When the fallback applies, print one line and go to Step 6 without saving:
 

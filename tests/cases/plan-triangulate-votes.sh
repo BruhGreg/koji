@@ -39,6 +39,7 @@ test_start_makes_a_run_folder_and_finish_ends_it() {
   [ -s "$R/snapshot" ] && [ -d "$R/work" ] && [ ! -e "$R/keep" ]; assert_exit 0 $? "a snapshot, work/, and no keep file"
   assert_contains "koji-scratch: your own files go in" "$OUT"; assert_eq "xhigh|1800" "$(cat "$R/codex-settings")"; assert_eq 0 "$(cat "$R/finding-n")"; assert_eq 1 "$(_calls 'keepawake start')"
   _step finish; [ ! -e "$R" ]; assert_exit 0 $? "$OUT"; assert_contains "koji cleanup:" "$OUT"; assert_contains "none — nothing was debated" "$OUT"; assert_eq 1 "$(_calls 'keepawake stop')"
+  _new; echo "agy gemini" > "$R/lead"; : > "$TMP/calls"; _step finish; assert_exit 1 "$RC" "another lead"; [ -d "$R" ]; assert_exit 0 $?; assert_eq 1 "$(_calls 'keepawake stop')" "the hold ends all the same"
   _new KEEP=1 EFFORT=high TIMEOUT=900; assert_eq "high|900" "$(cat "$R/codex-settings")"; _step finish; [ -d "$R" ] && [ -f "$R/koji-done" ]; assert_exit 0 $? "a kept run: $OUT"
 }
 

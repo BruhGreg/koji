@@ -28,7 +28,7 @@ fi
 
 Run it with `run_in_background`. For `lead`, dispatch `$RUN_DIR/judge.prompt` in a new background `Agent`, never a fork: type `koji-reviewer-<effort>` (`general-purpose` for `inherit`), with the printed model. A Codex or agy lead pipes it to `koji-lead-exec <seconds> <effort> "$PROJECT_ROOT"`. Write the reply to `$RUN_DIR/judge.md`. It has no `VERDICT` line.
 
-Exit 78 or 79 of the block stops the run: it is not "no ruling". Else, no `judge.md` means no ruling: say that the arbiter was unavailable and leave the plan as saved. Otherwise read it and verify each claim. Make the FIX-IN-PLAN changes in the plan's steps. Append one row per open point under `## Arbiter ruling — <date>, after round <N>` in the saved plan, and add `ruled by the arbiter (<who>)` to its `duet-note:`. Keep earlier decisions and the quoted critiques. Never put a live `<!--` in a row: `/duet-impl` would read a gate there. An unavailable arbiter, a point with no ruling or missing evidence leaves the point open: say so in its row. A ruling never changes the recorded votes.
+Exit 78 or 79 of the block stops the run (Step 5, then tell the owner): it is not "no ruling". Else, no `judge.md` means no ruling: say that the arbiter was unavailable and leave the plan as saved. Otherwise read it and verify each claim. Make the FIX-IN-PLAN changes in the plan's steps. Append one row per open point under `## Arbiter ruling — <date>, after round <N>` in the saved plan, and add `ruled by the arbiter (<who>)` to its `duet-note:`. Keep earlier decisions and the quoted critiques. Never put a live `<!--` in a row: `/duet-impl` would read a gate there. An unavailable arbiter, a point with no ruling or missing evidence leaves the point open: say so in its row. A ruling never changes the recorded votes.
 
 | Point and source | Decision | Reason and evidence | Step or check |
 | --- | --- | --- | --- |
@@ -43,14 +43,14 @@ When the owner answers a checkpoint or the round limit with a changed rule: on t
 
 1. Write the owner's words, as they said them, to `$RUN_DIR/owner-rule.md`.
 2. `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-rule ask "$RUN_DIR" "$PLAN"`
-3. A fresh drafter gets `$RUN_DIR/rule.prompt`: a new background `Agent`, never a fork, `general-purpose` like the drafter of round 1. It writes `$RUN_DIR/rule.reply.md` itself. A Codex or agy lead runs this block instead. Exit 78 or 79 stops the run:
+3. A fresh drafter gets the printed prompt file: a new background `Agent`, never a fork, `general-purpose` like the drafter of round 1. It writes the printed reply file itself. A Codex or agy lead runs this block instead, with the printed paths. Exit 78 or 79 stops the run:
 
    ```bash
    EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(sed -n 's/^duet-setup: //p' "$PLAN" | head -n 1)" 3) || exit 79
-   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 "$EFFORT" "$PROJECT_ROOT" < "$RUN_DIR/rule.prompt" > "$RUN_DIR/rule.raw" || exit $?
-   mv "$RUN_DIR/rule.raw" "$RUN_DIR/rule.reply.md"
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 "$EFFORT" "$PROJECT_ROOT" < "<prompt>" > "<reply file>.raw" || exit $?
+   mv "<reply file>.raw" "<reply file>"
    ```
 
 4. `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-rule save "$RUN_DIR"`
 
-When `save` names a lost blocking gate, check the step: put the mark back in the reply, or, only when the step really went away, run `save "$RUN_DIR" --gates-checked`. Any other exit than 0: stop, tell the owner what it printed, and do not call the arbiter. The plan is as Step 3 saved it. On 0, show the owner what changed, then go on with the arbiter above. No round is counted: the review rounds never saw the new text, so say that too.
+When `save` names a lost blocking gate, check the step: put the mark back in the reply, or, only when the step really went away, run `save "$RUN_DIR" --gates-checked`. Any other exit than 0: stop, tell the owner what it printed, do not call the arbiter, and run Step 5. The plan is as Step 3 saved it. On 0, show the owner what changed, then go on with the arbiter above. No round is counted: the review rounds never saw the new text, so say that too.

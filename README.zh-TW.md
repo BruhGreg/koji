@@ -115,11 +115,11 @@ gate_checks:                 # /duet-impl 在每個關卡依變更的檔案執�
 
 **固定用量的教訓。** `/kick-off` 最多完整列出最近十則教訓，再以一行一則列出放得下的較舊教訓，總量上限為 24,576 位元組。代理會打開與這次工作相關的舊教訓。若篩選失敗，會顯示警告，並在同一上限內擷取檔案開頭。新增 `YYYY-MM-DD — [領域1,領域2] — …` 時，請放在前言之後、舊教訓之前。
 
-**Load on Kick-Off。** 在 `agent-session.md` 的 `## Load on Kick-Off` 區段列出要載入的文件。`/kick-off` 會在讀取前先計算大小，超過 `budget_warn_tokens`（預設 24,000）就提出警告。`/wrap` 會讓清單保持精簡：加入下次工作階段需要完整閱讀的文件，移除不需要的，並列出每項變更的大小與復原方式。進行中的計畫只有一或兩份時，系統會自動載入，加入清單會增加 0 位元組。達三份以上時，由清單決定啟動時載入哪些計畫。詳見 [kick-off](kick-off/SKILL.md)。
+**Load on Kick-Off。** 在 `agent-session.md` 的 `## Load on Kick-Off` 區段列出要載入的文件。`/kick-off` 會在讀取前先計算大小，超過 `budget_warn_tokens`（預設 24,000）就提出警告。`/wrap` 會讓清單保持精簡：加入下次工作階段需要完整閱讀的文件，移除不需要的，並列出每項變更、新的總量與復原方式。進行中的計畫只有一或兩份時，系統會自動載入，加入清單會增加 0 位元組。達三份以上時，由清單決定啟動時載入哪些計畫。詳見 [kick-off](kick-off/SKILL.md)。
 
 **文件漂移偵測。** 任何文件都可以用 `covers:` frontmatter 標記它所描述的程式碼路徑。當被覆蓋路徑自文件最後編輯以來的提交數超過閾值時,`/kick-off` 會警告。`/inspect-doc-drift` 會稽核整個專案。完全確定性——不需要 LLM。
 
-**Wrap 零提示。** `/wrap` 全程不提示：新增照做、確定性的移除照做、判斷式移除只在項目已「established」時才動手，提交則印出訊息後直接進行、不等待確認。它唯一會問的是提交方式（一次提交，或先程式碼再文件），每台機器問一次，答案會被記住。`wrap.commit_gate` 會在 `/wrap` 提交前先跑你的提交閘門——`auto` 會在 `package.json` 有 `npm run lint:check` 時使用它；閘門失敗絕不默默提交，閘門不存在則略過、絕不致命。`commit_strategy: amend-if-same-session` 會把僅含文件的 wrap 併入你自己本工作階段、尚未推送的最後一次提交（`git commit --amend --trailer`，保留原標題），而不是在後面多掛一個 `docs(koji)` 提交。
+**Wrap 零提示。** `/wrap` 全程不提示：`## Load on Kick-Off` 的增減直接套用（並印出改動、總量與還原方法），提交則印出訊息後直接進行、不等待確認。它唯一會問的是提交方式（一次提交，或先程式碼再文件），每台機器問一次，答案會被記住。`wrap.commit_gate` 會在 `/wrap` 提交前先跑你的提交閘門——`auto` 會在 `package.json` 有 `npm run lint:check` 時使用它；閘門失敗絕不默默提交，閘門不存在則略過、絕不致命。`commit_strategy: amend-if-same-session` 會把僅含文件的 wrap 併入你自己本工作階段、尚未推送的最後一次提交（`git commit --amend --trailer`，保留原標題），而不是在後面多掛一個 `docs(koji)` 提交。
 
 **會跟著專案走的記憶。** 在 `/kick-off` 時說「move memory into the repo」，或在 `/koji-init` 回答 yes。koji 就會把專案的記憶筆記放在 koji 文件資料夾（`.koji/memory/`），跟文件一起提交。每台機器上，`/kick-off` 會把 Claude Code 的 auto memory 指向那裡；在其他 harness 裡的 agent 會在 kick-off 時讀索引。`/wrap` 會列出這次 session 新增或修改的每則筆記，含機密的筆記不會進提交。duet 的審查者會拿到擁有者的常設規則（每則規則筆記一行），不會要求擁有者已否決的做法。公開的 repo 不要放記憶。
 

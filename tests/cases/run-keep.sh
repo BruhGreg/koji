@@ -532,6 +532,16 @@ test_a_run_that_was_reopened_before_the_copy_is_not_marked_as_kept() {
   echo '{"run_id":"r1","started_at":"1","finished_at":"2"}' > "$R/run-record.json"; echo PASS > "$R/final-result"; _rk plan; [ -e "$R/kept-dir" ]; assert_exit 0 $? "a finished run gets it"
 }
 
+test_a_copy_that_is_older_than_the_run_replaces_nothing() {
+  local d; _proj; echo '{"run_id":"r1","finished_at":"1"}' > "$R/run-record.json"; _rk plan; d="$P/$(cat "$TMP/out")"
+  # A second copy waits; the run goes on, and its own finish has refreshed the folder by now.
+  echo '{"run_id":"r1","finished_at":"2"}' > "$R/run-record.json"; rm -f "$R/kept-dir"
+  _shim git 'case " $* " in (*" ls-files -- "*) echo "{\"run_id\":\"r1\",\"finished_at\":\"3\"}" | tee "'"$R"'/run-record.json" > "'"$d"'/run-record.json" ;; esac; exec "$REAL" "$@"'
+  RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC"; assert_file_contains "the run went on during the copy" "$TMP/err"; assert_file_contains '"3"' "$d/run-record.json"; [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "the run folder stays"
+  assert_eq "" "$(find "$P/.koji" -name '.new-*' 2>/dev/null)" "the copy is gone"
+}
+
 test_an_extra_file_outlives_a_refresh_that_stopped_before_its_list() {
   local d; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _rk plan; d="$P/$(cat "$TMP/out")"; echo x > "$TMP/notes.txt"
   # The refresh has moved every file and stops before it seals the list.

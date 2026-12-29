@@ -96,6 +96,8 @@ test_settings_and_setup() {
   assert_eq "0 OK" "$RC $OUT"; assert_eq "900 high $TMP $X.provider --expect prose --leg outside" "$(cat "$R/log")"
   _fk; : > "$R/s"; _leg --expect prose --settings "$R/s"; assert_eq "79 0" "$RC $(_calls)"
   _fk; _leg --expect prose; assert_eq "79 0" "$RC $(_calls)" "no settings at all"
+  _fk; printf 'high|9' > "$R/s"; _leg --expect prose --settings "$R/s"; assert_eq "79 0" "$RC $(_calls)" "a file that was cut off"
+  _fk; : > "$X.exit"; cp "$TMP/chat" "$X.raw"; _leg --expect prose --settings "$R/s" --collect; assert_eq "79 0" "$RC $(_calls)" "an exit code that cannot be read is no failed reviewer"
   _fk; echo "0 $TMP/one" > "$R/plan"; _leg --expect findings --setup "$R/duet-setup" --effort max --prompt "$R/none"
   assert_eq "79 0" "$RC $(_calls)" "a named prompt that is not there"
   _fk; rm "$R/duet-setup"; _leg --expect findings --setup "$R/duet-setup"; assert_eq "79 0" "$RC $(_calls)"

@@ -103,7 +103,7 @@ _sel() { RC=0; "$DG" select "$R/diff.patch" "$R/targets.json" "$R/cut.patch" > "
 
 test_select_keeps_only_the_files_the_findings_name() {
   { _sec src/a 150; _sec src/b 150; _sec src/c 100; printf 'diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+n\n'; } | _diff
-  printf '[{"file":"src/b"},{"file":"./src/b"},{"file":"b/new"},{"file":"src/gone"}]' > "$R/targets.json"; _sel
+  printf '%s' '[{"file":"src/b"},{"file":"./src/b"},{"file":".\\src\\b"},{"file":"b/new"},{"file":"src/gone"}]' > "$R/targets.json"; _sel
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "diff --git a/src/b b/src/b,diff --git a/new b/new," "$(grep '^diff ' "$R/cut.patch" | tr '\n' ',')" "in patch order, each file once"
   assert_file_contains "THIS DIFF IS CUT. The whole diff is 401 KB" "$TMP/out"

@@ -77,6 +77,7 @@ fi
 # koji-detect only: it sets PROJECT_ROOT, and every later step runs there too.
 source "$KB/koji-source" koji-detect || exit 1
 cd "$PROJECT_ROOT" || exit 1
+LEAD_LINE=$(_lead_line) || exit 1
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-XXXXXX") || exit 1
 # Register before creating any files in a temporary folder that may be inside a build.
 "$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1
@@ -197,7 +198,7 @@ fi
 DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
 RECORD_BASE="${BASE:-HEAD}"
 [ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
-printf 'by=koji-review\nroot=%s\nbase=%s\nhead=%s\n' "$PROJECT_ROOT" "$BASE" "$HEAD_SHA" > "$RUN_DIR/scope" || exit 1   # the later steps read it
+printf 'by=koji-review\nroot=%s\nbase=%s\nhead=%s\n' "$PROJECT_ROOT" "$BASE" "$HEAD_SHA" > "$RUN_DIR/scope" && echo "$LEAD_LINE" > "$RUN_DIR/lead" || exit 1   # the later steps read them
 "$KB"/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --review-state "$REVIEW_STATE" ${PARENT:+--parent "$PARENT"} || exit 1
 echo "Diff: $DIFF_LINES lines, $((($(wc -c < "$DIFF_FILE") + 999) / 1000)) KB → $DIFF_FILE"
 
@@ -270,6 +271,7 @@ while IFS=' ' read -r LEG N E; do
   case "$LEAD_NAME:$E" in Claude:inherit) E="agent general-purpose" ;; Claude:*) E="agent koji-reviewer-$E" ;; *) E="effort $E" ;; esac
   echo "$LEG $N: $E, prompt $PROMPT_FILE"
 done < "$RUN_DIR/lead-calls"
+while IFS=' ' read -r LEG N; do _is_lead "$LEG" || echo "$LEG $N: \"$KB/koji-review\" call \"$RUN_DIR\" $LEG $N"; done < "$RUN_DIR/calls"
 "$KB"/koji-run-record checkpoint "$RUN_DIR" calls || exit 1
 }
 
@@ -280,6 +282,7 @@ step_collect() { _outside --collect "$@"; }
 _outside() {
   local MODE="$1" LEG="$2" N="$3" ASK KIND PASS EFFORT INPUT STATE RC RESULT
   local ARGS=()
+  ! _is_lead "$LEG" || { echo "FATAL: $LEG is the lead: make its call as plan or cross printed it, then reply. No call was made." >&2; exit 79; }
   _known_call "$LEG" "$N"; _claim
   if [ "$N" = cross ]; then
     KIND=cross
@@ -293,8 +296,8 @@ _outside() {
     KIND=findings; ASK="$LEG"
     # Base effort for this call. --setup resolves each CLI separately, even on fallback.
     # A leg that does not fan out reads a file group with its single-pass settings.
-    PASS="$N"; EFFORT=$("$KB"/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1
-    if [ "$EFFORT" = single ]; then PASS=single; EFFORT=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || exit 1; fi
+    PASS="$N"; EFFORT=$("$KB"/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || _abort "cannot read the run's setup — effort unresolved"
+    if [ "$EFFORT" = single ]; then PASS=single; EFFORT=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || _abort "cannot read the run's setup — effort unresolved"; fi
     ARGS+=(--angle "$PASS" --effort "$EFFORT")
     # The prompt, built once and kept for a re-run: the reviewer prompt, the angle's
     # lens, known issues, the diff inline (koji-angle-prompt). It exits 1 on a missing
@@ -331,6 +334,7 @@ step_reply() {
   case "$#:${3:-}" in 2:|4:--failed) ;; *) usage ;; esac
   [ "$LEG" != lead ] || LEG="$LEAD_CLI"
   _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-review call publishes its reply" >&2; exit 79; }
+  if [ "$#" = 4 ]; then case "$N:$4" in merged:*) usage ;; *:TIMEOUT|*:QUOTA|*:MALFORMED|*:ERROR|*:EMPTY|*:"NO REPLY") ;; *) echo "FATAL: --failed takes TIMEOUT, QUOTA, MALFORMED, ERROR, EMPTY or \"NO REPLY\"" >&2; exit 79 ;; esac; fi
   if [ "$N" = merged ]; then   # the lead's own list from its angles
     _stem "$LEG" merged
     "$KB"/koji-duet-findings-check "$X.json.tmp" && mv "$X.json.tmp" "$X.json" \
@@ -338,6 +342,10 @@ step_reply() {
     echo "$LEG: $X.json"; exit 0
   fi
   _known_call "$LEG" "$N"; [ "$N" != cross ] || SHAPE=(--cross)
+  if [ -e "$X.json" ] && [ ! -e "$X.json.tmp" ]; then   # this step ran twice, or was cut off before the checkpoint
+    "$KB"/koji-run-record collected "$RUN_DIR" "$X.json" || echo "WARNING: result not checkpointed" >&2
+    echo "$LEG $N: its reply is there already"; return
+  fi
   _lead_exit "$LEG $N" "${@:3}"
   if [ -n "$STATE" ]; then :
   elif "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$X.json.tmp"; then STATE=OK
@@ -351,12 +359,19 @@ step_reply() {
   echo "$LEG $N: $STATE"
 }
 
+# A final verdict ends the first pass: a late notification or a resumed run repeats nothing of it.
+_final() {
+  "$KB"/koji-py -c "import json, sys; sys.exit(json.load(open(sys.argv[1]))['cross_review_done'] is not True)" "$RUN_DIR/verdict.json" 2>/dev/null || return 1
+  echo "Nothing to do: this review has its final verdict. Go on after Step 4, and repeat no step that you did."
+}
+
 step_check() {
+[ -n "${1:-}" ] || ! _final || exit 0
 CALLS=$(_list "${1:-}")
 WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
 [ -s "$CALLS" ] || { echo "ERROR: $CALLS is missing or empty — no call was planned" >&2; exit 1; }
 _refused_calls
-PENDING=0; LOST=""; ENDED=""; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
+RC=0; PENDING=0; LOST=""; ENDED=""; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
 NEED=0; UNREAD=$("$KB"/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI") || UNREAD=""   # file groups no outside call has read yet
 while IFS=' ' read -r LEG N; do
   _stem "$LEG" "$N"
@@ -396,15 +411,17 @@ if [ "$OUT_OK" = 0 ] && [ "$QUOTA" = 1 ] && [ "$WAITS" -lt "$MAX" ]; then
   echo "$((WAITS+1))" > "$CALLS.waits.$$.tmp" && mv "$CALLS.waits.$$.tmp" "$CALLS.waits" || exit 1
   echo "BACKOFF $((WAITS+1))/$MAX: an outside call hit its quota and no other answer covers it — sleep ${BACKOFF}s once, then re-run:$REDO"
 elif [ -z "$ANSWERED" ]; then
-  echo "NONE: no call answered"
+  echo "NONE: no call answered"; case "$CALLS" in *cross-calls) ;; *) RC=1; echo "ERROR: no reviewer completed — no verdict" >&2 ;; esac
   if [ "$NOLEAD" = 0 ]; then :
   elif [ -e "$RUN_DIR/embedded" ]; then echo "lead=off kept you out. To review too: \"$KB/koji-run-record\" final-setup \"<the /duet-impl run's folder>\" \"<the tuple without lead=off>\" --reason \"no outside voice answered\", then repeat Step 3b"
   else echo "lead=off kept you out. To review too: start a new review with lead=on"; fi
 else echo "DONE:$ANSWERED"; fi
+return "$RC"
 }
 
 step_synth() {
 _refused_calls
+! _final || exit 0
 # A recovered run may reach this step during the last quota retry batch.
 if [ -s "$RUN_DIR/calls.waits" ]; then
   W=$(cat "$RUN_DIR/calls.waits") || exit 1
@@ -460,10 +477,7 @@ echo "First-pass verdict: $VERDICT  (cross_review_required=$CROSS_REQUIRED)"
 step_cross() {
 ( _verdict_stands > /dev/null ) && { echo "No cross-review is owed — next: apply-check"; exit 0; }
 [ -s "$RUN_DIR/diff.patch" ] || { echo "ERROR: $RUN_DIR/diff.patch is missing or empty — not building a cross-review of nothing"; exit 1; }
-TUPLE=$(head -n1 "$RUN_DIR/duet-setup")
-AGENT=$("$KB"/koji-duet-setup field "$TUPLE" 3) || exit 1
-case "$AGENT" in inherit) AGENT=general-purpose ;; *) AGENT="koji-reviewer-$AGENT" ;; esac
-[ -e "$RUN_DIR/claude-effort-fallback" ] && AGENT=general-purpose
+WHO=$(_lead_who "$RUN_DIR") || exit 1
 KNOWN=""; [ -s "$RUN_DIR/known-issues.md" ] && KNOWN="$(cat "$RUN_DIR/known-issues.md")
 
 "
@@ -486,13 +500,13 @@ for F in claude claude-b agy agy-b codex codex-b; do   # one target file per fam
   if [ -n "$CUT" ]; then CUT="$CUT
 
 "; else PATCH="$RUN_DIR/diff.patch"; fi
+  if _is_lead "$F"; then CMD="$WHO, prompt $RUN_DIR/$F.cross.prompt"; else CMD="\"$KB/koji-review\" call \"$RUN_DIR\" $F cross"; fi
+  echo "$F checks $CNT finding(s): $CMD"
   # A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): they get the diff inline.
   case "$F:$("$KB"/koji-lead name)" in
-    "$LEAD_CLI":Claude|"$LEAD_CLI-b":Claude) echo "$F checks $CNT finding(s): agent $AGENT, model $("$KB"/koji-duet-setup field "$TUPLE" 4)"
-             DIFF="${CUT}DIFF FILE PATH: $PATCH
+    "$LEAD_CLI":Claude|"$LEAD_CLI-b":Claude) DIFF="${CUT}DIFF FILE PATH: $PATCH
 Read the whole diff from that path with the Read tool, in parts if it is long." ;;
-    *)       echo "$F checks $CNT finding(s)"
-             DIFF="${CUT}DIFF:
+    *)       DIFF="${CUT}DIFF:
 $(cat "$PATCH")" ;;
   esac
   printf '%s\n' "You are a code reviewer. Other reviewers flagged the findings below on this diff, and you did not raise them. For each, return your assessment with one of these labels:
@@ -510,7 +524,10 @@ ${KNOWN}${RULES}${DIFF}
 FINDINGS TO ASSESS (JSON):
 $(cat "$T")
 
-Output STRICT JSON only — an array of {\"fingerprint\": \"...\", \"verdict\": \"AGREE-HIGH\"|..., \"rationale\": \"one line\"}. No markdown fences. Empty array if nothing to assess." > "$RUN_DIR/$F.cross.prompt" || exit 1
+Output STRICT JSON only — an array of {\"fingerprint\": \"...\", \"verdict\": \"AGREE-HIGH\"|..., \"rationale\": \"one line\"}. No markdown fences. Empty array if nothing to assess." > "$RUN_DIR/$F.cross.prompt.tmp" || exit 1
+  X="$RUN_DIR/$F.cross"   # the same question keeps its answer
+  cmp -s "$X.prompt.tmp" "$X.prompt" || _forget "the $F cross leg" || exit 0
+  mv "$X.prompt.tmp" "$X.prompt" || exit 1
 done
 mv "$RUN_DIR/cross-calls.tmp" "$RUN_DIR/cross-calls" || exit 1
 # The lead's checkers hold Edit/Write too: fingerprint the tree (4c compares).

@@ -55,6 +55,7 @@ def short(n, first):
     return (text[:157] + "..." if len(text) > 160 else text) + "\n"
 texts = ["\n".join(body).rstrip("\n") + "\n\n" for n, body in entries]
 note = "> %d lessons in full, %d as one line%s. Open the lines that matter for this session.\n"
+older = ", %d older ones left out (search the file for this session's words)"
 def pick(limit):   # the ten newest that fit in limit, and a row for each other lesson
     full, rows, used = [], [], 0
     for i, (n, body) in enumerate(entries):
@@ -67,9 +68,9 @@ def pick(limit):   # the ten newest that fit in limit, and a row for each other 
 full, rows, used = pick(cap)
 if len(full) < min(10, len(entries)) or (rows and used + size("".join(rows)) + size(note % (len(full), len(rows), "")) > cap):
     full, rows, used = pick(cap * 2 // 3)
-room, kept = cap - used - size(note % (len(entries), len(entries), "")), 0
+room, kept = cap - used - size(note % (len(full), len(rows), "")), 0
 if size("".join(rows)) > room:   # then the longer note needs its place too
-    room -= size(", %d older ones left out" % len(entries))
+    room -= size(older % len(rows))
 for row in rows:
     if size(row) > room:
         break
@@ -78,7 +79,7 @@ for row in rows:
 left = len(rows) - kept
 out = "".join(full + rows[:kept])
 if rows:
-    out += note % (len(full), kept, ", %d older ones left out" % left if left else "")
+    out += note % (len(full), kept, older % left if left else "")
 sys.stdout.buffer.write(out.encode("utf-8"))
 PY
   bytes=$(wc -c < "$buffer") || return 1

@@ -71,7 +71,9 @@ _out() {   # _out [cross|consult], the legs on stdin
       esac
     fi
     OUT=0
-    if _is_lead "$LEG"; then
+    if [ "$KIND" = consult ] && [ ! -s "$X.prompt" ]; then
+      echo "Gate $gate_name: $NAME was never started — write the planned fixes to $G-consult-fixes.json, then run \"$KB/koji-gate\" consult-prompts \"$RUN_DIR\", which lists it"
+    elif _is_lead "$LEG"; then
       if [ -e "$X.out.exit" ]; then echo "Gate $gate_name: $NAME has ended and its reply is not published — do that now: \"$KB/koji-gate\" reply $CMD"
       elif [ -z "$KIND" ] && [ ! -s "$X.prompt" ]; then echo "Gate $gate_name: $NAME was never started — run \"$KB/koji-gate\" refresh \"$RUN_DIR\", which lists it"
       else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi
@@ -154,6 +156,7 @@ fi
 
 # Capture starting SHA (for diff computation later)
 START_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits yet"; exit 1; }
+LEAD_LINE=$(_lead_line) || exit 1
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-impl-XXXXXX") || exit 1
 "$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead; Step 6 removes the run dir once its records are kept
 if [ -n "$WALK" ]; then   # Steps 3a and 4 read it: every block is a fresh shell
@@ -217,7 +220,7 @@ NO_FINAL_REVIEW="${NO_FINAL_REVIEW:-}"      # skip end-of-run /duet-review (Step
 [ "$NO_FINAL_REVIEW" != 1 ] || : > "$RUN_DIR/no-final-review" || exit 1
 [ "${NO_PROMISE_AUDIT:-}" != 1 ] || : > "$RUN_DIR/no-promise-audit" || exit 1
 printf '%s %s\n' "${QUOTA_BACKOFF:-900}" "${QUOTA_MAX_WAITS:-20}" > "$RUN_DIR/quota" || exit 1
-printf 'by=koji-gate\nroot=%s\nbase=%s\nplan=%s\n' "$PROJECT_ROOT" "$START_SHA" "$PLAN_FILE" > "$RUN_DIR/scope" || exit 1
+printf 'by=koji-gate\nroot=%s\nbase=%s\nplan=%s\n' "$PROJECT_ROOT" "$START_SHA" "$PLAN_FILE" > "$RUN_DIR/scope" && echo "$LEAD_LINE" > "$RUN_DIR/lead" || exit 1
 ARBITER=$("$KDS" resolve "$TUPLE" arbiter) || exit 1   # CLI effort model seconds; the lead has no deadline
 case "$ARBITER" in "lead "*) ARBITER="${ARBITER% *}" ;; *) ARBITER="${ARBITER}s" ;; esac
 echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$RUN_DIR/duet-setup")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended") | Arbiter: $ARBITER | Gate legs: $(printf '%s\n' "$LEGS" | tr '\n' ' ')| Plan gate markers: $(grep -c '<!-- gate:' "$PLAN_FILE")"
@@ -335,6 +338,8 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     else
       WHY="cannot freeze the tree for review, twice (git's reason is above)"; _no_review
     fi
+    # A check may read the index (git diff --cached): it holds the frozen files too.
+    git -C "$PROJECT_ROOT" add -A || { echo "ERROR: git add -A failed (its reason is above): correct it, then prepare again" >&2; exit 1; }
     # The gate's checks, each with a receipt bound to (attempt, $TREE_REC): GATE_CHECK_CMD, else the commands
     # .koji.yaml's gate_checks lists for the files of the whole segment. $G.checks names them: a pass needs each.
     LISTED=""
@@ -398,6 +403,7 @@ _outside() {
       '') grep -q '[^[:space:]]' "$PROMPT_TXT" 2>/dev/null \
           || _abort "gate prompt missing or empty — not dispatching a review of nothing, and not substituting either"
         if [ -e "$X.retried" ]; then _leg_prompt again; else _leg_prompt; fi ;;
+      consult) [ -s "$X.prompt" ] || { echo "ERROR: $X.prompt is not there yet — write the planned fixes, then run consult-prompts. No call was made." >&2; exit 1; } ;;
       cross) [ -s "$X.prompt" ] \
           || _abort "cross prompt missing (merge writes it) — not dispatching a cross-review of nothing" ;;
     esac
@@ -457,7 +463,7 @@ _unmerge() { rm "$V" "$S.json" "$G-cross.legs" 2>/dev/null || :; }   # a call ha
 # The lead's own call: the array that the lead found in the reply. Never koji-codex-classify
 # here: its quota scan would read a review of rate-limiting code as QUOTA.
 step_reply() {
-  local LEG="$1" KIND="" STATE="" ARRAY SHAPE=()
+  local LEG="$1" KIND="" STATE="" ARRAY RESULT SHAPE=()
   shift; case "${1:-}" in cross|consult) KIND="$1"; SHAPE=("--$1"); shift ;; esac
   _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-gate call publishes its reply" >&2; exit 79; }
   case "$#:${1:-}" in 0:|2:--failed) ;; *) usage ;; esac
@@ -465,6 +471,8 @@ step_reply() {
   if [ "${1:-}" = --failed ]; then
     case "${2:-}" in TIMEOUT|MALFORMED|QUOTA|EMPTY|ERROR) ;; *) echo "FATAL: --failed takes TIMEOUT, MALFORMED, QUOTA, EMPTY or ERROR" >&2; exit 79 ;; esac
   fi
+  RESULT="$X.json"; [ -n "$KIND" ] || RESULT="$S-$LEG.json"
+  if [ "$#" = 0 ] && [ ! -e "$ARRAY" ] && [ -e "$RESULT" ]; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi   # this step ran twice
   _lead_exit "$LEG ${KIND:-review}" "$@"
   [ "$KIND" != consult ] || { [ -f "$G-consult-ask-$LEG.json" ] && [ ! -e "$X.json" ]; } || { echo "FATAL: $LEG was not asked, or its reply is there already" >&2; exit 1; }
   if [ -z "$STATE" ]; then
@@ -528,8 +536,9 @@ if [ -f "$G-cross.legs" ]; then   # the second pass: apply each cross leg, named
     [ "$P" = none ] || ARGS+=(--cross "$P=$G-$FAM.cross.json")
   done < "$G-cross.legs"
   ARGS+=(--cross-review-done)
-else
-  rm "$G"-{claude,claude-b,agy,agy-b,codex,codex-b}.cross.{json,failed} 2>/dev/null || :; ARGS+=(--targets "$G-")
+else   # new targets: no answer about the findings of an earlier merge counts
+  for F in claude claude-b agy agy-b codex codex-b; do X="$G-$F.cross"; _forget "the $F cross leg" || exit 0; done
+  ARGS+=(--targets "$G-")
 fi
 rm "$S.json" 2>/dev/null || :   # a merge that fails leaves nothing to decide on
 RC=0; "$KB/koji-duet-synthesize" "${ARGS[@]}" --base "$SEGMENT_START_SHA" --out "$V" || RC=$?
@@ -667,7 +676,7 @@ PY
       echo "Next: prepare, with no fix applied: it freezes the tree as it is now."
     else
       _blocking "$WHY — attempt cap reached" "$WHY"
-      echo "⚠ gate $gate_name: $WHY — attempt cap reached: run \"$KB/koji-gate\" defer \"$RUN_DIR\" '<tree changed during review | reviewed tree not recorded>'"
+      echo "⚠ gate $gate_name: $WHY — attempt cap reached: run \"$KB/koji-gate\" defer \"$RUN_DIR\" '$WHY'"
       # The unreviewed change stays in the cumulative diff, so the final review examines it.
     fi
   fi

@@ -161,7 +161,6 @@ _next ask
 
 step_finish() {
 local REC P OUTSIDE=""
-"$KB"/koji-keepawake stop "$RUN_DIR/keepawake" || true
 # Who voted, from the records, before they are deleted.
 while IFS= read -r REC; do
   P=""; read -r P _ < "$REC"

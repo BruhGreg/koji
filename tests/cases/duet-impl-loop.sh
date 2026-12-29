@@ -1000,11 +1000,20 @@ test_after_consult_waits_for_every_family_asked() {
   printf '[%s]' "$(_f high 1 bug agy,claude)" > "$TMP/run/findings-g1-attempt-0.json"
   cp "$TMP/run/findings-g1-attempt-0.json" "$(_g consult-ask-agy.json)"; cp "$TMP/run/findings-g1-attempt-0.json" "$(_g consult-ask-claude.json)"
   printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-claude.json)"
-  _run "$TMP/after.sh" attempt=0
+  # Stopped between consult-ask and consult-prompts: no call could have started.
+  _run "$TMP/after.sh" attempt=0; assert_file_contains "the agy consult leg was never started" "$TMP/out"; assert_file_contains 'koji-gate" consult-prompts' "$TMP/out"
+  _gate_step "$TMP/call.sh" call agy consult; _run "$TMP/call.sh" attempt=0; assert_exit 1 "$RC"; [ ! -e "$(_g consult-agy.exit)" ]; assert_exit 0 $? "a call before its prompt records no exit code"
+  echo ask > "$(_g consult-agy.prompt)"; _run "$TMP/after.sh" attempt=0
   assert_file_contains "the agy consult leg has no result yet" "$TMP/out"; assert_file_not_contains "deferred" "$TMP/out"
   [ ! -e "$TMP/run/deferred-findings.md" ]; assert_exit 0 $? "nothing is decided yet"
   echo TIMEOUT > "$(_g consult-agy.failed)"; _run "$TMP/after.sh" attempt=0
   assert_file_contains "recording 1 unresolved high finding(s)" "$TMP/out" "a family that failed does not withdraw"
+}
+
+test_a_check_that_reads_the_index_sees_the_frozen_files() {
+  _repo; _cut "$C2" 1 "$TMP/2c.sh"; printf 'blank at the end \n' > "$P/new.txt"
+  _run "$TMP/2c.sh" "GATE_CHECK_CMD=git diff --cached --check" GATE_CHECK_NAME=blanks
+  assert_file_contains "[blanks]: failed" "$TMP/out"; assert_file_contains "new.txt" "$TMP/out"
 }
 
 test_a_failed_cross_prompt_is_written_again_on_the_next_merge() {
@@ -1018,6 +1027,24 @@ test_a_failed_cross_prompt_is_written_again_on_the_next_merge() {
   _run "$TMP/merge.sh" attempt=0
   assert_file_contains "cross-review: run one cross leg per family, in parallel: codex" "$TMP/out" "the next run starts over"
   assert_file_contains "bug at 1" "$(_g codex.cross.prompt)"; assert_file_contains "codex" "$(_g cross.legs)"
+}
+
+test_an_answer_about_other_findings_never_counts_after_a_new_merge() {
+  _repo; _gate_step "$TMP/merge.sh" merge; printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'diff --git a/a.txt b/a.txt\n+line two\n' > "$TMP/run/diff-g1-attempt-0.patch"; printf 'agy\ncodex\n' > "$(_g backend.txt)"
+  printf '[%s]' "$(_f medium 1 bug)" > "$(_s agy.json)"; printf '[]' > "$(_s codex.json)"; _run "$TMP/merge.sh" attempt=0; assert_file_contains "cross leg per family" "$TMP/out"
+  echo 0 > "$(_g codex.cross.exit)"; printf '[{"fingerprint":"a.txt:1:bug","verdict":"AGREE-MEDIUM","rationale":"r"}]' | tee "$(_g codex.cross.json)" > "$(_g codex.cross.raw)"
+  # The agy reply is corrected: the finding is a HIGH now, and the merge starts over.
+  rm "$(_g cross.legs)" "$(_g verdict.json)"; printf '[%s]' "$(_f high 1 bug)" > "$(_s agy.json)"; _run "$TMP/merge.sh" attempt=0
+  assert_file_contains "cross leg per family" "$TMP/out"; [ ! -e "$(_g codex.cross.exit)" ] && [ ! -e "$(_g codex.cross.json)" ]; assert_exit 0 $? "the checker is asked about the HIGH"
+  assert_file_contains high "$(_g codex.cross.prompt)"
+  rm "$(_g cross.legs)"; echo 78 > "$(_g codex.cross.exit)"; _run "$TMP/merge.sh" attempt=0; assert_exit 78 "$RC" "a refusal is never cleared this way"
+}
+
+test_a_reply_step_that_runs_twice_changes_nothing() {
+  _repo; "$KL" start "$TMP/run" gate-g1 gate 1; _gate_step "$TMP/ok.sh" reply claude; echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0
+  _run "$TMP/ok.sh" attempt=0; assert_exit 0 "$RC"; assert_file_contains "is there already" "$TMP/out"
+  [ -e "$(_s claude.json)" ] && [ ! -e "$(_g claude.unavailable)" ] && [ ! -e "$(_g claude.retried)" ]; assert_exit 0 $?
 }
 
 test_the_cross_list_reads_clean_from_windows_python() {
@@ -1385,6 +1412,14 @@ export WALK="${T_WALK:-}" WALK_SCOPE="${T_SCOPE:-}" FINAL_SETUP="${T_FINAL:-}"
 SH
   RC=0; ( export KOJI TMPDIR="$TMP/t1"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
   RUN1=$(sed -n 's/^Start SHA: [0-9a-f]* | Run dir: \([^ ]*\) |.*$/\1/p' "$TMP/out")
+}
+
+test_the_lead_that_starts_a_run_is_the_only_one_that_goes_on() {
+  ANTIGRAVITY_CONVERSATION_ID=c-none _step1 "status: pending"; assert_exit 1 "$RC"; assert_file_contains 'koji-lead" set gemini' "$TMP/out"
+  assert_eq 0 "$(find "$TMP/t1" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" "no run dir is made"
+  T_TUPLE='claude|high|high|inherit|one|none' _step1 "status: pending"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  RC=0; ( cd "$P" && CODEX_THREAD_ID=t1 "$KOJI/bin/koji-gate" segment "$RUN1" g1 ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 1 "$RC"; assert_file_contains "began under the lead 'claude claude'" "$TMP/out"; [ ! -e "$RUN1/gate" ]; assert_exit 0 $? "nothing was opened"
 }
 
 test_step_1_refuses_a_walked_plan_without_a_listed_walk_name() {

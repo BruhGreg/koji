@@ -2,7 +2,7 @@
 
 `koji-migrations` printed `MIGRATION <id>` and some facts. Read that section and handle it. Then run `koji-migrations --after <id>`.
 
-Each block runs in a fresh shell. If a section needs AskUserQuestion and it is not callable, skip the step and ask again next time. 0i has its own rule for this.
+Each block runs in a fresh shell. If a section needs AskUserQuestion and it is not callable, ask in chat (`../../references/agent-leads.md`). In a session with no user, skip the step and ask again next time. 0i has its own rule for this.
 
 ## 0a
 

@@ -149,7 +149,7 @@ Read these files and internalize the content — do NOT dump them back to the us
    "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-kickoff-lessons
    ```
 
-   It prints the ten newest lessons in full and one line for each other lesson, in at most 24,576 bytes, and records the size. For a line that matters for this session (its focus, the last notes, the open tasks), read that lesson in `$DOCS_PATH/lessons.md` at its line number. Record each one as `lesson:<line>` with its bytes, as Tier 2 records a file. Do not read the whole file. Mention a warning in one line in the brief. Accept an empty result.
+   It prints the ten newest lessons in full and one line for each other lesson, in at most 24,576 bytes, and records the size. After item 4: for each line that matters for this session (its focus, the last notes, the open tasks), read that lesson in `$DOCS_PATH/lessons.md` at its line number. When older ones were left out, search the file for one or two words of the focus. Record each one as `lesson:<line>` with its bytes, as Tier 2 records a file. Do not read the whole file. Mention a warning in one line in the brief. Accept an empty result.
 4. `$DOCS_PATH/agent-session.md` — read the **last** session entry for continuity (what was done, notes for next session)
 5. `$MEM_PATH/MEMORY.md` — only when 0j printed `MEM_READ=1` (the project's memory index; Claude Code loads it by itself otherwise)
 

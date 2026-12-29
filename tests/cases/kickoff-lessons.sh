@@ -65,7 +65,7 @@ sys.stdout.buffer.write("".join("2026-01-01 — [t] lesson %d %s\n\n" % (i, "漢
 import re, sys
 raw = open(sys.argv[1], "rb").read(); text = raw.decode("utf-8"); n = int(sys.argv[2])   # no cut character
 full = len(re.findall(r"(?m)^2026-", text)); rows = len(re.findall(r"(?m)^- line \d+: ", text))
-note = re.search(r"> (\d+) lessons in full, (\d+) as one line(?:, (\d+) older ones left out)?\.", text)
+note = re.search(r"> (\d+) lessons in full, (\d+) as one line(?:, (\d+) older ones left out \(search [^)]*\))?\.", text)
 assert full <= 10 and (full == n or note), text[-200:]
 if note:
     assert (int(note[1]), int(note[2])) == (full, rows) and full + rows + int(note[3] or 0) == n

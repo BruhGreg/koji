@@ -43,7 +43,7 @@ echo "Session: $SESSION_DIR"
 
 ## Arguments
 
-**The final review of a /duet-impl run.** The phrase *"parent run: `<folder>`"* names that run's folder, and only /duet-impl says it. Step 1's command is then `koji-review start --parent "<folder>"`: the scope, the setup, the known issues, the rules and every other input come from that folder. Skip the rest of this section, and ask nothing.
+**The final review of a /duet-impl run.** The phrase *"parent run: `<folder>`"* names that run's folder, and only /duet-impl says it. Step 1's command then ends in `start --parent "<folder>"`, without a tuple: the scope, the setup, the known issues, the rules and every other input come from that folder. Skip the rest of this section, and ask nothing.
 
 **Intent, not flags** — koji skills read natural-language intent; there is no argv to parse. When the user's phrasing signals one of these, set the matching variable in front of Step 1's command; otherwise the default holds:
 
@@ -64,7 +64,7 @@ echo "Session: $SESSION_DIR"
 
 To continue, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record resume "$RUN_DIR"` **before Step 1**. On success keep the plan, the diff and every validated call. Then run `check` (with `cross` in Step 4c), and do what it prints. Start a missing lead call only when the harness no longer has it. If a quota timer was lost, wait the rest of its interval, then run `check` again. A saved verdict still needs its next step, a required cross-review included. Look for earlier edits before Step 5, and never repeat an apply action by yourself.
 
-On a blocked resume keep the evidence and start a new review. Never infer a clean result from missing files.
+On a blocked resume keep the evidence, wait until no call of the run works any more (`progress` names them), and start a new review. Never infer a clean result from missing files.
 
 ## Step 1 — Scope the diff
 
@@ -88,7 +88,7 @@ If the diff is above 5,000 lines or 300 KB and this is no final review of a /due
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review plan "<RUN_DIR>" <1 when this session runs at /effort max, else 0>
 ```
 
-It prints every call. Launch **all of them** as background tasks, each outside line as 2a and each lead line as 2b, before you return control. If you return early, the rest never start.
+It prints every call. Launch **all of them** as background tasks, each printed command as 2a and each agent line as 2b, before you return control. If you return early, the rest never start.
 
 ### 2a. An outside call
 
@@ -140,7 +140,7 @@ It checks and publishes the array. On `RETRY` make the same call again, with the
 - **`WAIT`** → return control.
 - **`LOST`** or **`ENDED`** → do now what the line says for the calls that it names, in the background.
 - **`BACKOFF`** → tell the user *"outside voice quota/rate-limit — backing off <s>s, retry <k>/<max>"*, run a background `sleep` of that many seconds and return control. When it ends, run every call that the line listed, all at once.
-- **`NONE`** → no family answered: print `ERROR: no reviewer completed — no verdict` and stop before Step 3.
+- **`NONE`** (exit 1) → no family answered: there is no verdict. Stop before Step 3.
 - **`DONE`** → Step 2e when your family ran the five angles, then Step 3. A family with no answer goes on as unavailable, and Step 6 names it.
 
 > **STOP — the synthesizer is the gate; do not triage by hand.** With every call done, your ONLY next action is **Step 3** (`koji-duet-synthesize`; after 2e when your family ran the five angles). **You MUST run `koji-duet-synthesize` before you assess, triage, or apply ANY finding.** Reading the raw findings and deciding what to fix yourself — skipping Step 3 — is the single most common failure of this skill. It is not a faster path to the same verdict; it is a *different, worse* one:

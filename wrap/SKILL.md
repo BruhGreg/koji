@@ -209,13 +209,13 @@ The list `## Load on Kick-Off` in `agent-session.md` answers one question: **wha
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loko facts
 ```
 
-The block prints facts, not decisions. No output: go to Step 3. A `Note:` line: repeat it and go to Step 3.
+The block prints facts, not decisions. No output: go to Step 3. A `Note:` line or an error: repeat it, leave the list and go to Step 3.
 
 **Decide what the list should be**, from these facts and from what you know: this session's work, the "Notes for Next Session" and the starter prompt that you write in this wrap, and the open TODO items.
 
-- **Keep** every pinned entry. Only the owner removes a pin.
-- **Add** what the next session needs in full: a plan that it continues, a document of the area that it changes. A changed file is a reason to look at a document, not a reason to add it. If one part is enough, `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --sections "<path>"` lists its sections with their sizes: add `path.md#heading`.
-- **Remove** a completed plan, a document that says it is temporary when its end has come (`says:` shows the line), and what the next session does not need.
+- **Keep** every pinned entry, and each `missing` one: its document may be on another branch. Only the owner removes a pin.
+- **Add** what the next session needs in full: a plan that it continues, a document of the area that it changes. A changed file is a reason to look at a document, not a reason to add it. Never add what the owner took off the list in this session. If one part is enough, `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --sections "<path>"` lists its sections with their sizes: add `path.md#heading`.
+- **Remove** a completed plan, a document that says it is temporary when its end has come (`says:` shows the line; read it in its place, for an example or a quote says nothing), and what the next session does not need.
 - **Not sure:** an entry that is there stays, and a new one stays out.
 - A list above the limit in the total line must get shorter, unless the next session needs all of it.
 

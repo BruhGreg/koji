@@ -20,11 +20,11 @@ STALE_ACTION=$("$DS" --get-docs-key stale_action 2>/dev/null) || STALE_ACTION=""
 skipped() { [ "$1" = stale ] && [ "$STALE_ACTION" = skip ]; }   # /kick-off does not load it
 
 total() {
-  local path status rest n sum=0 work=0 docs=0 warn
+  local path status rest n sum=0 work=0 docs=0 skip=0 unknown=0 warn
   while IFS=$'\t' read -r path status rest; do
     [ -n "$path" ] && [ "$status" != missing ] || continue
-    ! skipped "$status" || continue
-    n=$("$DS" --loko-bytes "$path" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    if skipped "$status"; then skip=$((skip + 1)); continue; fi
+    n=$("$DS" --loko-bytes "$path" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0; unknown=$((unknown + 1)) ;; esac
     docs=$((docs + 1))
     if [ "$status" = working-doc ]; then work=$((work + n)); else sum=$((sum + n)); fi
   done <<< "$LISTED"
@@ -32,12 +32,14 @@ total() {
   printf 'Total: %s documents, about %s tokens (%s bytes) of the %s that /kick-off allows before it warns' \
     "$docs" "$((sum * 2 / 5))" "$sum" "$warn"
   [ "$work" = 0 ] || printf ', and %s bytes of plans and research, which do not count' "$work"
+  [ "$skip" = 0 ] || printf ', without %s stale document(s) that /kick-off skips (stale_action: skip)' "$skip"
+  [ "$unknown" = 0 ] || printf '. The size of %s document(s) is not known: the total is more' "$unknown"
   printf '\n'
 }
 if [ "$1" = total ]; then total; exit 0; fi
 
-TAGGED=$("$DS" --scan-tagged) || { echo "koji-loko: cannot read the tagged documents" >&2; TAGGED=""; }
-PLANS=$("$PR" --filter active-plan 2>/dev/null) || { echo "koji-loko: cannot read the plans" >&2; PLANS=""; }
+TAGGED=$("$DS" --scan-tagged) || { echo "koji-loko: cannot read the tagged documents — leave the list as it is" >&2; exit 1; }
+PLANS=$("$PR" --filter active-plan 2>/dev/null) || { echo "koji-loko: cannot read the plans — leave the list as it is" >&2; exit 1; }
 if [ -z "$LISTED$TAGGED$PLANS" ]; then
   [ -z "$(git -C "$PROJECT_ROOT" ls-files -- '*.md' 2>/dev/null | head -n 1)" ] ||
     echo "Note: no docs are tagged with \`covers:\` yet. Run \`/inspect-doc-drift\` to tag docs, so /wrap can suggest context for the next session."
@@ -52,7 +54,10 @@ CHANGES=$("$DS" --covers-changes "$START" 2>/dev/null) || { CHANGES=""; echo "ko
 changed() {   # changed <doc>: how many changed files its covers: paths hold
   [ -n "$CHANGES" ] || { echo 0; return; }
   # One covers: path per line: a path can hold spaces. awk -v takes no newline.
-  COVERS=$("$DS" --covers "$1") awk 'BEGIN { n = split(ENVIRON["COVERS"], c, "\n"); for (i = 1; i <= n; i++) sub(/\/+$/, "", c[i]) }
+  COVERS=$("$DS" --covers "$1") awk 'BEGIN { n = split(ENVIRON["COVERS"], c, "\n")
+      for (i = 1; i <= n; i++) if (c[i] != "") {   # one spelling: ./bin/ is bin, and ./ is the whole repository
+        gsub(/\/+/, "/", c[i]); while (sub(/^\.\//, "", c[i])) {}; sub(/\/$/, "", c[i]); if (c[i] == "" || c[i] == ".") all = 1 } }
+    all { k++; next }
     { for (i = 1; i <= n; i++) if (c[i] != "" && ($0 == c[i] || index($0, c[i] "/") == 1)) { k++; break } }
     END { print k + 0 }' <<< "$CHANGES"
 }
@@ -92,7 +97,7 @@ while IFS=$'\t' read -r path status _; do
   case "$status" in ''|malformed|exempt) continue ;; esac
   listed "$path" && continue
   n=$(changed "$path")
-  if [ "$n" -gt 0 ]; then WHY="$WHY$path"$'\t'"covers $n changed file(s)"$'\n'; else REST="$REST$path"$'\n'; fi
+  if [ "$n" -gt 0 ]; then WHY="$WHY$path"$'\t'"covers $n changed file(s)"$'\n'; else REST="$REST$path"$'\t'"$(skipped "$status" && echo "skipped by /kick-off (stale_action: skip)")"$'\n'; fi
 done <<< "$TAGGED"
 if [ -n "$WHY" ]; then
   printf 'Not listed, with a reason in this session (path, bytes it adds, reason, note)\n'
@@ -104,14 +109,14 @@ if [ -n "$WHY" ]; then
   done <<< "$WHY"
 fi
 if [ -n "$REST" ]; then
-  printf 'Other tagged documents (path, title)\n'
+  printf 'Other tagged documents (path, title, note)\n'
   n=0
-  while IFS= read -r path; do
+  while IFS=$'\t' read -r path note; do
     [ -n "$path" ] || continue
     n=$((n + 1)); [ "$n" -le 60 ] || continue
-    printf '%s\t%s\n' "$path" "$(grep -m1 '^# ' "$PROJECT_ROOT/$path" 2>/dev/null | cut -c3-122)"
+    printf '%s\t%s%s\n' "$path" "$(grep -m1 '^# ' "$PROJECT_ROOT/$path" 2>/dev/null | cut -c3-122)" "${note:+$'\t'$note}"
   done <<< "$REST"
-  [ "$n" -le 60 ] || printf 'and %s more\n' "$((n - 60))"
+  [ "$n" -le 60 ] || printf 'and %s more: "%s" --scan-tagged names every one\n' "$((n - 60))" "$DS"
 fi
 total
 exit 0

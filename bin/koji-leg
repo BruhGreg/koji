@@ -102,7 +102,7 @@ if [ ! -f "$X.exit" ]; then
     PASS+=(--setup "$SETUP")
   else
     TIMEOUT=""
-    [ -z "$SETTINGS" ] || IFS='|' read -r EFFORT TIMEOUT < "$SETTINGS" 2>/dev/null
+    [ -z "$SETTINGS" ] || IFS='|' read -r EFFORT TIMEOUT < "$SETTINGS" 2>/dev/null || TIMEOUT=""   # no line end: the file was cut off
     [ -n "$EFFORT" ] && [ -n "$TIMEOUT" ] || abort "cannot read the run's outside-voice settings — effort and timeout unresolved"
   fi
   CALL=("$KB/koji-outside-exec" "$TIMEOUT" "$EFFORT" "$ROOT" "$X.provider" --expect "$EXPECT" ${WHO[@]+"${WHO[@]}"} ${PASS[@]+"${PASS[@]}"})
@@ -120,6 +120,7 @@ fi
 # 4.
 RC=$(cat "$X.exit" 2>/dev/null)
 case "$RC" in
+  ''|*[!0-9]*) echo "FATAL: the exit code of this call cannot be read ($X.exit) — it is no result. Do not substitute." >&2; exit 79 ;;
   78) tail -n 5 "$X.err" >&2 2>/dev/null
       echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
   79) tail -n 5 "$X.err" >&2 2>/dev/null

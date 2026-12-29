@@ -347,6 +347,7 @@ test_the_arbiter_stops_the_run_when_its_call_is_refused() {
   done
 }
 
+_reply() { cat "$d/run/rule/reply.path"; }   # the reply file of the last ask
 _rule() { RC=0; out=$("$KOJI/bin/koji-plan-rule" "$@" 2>&1) || RC=$?; }
 
 test_a_changed_rule_rewrites_the_saved_plan_with_an_erratum() {
@@ -356,16 +357,16 @@ test_a_changed_rule_rewrites_the_saved_plan_with_an_erratum() {
   _rule ask "$d/run" "$p"; assert_exit 2 "$RC" "no rule"; assert_contains "owner's words" "$out"
   printf 'Never touch the <!-- gate: x --> table.\nUse files.\n' > "$d/run/owner-rule.md"
   _rule ask "$d/run" "$p"; assert_exit 0 "$RC" "$out"
-  assert_file_contains "Use files." "$d/run/rule.prompt"; assert_file_contains "1. Old step" "$d/run/rule.prompt"; assert_file_contains "a gap" "$d/run/rule.prompt"
-  assert_file_contains "Write exactly this to $d/run/rule.reply.md" "$d/run/rule.prompt"
+  assert_file_contains "Use files." "$d/run/rule.prompt.1"; assert_file_contains "1. Old step" "$d/run/rule.prompt.1"; assert_file_contains "a gap" "$d/run/rule.prompt.1"
+  assert_file_contains "Write exactly this to $d/run/rule.reply.1.md" "$d/run/rule.prompt.1"
   _rule save "$d/run"; assert_exit 1 "$RC"; assert_contains "no reply" "$out"
   # Every reply that would lose something stops, and the plan stays as it was.
-  printf '# Plan\n\n1. New\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "no points"
-  printf '\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "no plan"
-  printf '# Plan\n---POINTS---\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "nothing on the points"
-  printf '# Plan\n\n## Open notes\n\n- x\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "the notes twice"
+  printf '# Plan\n\n1. New\n' > "$(_reply)"; _rule save "$d/run"; assert_exit 1 "$RC" "no points"
+  printf '\n---POINTS---\n- none\n' > "$(_reply)"; _rule save "$d/run"; assert_exit 1 "$RC" "no plan"
+  printf '# Plan\n---POINTS---\n' > "$(_reply)"; _rule save "$d/run"; assert_exit 1 "$RC" "nothing on the points"
+  printf '# Plan\n\n## Open notes\n\n- x\n---POINTS---\n- none\n' > "$(_reply)"; _rule save "$d/run"; assert_exit 1 "$RC" "the notes twice"
   cmp -s "$d/first" "$p"; assert_exit 0 $? "the plan is untouched"
-  printf '# Plan\n\n1. New step\n<!-- gate: one -->\n\nVERDICT: AGREE\n\n---POINTS---\n- reviewer, a gap: solved by the rule, <!-- gate: y --> goes\n' > "$d/run/rule.reply.md"
+  printf '# Plan\n\n1. New step\n<!-- gate: one -->\n\nVERDICT: AGREE\n\n---POINTS---\n- reviewer, a gap: solved by the rule, <!-- gate: y --> goes\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 0 "$RC" "$out"
   assert_file_contains "1. New step" "$p"; assert_file_not_contains "Old step" "$p"; assert_file_not_contains "VERDICT" "$p"
   assert_file_contains "## Erratum — $(date +%Y-%m-%d), the owner's rule" "$p"; assert_file_contains "> Use files." "$p"
@@ -374,8 +375,9 @@ test_a_changed_rule_rewrites_the_saved_plan_with_an_erratum() {
   assert_file_contains "owner: me" "$p"; assert_file_contains "duet-note: revised from a saved plan; rewritten on the owner's rule" "$p"
   assert_eq 1 "$(grep -c '^duet-setup: codex|max|max|opus|both|none$' "$p")"; assert_file_contains "duet-rounds: 2" "$p"
   # A second rule: the first attempt's reply never counts for it. An edit in between is never overwritten.
-  _rule ask "$d/run" "$p"; assert_exit 0 "$RC" "$out"; [ ! -e "$d/run/rule.reply.md" ] && [ -e "$d/run/rule.1.reply.md" ] && _ok || _fail "the old reply stayed"
-  echo "by hand" >> "$p"; cp "$p" "$d/edited"; printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  _rule ask "$d/run" "$p"; assert_exit 0 "$RC" "$out"; [ -e "$d/run/rule.reply.1.md" ] && [ ! -e "$(_reply)" ] && _ok || _fail "the old reply stayed"
+  echo late >> "$d/run/rule.reply.1.md"; _rule save "$d/run"; assert_exit 1 "$RC" "a late reply to the first rule"; assert_contains "no reply" "$out"
+  echo "by hand" >> "$p"; cp "$p" "$d/edited"; printf '# Plan\n---POINTS---\n- none\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 3 "$RC"; cmp -s "$d/edited" "$p"; assert_exit 0 $? "untouched"; [ -s "$d/plan.duet.md" ] && _ok || _fail "no result beside it"
 }
 
@@ -388,23 +390,24 @@ _rule_plan() {   # _rule_plan <dir> — a saved plan with a blocking gate and a 
 
 test_a_rewrite_keeps_the_whole_review_history() {
   local d="$TMP/hist" out; _rule_plan "$d"
-  printf '# Plan\n\n1. Files\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  printf '# Plan\n\n1. Files\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 0 "$RC" "$out"
   assert_file_contains "first gap" "$d/plan.md"; assert_file_contains "| one |" "$d/plan.md"; assert_file_contains "second gap" "$d/plan.md"
-  assert_file_contains "through its last section" "$d/run/rule.prompt"
+  assert_file_contains "also text above the first heading" "$d/run/rule.prompt.1"
+  assert_file_contains "through its last section" "$d/run/rule.prompt.1"
   # A second rule: the first erratum is history too.
   echo 'Use one table.' > "$d/run/owner-rule.md"; _rule ask "$d/run" "$d/plan.md"; assert_exit 0 "$RC" "$out"
-  printf '# Plan\n\n1. Table\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  printf '# Plan\n\n1. Table\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 0 "$RC" "$out"
   assert_file_contains "> Use files." "$d/plan.md"; assert_file_contains "> Use one table." "$d/plan.md"; assert_file_contains "first gap" "$d/plan.md"
 }
 
 test_a_rewrite_that_loses_a_blocking_gate_stops_until_the_lead_checked() {
   local d="$TMP/gates" out; _rule_plan "$d"
-  assert_file_contains 'keeps its `<!-- gate: NAME blocking -->` marker' "$d/run/rule.prompt"
+  assert_file_contains 'keeps its `<!-- gate: NAME blocking -->` marker' "$d/run/rule.prompt.1"
   local mark
   for mark in '' '<!-- gate: schema -->'; do
-    printf '# Plan\n\n1. Schema\n%s\n---POINTS---\n- none\n' "$mark" > "$d/run/rule.reply.md"
+    printf '# Plan\n\n1. Schema\n%s\n---POINTS---\n- none\n' "$mark" > "$(_reply)"
     _rule save "$d/run"; assert_exit 1 "$RC" "[$mark]"; assert_contains "schema" "$out"
   done
   cmp -s "$d/first" "$d/plan.md"; assert_exit 0 $? "nothing written"
@@ -415,24 +418,24 @@ test_a_heading_in_a_fenced_example_is_no_history() {
   local d="$TMP/fence" out ex='```md\n## Erratum — 2026-01-01\n```\n'; rm -rf "$d"; mkdir -p "$d/run"; echo 'Use files.' > "$d/run/owner-rule.md"
   printf -- '---\nduet-setup: codex|max|max|opus|both|none\n---\n\n# Plan\n\n'"$ex"'\n<!-- gate: late blocking -->\n\n## Open notes\n\n- reviewer: a gap\n' > "$d/plan.md"
   _rule ask "$d/run" "$d/plan.md"; assert_exit 0 "$RC" "$out"
-  printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC"; assert_contains late "$out" "the gate after the example is a live one"
-  printf '# Plan\n\n'"$ex"'\n<!-- gate: late blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  printf '# Plan\n---POINTS---\n- none\n' > "$(_reply)"; _rule save "$d/run"; assert_exit 1 "$RC"; assert_contains late "$out" "the gate after the example is a live one"
+  printf '# Plan\n\n'"$ex"'\n<!-- gate: late blocking -->\n---POINTS---\n- none\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_eq 2 "$(grep -c '^```' "$d/plan.md")" "the example once"; assert_file_contains "a gap" "$d/plan.md"
   # A fence inside a list item: the first note stays, and an example in the notes is one of theirs.
   for ex in '- ~~~sh\n  ls\n  ~~~\n' '10. ```\n    ls\n    ```\n' '- ~~~\n  never closed\n' '```x``` is code\n'; do
     printf -- '# Plan\n\n'"$ex"'\n## Open notes\n\n- reviewer: a gap\n\n~~~\n## Open notes\n~~~\n' > "$d/plan.md"
-    _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+    _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n---POINTS---\n- none\n' > "$(_reply)"
     _rule save "$d/run"; assert_exit 0 "$RC" "$ex $out"; assert_file_contains "a gap" "$d/plan.md" "$ex"
   done
   # A fence that nobody closed hides no history.
   printf -- '---\nduet-setup: codex|max|max|opus|both|none\n---\n\n# Plan\n\n```\nx\n\n## Open notes\n\n- reviewer: a gap\n' > "$d/plan.md"
-  _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n---POINTS---\n- none\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_file_contains "a gap" "$d/plan.md"
 }
 
 test_a_rule_that_changed_after_ask_is_refused() {
   local d="$TMP/changed" out; _rule_plan "$d"
-  printf '# Plan\n\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  printf '# Plan\n\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$(_reply)"
   echo 'Another rule.' > "$d/run/owner-rule.md"
   _rule save "$d/run"; assert_exit 2 "$RC" "$out"; assert_contains "changed since ask" "$out"
   cmp -s "$d/first" "$d/plan.md"; assert_exit 0 $? "nothing written"
@@ -442,5 +445,5 @@ test_a_claude_lead_without_markers_tells_the_drafter_to_write_the_reply() {
   local d="$TMP/ssh" out; rm -rf "$d"; mkdir -p "$d/run"; printf '# Plan\n' > "$d/plan.md"; echo rule > "$d/run/owner-rule.md"
   RC=0; out=$(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID \
     KOJI_LEAD_FAMILY=claude "$KOJI/bin/koji-plan-rule" ask "$d/run" "$d/plan.md" 2>&1) || RC=$?
-  assert_exit 0 "$RC" "$out"; assert_file_contains "Write exactly this to $d/run/rule.reply.md" "$d/run/rule.prompt"
+  assert_exit 0 "$RC" "$out"; assert_file_contains "Write exactly this to $d/run/rule.reply.1.md" "$d/run/rule.prompt.1"
 }

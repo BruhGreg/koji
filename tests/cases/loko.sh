@@ -75,6 +75,38 @@ test_a_stale_document_that_kick_off_skips_is_not_in_the_total() {
   assert_ne "$warn" "$skip"; assert_contains "Total: 3 documents" "$skip"; assert_contains "Total: 4 documents" "$warn"
   _doc .koji.yaml 'docs_dir: notes\ndocs:\n  stale_threshold: 0\n  stale_action: skip\n'; _loko facts
   assert_contains "skipped by /kick-off" "$(_row notes/api.md)"
+  assert_contains "without 1 stale document(s) that /kick-off skips" "$skip"
+  _doc src/ui.c 'u2\n'; G commit -qam ui; git -C "$P" rev-parse HEAD > "$S/start"; _loko facts
+  assert_contains "skipped by /kick-off" "$(_row notes/ui.md)" "a candidate that kick-off would skip says so"
+}
+
+test_a_scan_that_fails_gives_no_facts() {
+  local h; _project
+  for h in koji-doc-status:--scan-tagged koji-plans-research:--filter; do
+    rm -rf "$TMP/scan"; mkdir -p "$TMP/scan"; cp -R "$KOJI/bin" "$TMP/scan/"
+    printf '#!/usr/bin/env bash\n[ "$1" != %s ] || exit 1\nexec "%s" "$@"\n' "${h#*:}" "$KOJI/bin/${h%:*}" > "$TMP/scan/bin/${h%:*}"
+    RC=0; ( cd "$P" && "$TMP/scan/bin/koji-loko" facts ) > "$TMP/out" 2>&1 || RC=$?
+    assert_exit 1 "$RC" "$h"; assert_file_contains "leave the list as it is" "$TMP/out"; assert_file_not_contains "Total:" "$TMP/out"
+  done
+}
+
+test_a_size_that_is_not_known_is_said() {
+  _project; rm -rf "$TMP/size"; mkdir -p "$TMP/size"; cp -R "$KOJI/bin" "$TMP/size/"
+  printf '#!/usr/bin/env bash\ncase "$*" in "--loko-bytes notes/temp.md") exit 1 ;; esac\nexec "%s" "$@"\n' "$KOJI/bin/koji-doc-status" > "$TMP/size/bin/koji-doc-status"
+  ( cd "$P" && "$TMP/size/bin/koji-loko" total ) > "$TMP/out" 2>&1; assert_file_contains "size of 1 document(s) is not known" "$TMP/out"
+}
+
+test_a_covers_path_has_one_spelling() {
+  local c want
+  while read -r c want; do
+    _project; _doc notes/rel.md "---\ncovers: [$c]\n---\n# Rel\n"; G add -A; G commit -qm rel; git -C "$P" rev-parse HEAD > "$S/start"; _doc src/api/a.c 'a2\n'; _loko facts
+    if [ "$want" = yes ]; then assert_contains "covers 1 changed file(s)" "$(_row notes/rel.md)" "$c"; else assert_eq "$(printf 'notes/rel.md\tRel')" "$(_row notes/rel.md)" "$c"; fi
+  done <<'T'
+./src/api/ yes
+.//src//api yes
+./ yes
+./src/ap no
+T
 }
 
 test_a_covers_path_can_hold_spaces() {

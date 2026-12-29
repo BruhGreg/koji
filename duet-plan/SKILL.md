@@ -118,7 +118,7 @@ It moves the drafter's `## Responses` to the run's ledger, records who reviews t
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan reply "$RUN_DIR"
   ```
 
-  It asks for one more try when the VERDICT line is missing. An agent that failed: `reply "$RUN_DIR" --failed "<why>"`.
+  It asks for one more try when the last line is no VERDICT line. An agent that failed: `reply "$RUN_DIR" --failed "<why>"`, with one more try too.
 - **`lead`: call … lead** (a Codex or agy lead, or a `critic=agy:…` setup) → the printed command, as `main`. It publishes its own reply. Under a Codex or agy lead start all printed calls in one shell call and `wait` for them ([agent-leads.md](../references/agent-leads.md)).
 
 #### 2c. After each notification: check
@@ -237,7 +237,7 @@ content-area name collides with an unrelated existing file.
 
 ## Step 6 — Report
 
-Print the lines that `save` printed from `duet-plan: …` on: they are the summary, and the run folder is gone now. Repeat any `⚠ working tree changed …` line that fired. After an arbiter's ruling, say what it changed. After **`SAVE FAILED`**, print `duet-plan: not saved — <the reason>` and `Run dir kept: <run dir>` instead.
+Print the lines that `save` printed from `duet-plan: …` on: they are the summary, and the run folder is gone now. Repeat any `⚠ working tree changed …` line that fired. After a rewrite on the owner's rule or an arbiter's ruling, say what it changed. After **`SAVE FAILED`**, print `duet-plan: not saved — <the reason>` and `Run dir kept: <run dir>` instead.
 
 If the user wants to immediately continue with `/duet-impl`, mention the locked path so they can pass it in.
 

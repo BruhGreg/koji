@@ -60,6 +60,7 @@ echo "Voices: $LEAD_CLI $(paste -s -d ' ' - < "$RUN_DIR/legs")$([ -f "$RUN_DIR/a
 if grep -qx agy "$RUN_DIR/legs" && [ "$("$KB"/koji-config get agy_bypass 2>/dev/null)" != yes ]; then
   echo "⚠ agy cannot search the web this run (agy_bypass is off) — its leg may drop out; koji-config set agy_bypass yes enables it"
 fi
+[ -z "${STANCES:-}" ] || echo "Stances: $LEAD_CLI argues for ${STANCES%,*}, the outside voice(s) for ${STANCES#*,}"
 echo "RUN_DIR=$RUN_DIR"
 _open_round 1
 }
@@ -200,7 +201,7 @@ case "$STEP:$#:${2:-}" in
 esac
 _open_run "koji-triangulate $STEP" "$1"; shift
 [ "$STEP" != finish ] || { step_finish; exit $?; }
-[ -s "$RUN_DIR/legs" ] && [ -s "$RUN_DIR/voices" ] && [ -f "$RUN_DIR/stances" ] && _text "$RUN_DIR/question.txt" && ROUND=$(cat "$RUN_DIR/round") && [ "$ROUND" -ge 1 ] || { echo "ERROR: $RUN_DIR has no round — run state lost; start a new run" >&2; exit 1; }
+[ -s "$RUN_DIR/legs" ] && [ -s "$RUN_DIR/voices" ] && [ "$(wc -l < "$RUN_DIR/stances" 2>/dev/null)" -eq 2 ] 2>/dev/null && [ "$(cat "$RUN_DIR/limit" 2>/dev/null)" -ge 1 ] 2>/dev/null && _text "$RUN_DIR/question.txt" && ROUND=$(cat "$RUN_DIR/round") && [ "$ROUND" -ge 1 ] || { echo "ERROR: $RUN_DIR has no round — run state lost; start a new run" >&2; exit 1; }
 "step_$STEP" "$@"
 exit $?
 }

@@ -26,8 +26,9 @@ Each CLI serves one family as an outside voice (agy = Gemini, codex = GPT, claud
   OUTS=()
   for CALL in "<effort> <prompt file>" "<effort> <prompt file>"; do   # one for each lead call, never an outside call
     EFFORT="${CALL%% *}"; PROMPT_FILE="${CALL#* }"; OUT="${PROMPT_FILE%.prompt}.out"; OUTS+=("$OUT")
+    ROOT=$(sed -n 's/^root=//p' "${PROMPT_FILE%/*}/scope")   # the project of the run
     rm "$OUT" "$OUT.exit" 2>/dev/null || :   # of an earlier try
-    ( "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 "$EFFORT" "$PROJECT_ROOT" < "$PROMPT_FILE" > "$OUT.$$" 2> "$OUT.err"; echo $? > "$OUT.exit.$$" ) &
+    ( "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 "$EFFORT" "$ROOT" < "$PROMPT_FILE" > "$OUT.$$" 2> "$OUT.err"; echo $? > "$OUT.exit.$$" ) &
   done
   wait
   for OUT in "${OUTS[@]}"; do mv "$OUT.$$" "$OUT" && mv "$OUT.exit.$$" "$OUT.exit"; done   # only here: a job that outlived its shell never replaces a later reply
