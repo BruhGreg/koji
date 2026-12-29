@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# koji-kickoff-lessons [user-focus] — deliver and count one bounded payload.
-# The kick-off preamble has already created SESSION_DIR.
+# koji-kickoff-lessons — lessons.md for /kick-off, in at most 24,576 bytes.
+#
+# The ten newest lessons (the file is newest first) in full, while they fit in two
+# thirds of the bytes. Then one line for every other lesson: its line number and the
+# start of its text. The lead opens the ones that matter. Adds the exact size to the
+# session's tally. The kick-off preamble has already created SESSION_DIR.
 set -euo pipefail
 
 bin=$(dirname "$0")
 source "$bin/koji-source" koji-detect
-export PROJECT_ROOT DOCS_PATH PLANS_DIR RESEARCH_DIR
 file="$DOCS_PATH/lessons.md"
 cap=24576
-focus=${1:-}
 
-# Read independently of koji-doc-status, even when every mode failed.
+# When the selection fails (no Python, for example): the start of the file.
 excerpt() {
   local LC_ALL=C prefix n marker=$'\n> Lesson excerpt truncated.\n'
   head -c "$((cap + 1))" "$file" > "$buffer" || return 1
@@ -32,21 +34,45 @@ excerpt() {
 }
 
 select_lessons() {
-  local todo="" extra plan rest rc=0
-  [ "$HAS_TODO" = true ] && todo=$TODO_PATH
-  if extra=$("$bin/koji-doc-status" --kickoff-focus "$DOCS_PATH/agent-session.md" "$todo" 2>/dev/null); then
-    focus="$focus$extra"
-  else
-    echo "koji: focus extraction failed (exit $?). Using remaining lesson signals." >&2
-  fi
-  while IFS=$'\t' read -r plan rest; do
-    [ -n "$plan" ] || continue
-    plan=${plan##*/}
-    plan=${plan%.md}
-    focus="$focus ${plan//-/ }"
-  done <<< "$("$bin/koji-plans-research" --filter active-plan 2>/dev/null || true)"
-
-  "$bin/koji-doc-status" --lessons-relevant --focus "$focus" --limit 40 --max-bytes "$cap" > "$buffer" 2>/dev/null || rc=$?
+  local rc=0
+  "$bin/koji-py" - "$file" "$cap" > "$buffer" 2>/dev/null <<'PY' || rc=$?
+import re, sys
+path, cap = sys.argv[1], int(sys.argv[2])
+with open(path, "rb") as fh:
+    lines = fh.read().decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
+entries, fence = [], False   # a date inside a fenced block starts no lesson
+for n, line in enumerate(lines, 1):
+    if line.startswith("```"):
+        fence = not fence
+    elif not fence and re.match(r"\d{4}-\d\d-\d\d", line):
+        entries.append((n, []))
+    if entries:
+        entries[-1][1].append(line)
+size = lambda text: len(text.encode("utf-8"))
+def short(n, first):
+    text = "- line %d: %s" % (n, first)
+    return (text[:157] + "..." if len(text) > 160 else text) + "\n"
+full, rows, used = [], [], 0
+for i, (n, body) in enumerate(entries):
+    text = "\n".join(body).rstrip("\n") + "\n\n"
+    if i < 10 and used + size(text) <= cap * 2 // 3:
+        full.append(text)
+        used += size(text)
+    else:
+        rows.append(short(n, body[0]))
+note = "> %d lessons in full, %d as one line%s. Open the lines that matter for this session.\n"
+room, kept = cap - used - size(note % (len(entries), len(entries), ", %d older ones left out" % len(entries))), 0
+for row in rows:
+    if size(row) > room:
+        break
+    room -= size(row)
+    kept += 1
+left = len(rows) - kept
+out = "".join(full + rows[:kept])
+if rows:
+    out += note % (len(full), kept, ", %d older ones left out" % left if left else "")
+sys.stdout.buffer.write(out.encode("utf-8"))
+PY
   bytes=$(wc -c < "$buffer") || return 1
   if (( rc != 0 || bytes > cap )); then
     echo "koji: lesson selection failed (exit $rc, $((bytes)) bytes). Using a bounded excerpt." >&2

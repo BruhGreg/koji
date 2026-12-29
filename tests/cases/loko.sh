@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# tests/cases/loko.sh — koji-loko: the facts that /wrap Step 2c decides from.
+
+export HOME="$TMP/home" KOJI_STATE_DIR="$TMP/state"
+mkdir -p "$HOME"
+P="$TMP/p"; LOG="$P/notes/agent-session.md"
+G() { git -C "$P" -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
+_loko() { RC=0; ( cd "$P" && "$KOJI/bin/koji-loko" "$@" ) > "$TMP/out" 2>&1 || RC=$?; }
+_row() { grep "^$1$(printf '\t')" "$TMP/out"; }
+_doc() { mkdir -p "$(dirname "$P/$1")"; printf -- "$2" > "$P/$1"; }
+
+_project() {   # one listed, one changed, one quiet tagged document, three plans; the session starts here
+  rm -rf "$P" "$TMP/state"; mkdir -p "$P"; git -C "$P" init -q
+  _doc .koji.yaml 'docs_dir: notes\n'
+  _doc src/api/a.c 'a\n'; _doc src/ui.c 'u\n'; _doc src/db/x.c 'x\n'
+  _doc notes/api.md '---\ncovers: [src/api]\n---\n# The API\nbody\n'
+  _doc notes/ui.md '---\ncovers: [src/ui.c]\n---\n# The UI\nbody\n'
+  _doc notes/db.md '---\ncovers: [src/db/]\n---\n# The database\nbody\n'
+  _doc notes/none.md '---\ncovers: none\n---\n# Exempt\n'
+  _doc notes/temp.md '# Phase notes\nTemporary working doc. Delete when phase 2 is done.\n'
+  _doc notes/plans/open.md '---\nstatus: in-progress\n---\n# Open\n'
+  _doc notes/plans/next.md '---\nstatus: pending\n---\n# Next\n'
+  _doc notes/plans/third.md '---\nstatus: pending\n---\n# Third\n'
+  _doc notes/plans/done.md '---\nstatus: completed\n---\n# Done\n'
+  printf '## Load on Kick-Off\n<!--\n- notes/example.md\n-->\n- [API](/notes/./api.md) <!-- pin -->\n- notes/temp.md\n- ./notes/plans/done.md\n- notes/plans/open.md\n- notes/gone.md\n\n## Session: one\n' > "$LOG"
+  G add -A; G commit -qm start
+  S=$(cd "$P" && eval "$("$KOJI/bin/koji-detect")" && mkdir -p "$SESSION_DIR" && printf %s "$SESSION_DIR"); git -C "$P" rev-parse HEAD > "$S/start"
+}
+
+test_facts_show_the_list_and_each_reason_to_add() {
+  _project
+  _doc src/ui.c 'u2\n'; G commit -qam ui; _doc src/db/x.c 'x\n// a comment\n'; _doc src/api/b.c 'b\n'; G add -A
+  cp "$LOG" "$TMP/log"; _loko facts
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_contains "pinned; 0 commits behind, covers 1 changed file(s)" "$(_row notes/api.md)"
+  assert_contains "says: Temporary working doc. Delete when phase 2 is done." "$(_row notes/temp.md)"
+  assert_contains "plan completed" "$(_row notes/plans/done.md)"; assert_contains "plan in-progress" "$(_row notes/plans/open.md)"
+  assert_contains "missing" "$(_row notes/gone.md)"; assert_file_not_contains "example.md" "$TMP/out"
+  assert_eq "$(printf 'notes/ui.md\t%s\tcovers 1 changed file(s)\t' "$(wc -c < "$P/notes/ui.md" | tr -d ' ')")stale" "$(_row notes/ui.md | sed 's/fresh$/stale/')" "a changed file is a reason"
+  assert_contains "active plan (pending)" "$(_row notes/plans/next.md)"; assert_eq 1 "$(grep -c 'notes/plans/open.md' "$TMP/out")" "a listed plan is no candidate"
+  assert_eq "$(printf 'notes/db.md\tThe database')" "$(_row notes/db.md)" "a comment-only edit is no reason, the document is still named"
+  assert_file_not_contains "notes/none.md" "$TMP/out" "covers: none stays out"
+  local n; n=$(( $(wc -c < "$P/notes/api.md") + $(wc -c < "$P/notes/temp.md") ))
+  assert_contains "Total: 4 documents, about $((n * 2 / 5)) tokens ($n bytes) of the 24000" "$(tail -n 1 "$TMP/out")" "plans do not count, a missing file does not either"
+  cmp -s "$LOG" "$TMP/log"; assert_exit 0 $? "it only reads"
+  tail -n 1 "$TMP/out" > "$TMP/total"; _loko total; cmp -s "$TMP/total" "$TMP/out"; assert_exit 0 $? "total: the same line alone"
+}
+
+test_facts_without_a_session_start_or_in_a_worktree() {
+  _project; rm "$S/start"; _doc src/ui.c 'u2\n'; G commit -qam ui; _doc src/db/x.c 'x2\n'
+  _loko facts; assert_contains "covers 1 changed file(s)" "$(_row notes/db.md)" "uncommitted work only"; assert_eq "$(printf 'notes/ui.md\tThe UI')" "$(_row notes/ui.md)"
+  git -C "$P" rev-parse HEAD > "$S/start"; G worktree add -q "$TMP/w" -b side
+  ( cd "$TMP/w" && "$KOJI/bin/koji-loko" facts ) > "$TMP/out" 2>&1
+  assert_file_contains "Session start: the main checkout's marker" "$TMP/out"
+}
+
+test_facts_with_nothing_to_say() {
+  rm -rf "$P"; mkdir -p "$P"; git -C "$P" init -q; _doc .koji.yaml 'docs_dir: notes\n'; _doc a.c 'x\n'; G add -A; G commit -qm one
+  _loko facts; assert_exit 0 "$RC"; assert_eq "" "$(cat "$TMP/out")" "no Markdown file: silent"
+  _doc README.md '# x\n'; G add -A; _loko facts; assert_file_contains 'Run `/inspect-doc-drift`' "$TMP/out"; assert_eq 1 "$(wc -l < "$TMP/out" | tr -d ' ')"
+  _loko; assert_exit 2 "$RC"; _loko facts more; assert_exit 2 "$RC"
+}
+
+test_the_step_names_the_script_and_keeps_pins() {
+  local step; step=$(awk '/^## Step 2c /{f=1} /^## Step 3 /{f=0} f' "$KOJI/wrap/SKILL.md")
+  assert_contains "bin/koji-loko facts" "$step"; assert_contains "Only the owner removes a pin" "$step"; assert_contains "To undo" "$step"
+}

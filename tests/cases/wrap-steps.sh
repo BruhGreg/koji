@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/cases/wrap-steps.sh — /wrap's bash blocks, cut from wrap/SKILL.md and run
 # as an agent would: the session marker readers, the memory list, the guard
-# before a commit, the cleanup, and the dropped-doc list.
+# before a commit, and the cleanup.
 
 export HOME="$TMP/home" KOJI_STATE_DIR="$TMP/state"
 mkdir -p "$HOME"
@@ -34,7 +34,8 @@ test_marker_readers_say_when_the_marker_is_the_mains() {
   _setup
   mkdir -p "$S"; git -C "$M" rev-parse HEAD > "$S/start"
   _cut 'ACTIVE_PLANS=$(' 1 "$TMP/2b.sh"
-  _cut 'SESSION_START=$(cat' 2 "$TMP/2c.sh"
+  echo x > "$W/x.md"; mkdir -p "$W/docs" "$M/docs"; printf -- '---\ncovers: [a]\n---\n# T\n' | tee "$W/docs/t.md" > "$M/docs/t.md"; git -C "$W" add docs; git -C "$M" add docs
+  echo '"$KOJI"/bin/koji-loko facts' > "$TMP/2c.sh"
   for b in 2b 2c; do
     out=$(_run "$W" "$TMP/$b.sh")
     assert_contains "Session start: the main checkout's marker ($S/start)" "$out" "$b worktree"
@@ -103,17 +104,6 @@ test_the_cleanup_deletes_only_what_the_session_owns() {
   ( cd "$W" && bash "$TMP/clean.sh" >/dev/null 2>&1 )
   [ ! -e "$WS/start" ] && [ ! -e "$WS/start-session" ] && _ok || _fail "own marker stayed"
   assert_file_contains "$(git -C "$W" rev-parse HEAD)" "$WS/memory-seen" "seen is recorded after a commit"
-}
-
-test_the_dropped_docs_block() {
-  _cut 'loko-dropped 3' 1 "$TMP/drop.sh"
-  PR="$TMP/lkw"; rm -rf "$PR"; mkdir -p "$PR/docs"; git -C "$PR" init -q
-  for v in "a b" "a"; do
-    { printf '## Load on Kick-Off\n\n'; for d in $v; do printf -- '- docs/%s.md\n' "$d"; done; printf '\n## Session: x\n'; } > "$PR/docs/agent-session.md"
-    git -C "$PR" add -A && G -C "$PR" commit -qm "w" 2>/dev/null || ( cd "$PR" && G commit -qm w )
-  done
-  out=$(cd "$PR" && PROJECT_ROOT="$PR" DOCS_PATH="$PR/docs" PLANS_DIR="$PR/docs/plans" RESEARCH_DIR="$PR/docs/research" bash "$TMP/drop.sh" 2>&1)
-  assert_eq "docs/b.md" "$out"
 }
 
 test_the_guard_block_says_a_failure_whatever_the_exit_code() {

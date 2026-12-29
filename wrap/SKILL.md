@@ -71,7 +71,7 @@ If only Claude would write this entry, it's noise.
    ```
    YYYY-MM-DD — [tag1,tag2] — what went wrong → rule to prevent it
    ```
-   Tags are optional but recommended — they sharpen `--lessons-relevant` scoring at `/kick-off`. The `[Agent]` field has been dropped; the parser doesn't use it and it just adds noise to every entry.
+   Tags are optional but recommended. `/kick-off` shows an older lesson as one line, cut at 160 characters: put the tags and what matters first.
 3. Be specific and tactical. Include the concrete consequence and a code/commit reference that ties the rule back to the work.
 
 ### Otherwise
@@ -201,305 +201,37 @@ Use one line of text. The helper stores it as a quoted scalar so `#` and `:` sur
 
 ---
 
-## Step 2c — Update Load on Kick-Off (tag-driven, optional)
+## Step 2c — Load on Kick-Off
 
-The goal: keep `## Load on Kick-Off` aligned with where the project is going. Three passes, one consolidated proposal:
-
-- **Pass A** — deterministic floor: tagged docs whose `covers:` overlaps files touched this session (A.1), plus active plans not yet in LOKO (A.2).
-- **Pass B** — Claude-judgment: tagged docs whose theme matches this session's work or the next-session mission.
-- **Pass C** — review existing entries: currently-loaded docs that have stopped being relevant.
-
-A and B propose **adds**. C proposes **removes**. All three feed one proposal — adds and removes flow together so the list doesn't grow unbounded across sessions.
-
-**Check the gate and show the document reports.**
+The list `## Load on Kick-Off` in `agent-session.md` answers one question: **what must the next session read in full before it starts?** `/kick-off` reads every document on it, so each one costs context in each session.
 
 ```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect || exit $?
-TAGGED_REPORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --scan-tagged) || exit $?
-LOKO_REPORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --load-on-kickoff) || exit $?
-ACTIVE_PLAN_COUNT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --count active-plan) || exit $?
-TAGGED_EXISTS=$(printf '%s\n' "$TAGGED_REPORT" | cut -f1 | sed -n '1p')
-LOKO_HAS_BULLETS=$(printf '%s\n' "$LOKO_REPORT" | cut -f1 | sed -n '1p')
-printf 'TAGGED_EXISTS=%s\nACTIVE_PLAN_COUNT=%s\nLOKO_HAS_BULLETS=%s\n' \
-  "$TAGGED_EXISTS" "$ACTIVE_PLAN_COUNT" "$LOKO_HAS_BULLETS"
-printf 'Plans directory %s\n' "${PLANS_DIR#"$PROJECT_ROOT/"}"
-if [ -n "$TAGGED_REPORT" ]; then printf 'Tagged docs\n%s\n' "$TAGGED_REPORT"; fi
-if [ -n "$LOKO_REPORT" ]; then printf 'Load on Kick-Off\n%s\n' "$LOKO_REPORT"; fi
-PINS=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-pins) || exit $?
-if [ -n "$PINS" ]; then printf 'Pinned paths\n%s\n' "$PINS"; fi
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loko facts
 ```
 
-If `TAGGED_EXISTS` empty AND `ACTIVE_PLAN_COUNT` is `0` AND `LOKO_HAS_BULLETS` empty → nothing to add, nothing to review. If the repo has any tracked `.md` files, print the one-line nudge below; otherwise skip silently. Exit.
+The block prints facts, not decisions. No output: go to Step 3. A `Note:` line: repeat it and go to Step 3.
 
-Otherwise, run only the passes whose preconditions hold:
+**Decide what the list should be**, from these facts and from what you know: this session's work, the "Notes for Next Session" and the starter prompt that you write in this wrap, and the open TODO items.
 
-- **Pass A.1** (covers-driven adds) runs when `TAGGED_EXISTS` is non-empty.
-- **Pass A.2** (active-plan adds) runs when `ACTIVE_PLAN_COUNT > 0`.
-- **Pass B** (judgment adds) runs when `TAGGED_EXISTS` is non-empty (judgment adds remain covers-based).
-- **Pass C** (removes) runs when `LOKO_HAS_BULLETS` is non-empty.
+- **Keep** every pinned entry. Only the owner removes a pin.
+- **Add** what the next session needs in full: a plan that it continues, a document of the area that it changes. A changed file is a reason to look at a document, not a reason to add it. If one part is enough, `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --sections "<path>"` lists its sections with their sizes: add `path.md#heading`.
+- **Remove** a completed plan, a document that says it is temporary when its end has come (`says:` shows the line), and what the next session does not need.
+- **Not sure:** an entry that is there stays, and a new one stays out.
+- A list above the limit in the total line must get shorter, unless the next session needs all of it.
 
-The nudge (only fires in the all-empty case above, and only when tracked `.md` files exist):
+No change: say nothing and go to Step 3. Else edit the section, with no question:
 
-> Note: no docs are tagged with `covers:` yet. Run `/inspect-doc-drift` to tag docs so `/wrap` can auto-suggest context for future sessions.
+- No section yet: create `## Load on Kick-Off` directly above the first `## Session:` heading, or at the end of the file.
+- One bullet for each document: `- docs/a.md` or `- [Deployment](docs/b.md#deployment)`. Never the same file twice.
+- To find a bullet to remove, compare paths, not text: `./docs/a.md`, `/docs/a.md#part` and `docs/a.md` are one document (`"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-normalize` reads one path per line). Leave the other lines, the comments and the heading as they are, also when no bullet is left.
 
-Each record is tab-separated: `<path>\t<status>\t<drift>\t<last_commit>\t<covers>\t<missing>`. For Pass A/B, **skip rows with `status ∈ {malformed, exempt}`** in `TAGGED_REPORT` — malformed has no usable covers; exempt declared `covers: none` (re-suggesting would contradict intent). Pass C scores everything in `LOKO_REPORT` (including exempt and untagged — those are docs the user opted into).
+Then run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loko total`, and print:
 
-**Compute session context:**
-
-The session boundary lives in `$SESSION_START_FILE` (resolved by `koji-detect` to `~/.config/koji/sessions/<project>-<hash>/start` — global state, never in the repo; in a linked worktree with no marker of its own, the main checkout's marker when it names an ancestor of HEAD). Read it — do NOT use `HEAD@{1}`, which is reflog movement (branch switches, rebases, amends all break it).
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect || exit $?
-[ "$SESSION_START_FROM" = main ] && echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
-SESSION_START=$(cat "$SESSION_START_FILE" 2>/dev/null || true)
-SESSION_SUBJECTS=
-if [ -n "$SESSION_START" ] && git rev-parse --verify "$SESSION_START" >/dev/null 2>&1; then
-  TOUCHED=$( (git diff --name-only "$SESSION_START..HEAD" 2>/dev/null; git diff --name-only HEAD 2>/dev/null) | sort -u)
-  SESSION_SUBJECTS=$(git log --format=%s "$SESSION_START..HEAD")
-else
-  # Sentinel missing (/wrap without prior /kick-off) OR session-start commit was rewritten (rebase orphan). Degrade to working-tree only.
-  TOUCHED=$(git diff --name-only HEAD 2>/dev/null || git diff --cached --name-only 2>/dev/null || true)
-fi
-printf 'Touched paths\n%s\nSession commit subjects\n%s\n' "$TOUCHED" "$SESSION_SUBJECTS"
-printf 'Changes for covers suggestions\n'
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --covers-changes "$SESSION_START" || echo 'Could not filter changes. Skip Pass A.1.'
-```
-
----
-
-### Pass A — reactive adds (deterministic floor)
-
-Two deterministic sub-rules. Both feed the same Pass A candidate set and flow through the consolidated proposal together.
-
-**A.1 — covers-driven (tagged docs)**
-
-For each tagged doc:
-
-1. Take its `covers` paths (column 5 of `TAGGED_REPORT`).
-2. Match only the printed **Changes for covers suggestions** against each covered file or directory. Ignore any remaining test-only or comment-only edits in both A.1 and B. Keep the full touched list for Pass C.
-3. If yes AND the doc is NOT already listed in `## Load on Kick-Off`, mark it a **Pass A candidate**.
-
-Label each candidate with the reason: `covers <path> — <N> files changed`.
-
-**A.2 — active plans (status-driven)**
-
-Fetch active plans (only when `ACTIVE_PLAN_COUNT > 0` per the gate above):
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter active-plan
-```
-
-Each record has seven tab-separated fields (`<path>\t<kind>\t<status>\t<status_source>\t<origin>\t<target>\t<next_step>`). Compare the project-relative plan paths with field 1 of the printed `LOKO_REPORT`. Mark each unlisted plan as a **Pass A candidate** with this label.
-
-> `active plan (status: <pending|in-progress>)`
-
-A.2 surfaces plans that `/duet-plan`, `/plan-eng-review`, or any other planning skill produced but never auto-flowed into LOKO — so the next session loads them via the existing LOKO read mechanism instead of relying on `/kick-off` Tier 2 keyword-matching or the Tier 1 small-set safety net.
-
-### Pass B — judgment adds (session + next-session themes)
-
-Pass B runs **unless** the session is genuinely empty (no commits this session, no lessons added, no next-session signals, generated starter prompt is placeholder-only). In practice Pass B fires on almost every real `/wrap` invocation — wrap already has session context in Claude's memory by the time this step runs.
-
-**Signals available to Claude for Pass B:**
-
-- **This session's work** uses the printed session commit subjects, lessons added this wrap and Claude's context about the work.
-- **Next-session mission**: the "Notes for Next Session" field wrap is writing (wrap has it in hand), `TODO.md` open items (if the file exists), and the starter prompt wrap is generating (same — in hand).
-
-**Candidate pool for Pass B**: every tagged doc *not* already in `## Load on Kick-Off` and *not* already a Pass A candidate. (No double-suggesting.) For each candidate, gather: path, `covers:` paths, and the first 3 non-empty body lines (to signal the doc's purpose).
-
-**Ask Claude (single batch reasoning pass)**: which of these docs are likely relevant to either (a) the themes of this session's work, or (b) the stated next-session mission? Return the subset as Pass B candidates. Each picked doc should carry a brief "why" tag — e.g., `session theme: invoice logic`, or `next-session TODO: schema migration`.
-
-Err toward *skipping* — suggest only docs with a clear signal, not speculative matches. The user can always add more manually.
-
-**Gate for Pass B to actually run**: check for at least one meaningful signal before invoking the judgment:
-- Current session: at least one commit with a non-trivial subject this session, OR at least one lesson appended this wrap, OR Claude's context has substantive session content.
-- Next session: "Notes for Next Session" is ≥ 20 chars and not a template placeholder, OR `TODO.md` has ≥ 1 incomplete item, OR the starter prompt contains a specific next-step clause.
-
-If *none* of these hold, skip Pass B (cold-start case — usually first `/wrap` on a brand-new koji setup).
-
-### Pass C — review existing entries (removes)
-
-Pass C asks the inverse question: which currently-loaded docs are likely irrelevant for next session? Same dual-track reasoning as A+B, applied to the existing LOKO list.
-
-**Skip Pass C entirely if any of:**
-- `LOKO_REPORT` is empty (no bullets — nothing to review).
-- The LOKO section was just created by this wrap (Pass A/B added the first entries on a previously-empty section — no review needed).
-- This is the first `/wrap` on a fresh koji install. Detect via `agent-session.md` git history: if the file has never been committed, or the only commits are template scaffolding (no `## Session:` entries yet), skip C. Don't surprise users with removal suggestions on session 1.
-
-Exclude missing and pinned paths from all removal checks, including completed plans. A trailing `<!-- pin -->` protects every bullet for that path until the owner removes the marker.
-
-**Pre-check — self-tagged temp docs (runs before scoring, on every LOKO entry):**
-
-Read the first ~20 lines of each LOKO doc (window covers a typical YAML frontmatter block + the doc's H1 + the opening paragraph — enough to catch a self-declared lifecycle without dragging in body content that may quote other docs). Case-insensitive markers indicating the author opted the doc into a temporary lifecycle. **Match with word-boundary semantics — a substring match against negated phrasing like "non-temporary" or "this is NOT a temp doc" should NOT trigger the flag.** When in doubt (e.g., the marker appears inside a code block, blockquote, or sentence describing some *other* doc's lifecycle), do not flag — the recovery cost of a false negative is one more wrap; the recovery cost of a false positive is the user re-pinning the bullet:
-
-- `temporary working doc` / `temporary doc` / `temp doc`
-- `[TEMP]` or `(TEMP)` in the title or first heading
-- `delete when` / `archive when` / `remove when`
-- `gets archived or deleted` / `gets deleted` / `will be deleted`
-- `rolls into` / `roll into` (koji-style "rolls into X.md when Y completes")
-- An explicit expiry phrase: `remove after <date>`, `expires <date>`, `delete after <date>`
-
-If any marker matches, flag the doc as **self-tagged temp**. For self-tagged temp docs:
-
-- **Bypass the exempt/untagged default-keep bias** below. The author explicitly opted into a temp lifecycle by writing the marker — that's a stronger signal than the "manually opted in" bias was protecting against.
-- Apply the normal theme check (Reactive + Theme-based) to decide if it's still in use.
-- If the theme check says off-theme → mark for **deterministic** removal (see "Tag each removal" below). Rationale: the marker is a deterministic, author-written signal; treating it as deterministic lets the auto-mode fallback actually apply the removal. Only the LOKO bullet is removed — the doc file itself is untouched and can be re-pinned by the user.
-- If the theme check says still-active → keep. The "when X completes" condition hasn't fired yet.
-
-**Pre-check 2 — session-mention staleness (runs after the temp-doc pre-check, before scoring):**
-
-Load per-bullet history from the helper:
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-history
-```
-
-Each row is tab-separated: `<path>\t<presence>\t<mentioned>\t<commits_since_add>` with `presence ∈ {new, recent, established}` and `mentioned ∈ {yes, no}`. The helper scans active-log `## Session:` bodies for the path or basename — archived sessions are not consulted, so the signal weakens with `archive.keep=1`. (Acceptable for the 80% case; revisit if it bites.)
-
-For each LOKO entry where `presence=established` AND `mentioned=no`:
-
-- Bullet survived ≥ 2 wraps and is absent from every active-log session body — the "added 3 wraps ago, never used again" pattern.
-- Mark as **deterministic** removal candidate. **Overrides the reactive keep-on-touch decision below** — session-mention beats code-touch as a use signal.
-- Treat as a self-tagged temp marker (deterministic, auto-applies in auto mode).
-
-Skip Pre-check 2 if any of:
-
-- Fewer than 2 total `## Session:` entries exist across the active log AND archive files (cold start; no signal yet). Count via `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --count-sessions`. The active-log-only count would die under default `archive.keep=1` because rotation leaves at most 1 entry in the active log post-archive.
-- The helper returns no rows (LOKO empty or helper errored).
-- The doc was already flagged by the temp-doc pre-check above (no double-tagging).
-
-**Pre-check 3 — completed plans (runs after the session-mention pre-check, before scoring):**
-
-For each LOKO entry under the printed plans directory, query its current status by project-relative path.
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --get "<path>"
-```
-
-Parse the tab-separated record (`<path>\t<kind>\t<status>\t<status_source>\t...`). If `<kind>` is `plan` AND `<status>` is `completed`, mark as **deterministic** removal. Label:
-
-> `<path> — plan completed, no longer relevant`
-
-The `status: completed` field is an explicit author-controlled signal (the same way self-tagged temp markers are author-controlled). Treating it as deterministic lets the auto-mode fallback apply the removal without confirmation — symmetric with how Pass A.2 auto-adds active plans.
-
-Skip Pre-check 3 if `LOKO_REPORT` has no entries under the printed plans directory.
-
-**Score each candidate against this-session + next-session signals** (same signals as Pass B):
-
-- **Reactive**: did its `covers:` paths intersect with `TOUCHED` this session? If yes → keep (theme is active). **Exception:** if Pre-check 2 already flagged this doc as `established + unmentioned`, the reactive keep is overridden — the session-mention signal beats the code-touch signal.
-- **Theme-based (Claude-judgment)**: does the doc's purpose match the session's work or the next-session mission per `TODO.md` / Notes for Next Session / starter prompt / conversation context? If yes → keep.
-- For untagged or exempt entries (`covers: none` or no `covers:`) **that are NOT self-tagged temp and NOT flagged by Pre-check 2**: default-keep. Only mark for removal if Claude judges the doc clearly off-theme for both this session AND next session — these were manually opted in, so bias hard toward keeping. (Self-tagged temp and session-stale docs skip this default-keep bias per the pre-checks above.)
-
-**Conservative guards — skip suggesting removal if any hold:**
-
-1. **Just-added this session**: doc path is in Pass A's or Pass B's candidate set (don't add and remove in the same wrap).
-2. **Drift status is `stale` or `orphan`**: user may have it in LOKO specifically because they want to fix it next session. Leave alone. (**Exception:** doesn't apply to docs flagged by Pre-check 1 (self-tagged temp) or Pre-check 2 (`established + unmentioned`) — both signals are stronger than the "might want to fix" assumption. If two wraps have passed without any session mention, that "might want to fix" signal is stale too.)
-3. **Covers next-session mission**: if any of the doc's `covers:` paths fall inside the next-session scope (per starter prompt / Notes / TODO items), keep — Claude judgment.
-
-**Deferred guard (known gap)**: the re-add half is built (a dropped doc is not re-added within 3 wraps, see Consolidated proposal). A doc the user re-adds by hand is not guarded: it can still be removed again each wrap until pinned.
-
-**Pass C candidates that survive the guards** become **remove suggestions**. Tag each removal with the strongest signal that fires:
-
-- **Deterministic** — any of:
-  - Covers paths untouched ≥ N commits, where N defaults to the drift threshold.
-  - Self-tagged temp marker found (Pre-check 1).
-  - `presence=established` AND `mentioned=no` (Pre-check 2 — session-mention staleness).
-  - LOKO entry is a plan file with `status: completed` (Pre-check 3).
-- **Judgment** — off-theme per Claude, no deterministic backing. Carry the doc's `presence` (new/recent/established) into the tag — the auto-mode fallback uses it.
-
-The auto-mode fallback below treats deterministic vs judgment differently, and inside judgment, `presence` decides auto-apply vs advisory.
-
-If Pass C produces zero remove candidates after guards, that's fine — proceed with adds-only.
-
----
-
-### Consolidated proposal
-
-Merge Pass A + Pass B (adds) and Pass C (removes). If both lists are empty, skip silently — no prompt, no output.
-
-**Normalize the merged additions.** Replace the example below with one proposed path per line. Keep each path's proposal reason. Compare the normalized paths with the printed `LOKO_REPORT`. Drop duplicate and already listed additions. Keep the original bullet text for any removals.
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-normalize <<'LOKO_CANDIDATES'
-docs/example.md
-LOKO_CANDIDATES
-```
-
-**Filter the additions.** A doc that left `## Load on Kick-Off` within the last 3 wraps stays out until then.
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-dropped 3
-```
-
-Remove each listed path from the normalized additions and print `not re-added: <doc> — left Load on Kick-Off within the last 3 wraps` for it. Then continue with what is left.
-
-**Render the proposal as text first:**
-
-> **Load on Kick-Off changes**
->
-> **Add (<X>):**
->   - docs/<A>.md (touched 3 files in backend/<module>/)
->   - docs/<B>.md * (session theme: invoice rewrite)
->   - docs/<C>.md * (next-session TODO: "migrate schema")
->
-> **Remove (<Y>):**
->   - docs/<P>.md — untouched 12 commits, off-theme for next session
->   - docs/<R>.md — self-tagged temp ("delete when phase X completes"), off-theme
->   - docs/<S>.md — 3 wraps in LOKO, no active-log session mention; covers paths active but doc unused
->   - docs/<Q>.md * — theme: irrelevant to next-session UI work
->   - docs/<T>.md *! — theme: probably no longer relevant (recent — pin to keep)
->
-> `*` = Claude-judgment (theme-based). `!` = recent addition (advisory only in auto mode — pin if you want to keep). Unmarked = deterministic (diff match, untouched ≥ threshold, self-tagged temp, or session-stale).
-
-Omit the Add or Remove block if its list is empty.
-
-**Offer sections.** If only part of a document matters, use `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --sections "<path>"` to propose a specific `path.md#heading` with its size. Keep the heading in the preview and added bullet. Compare by file path for duplicates, pins and recent drops.
-
-**Print the added bytes before editing the bullets.** Use one filtered addition per line, none for removals. Show the per-file amounts and the total alongside the proposal.
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-doc-status --loko-preview <<'LOKO_ADDITIONS'
-docs/example.md
-LOKO_ADDITIONS
-```
-
-**Apply the auto policy** — no prompt. The proposal text already printed; decide what to apply automatically:
-
-- **Adds**: apply automatically. Pass A is deterministic; Pass B already errs toward skipping. Low downside.
-- **Removes — deterministic** (untouched ≥ threshold, OR self-tagged temp marker found, OR `established + unmentioned`, OR plan with `status: completed`): apply automatically. All four are author/usage-based signals strong enough to act on without confirmation.
-- **Removes — judgment-only** (no deterministic backing, picked purely by Claude theme call): apply automatically **only when `presence=established`** (≥ 2 wraps in LOKO). Two wraps of grace before judgment-removes auto-apply gives the user a cycle to notice and pin a doc they want to keep — without that grace, the asymmetric ratchet (adds via judgment auto-apply, removes via judgment never apply) lets the LOKO list grow unbounded across sessions.
-- **Removes — judgment + `presence=recent` or `presence=new`**: list as **advisory** and do NOT remove. Auto mode shouldn't yank a freshly-added doc on a hunch — let it ride one more wrap so the user can pin if they meant to keep it.
-
-After applying, give the user a one-line summary and tell them how to undo the bullet changes.
-
-> Updated `## Load on Kick-Off` (+<X>, -<Y>). To undo this update, remove the added bullets and restore the removed bullets in that section.
-> Advisory removals (not applied): docs/<P>.md, docs/<Q>.md. Edit `## Load on Kick-Off` in `agent-session.md` to drop them.
-
-Skip either line if its bucket is empty. If nothing was applied and nothing is advisory, skip the one-liner entirely.
-
----
-
-**Apply the selected bullet changes in `agent-session.md`.**
-
-**Adds**:
-1. Check if a `## Load on Kick-Off` H2 section exists above the first `## Session:` entry.
-2. If not, create it immediately above the first `## Session:` heading (or at EOF if no session entries).
-3. Append chosen docs as paths or section links:
-   ```markdown
-   - docs/<A>.md
-   - [Deployment](docs/<B>.md#deployment)
-   ```
-
-**Removes**:
-1. Locate the `## Load on Kick-Off` section.
-2. Find the original bullet lines for each selected path. Apply `--loko-normalize` to each plain path or Markdown link target for comparison. Remove matching bullets and retain their original text for undo.
-3. Preserve formatting of unaffected lines: bullet style, links, indentation, comments.
-4. Do NOT delete the H2 itself even if the section ends up empty — leave the heading + any HTML comments. Kick-off treats an empty section as a no-op.
-
-Use the summary line above after applying the edits.
-
-### Cold-start behavior
-
-The gates above (top of Step 2c) handle every combination of `TAGGED_EXISTS` × `LOKO_HAS_BULLETS` × session-emptiness. Net effect on a fresh koji install: the step no-ops silently until there's enough signal to act on.
+> **Load on Kick-Off** (+<X>, -<Y>)
+> Added: docs/a.md (12,300 bytes) — the next session continues it
+> Removed: docs/p.md — plan completed · `- docs/p.md`
+> <the total line>
+> To undo: put the removed bullets back and remove the added ones, in `## Load on Kick-Off` of `agent-session.md`. `<!-- pin -->` behind a bullet keeps it.
 
 ---
 

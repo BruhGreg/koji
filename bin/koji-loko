@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# koji-loko — the facts behind `## Load on Kick-Off`, for /wrap Step 2c. It only reads.
+#
+#   koji-loko facts   the list as it is, the documents that this session gives a reason
+#                     to add, the other tagged documents, and the total
+#   koji-loko total   the total line alone, after an edit
+#
+# Rows are tab-separated. `facts` prints nothing when there is no list, no tagged
+# document and no active plan, except one hint when the repo has Markdown files.
+set -uo pipefail
+BIN="$(cd "$(dirname "$0")" && pwd)" || exit 1
+case "$#:${1:-}" in 1:facts|1:total) ;; *) echo "usage: koji-loko facts | total" >&2; exit 2 ;; esac
+eval "$("$BIN/koji-detect")" || exit 1
+export PROJECT_ROOT DOCS_PATH PLANS_DIR RESEARCH_DIR
+DS="$BIN/koji-doc-status"; PR="$BIN/koji-plans-research"
+
+LISTED=$("$DS" --load-on-kickoff) || { echo "koji-loko: cannot read ## Load on Kick-Off" >&2; exit 1; }
+
+total() {
+  local path status rest n sum=0 work=0 docs=0 warn
+  while IFS=$'\t' read -r path status rest; do
+    [ -n "$path" ] && [ "$status" != missing ] || continue
+    n=$("$DS" --loko-bytes "$path" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    docs=$((docs + 1))
+    if [ "$status" = working-doc ]; then work=$((work + n)); else sum=$((sum + n)); fi
+  done <<< "$LISTED"
+  warn=$("$DS" --get-docs-key budget_warn_tokens 2>/dev/null | grep -E '^[0-9]+$' || echo 24000)
+  printf 'Total: %s documents, about %s tokens (%s bytes) of the %s that /kick-off allows before it warns' \
+    "$docs" "$((sum * 2 / 5))" "$sum" "$warn"
+  [ "$work" = 0 ] || printf ', and %s bytes of plans and research, which do not count' "$work"
+  printf '\n'
+}
+if [ "$1" = total ]; then total; exit 0; fi
+
+TAGGED=$("$DS" --scan-tagged) || { echo "koji-loko: cannot read the tagged documents" >&2; TAGGED=""; }
+PLANS=$("$PR" --filter active-plan 2>/dev/null) || { echo "koji-loko: cannot read the plans" >&2; PLANS=""; }
+if [ -z "$LISTED$TAGGED$PLANS" ]; then
+  [ -z "$(git -C "$PROJECT_ROOT" ls-files -- '*.md' 2>/dev/null | head -n 1)" ] ||
+    echo "Note: no docs are tagged with \`covers:\` yet. Run \`/inspect-doc-drift\` to tag docs, so /wrap can suggest context for the next session."
+  exit 0
+fi
+
+[ "${SESSION_START_FROM:-}" != main ] || echo "Session start: the main checkout's marker ($SESSION_START_FILE)"
+START=$(cat "$SESSION_START_FILE" 2>/dev/null)
+# Without the edits of tests and comments. No session start: the uncommitted changes only.
+CHANGES=$("$DS" --covers-changes "$START" 2>/dev/null) || { CHANGES=""; echo "koji-loko: cannot read this session's changes: no document is matched to them" >&2; }
+
+changed() {   # changed <covers, space-separated>: how many changed files they cover
+  [ -n "$CHANGES" ] || { echo 0; return; }
+  awk -v covers="$1" 'BEGIN { n = split(covers, c, " "); for (i = 1; i <= n; i++) sub(/\/+$/, "", c[i]) }
+    { for (i = 1; i <= n; i++) if (c[i] != "" && ($0 == c[i] || index($0, c[i] "/") == 1)) { k++; break } }
+    END { print k + 0 }' <<< "$CHANGES"
+}
+says() {   # the line near the top in which the document speaks about its own end
+  head -n 20 "$1" 2>/dev/null | grep -iE -m1 '\[temp\]|\(temp\)|\b(temp|temporary)( working)? doc|(delete|archive|remove)d? (when|after)|(gets|will be) (archived|deleted)|rolls? into|\bexpires\b' | cut -c1-160
+}
+listed() { cut -f1 <<< "$LISTED" | grep -qxF -- "$1"; }
+
+if [ -n "$LISTED" ]; then
+  PINS=$("$DS" --loko-pins) || { echo "koji-loko: cannot read the pins" >&2; exit 1; }
+  printf 'Listed now (path, bytes, status, notes)\n'
+  while IFS=$'\t' read -r path status drift _ covers _; do
+    [ -n "$path" ] || continue
+    notes=""; add() { notes="${notes:+$notes; }$1"; }
+    if grep -qxF -- "$path" <<< "$PINS"; then add pinned; fi
+    case "$status" in
+      working-doc)
+        IFS=$'\t' read -r _ kind pstatus _ <<< "$("$PR" --get "$path" 2>/dev/null)"
+        [ -z "${pstatus:-}" ] || add "$kind $pstatus" ;;
+      fresh|stale|orphan) add "$drift commits behind, covers $(changed "$covers") changed file(s)" ;;
+    esac
+    line=$(says "$PROJECT_ROOT/$path"); [ -z "$line" ] || add "says: $line"
+    printf '%s\t%s\t%s\t%s\n' "$path" "$("$DS" --loko-bytes "$path" 2>/dev/null || echo -)" "$status" "${notes:--}"
+  done <<< "$LISTED"
+fi
+
+WHY=""; REST=""
+while IFS=$'\t' read -r path _ status _; do
+  [ -n "$path" ] && ! listed "$path" || continue
+  WHY="$WHY$path"$'\t'"active plan ($status)"$'\n'
+done <<< "$PLANS"
+while IFS=$'\t' read -r path status _ _ covers _; do
+  case "$status" in ''|malformed|exempt) continue ;; esac
+  listed "$path" && continue
+  n=$(changed "$covers")
+  if [ "$n" -gt 0 ]; then WHY="$WHY$path"$'\t'"covers $n changed file(s)"$'\n'; else REST="$REST$path"$'\n'; fi
+done <<< "$TAGGED"
+if [ -n "$WHY" ]; then
+  printf 'Not listed, with a reason in this session (path, bytes it adds, reason, note)\n'
+  ADDS=$(printf '%s' "$WHY" | cut -f1 | "$DS" --loko-preview)
+  while IFS=$'\t' read -r path why; do
+    [ -n "$path" ] || continue
+    IFS=$'\t' read -r bytes note <<< "$(awk -F'\t' -v p="$path" '$1 == p { print $2 "\t" $4; exit }' <<< "$ADDS")"
+    printf '%s\t%s\t%s\t%s\n' "$path" "${bytes:--}" "$why" "${note:--}"
+  done <<< "$WHY"
+fi
+if [ -n "$REST" ]; then
+  printf 'Other tagged documents (path, title)\n'
+  n=0
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    n=$((n + 1)); [ "$n" -le 60 ] || continue
+    printf '%s\t%s\n' "$path" "$(grep -m1 '^# ' "$PROJECT_ROOT/$path" 2>/dev/null | cut -c3-122)"
+  done <<< "$REST"
+  [ "$n" -le 60 ] || printf 'and %s more\n' "$((n - 60))"
+fi
+total
+exit 0
