@@ -115,23 +115,86 @@ test_the_drafter_passes_78_and_79_through_and_checks_its_usage() {
   RC=0; "$KOJI/bin/koji-plan-draft" "$TMP/run" 2 "$KOJI" >/dev/null 2>&1 || RC=$?; assert_exit 2 "$RC" "no topic"
 }
 
-test_the_skill_2d_block_calls_koji_plan_draft() {
-  python3 -I - "$SKILL" "$TMP/draft.sh" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-pos = s.index('koji-plan-draft "$RUN_DIR"')
-j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = s.index("\n```", pos)
-open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-plan-draft", '"$STUB"') + "\n")
-PY
-  printf '#!/usr/bin/env bash\necho "args: $*"\n' > "$TMP/stub"; chmod +x "$TMP/stub"
-  for sh in bash zsh; do
-    command -v "$sh" >/dev/null 2>&1 || continue
-    RC=0; ( export STUB="$TMP/stub" RUN_DIR=/r ROUND=3 PROJECT_ROOT=/p; "$sh" "$TMP/draft.sh" ) >"$TMP/out" 2>&1 || RC=$?
-    assert_exit 0 "$RC" "$sh"
-    assert_file_contains "args: /r 3 /p" "$TMP/out" "$sh"
-  done
-  RC=0; ( unset ROUND; export STUB="$TMP/stub" RUN_DIR=/r PROJECT_ROOT=/p; bash "$TMP/draft.sh" ) >"$TMP/out" 2>&1 || RC=$?
-  if [ "$RC" -ne 0 ]; then _ok; else _fail "an unset ROUND was not refused"; fi
+_plan_run() {   # _plan_run <round> [limit] — the run dir as `start` leaves it, in that round
+  _run_dir; local i=1
+  printf 'root=%s\ndocs=%s\n' "$KOJI" "$TMP/docs" > "$TMP/run/scope"
+  "$KOJI/bin/koji-loop" start "$TMP/run" plan plan "${2:-5}"
+  while [ "$i" -lt "$1" ]; do "$KOJI/bin/koji-loop" next "$TMP/run" plan >/dev/null; i=$((i+1)); done
+}
+_plan() {   # _plan <VAR=val, or -> <step> [arg…] → OUT, RC
+  local v="$1"; shift; RC=0; [ "$v" != - ] || v=T=1
+  OUT=$(env "$v" PATH="$TMP/fake:$PATH" "$KOJI/bin/koji-plan" "$1" "$TMP/run" ${2:+"$2"} 2>&1) || RC=$?
+}
+
+test_the_draft_step_makes_the_call_itself_under_a_codex_lead() {
+  _plan_run 2; _fake '# Plan
+
+Step A. Step B.
+
+VERDICT: AGREE'
+  _plan CODEX_THREAD_ID=t1 draft
+  assert_exit 0 "$RC" "$OUT"
+  assert_file_contains "Step A. Step B." "$TMP/run/round-2-codex.md"
+  assert_contains 'prepare "' "$OUT" "it says what comes next"
+  # A draft without a vote is asked for once more, and then the round goes on.
+  rm "$TMP/run/round-2-codex.md"; _fake 'A plan with no vote.'
+  sed -i.bak 's|^cat > .*|cat > /dev/null; echo call >> "'"$TMP"'/calls"|' "$TMP/fake/codex"
+  _plan CODEX_THREAD_ID=t1 draft
+  assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c call "$TMP/calls")"
+}
+
+test_the_drafter_prompt_names_every_input_by_path() {
+  _plan_run 2; mv "$TMP/run/round-1-codex.md" "$TMP/run/round-1-claude.md"
+  printf 'both\n' > "$TMP/run/round-1-backend.txt"; printf 'own view\n' > "$TMP/run/round-1-claude-critique.md"
+  _plan - draft
+  assert_exit 0 "$RC" "$OUT"
+  local ask="$TMP/run/round-2-draft.prompt"
+  assert_contains "agent general-purpose, prompt $ask" "$OUT"
+  assert_file_contains "Your previous plan: $TMP/run/round-1-claude.md" "$ask"
+  assert_file_contains "outside voice or reviewer: $TMP/run/round-1-critique.md" "$ask"
+  assert_file_contains "Claude critic: $TMP/run/round-1-claude-critique.md" "$ask"
+  assert_file_contains "whole output to $TMP/run/round-2-claude.md" "$ask"
+  assert_file_not_contains "Step B is missing." "$ask" "paths, never contents"
+  assert_file_not_contains "outside voice 2" "$ask"
+  echo 'counted agy' > "$TMP/run/round-1-pair.txt"; _plan - draft
+  assert_file_contains "outside voice 2 (agy): $TMP/run/outside2/round-1.md" "$ask"
+  rm "$TMP/run/round-1-critique.md"; _plan - draft
+  assert_exit 1 "$RC" "a round with no critique has nothing to answer"
+}
+
+test_round_4_opens_with_a_step_back() {
+  _plan_run 4; echo plan > "$TMP/run/round-3-claude.md"; echo gap > "$TMP/run/round-3-critique.md"; echo codex > "$TMP/run/round-3-backend.txt"
+  _plan - draft
+  assert_contains "STEP BACK first, a fresh reader: agent koji-reviewer-high, model inherit, prompt $TMP/run/round-4-stepback.prompt" "$OUT"
+  assert_not_contains "DRAFTER" "$OUT"
+  echo "SIMPLER: one table" > "$TMP/run/round-4-stepback.md"; _plan - draft
+  assert_contains "DRAFTER, round 4" "$OUT"
+  assert_file_contains "A fresh reader stepped back" "$TMP/run/round-4-draft.prompt"
+  assert_file_contains "$TMP/run/round-4-stepback.md" "$TMP/run/round-4-draft.prompt"
+  : > "$TMP/run/round-4-stepback.md"; _plan - draft
+  assert_contains "step back unavailable" "$OUT"
+  assert_file_not_contains "A fresh reader stepped back" "$TMP/run/round-4-draft.prompt"
+}
+
+test_advance_enters_a_round_once() {
+  _plan_run 1; mv "$TMP/run/round-1-codex.md" "$TMP/run/round-1-claude.md"
+  rm "$TMP/run/round-1-critique.md"; _plan - advance
+  assert_exit 1 "$RC" "a round that no critic settled does not end"; assert_contains "run check first" "$OUT"
+  printf 'x\nVERDICT: DISAGREE: gap\n' > "$TMP/run/round-1-critique.md"
+  _plan - advance; assert_exit 0 "$RC" "$OUT"; assert_contains "DRAFTER, round 2" "$OUT"
+  _plan - advance; assert_contains "DRAFTER, round 2" "$OUT" "the same call again changes nothing"
+  assert_eq 2 "$("$KOJI/bin/koji-loop" get "$TMP/run" plan round)"
+}
+
+test_the_checkpoint_and_the_limit() {
+  _plan_run 3 4; echo plan > "$TMP/run/round-3-claude.md"; echo gap > "$TMP/run/round-3-critique.md"; echo codex > "$TMP/run/round-3-backend.txt"
+  _plan - advance; assert_contains "CHECKPOINT: round 3 ended without a lock" "$OUT"; assert_not_contains "DRAFTER" "$OUT" "the owner decides first"
+  _plan - advance; assert_contains "CHECKPOINT: round 3" "$OUT" "asked again, it says the same"
+  echo plan > "$TMP/run/round-4-claude.md"; echo gap > "$TMP/run/round-4-critique.md"; echo codex > "$TMP/run/round-4-backend.txt"
+  _plan - advance; assert_contains "DEADLOCK (limit): round 4 was the last" "$OUT"; assert_contains "Ask the owner once" "$OUT"
+  assert_eq 5 "$("$KOJI/bin/koji-loop" get "$TMP/run" plan round)"
+  _plan - advance --more; assert_contains "DRAFTER, round 5" "$OUT" "one more round, past the limit"
+  _plan - advance --more; assert_eq 5 "$("$KOJI/bin/koji-loop" get "$TMP/run" plan limit)" "granted once"
 }
 
 # 0.16: a missing backend record is lost run state, never an outside-voice round.
@@ -171,28 +234,49 @@ PY
   done
 }
 
-test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
-  python3 -I - "$SKILL" "$TMP/setup.sh" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-j = s.index('KDS="${KOJI_SKILLS'); end = 'config set duet_setup "$ASKED"'; k = s.index("\n", s.index(end, j)) + 1
-open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/').replace("<EFFECTIVE tuple>", "${T_TUPLE:-codex|high|high|inherit|one|auto}"))
-PY
-  _run_dir; local cfg="$KOJI/bin/koji-config" saved='codex|max|max|opus|both|none' sh
-  for sh in bash zsh; do
-    command -v "$sh" >/dev/null 2>&1 || continue
-    "$cfg" set duet_setup "$saved" >/dev/null
-    ( export KOJI RUN_DIR="$TMP/run" T_TUPLE='codex|high|high|inherit|claude|none'; "$sh" "$TMP/setup.sh" ) 2>/dev/null; assert_exit 1 $? "$sh: the lead is Claude"
-    assert_eq "$saved" "$("$cfg" get duet_setup)" "$sh: a setup that cannot run replaces nothing"
-    ( export KOJI RUN_DIR="$TMP/run" SETUP_RUN_ONLY=1; "$sh" "$TMP/setup.sh" ); assert_exit 0 $? "$sh"
-    assert_eq "$saved" "$("$cfg" get duet_setup)" "$sh: this run only: the saved pick stays"
-    assert_eq 'codex|high|high|inherit|one|auto' "$(cat "$TMP/run/duet-setup")" "$sh: the run has its own"
-    ( export KOJI RUN_DIR="$TMP/run"; "$sh" "$TMP/setup.sh" )
-    assert_eq 'codex|high|high|inherit|one|auto' "$("$cfg" get duet_setup)" "$sh: an ordinary run saves it"
-  done
+_start() {   # _start [VAR=val …] -- <args of start> → OUT, RC, R (its run folder)
+  local env=(); while [ "$1" != -- ]; do env+=("$1"); shift; done; shift
+  mkdir -p "$TMP/t"; RC=0
+  OUT=$(cd "$KOJI" && env TMPDIR="$TMP/t" PATH="$TMP/fake:$PATH" ${env[@]+"${env[@]}"} "$KOJI/bin/koji-plan" start "$@" 2>&1) || RC=$?
+  R=$(printf '%s\n' "$OUT" | sed -n 's/^RUN_DIR=//p'); [ -z "$R" ] || "$KOJI/bin/koji-keepawake" stop "$R/keepawake" >/dev/null 2>&1
+}
+
+test_start_saves_the_setup_unless_it_is_for_this_run_only() {
+  _fake x; local cfg="$KOJI/bin/koji-config" saved='codex|max|max|opus|both|none'
+  "$cfg" set duet_setup "$saved" >/dev/null
+  _start -- 'codex|high|high|inherit|claude|none' topic; assert_exit 1 "$RC" "the lead is Claude"
+  assert_eq "$saved" "$("$cfg" get duet_setup)" "a setup that cannot run replaces nothing"
+  _start SETUP_RUN_ONLY=1 -- 'codex|high|high|inherit|one|auto' topic; assert_exit 0 "$RC" "$OUT"
+  assert_eq "$saved" "$("$cfg" get duet_setup)" "this run only: the saved pick stays"
+  assert_eq 'codex|high|high|inherit|one|auto' "$(cat "$R/duet-setup")" "the run has its own"
+  _start -- 'codex|high|high|inherit|one|auto' topic
+  assert_eq 'codex|high|high|inherit|one|auto' "$("$cfg" get duet_setup)" "an ordinary run saves it"
+}
+
+test_start_records_the_run_and_asks_for_the_first_draft() {
+  _fake x
+  _start ROUNDS=3 SLUG=my-plan -- 'codex|high|high|inherit|one|auto' 'how "we" cache'
+  assert_exit 0 "$RC" "$OUT"
+  assert_eq 'how "we" cache' "$(cat "$R/topic.txt")"; assert_eq my-plan "$(cat "$R/slug")"; assert_eq "900 20" "$(cat "$R/quota")"
+  assert_eq 3 "$("$KOJI/bin/koji-loop" get "$R" plan limit)"
+  assert_contains "DRAFTER, round 1: agent general-purpose, prompt $R/round-1-draft.prompt. It writes $R/round-1-claude.md itself." "$OUT"
+  assert_file_contains 'TOPIC: how "we" cache' "$R/round-1-draft.prompt"; assert_file_contains "(repo: ${KOJI##*/}; branch: " "$R/round-1-draft.prompt"
+  _start CODEX_THREAD_ID=t1 -- 'codex|high|high|inherit|one|auto' topic
+  assert_contains "you write the draft yourself" "$OUT" "a Codex lead has no Agent tool"
+  _start -- 'codex|high|high|inherit|one|auto'; assert_exit 1 "$RC"; assert_contains "no topic" "$OUT"
+}
+
+test_a_seeded_start_goes_straight_to_the_critics() {
+  _fake x; printf '# Saved plan\n\nStep one.\n' > "$TMP/saved.md"
+  _start SEED_PLAN="$TMP/saved.md" -- 'codex|high|high|inherit|one|auto' ''
+  assert_exit 0 "$RC" "$OUT"
+  assert_eq "Saved plan" "$(cat "$R/topic.txt")" "the plan's heading is the topic"
+  assert_contains "Round 1: the draft is there." "$OUT"; assert_not_contains "DRAFTER" "$OUT"
+  _start SEED_PLAN="$TMP/none.md" -- 'codex|high|high|inherit|one|auto' ''
+  assert_exit 1 "$RC"; assert_contains "is not a readable plan file" "$OUT"; assert_eq "" "$R" "no run was started"
 }
 
 test_the_deadlock_offers_one_more_round_only_at_the_limit() {
-  assert_file_contains '← offered only when 2d-0 printed LIMIT' "$SKILL"
-  assert_file_contains 'koji-loop grant "$RUN_DIR" plan' "$SKILL"
+  assert_file_contains '← offered only for `limit`: any other route did not advance the round' "$SKILL"
+  assert_file_contains 'koji-plan advance "$RUN_DIR" --more' "$SKILL"
 }

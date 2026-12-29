@@ -290,30 +290,33 @@ case "$SKILL" in
       "exactly one codex call"
       # The round lives on disk; the bar, the step back, the checkpoint and the limit are koji-loop's.
       'koji-loop lockable "$RUN_DIR" plan'
-      'koji-loop next "$RUN_DIR" plan'
-      "Checkpoint (2d-0 printed CHECKPOINT)"
-      # An unattended run asks nothing: the deadlock block decides, Step 3 keeps
-      # each open critique, and no critic is handed a missing draft.
-      "Unattended run: do not ask — take option 1"
+      # The run's steps are koji-plan's: the lead does what each one prints.
+      'koji-plan start "<EFFECTIVE tuple>"'
+      'koji-plan advance "$RUN_DIR"'
+      'koji-plan advance "$RUN_DIR" --more'
+      'koji-plan save "$RUN_DIR"'
+      'koji-plan finish "$RUN_DIR"'
+      # An unattended run asks nothing, and no critic is handed a missing draft.
       "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
-      'koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE"'
+      "An unattended run asks nothing"
       "not dispatching a critique of nothing"
       # The drafter writes its round file: a plan copied out of a notification
       # loses its gate markers.
       "The drafter writes the round file itself"
-      # Pair mode comes from the saved setup (VOICES=both): Step 1 turns it on,
-      # and when it stays off the run's tuple says one voice, so no label claims the pair.
-      # A named provider keeps its field, and is checked before the first draft.
-      'koji-plan-pair setup "$RUN_DIR"'
-      '[ -f "$RUN_DIR/outside-pair" ] || [ "$("$KDS" field "$TUPLE" 5)" != both ] || { TUPLE=$("$KDS" merge "$TUPLE"'
-      'koji-duet-backend outside-legs "$RUN_DIR/duet-setup" > /dev/null || exit 1'
     )
-    # 2a drafter + 2b Claude leg + 2d-1 step back + 2d drafter.
+    # The drafter, the step back, the lead critic.
     COUNTED=(
-      4 'Call the `Agent` tool'
-      # 2d-0 and the Deadlock block (two deadlock routes skip 2d-0).
+      3 'Call the `Agent` tool'
       2 'koji-loop sizes "$RUN_DIR"'
-      2 'fresh Agent context, never a fork'
+      1 "Unattended run: do not ask"
+      1 'koji-loop next "$RUN_DIR" plan'
+      1 'koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE"'
+      1 'fresh Agent context, never a fork'
+      # Pair mode comes from the saved setup (VOICES=both): when it stays off, the run's tuple says
+      # one voice, so no label claims the pair. A named provider is checked before the first draft.
+      1 'koji-plan-pair setup "$RUN_DIR"'
+      1 '[ -f "$RUN_DIR/outside-pair" ] || [ "$("$KDS" field "$TUPLE" 5)" != both ] || { TUPLE=$("$KDS" merge "$TUPLE"'
+      1 'koji-duet-backend outside-legs "$RUN_DIR/duet-setup" > /dev/null || exit 1'
       1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
       1 'koji-outside-preflight || exit $?'
       1 'exit 78 ;;'
@@ -370,6 +373,7 @@ FORBIDDEN=('koji-codex-exec "' 'koji-codex-preflight' 'read -r B_BACKEND _')
 case "$SKILL" in
   duet-review) CODE=(koji-review koji-steps koji-leg) ;;
   duet-impl)   CODE=(koji-gate koji-final koji-steps koji-leg) ;;
+  duet-plan)   CODE=(koji-plan koji-steps koji-leg) ;;
   *) CODE=() ;;
 esac
 FILES=("$FILE"); for c in ${CODE[@]+"${CODE[@]}"}; do FILES+=("$KOJI_DIR/bin/$c"); done

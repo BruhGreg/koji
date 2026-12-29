@@ -111,6 +111,7 @@ test_every_outside_dispatch_goes_through_the_wrapper() {
   assert_eq "0" "$bad" "no SKILL.md dispatches codex directly or names the old preflight"
   for s in duet-plan duet-impl duet-review triangulate plan-triangulate-review; do
     f=$(_code_of "$s")
+    [ "$s" != duet-plan ] || f="$KOJI/duet-plan/SKILL.md"
     case "$f" in
       */SKILL.md) assert_file_contains 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "' "$f" "$s dispatches through koji-outside-exec with a record" ;;
       *) assert_file_contains '"$KB"/koji-leg "$X" --expect' "$f" "$s dispatches through koji-leg"; assert_file_not_contains 'koji-outside-exec "' "$f" "$s has no dispatch of its own" ;;

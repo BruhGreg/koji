@@ -2,13 +2,15 @@
 ''''exec "$(dirname "$0")/koji-py" "$0" "$@" #'''
 # ^ sh runs koji-py (the first real Python 3: python3, python or py -3) on
 # this file; Python reads that line as a string and goes on.
-"""koji-plan-prompt — deterministic prompt builder for /duet-plan reviewer and step-back rounds.
+"""koji-plan-prompt — deterministic prompt builder for /duet-plan drafter, reviewer and step-back rounds.
 
 Usage:
-  koji-plan-prompt <main|second|lead|gate|stepback> <run_dir> <round>
+  koji-plan-prompt <draft|main|second|lead|gate|stepback> <run_dir> <round>
                    [--project-root <dir>] [--out <file>]
 
 Modes:
+  draft     The drafter: round 1 from the topic, a later round with the paths of its inputs
+            (a Codex or agy lead answers those with koji-plan-draft, which puts them in the prompt)
   main      Main reviewer slot (outside voice, or single lead critic under strategy claude)
   second    Second outside critic in pair mode (reads outside2/round-(N-1).md only if counted)
   lead      Lead-family critic in `both` mode (appends read-only clause)
@@ -91,6 +93,15 @@ def extract_readonly_clause():
     return clause
 
 
+def quote_under(md_text, heading_regex, label):
+    """The quote right under a heading, or under its first paragraph."""
+    m = re.search(heading_regex + r"[^\n]*\n((?:(?!#|```)[^\n]*\n)*)", md_text, re.M)
+    text = "\n".join(re.sub(r"^> ?", "", l) for l in m.group(1).split("\n") if l.startswith(">")) if m else ""
+    if not text.strip():
+        die("no quote under %s" % label)
+    return text.strip()
+
+
 def render_template(template_str, tokens):
     # Validate ONLY tokens appearing in the template itself (not in substituted values).
     needed = set(re.findall(r"\{([A-Za-z0-9_]+)\}", template_str))
@@ -102,7 +113,7 @@ def render_template(template_str, tokens):
 
 def main():
     ap = argparse.ArgumentParser(prog="koji-plan-prompt")
-    ap.add_argument("mode", choices=("main", "second", "lead", "gate", "stepback"))
+    ap.add_argument("mode", choices=("draft", "main", "second", "lead", "gate", "stepback"))
     ap.add_argument("run_dir")
     ap.add_argument("round", type=int)
     ap.add_argument("--project-root")
@@ -142,7 +153,35 @@ def main():
         label="duet-plan/references/prompt-templates.md",
     )
 
-    if args.mode == "stepback":
+    def paired(rnd):
+        """The provider of a counted second critique of that round, else nothing."""
+        first = (read_file(os.path.join(run_dir, "round-%d-pair.txt" % rnd)).splitlines() or [""])[0].split()
+        return first[1] if first[:1] == ["counted"] and len(first) > 1 else ""
+
+    if args.mode == "draft":
+        tokens = {"topic": topic, "out_file": os.path.join(run_dir, "round-%d-%s.md" % (args.round, lead_cli))}
+        if args.round == 1:
+            branch = run_cmd(["git", "-C", project_root, "branch", "--show-current"])[1] or "unknown"
+            tokens["project_root"] = project_root
+            tokens["project_context"] = "(repo: %s; branch: %s)" % (os.path.basename(project_root), branch)
+            body = extract_fenced_block(tpl_md, r"^## DRAFTER — initial round", "## DRAFTER — initial round")
+        else:
+            prev = args.round - 1
+            before = os.path.join(run_dir, "round-%d-" % prev)
+            tokens["lead_previous"] = before + lead_cli + ".md"
+            read_file(tokens["lead_previous"], required=True, label="round-%d draft" % prev)
+            read_file(before + "critique.md", required=True, label="round-%d critique" % prev)
+            critics = ["outside voice or reviewer: %scritique.md" % before]
+            if read_file(before + "backend.txt").strip() == "both":
+                critics.append("%s critic: %s%s-critique.md" % (lead_name, before, lead_cli))
+            if paired(prev):
+                critics.append("outside voice 2 (%s): %s" % (paired(prev), os.path.join(run_dir, "outside2", "round-%d.md" % prev)))
+            tokens["critique"] = "\n".join(critics)
+            back = os.path.join(run_dir, "round-%d-stepback.md" % args.round)
+            tokens["step_back"] = "%s\n%s" % (quote_under(tpl_md, r"^## STEP BACK", "## STEP BACK"), back) if read_file(back).strip() else ""
+            body = extract_fenced_block(tpl_md, r"^## DRAFTER — subsequent rounds", "## DRAFTER — subsequent rounds")
+        rendered = render_template(body, tokens).rstrip("\n") + "\n"
+    elif args.mode == "stepback":
         if args.round < 2:
             die("stepback requires round >= 2, got %d" % args.round)
         prev = args.round - 1

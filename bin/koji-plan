@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# koji-plan — /duet-plan: start a run, take each round through its draft and its critics,
+# and save the agreed plan. The lead runs one step at a time and does what the step prints;
+# duet-plan/SKILL.md says when.
+#
+#   [VAR=value ...] koji-plan start <setup tuple> [<topic>]   a new run; prints RUN_DIR=<folder>
+#   koji-plan draft   <RUN_DIR>            who writes this round's draft (first the step back, in its round)
+#   koji-plan advance <RUN_DIR> [--more]   the next round, the checkpoint or the limit; --more grants a round past it
+#   koji-plan save    <RUN_DIR>            the last draft as the plan, with its open notes and the report
+#   koji-plan finish  <RUN_DIR>            release keep-awake and clean up
+#
+# The run folder keeps what a step learns: scope (root, docs), topic.txt, duet-setup. koji-loop
+# keeps the round, its mode and the limit. Files of a round N: round-N-<lead cli>.md the draft,
+# round-N-backend.txt who reviewed it, round-N-critique.md the critique that decides.
+#
+# Variables of start: ROUNDS SLUG SEED_PLAN KEEP UNATTENDED SETUP_RUN_ONLY QUOTA_BACKOFF QUOTA_MAX_WAITS.
+#
+# Exit: 0 · 1 an error · 78 refused and 79 a broken call: both stop the run.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
+case "$0" in */*) KB="${0%/*}" ;; *) KB=. ;; esac
+KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-plan: cannot resolve its own directory" >&2; exit 1; }
+
+usage() { sed -n '/^#   \[VAR/,/^#$/s/^#   //p' "$0" >&2; exit 79; }
+
+source "$KB/koji-steps" || exit 1
+_next() { echo "Next: \"$KB/koji-plan\" $1 \"$RUN_DIR\"${2:+ $2}"; }
+_text() { grep -q '[^[:space:]]' "$1" 2>/dev/null; }   # a file of blanks is no text
+_verdict() { "$KB"/koji-duet-verdict "$1"; }
+
+step_start() {
+case "$#" in 1|2) ;; *) usage ;; esac
+SEED_PLAN="${SEED_PLAN:-}"   # a saved plan that this run starts from
+case "$SEED_PLAN" in ''|/*|[A-Za-z]:*) ;; *) SEED_PLAN="$PWD/$SEED_PLAN" ;; esac
+TOPIC="${2:-}"               # a seeded run without a goal of its own: the plan's heading fills it
+source "$KB/koji-source" koji-detect || exit 1   # PROJECT_ROOT, where every later step runs, and DOCS_PATH
+cd "$PROJECT_ROOT" || exit 1
+[ -n "$TOPIC$SEED_PLAN" ] || { echo "ERROR: no topic — ask the owner for it once" >&2; exit 1; }
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-plan-XXXXXX") || exit 1
+"$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
+[ "${KEEP:-0}" != 1 ] || : > "$RUN_DIR/keep" || exit 1   # finish honors it
+if [ -n "$SEED_PLAN" ]; then
+  # The saved plan becomes round 1's draft, and save writes the agreed plan back in place.
+  SEED_HINT=$("$KB"/koji-plan-seed init "$SEED_PLAN" "$RUN_DIR") || { rm -r "$RUN_DIR" 2>/dev/null; exit 1; }
+  [ -n "$TOPIC" ] || TOPIC="$SEED_HINT"
+  echo "Seeded from: $(cat "$RUN_DIR/seed.path")"
+  [ ! -f "$RUN_DIR/keep" ] || echo "The saved plan is not committed as it is — its original is kept in the run dir."
+fi
+printf '%s\n' "$TOPIC" > "$RUN_DIR/topic.txt" || exit 1
+[ -z "${SLUG:-}" ] || printf '%s\n' "$SLUG" > "$RUN_DIR/slug" || exit 1
+if [ "${UNATTENDED:-}" = "1" ]; then : > "$RUN_DIR/unattended"; fi   # koji-loop and a deadlock read it, hours later
+
+# The tuple that the lead resolved. Validate it, record it for the run, save it as the last pick.
+KDS="$KB"/koji-duet-setup
+TUPLE=$("$KDS" validate "$1") || exit 1
+ASKED="$TUPLE"   # saved below, once its reviewers can run
+printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup" || exit 1
+# Both outside voices (field 5 = both): the helper checks the CLIs and the strategy, and writes outside-pair.
+if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then "$KB"/koji-plan-pair setup "$RUN_DIR" || true; fi
+# A pair that cannot run: the run's tuple says one voice, so the start line and the
+# saved header show this run, not the saved pick (which keeps its pair).
+[ -f "$RUN_DIR/outside-pair" ] || [ "$("$KDS" field "$TUPLE" 5)" != both ] || { TUPLE=$("$KDS" merge "$TUPLE" '||||one|') && printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"; } || exit 1
+# "codex only" with no codex here stops now, before a draft is paid for.
+"$KB"/koji-duet-backend outside-legs "$RUN_DIR/duet-setup" > /dev/null || exit 1
+[ "${SETUP_RUN_ONLY:-}" = 1 ] || "$KB"/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
+# koji-loop owns the round, the bar (round 3), the step back (round 4), the checkpoint and the limit.
+"$KB"/koji-loop start "$RUN_DIR" plan plan "${ROUNDS:-5}" || exit 1
+printf '%s %s\n' "${QUOTA_BACKOFF:-900}" "${QUOTA_MAX_WAITS:-20}" > "$RUN_DIR/quota" || exit 1   # only the lock gate waits for quota
+printf 'root=%s\ndocs=%s\n' "$PROJECT_ROOT" "$DOCS_PATH" > "$RUN_DIR/scope" || exit 1
+"$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true   # for this run only; finish releases it
+
+echo "Topic: $TOPIC"
+echo "Round limit: ${ROUNDS:-5} | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended")"
+echo "RUN_DIR=$RUN_DIR"
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1; ROUND=1; MODE=open
+step_draft
+}
+
+step_draft() {
+local DRAFT="$RUN_DIR/round-$ROUND-$LEAD_CLI.md" ASK="$RUN_DIR/round-$ROUND-draft.prompt" BACK="$RUN_DIR/round-$ROUND-stepback" TRY
+if _text "$DRAFT"; then echo "Round $ROUND: the draft is there."; _next prepare; exit 0; fi
+# Three rounds of patching drew new findings each time: round 4 opens with a fresh reader.
+if [ "$MODE" = step-back ]; then
+  if [ ! -e "$BACK.md" ]; then
+    "$KB"/koji-plan-prompt stepback "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$BACK.prompt" > /dev/null || exit 1
+    echo "STEP BACK first, a fresh reader: $(_lead_who "$RUN_DIR"), prompt $BACK.prompt"
+    echo "Write its reply to $BACK.md (a failed or empty reply: write the file empty). Then:"
+    _next draft; exit 0
+  fi
+  _text "$BACK.md" || echo "⚠ step back unavailable — the round goes on without it"
+fi
+if [ "$LEAD_CLI" != claude ] && [ "$ROUND" -gt 1 ]; then
+  # A koji-lead-exec call reads only the repository: koji-plan-draft puts every input in its prompt and writes the file.
+  for TRY in 1 2; do
+    "$KB"/koji-plan-draft "$RUN_DIR" "$ROUND" "$PROJECT_ROOT" || exit $?
+    [ "$(_verdict "$DRAFT")" = UNKNOWN ] || break
+  done
+  : > "$RUN_DIR/round-$ROUND.asked" || exit 1   # a draft with no vote was asked for twice
+  _next prepare; exit 0
+fi
+"$KB"/koji-plan-prompt draft "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$ASK" > /dev/null || exit 1
+if [ "$LEAD_CLI" = claude ]; then echo "DRAFTER, round $ROUND: agent general-purpose, prompt $ASK. It writes $DRAFT itself."
+else echo "DRAFTER, round 1: you write the draft yourself, as $ASK says, to $DRAFT."; fi
+echo "When the file is there:"; _next prepare
+}
+
+# No lock, and no round left or no reviewer. An unattended run decides here, without a question.
+_deadlock() {   # _deadlock limit|gate|reviewer <why>
+  echo "DEADLOCK ($1): $2"
+  "$KB"/koji-loop sizes "$RUN_DIR"
+  if [ -f "$RUN_DIR/unattended" ]; then
+    : > "$RUN_DIR/no-consensus" || exit 1   # save writes it into the plan's duet-note
+    echo "Unattended run: do not ask — lock the drafter's last plan as it is."; _next save
+  else echo "Ask the owner once: Deadlock."; fi
+  exit 0
+}
+
+step_advance() {
+local RC=0 R="" NEW
+if [ "${1:-}" = --more ]; then   # the round past the limit is entered already; a second --more changes nothing
+  [ "$ROUND" -le "$LIMIT" ] || "$KB"/koji-loop grant "$RUN_DIR" plan > /dev/null || exit 1
+  step_draft; exit $?
+fi
+read -r R RC < "$RUN_DIR/entered" 2>/dev/null
+if [ "$R" != "$ROUND" ] || [ -e "$RUN_DIR/round-$ROUND-$LEAD_CLI.md" ]; then   # else: this round was entered by an earlier call
+  _text "$RUN_DIR/round-$ROUND-critique.md" || { echo "ERROR: round $ROUND has no critique that decides — run check first" >&2; exit 1; }
+  RC=0; NEW=$("$KB"/koji-loop next "$RUN_DIR" plan) || RC=$?
+  case "$RC" in 0|1|2) ;; *) exit 1 ;; esac
+  _mark "$RUN_DIR/entered" "$NEW $RC"
+  ROUND="$NEW"; MODE=$("$KB"/koji-loop get "$RUN_DIR" plan mode) || exit 1
+fi
+case "$RC" in
+  0) echo "Round $ROUND ($MODE)"
+     "$KB"/koji-loop sizes "$RUN_DIR"   # each round's draft size: a signal, not a rule
+     step_draft ;;
+  2) echo "CHECKPOINT: round $((ROUND-1)) ended without a lock, and round $ROUND would be the last — ask the owner once: Checkpoint."
+     "$KB"/koji-loop sizes "$RUN_DIR" ;;
+  1) _deadlock limit "round $((ROUND-1)) was the last" ;;
+esac
+}
+
+# A plan is never saved by half: every failure keeps the run folder and writes nothing.
+_save_failed() { : > "$RUN_DIR/keep"; echo "SAVE FAILED: $1 — nothing was written"; _next finish; exit 1; }
+
+step_save() {
+# The body to save. Never this round's file as given: at a deadlock the round is already past the
+# limit, and that file does not exist. The last real draft is the highest-numbered round file.
+LAST=0
+while IFS= read -r F; do
+  [ -f "$F" ] || continue
+  N="${F##*/round-}"; N="${N%-${LEAD_CLI}.md}"
+  case "$N" in ''|*[!0-9]*) continue ;; esac
+  [ "$N" -le "$LAST" ] || LAST="$N"
+done < <(find "$RUN_DIR" -maxdepth 1 -name "round-*-${LEAD_CLI}.md")
+ROUND="$LAST"   # the round that the saved plan comes from: the front matter and the report
+SEEDED=0; [ ! -f "$RUN_DIR/seed.path" ] || SEEDED=1
+BODY_FILE="$RUN_DIR/final-body.out"
+if [ "$SEEDED" = 1 ] && [ "$ROUND" = 1 ]; then
+  # Locked unchanged: the saved plan's own bytes, never a cleaned copy.
+  cp "$RUN_DIR/seed-body.md" "$BODY_FILE" || _save_failed "could not copy the saved plan's body"
+else
+  # Strip trailing VERDICT lines, in every shape that koji-duet-verdict reads.
+  "$KB"/koji-py -c 'import re, sys
+lines = open(sys.argv[1], encoding="utf-8").read().rstrip("\n").splitlines()
+while lines and (not lines[-1].strip() or re.match(r"^[\s*_>#`-]*VERDICT[\s*_`]*:", lines[-1], re.I)):
+    lines.pop()
+body = "\n".join(lines).strip("\n")
+sys.stdout.write("\n" + body + "\n" if body.strip() else "")' "$RUN_DIR/round-$ROUND-$LEAD_CLI.md" > "$BODY_FILE" 2>/dev/null || : > "$BODY_FILE"
+fi
+_text "$BODY_FILE" || _save_failed "no plan body to save"   # least of all over a saved plan
+# The PARTIAL and DISAGREE points of the saved draft's round, each open critique quoted whole:
+# finish deletes the run folder.
+"$KB"/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE" || _save_failed "could not add the open notes"
+
+DUET_SETUP=$(head -n1 "$RUN_DIR/duet-setup" 2>/dev/null)
+[ -n "$DUET_SETUP" ] || _save_failed "$RUN_DIR/duet-setup is missing, run state lost"
+# duet-setup stays the pure tuple. Where the plan comes from goes in duet-note, separated by semicolons.
+DUET_NOTE=""; _note() { DUET_NOTE="${DUET_NOTE:+$DUET_NOTE; }$1"; }
+[ ! -f "$RUN_DIR/claude-effort-fallback" ] || _note "claude effort fell back to inherit — agents not installed"
+[ "$SEEDED" = 0 ] || _note "revised from a saved plan"
+[ ! -f "$RUN_DIR/outside-pair" ] || _note "both outside voices"
+[ ! -f "$RUN_DIR/tree-changed" ] || _note "working tree changed during a Claude-backend review (unattributed)"
+# An unattended deadlock locked this draft with no one's choice. A missing slot means
+# that the lock gate's quota ran out: no outside verdict on it.
+if [ -f "$RUN_DIR/no-consensus" ]; then
+  _note "locked without consensus (unattended)"
+  [ -f "$RUN_DIR/round-$ROUND-critique.md" ] || DUET_NOTE="$DUET_NOTE, no outside verdict at the lock gate"
+fi
+
+# Who reviewed each round, from its files. An incomplete log is never saved.
+#   duet-round-reviewers  r1=claude r2=both r3=claude+lock-gate. The files say `claude` for the lead's
+#                         family and `codex` for the outside voice; the plan names the lead's CLI and `outside`.
+#   duet-outside          the CLI behind the outside voice: r1=claude, r2=agy xhigh + codex high, r3=none
+#   duet-outside-notes    each ⚠ note of a provider; `: ` becomes a space, so the YAML line stays plain
+ROUND_LOG=""; OUTSIDE_LOG=""; OUTSIDE_NOTES=""; SAME_MODEL=""
+N=1
+while [ "$N" -le "$ROUND" ]; do
+  B=""; read -r B < "$RUN_DIR/round-$N-backend.txt" 2>/dev/null; B="${B//[[:space:]]/}"
+  [ -n "$B" ] || _save_failed "$RUN_DIR/round-$N-backend.txt is missing or empty: round $N has no reviewer record"
+  REC="$RUN_DIR/round-$N-critique.md.provider"
+  P=""; E=""; [ ! -f "$REC" ] || read -r P E _ < "$REC"
+  # `+lock-gate` claims the gate's verdict. Drop it when no provider answered (ERROR,
+  # TIMEOUT) or the slot is still empty (the quota cap).
+  case "$P" in agy|codex|claude) [ -f "$RUN_DIR/round-$N-critique.md" ] || B="${B%+lock-gate}" ;; *) B="${B%+lock-gate}" ;; esac
+  # The second outside critic's part: first a suffix (" + codex high", " (+codex skipped — …)"), then `note …` lines.
+  PAIR_LOG=$("$KB"/koji-plan-pair log "$RUN_DIR" "$N" 2>/dev/null)
+  SUFFIX=$(printf '%s\n' "$PAIR_LOG" | head -n1 | grep -v '^note ' || true)
+  case "$B:$SUFFIX" in *": + "*) ;; claude:*|*-substituted:*|both:codex-unavailable:*|both:unavailable:*) SAME_MODEL=1 ;; esac
+  B="${B//claude/@LEAD@}"; B="${B//codex/outside}"; B="${B//@LEAD@/$LEAD_CLI}"
+  ROUND_LOG="${ROUND_LOG}r$N=$B "
+  if [ -f "$REC" ]; then
+    case "$P" in agy|codex|claude) OUTSIDE_LOG="${OUTSIDE_LOG}r$N=$P $E$SUFFIX, " ;; *) OUTSIDE_LOG="${OUTSIDE_LOG}r$N=none$SUFFIX, " ;; esac
+    while IFS= read -r LINE; do
+      case "$LINE" in *⚠*) OUTSIDE_NOTES="${OUTSIDE_NOTES}r$N ${LINE//: / }; " ;; esac
+    done < <(tail -n +2 "$REC")
+  else OUTSIDE_LOG="${OUTSIDE_LOG}r$N=$LEAD_CLI$SUFFIX, "; fi   # no record: a round of the lead's own family
+  while IFS= read -r LINE; do
+    case "$LINE" in "note "*) OUTSIDE_NOTES="${OUTSIDE_NOTES}r$N second critic ${LINE#note }; " ;; esac
+  done <<< "$PAIR_LOG"
+  N=$((N + 1))
+done
+ROUND_LOG="${ROUND_LOG% }"; OUTSIDE_LOG="${OUTSIDE_LOG%, }"; OUTSIDE_NOTES="${OUTSIDE_NOTES%; }"
+
+FM="$RUN_DIR/final-frontmatter"   # its status feeds koji-plans-research
+{ printf '%s\n' "status: pending" "origin-session: $(date +%Y-%m-%d)" "target: implementation" \
+    "duet-lead: $LEAD_CLI" "duet-setup: $DUET_SETUP" "duet-note: $DUET_NOTE" "duet-rounds: $ROUND" \
+    "duet-round-reviewers: $ROUND_LOG" "duet-outside: $OUTSIDE_LOG" \
+  && { [ -z "$OUTSIDE_NOTES" ] || printf 'duet-outside-notes: %s\n' "$OUTSIDE_NOTES"; }; } > "$FM" \
+  || _save_failed "could not write the front matter"
+
+WHERE=""
+if [ "$SEEDED" = 1 ]; then
+  # In place, through the helper: the saved plan keeps its own front-matter keys (status, owner, …)
+  # and gets this run's duet-* lines. A plan that was edited during the run is never overwritten.
+  OUT=$("$KB"/koji-plan-seed writeback "$RUN_DIR" "$BODY_FILE" "$FM"); RC=$?
+  case "$RC" in
+    0) WHERE=" (revised in place)" ;;
+    3) WHERE=" (⚠ the plan changed during this run — this is the result, saved beside it; the plan is untouched)" ;;
+    *) _save_failed "could not write the plan" ;;
+  esac
+else
+  PLANS_DIR="$(_scope docs)/plans"; mkdir -p "$PLANS_DIR"
+  SLUG=$(cat "$RUN_DIR/slug" 2>/dev/null)
+  [ -n "$SLUG" ] || SLUG=$(tr '[:upper:]\n' '[:lower:] ' < "$RUN_DIR/topic.txt" | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-60)
+  OUT="$PLANS_DIR/${SLUG:=untitled-plan}.md"; N=2
+  while [ -e "$OUT" ]; do OUT="$PLANS_DIR/$SLUG-$N.md"; N=$((N + 1)); done   # never over another plan
+  { printf -- '---\n'; cat "$FM"; printf -- '---\n'; cat "$BODY_FILE"; } > "$OUT" || _save_failed "could not write $OUT"
+fi
+echo "SAVED: $OUT$WHERE"
+
+# The report: finish deletes the run folder, so these lines are what the lead shows.
+if [ -f "$RUN_DIR/no-consensus" ]; then echo "duet-plan: locked without consensus (unattended: no question asked)"; else echo "duet-plan: locked"; fi
+echo "Topic:    $(cat "$RUN_DIR/topic.txt")"
+echo "Path:     $OUT$WHERE"
+echo "Rounds:   $ROUND (limit was $LIMIT)"
+echo "Lead:     $LEAD_CLI"
+echo "Setup:    $("$KB"/koji-duet-setup summary "$DUET_SETUP") — $ROUND_LOG"
+echo "Outside:  $OUTSIDE_LOG"
+echo "Final verdicts: drafter=$(_verdict "$RUN_DIR/round-$ROUND-$LEAD_CLI.md"), reviewer=$(_verdict "$RUN_DIR/round-$ROUND-critique.md")"
+[ -z "$DUET_NOTE" ] || echo "Note:     $DUET_NOTE"
+[ -z "$OUTSIDE_NOTES" ] || echo "Notes of the outside voices: $OUTSIDE_NOTES"
+[ -z "$SAME_MODEL" ] || echo "Note:     same-model round(s) — a fresh context of the lead's own family reviewed, not the outside voice; weaker cross-model signal."
+if [ "$SEEDED" = 1 ]; then
+  ! git ls-files --error-unmatch -- "$OUT" > /dev/null 2>&1 || echo "See the changes: git diff -- $OUT"
+  [ ! -f "$RUN_DIR/keep" ] || echo "Original: $RUN_DIR/seed-original.md"
+fi
+_next finish
+}
+
+step_finish() {
+"$KB"/koji-keepawake stop "$RUN_DIR/keepawake" || true   # before the run folder goes
+[ ! -f "$RUN_DIR/keep" ] || echo "Process artifacts kept at: $RUN_DIR"
+: > "$RUN_DIR/koji-done"
+"$KB"/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)
+}
+
+STEP="${1:-}"; [ "$#" = 0 ] || shift
+case "$STEP:$#:${2:-}" in
+  start:*) step_start "$@"; exit $? ;;
+  draft:1:|advance:1:|advance:2:--more|save:1:|finish:1:) ;;
+  *) usage ;;
+esac
+_open_run "koji-plan $STEP" "$1"; shift
+ROUND=$("$KB"/koji-loop get "$RUN_DIR" plan round) && MODE=$("$KB"/koji-loop get "$RUN_DIR" plan mode) \
+  && LIMIT=$("$KB"/koji-loop get "$RUN_DIR" plan limit) || exit 1
+"step_$STEP" "$@"
+exit $?
+}

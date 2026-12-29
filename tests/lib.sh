@@ -72,7 +72,7 @@ _koji_tree() {
 }
 
 # _code_of <skill> — the file that holds the skill's run setup: its step script, or SKILL.md.
-_code_of() { case "$1" in duet-review) echo "$KOJI/bin/koji-review" ;; duet-impl) echo "$KOJI/bin/koji-gate" ;; *) echo "$KOJI/$1/SKILL.md" ;; esac; }
+_code_of() { case "$1" in duet-review) echo "$KOJI/bin/koji-review" ;; duet-impl) echo "$KOJI/bin/koji-gate" ;; duet-plan) echo "$KOJI/bin/koji-plan" ;; *) echo "$KOJI/$1/SKILL.md" ;; esac; }
 
 # _gate_step <out> <step> [args as shell text] — a script that runs one step of koji-gate or
 # koji-final. The test's variables (RUN_DIR PROJECT_ROOT START_SHA PLAN_FILE gate_id gate_name

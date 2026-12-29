@@ -112,17 +112,13 @@ _record() { printf '%s\n' "$@" > "$REC.tmp" && mv "$REC.tmp" "$REC" || exit 1; }
 # Code and a koji-lead-exec call under another lead (references/agent-leads.md). Its reviewer has
 # no read-only sandbox, only the clause at the end of its prompt: record the tree, reply compares it.
 _calls() {   # _calls [cross|consult]
-  local KIND="${1:-}" LEG F WHO MODEL TO
+  local KIND="${1:-}" LEG F WHO TO
   case "$KIND" in
     cross) cat "$G-cross.legs.tmp" ;;   # merge publishes the list when every call can start
     consult) _asked ;;
     *) case "$(head -n1 "$REC")" in claude+codex-confirm) sed 1d "$REC" ;; codex-*-substituted) echo "$LEAD_CLI" ;; *) cat "$REC" ;; esac ;;
   esac > "$G.legs" || exit 1
-  WHO=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || exit 1
-  MODEL=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 4) || exit 1
-  if [ "$("$KB"/koji-lead name)" != Claude ]; then WHO="effort $WHO"
-  elif [ "$WHO" = inherit ] || [ -e "$RUN_DIR/claude-effort-fallback" ]; then WHO="agent general-purpose, model $MODEL"
-  else WHO="agent koji-reviewer-$WHO, model $MODEL"; fi
+  WHO=$(_lead_who "$RUN_DIR") || exit 1
   while IFS= read -r LEG; do
     _stem "$LEG" "$KIND"
     if ! _is_lead "$LEG"; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; fi
