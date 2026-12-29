@@ -52,16 +52,6 @@ EOF
     git add -A && G commit -qm init )
 }
 
-_cut_block() {   # _cut_block <skill_file> <anchor> <out_file>
-  python3 -I - "$1" "$2" "$3" <<'PY'
-import re, sys, textwrap
-s = open(sys.argv[1], encoding="utf-8").read()
-pos = s.index(sys.argv[2])
-j = s.rindex("```bash\n", 0, pos) + len("```bash\n")
-k = re.compile(r"\n[ ]*```").search(s, pos).start()
-open(sys.argv[3], "w", encoding="utf-8").write(textwrap.dedent(s[j:k]).replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
-PY
-}
 
 # --- Pillar 1: Cross-lead resume in fresh shells ------------------------------
 test_e2e_cross_lead_resume_excludes_prior_author_in_fresh_shells() {
@@ -162,9 +152,9 @@ test_e2e_receipts_verdicts_and_blocking_gate_lifecycle() {
   "$KOJI/bin/koji-loop" start "$RUN" final final 1 >/dev/null
   printf '[]\n' > "$RUN/final-open-1.json"
   : > "$RUN/gate-final-fixes-1-attempt-0.base"; : > "$RUN/final-fixes-1.unreviewed"   # step 3 marks a round whose review did not run
-  _cut_block "$KOJI/duet-impl/SKILL.md" "preserved existing BLOCKED status" "$TMP/s3c.sh"
+  _gate_step "$TMP/s3c.sh" record as-is
   RC=0
-  ( export KOJI RUN_DIR="$RUN" PROJECT_ROOT="$REPO" CHOICE="" ; bash "$TMP/s3c.sh" ) > "$TMP/s3c.out" 2>&1 || RC=$?
+  ( export KOJI RUN_DIR="$RUN" PROJECT_ROOT="$REPO"; bash "$TMP/s3c.sh" ) > "$TMP/s3c.out" 2>&1 || RC=$?
   assert_exit 0 "$RC" "$(cat "$TMP/s3c.out")"
   assert_file_contains "preserved existing BLOCKED status" "$TMP/s3c.out"
   assert_eq "BLOCKED (gate core)" "$(cat "$RUN/final-result")" "Step 3c never overwrites BLOCKED"

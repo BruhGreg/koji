@@ -1,0 +1,527 @@
+#!/usr/bin/env bash
+# koji-final — Steps 3 to 6 of /duet-impl: the final review phase, its one fix round, the
+# kept records and the report. The lead runs one step at a time and decides what comes
+# next; duet-impl/SKILL.md says when. A step prints its result and the next action.
+#
+#   koji-final left         <RUN_DIR>     3   nothing is built ahead and not landed; stage everything
+#   koji-final audit        <RUN_DIR>     3a  freeze the tree and write the promise audit's prompt
+#   koji-final audit-count  <RUN_DIR>     3a  count promise-audit.json, the auditor's array
+#   koji-final bind         <RUN_DIR>     3b  freeze the tree of the final review and run the last checks
+#   koji-final verify       <RUN_DIR>     3b  did that review finish, on this tree?
+#   koji-final fix-round    <RUN_DIR>     3c  what this round fixes, as one more gate
+#   koji-final open         <RUN_DIR>     3c  what is still open after it
+#   koji-final rulings      <RUN_DIR>     3c  the arbiter's rulings, and the recommended option
+#   koji-final record       <RUN_DIR> apply|as-is   3c  final-fixes.md and final-result
+#   koji-final verify-extra <RUN_DIR>     3c  the selected outside files, once more
+#   koji-final keep         <RUN_DIR>     4   copy the records next to the plan
+#   koji-final report       <RUN_DIR>     6   the lines of the report
+#   koji-final cleanup-list <RUN_DIR>     6   what the cleanup would remove
+#   koji-final cleanup      <RUN_DIR>     6   remove it
+#
+# koji-gate start made the run folder. The final review names its own folder in review-dir
+# (the last one) and review-dirs (all of them): koji-review start --parent writes both.
+#
+# Exit: 0 · 1 stop, the reason is printed · 79 a wrong command.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
+case "$0" in */*) KB="${0%/*}" ;; *) KB=. ;; esac
+KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-final: cannot resolve its own directory" >&2; exit 1; }
+
+usage() { sed -n '/^#   koji-final left/,/^#$/s/^#   //p' "$0" >&2; exit 79; }
+
+source "$KB/koji-steps" || exit 1
+_verdict_json() {   # the final review's verdict.json: VERDICT_JSON
+  VERDICT_JSON="$(cat "$RUN_DIR/review-dir" 2>/dev/null)/verdict.json"
+  [ -f "$VERDICT_JSON" ] || { echo "ERROR: the final review has no verdict ($VERDICT_JSON). Repeat Step 3b." >&2; exit 1; }
+}
+_review_dirs() { local D; while IFS= read -r D; do [ ! -d "$D" ] || printf '%s\n' "$D"; done < <(cat "$RUN_DIR/review-dirs" 2>/dev/null); }
+
+step_left() {
+LEFT=$("$KB"/koji-slices left "$RUN_DIR") || exit 1
+[ -z "$LEFT" ] || { printf 'STOP: built ahead and not landed (references/parallel-slices.md):\n%s\n' "$LEFT"; exit 1; }
+git add -A || exit 1   # one staging point; /wrap commits the staged tree later
+}
+
+step_audit() {
+if [ -e "$RUN_DIR/no-promise-audit" ] || [ -e "$RUN_DIR/no-final-review" ]; then
+  echo "Skipping promise audit: go to bind"
+else
+  : > "$RUN_DIR/promise-audit.ran"   # the later steps test this file
+  # Capture audit.tree FIRST, then generate final-diff.patch and final-diff.numstat from that
+  # exact frozen tree object so the diff, numstat, and audit-stale check describe identical bytes.
+  AUDIT_TREE=$("$KB"/koji-tree-snapshot capture "$RUN_DIR/audit.tree") \
+    || { rm "$RUN_DIR/audit.tree" 2>/dev/null || :; echo "ERROR: cannot freeze tree for promise audit" >&2; exit 1; }
+  "$KB"/koji-review-diff "$START_SHA" "$AUDIT_TREE" > "$RUN_DIR/final-diff.patch" \
+    || { rm "$RUN_DIR/final-diff.patch" 2>/dev/null || :; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
+  "$KB"/koji-extra-paths final "$RUN_DIR" || exit 1
+  [ ! -s "$RUN_DIR/external.patch" ] || cat "$RUN_DIR/external.patch" >> "$RUN_DIR/final-diff.patch" || exit 1
+  # Snapshot the code-delta counts at the final-review point, BEFORE Step 4/5
+  # bookkeeping edits, so Step 6's ratio measures the reviewed code (kept immutable even after Step 3c).
+  "$KB"/koji-diff-numstat "$START_SHA" "$AUDIT_TREE" > "$RUN_DIR/final-diff.numstat" \
+    || echo "WARN: final-review numstat snapshot failed; Step 6 will fall back to a live diff" >&2
+  [ -f "$RUN_DIR/plan.frozen.md" ] || cp "$PLAN_FILE" "$RUN_DIR/plan.frozen.md"
+  AUDIT_SCOPE="(the whole plan)"
+  if [ -f "$RUN_DIR/walk" ]; then
+    W1=$(sed -n 1p "$RUN_DIR/walk"); W2=$(sed -n 2p "$RUN_DIR/walk")
+    AUDIT_SCOPE="This run walks $W1 ($W2): judge only the promises in it"
+  fi
+  "$KB"/koji-run-record audit-prompt "$RUN_DIR" --walk-scope "$AUDIT_SCOPE" --out "$RUN_DIR/promise-audit.prompt" || exit 1
+  echo "Cumulative diff at: $RUN_DIR/final-diff.patch | Audit prompt at: $RUN_DIR/promise-audit.prompt"
+fi
+}
+
+step_audit_count() {
+[ -f "$RUN_DIR/promise-audit.ran" ] || return 0
+R=$("$KB"/koji-run-record audit "$RUN_DIR" "$RUN_DIR/promise-audit.json" --diff "$RUN_DIR/final-diff.patch" --tree "$RUN_DIR/audit.tree" --phase 3a 2>/dev/null) || R=incomplete
+case "$R" in
+  incomplete|"") LINE="Promise audit: INCOMPLETE — not counted as clean" ;;
+  *) REST="${R#* }"; LINE="Promise audit: ${R%% *} promises checked, ${REST%% *} gaps found" ;;
+esac
+echo "$LINE" | tee "$RUN_DIR/promise-audit.line"   # the report prints it again
+}
+
+step_bind() {
+if [ -e "$RUN_DIR/no-final-review" ]; then
+  echo "Skipping final /duet-review (NO_FINAL_REVIEW set): go to Step 4"
+else
+  [ ! -e "$RUN_DIR/review-dir" ] || rm "$RUN_DIR/review-dir" || exit 1   # an earlier review does not count for this tree
+  # Backstop for the embedded review's own tree binding: freeze the tree the
+  # final review is given. Step 3b-gate requires it unchanged when the verdict
+  # passes — a passing verdict applies no fix, so the tree has no reason to move.
+  "$KB"/koji-tree-snapshot capture "$RUN_DIR/final.tree" >/dev/null \
+    || { rm "$RUN_DIR/final.tree" 2>/dev/null || :; echo "ERROR: cannot freeze the final-review tree (git's reason is above) — not starting the final review: a passing verdict could not be accepted. Fix it and re-run Step 3b." >&2; exit 1; }
+  G="$RUN_DIR/gate-final-fixes-0"; read -r TREE _ < "$RUN_DIR/final.tree"
+  # Recompute on re-entry so an earlier external snapshot cannot be reused.
+  "$KB"/koji-review-diff "$START_SHA" "$TREE" > "$RUN_DIR/final-diff.patch" \
+    || { rm "$RUN_DIR/final-diff.patch" 2>/dev/null || :; echo "ERROR: cannot build the cumulative diff (git's reason is above)" >&2; exit 1; }
+  "$KB"/koji-extra-paths final "$RUN_DIR" || exit 1
+  if [ -f "$RUN_DIR/external.patch" ]; then
+    cat "$RUN_DIR/external.patch" >> "$RUN_DIR/final-diff.patch" || exit 1
+    echo "External patch: $RUN_DIR/external.patch"
+  fi
+  # The last segment has no gate: what .koji.yaml's gate_checks lists for the whole diff runs here. Step 3c fixes a failure.
+  ( "$KB"/koji-gate-checks "$START_SHA" "$TREE" --extra "$G" 0 ) > "$G-attempt-0.checks" || exit 1
+  while IFS= read -r CHK <&3; do
+    CHK_RC=0; ( sh -c "$CHK" ) < /dev/null 3<&- || CHK_RC=$?
+    CHANGED=0; ( "$KB"/koji-tree-snapshot checked "$RUN_DIR/final.tree" "$CHK" "$RUN_DIR/external.final" ) || CHANGED=$?
+    if [ "$CHANGED" = 5 ] && [ -f "$RUN_DIR/unattended" ]; then
+      echo "BLOCKED (final review: a check changes files on every run)" > "$RUN_DIR/final-result"
+      echo "Unattended: the final review does not start — finish via Steps 4 & 6."
+    fi
+    [ "$CHANGED" = 0 ] || exit 1
+    "$KB"/koji-run-record receipt "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" \
+      --check "$CHK" --cmd "$CHK" --exit "$CHK_RC" --listed || exit 1
+  done 3< "$G-attempt-0.checks"
+  # Code-delta counts of the reviewed tree, before Step 4/5 bookkeeping edits. 3a's
+  # can be older: a check may have changed files since.
+  "$KB"/koji-diff-numstat "$START_SHA" "$TREE" > "$RUN_DIR/final-diff.numstat" \
+    || echo "WARN: final-review numstat snapshot failed; Step 6 will fall back to a live diff" >&2
+  "$KB"/koji-run-record final-setup "$RUN_DIR" --check || exit 1   # a lost file would hand this review to the gates' reviewers
+  FINAL_SETUP="$RUN_DIR/duet-setup.final"
+  [ -f "$FINAL_SETUP" ] || FINAL_SETUP="$RUN_DIR/duet-setup"
+  TUPLE=$("$KB"/koji-duet-setup validate "$(head -n1 "$FINAL_SETUP")") || exit 1   # include any reviewer overrides
+  echo "Final review of the cumulative diff since $START_SHA — duet setup: $TUPLE. Full diff: $RUN_DIR/final-diff.patch"
+  echo "Next: the skill duet-review, with the words: parent run: $RUN_DIR"
+fi
+}
+
+step_verify() {
+if [ ! -e "$RUN_DIR/no-final-review" ]; then
+  # koji-review wrote review-dir when it started on this run (bind removes the last one). Its folder
+  # names this run, and it read the tree that bind froze.
+  REVIEW_DIR=$(cat "$RUN_DIR/review-dir" 2>/dev/null); VERDICT_JSON="$REVIEW_DIR/verdict.json"
+  GATE=$("$KB"/koji-py -c "
+import json, sys
+try:
+    v = json.load(open(sys.argv[1]))
+except Exception:
+    print('NO-VERDICT'); sys.exit(0)
+req  = v.get('cross_review_required')
+done = v.get('cross_review_done')
+# Fail CLOSED: a finalized verdict ALWAYS carries both booleans (the synthesizer
+# always writes them). Missing/non-bool means the file is not a trustworthy
+# verdict — treat as a bypass, never as a pass.
+if not isinstance(req, bool) or not isinstance(done, bool):
+    print('MALFORMED-VERDICT'); sys.exit(0)
+print('GATE-OPEN' if (req and not done) else 'OK')
+" "$VERDICT_JSON" 2>/dev/null || echo "NO-VERDICT")
+
+  if [ "$GATE" != "OK" ]; then
+    echo "BLOCKED: the embedded /duet-review did not finalize its cross-review gate ($GATE): ${REVIEW_DIR:-no review started on this run}"
+    echo "         A missing/malformed verdict.json, or cross_review_required without"
+    echo "         cross_review_done, means the inline review skipped koji-duet-synthesize"
+    echo "         and/or its Step 4 — its findings went un-cross-reviewed. Re-run /duet-review"
+    echo "         (see below); do NOT proceed to Step 4/5 with this result."
+    exit 1   # hard stop — same structural force as /duet-review's own Step 5 gate
+  fi
+  if ! [ "$(cat "$REVIEW_DIR/embedded" 2>/dev/null)" -ef "$RUN_DIR" ] || ! cmp -s "$REVIEW_DIR/review.tree" "$RUN_DIR/final.tree"; then
+    echo "BLOCKED: the final review in $REVIEW_DIR did not read the tree that bind froze. Repeat Step 3b."; exit 1
+  fi
+  "$KB"/koji-extra-paths verify "$RUN_DIR" "$(dirname "$VERDICT_JSON")/diff.patch" \
+    || { echo "BLOCKED: incomplete or stale external review. Repeat Step 3b."; exit 1; }
+  # Snapshot backstop. A passing verdict (exit_code 0) changes nothing in
+  # /duet-review's Step 5, so the tree must still be the one 3b froze. A mismatch
+  # means that a change slipped past its own check (koji-tree-snapshot stale):
+  # it is not a PASS of the tree on disk.
+  EXIT_CODE=$("$KB"/koji-py -c "import json, sys; print(json.load(open(sys.argv[1])).get('exit_code'))" "$VERDICT_JSON" 2>/dev/null)
+  if [ "$EXIT_CODE" = "0" ]; then
+    SNAP_RC=0; "$KB"/koji-tree-snapshot same "$RUN_DIR/final.tree" || SNAP_RC=$?
+    if [ "$SNAP_RC" != "0" ]; then
+      echo "BLOCKED: the final review passed, but the tree is not the one it was given (snapshot check $SNAP_RC)."
+      echo "         Re-run Step 3b on the tree as it is now; do NOT proceed to Step 4/5 with this verdict."
+      exit 1
+    fi
+  fi
+fi
+}
+
+step_fix_round() {
+_verdict_json
+"$KB"/koji-run-record final-scope "$RUN_DIR" "$VERDICT_JSON" || exit 1
+"$KB"/koji-loop start "$RUN_DIR" final final || exit 1
+N=$("$KB"/koji-loop get "$RUN_DIR" final round) || exit 1
+FX="final-fixes-$N"
+# The fix diff starts at the newest tree a fix review checked: a round that fixed
+# nothing, or whose fixes went unreviewed (open), does not count.
+FROM="$RUN_DIR/final.tree"; k=$((N-1))
+while [ "$k" -ge 1 ]; do
+  [ -s "$RUN_DIR/gate-final-fixes-$k-attempt-0.tree" ] && [ -f "$RUN_DIR/findings-final-fixes-$k-attempt-0.json" ] \
+    && [ ! -e "$RUN_DIR/final-fixes-$k.unreviewed" ] && { FROM="$RUN_DIR/gate-final-fixes-$k-attempt-0.tree"; break; }
+  k=$((k-1))
+done
+CHECKS=""   # what Step 3b's own checks say about the final tree
+if [ "$N" = 1 ]; then CHECKS=$("$KB"/koji-run-record gate-check "$RUN_DIR" final-fixes-0 --attempt 0 --tree "$RUN_DIR/final.tree" --optional 2>&1) && CHECKS="" || echo "$CHECKS"; fi
+TODO=$("$KB"/koji-py - "$VERDICT_JSON" "$RUN_DIR/final-open-$((N-1)).json" "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$N" "$RUN_DIR/unattended" "$CHECKS" <<'PY'
+import json, os, sys
+verdict, last_open, out, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed on
+    v = json.load(open(verdict))
+    if v.get('snapshot_stale'):
+        sys.exit('STALE: the final review did not review this tree, so nothing is fixed from it. Re-run the final review.')
+    if v.get('unread_groups'):
+        sys.exit('NOT READ: no reviewer read file group(s) %s of the diff. Re-run the final review.' % v['unread_groups'])
+    todo = v.get('high_consensus', []) + v.get('high_contested', []) \
+        + [f for f in v.get('medium', []) if len(f.get('agreed_by') or []) > 1]
+    if sys.argv[6]:
+        todo.append({'severity': 'high', 'file': '.koji.yaml', 'line': 0, 'category': 'check', 'fingerprint': '.koji.yaml:0:check',
+                     # the command may hold private arguments, and reviewers read this
+                     'description': 'A check that gate_checks lists did not pass on the final tree. gate-final-fixes-0-receipts.json in the run folder names it.'})
+elif os.path.exists(sys.argv[5]):   # unattended: the `fix` rulings, and fixes no one verified
+    todo = [f for f in json.load(open(last_open)) if f.get('ruling') == 'fix' or f.get('category') == 'unreviewed']
+else:        # the owner sent the last round back: all it did not accept or call covered
+    todo = [f for f in json.load(open(last_open)) if f.get('ruling') not in ('accept', 'covered')]
+if any(f.get('category') == 'unreviewed' for f in todo):   # no one verified the last round's fixes: this review must
+    last = os.path.join(os.path.dirname(out), 'gate-final-fixes-%d-attempt-0.prior.json' % (n - 1))
+    fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+    have = {fp(f) for f in json.load(open(last_open))}   # what that review still reported is not fixed: it stays open
+    note = 'ALREADY FIXED, NOT VERIFIED: '
+    todo += [dict(f, description=note + f.get('description', '').replace(note, '')) for f in json.load(open(last)) if fp(f) not in have]
+json.dump(todo, open(out, 'w'), indent=1)
+print(len(todo))
+PY
+) || exit 1
+if [ "$TODO" = 0 ]; then
+  rm "$RUN_DIR/gate-$FX-attempt-0.prior.json" "$RUN_DIR/gate-$FX-attempt-0.base" "$RUN_DIR/$FX".{from,unreviewed,applying} 2>/dev/null || :   # no round, no marks of one
+  # koji-final-bound wants that last reviewed tree unchanged. Fixes that no one verified leave none.
+  [ -e "$RUN_DIR/final-fixes-$((N-1)).unreviewed" ] || echo "$k" > "$RUN_DIR/$FX.from" || exit 1
+  echo "Step 3c round $N: nothing to fix — next: open"
+else
+  cp "$FROM" "$RUN_DIR/gate-$FX-attempt-0.base" || exit 1
+  printf "Fixes for the final review's findings.\n" > "$RUN_DIR/gate-$FX-phase.md" || exit 1
+  "$KB"/koji-loop start "$RUN_DIR" "gate-$FX" gate 0 || exit 1
+  _write_gate "$FX" "final fixes $N" "$START_SHA"; echo "$FX" > "$RUN_DIR/gate" || exit 1   # the steps of koji-gate work on it now
+  echo "Step 3c round $N: fix $TODO finding(s), then ONE review of the fixes as gate '$FX' (2c and 2d), then: open. The findings: $RUN_DIR/gate-$FX-attempt-0.prior.json"
+fi
+}
+
+step_open() {
+_verdict_json
+N=$("$KB"/koji-loop get "$RUN_DIR" final round) || exit 1
+FX="final-fixes-$N"
+# Fixes no reviewer checked on the tree as it is now, or whose checks did not pass, stay open as a HIGH.
+UNREVIEWED=""
+if [ -f "$RUN_DIR/gate-$FX-attempt-0.base" ]; then
+  if [ ! -f "$RUN_DIR/findings-$FX-attempt-0.json" ]; then
+    UNREVIEWED="the review of the fixes did not run (deferred-findings.md says why)"
+  elif ! ( "$KB"/koji-tree-snapshot same "$RUN_DIR/gate-$FX-attempt-0.tree" ) >/dev/null 2>&1; then
+    UNREVIEWED="the tree changed after the review of the fixes"
+  elif ! CHECKS=$("$KB"/koji-run-record gate-check "$RUN_DIR" "$FX" --attempt 0 --tree "$RUN_DIR/gate-$FX-attempt-0.tree" --optional 2>&1); then
+    echo "$CHECKS"   # not in the finding: a command may hold private arguments, and the arbiter reads it
+    UNREVIEWED="a required check has no passed result on the fixed tree. gate-$FX-receipts.json in the run folder has the results"
+  fi
+  if [ -n "$UNREVIEWED" ]; then : > "$RUN_DIR/$FX.unreviewed"
+  elif [ -e "$RUN_DIR/$FX.unreviewed" ]; then rm "$RUN_DIR/$FX.unreviewed" || exit 1; fi   # verified now: Record checks it again
+fi
+OPEN=$("$KB"/koji-py - "$VERDICT_JSON" "$RUN_DIR" "$FX" "$N" "$UNREVIEWED" "$LEAD_CLI" <<'PY'
+import json, os, sys
+verdict, run, fx, n, unreviewed, lead = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6]
+p = lambda name: os.path.join(run, name % fx)
+hm = lambda path: [f for f in json.load(open(path)) if f.get('severity') in ('high', 'medium')]
+items = [f for f in json.load(open(verdict)).get('medium', [])   # round 1 fixed the agreed MEDIUMs
+         if len(f.get('agreed_by') or []) < 2] if n == 1 else []
+fixrev = p('findings-%s-attempt-0.json')
+if unreviewed:
+    items.append({'severity': 'high', 'file': 'final fixes %d' % n, 'line': 0, 'category': 'unreviewed',
+                  'description': 'The fixes are not verified: %s. They are listed in %s.' % (unreviewed, p('gate-%s-attempt-0.prior.json'))})
+if os.path.exists(fixrev):   # the review of the fixes: its HIGHs past the consult (a gate from before 0.13.0: its mediums too)
+    items += hm(fixrev)
+if os.path.exists(p('gate-%s-attempt-0-verdict.json')):   # its mediums; never its HIGHs, which the consult may have withdrawn
+    items += json.load(open(p('gate-%s-attempt-0-verdict.json'))).get('medium', [])
+rec = open(p('gate-%s-attempt-0-backend.txt')).read() if os.path.exists(p('gate-%s-attempt-0-backend.txt')) else ''
+if rec.startswith('claude+codex-') and os.path.exists(p('findings-%s-attempt-0-' + lead + '.json')):
+    items += hm(p('findings-%s-attempt-0-' + lead + '.json'))   # the lead's review before the outside voice's confirm
+fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+lows_file = os.path.join(run, 'final-lows-%d.txt' % n)
+want = [l.strip() for l in open(lows_file) if l.strip()] if os.path.exists(lows_file) else []
+if want:   # the implementer's chosen LOWs: the final verdict, every fix review's verdict, the lead's archive
+    pool = [f for f in json.load(open(verdict)).get('low', [])]
+    for k in range(1, n + 1):
+        fk = 'final-fixes-%d' % k
+        for name in ('gate-%s-attempt-0-verdict.json', 'gate-%s-attempt-0-' + lead + '-verdict.json'):
+            q = os.path.join(run, name % fk)
+            if os.path.exists(q):
+                pool += json.load(open(q)).get('low', [])
+        q = os.path.join(run, 'findings-%s-attempt-0-%s.json' % (fk, lead))
+        if os.path.exists(q):
+            pool += [f for f in json.load(open(q)) if f.get('severity') == 'low']
+    for w in want:
+        hit = next((f for f in pool if fp(f) == w), None)
+        if hit:
+            items.append(hit)
+        else:
+            print('warning: chosen LOW %s is in no verdict or archive of this run' % w, file=sys.stderr)
+rank = {'high': 0, 'medium': 1, 'low': 2}
+seen, keep = set(), []
+items.sort(key=lambda f: rank.get(f.get('severity'), 3))   # one fingerprint, several severities: the highest stays
+for f in items:
+    f['fingerprint'] = '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+    if f['fingerprint'] not in seen:
+        seen.add(f['fingerprint']); keep.append(f)
+json.dump(keep, open(os.path.join(run, 'final-open-%d.json' % n), 'w'), indent=1)
+print(len(keep))
+PY
+) || exit 1
+echo "Step 3c round $N: $OPEN open finding(s)$([ "$OPEN" = 0 ] && echo ' — next: record as-is, and Step 3c is done' || echo ' — next: the arbiter')"
+}
+
+step_rulings() {
+N=$("$KB"/koji-loop get "$RUN_DIR" final round) || exit 1
+mkdir -p "$RUN_DIR/verdict-history"
+cp "$RUN_DIR/final-open-$N.json" "$RUN_DIR/verdict-history/final-open-$N.pre-arbiter.json" 2>/dev/null || true
+"$KB"/koji-py - "$RUN_DIR/final-open-$N.json" "$RUN_DIR/arbiter-$N.json" "$RUN_DIR/unattended" "$N" <<'PY'
+import json, os, sys
+items = json.load(open(sys.argv[1]))
+rul = {r['fingerprint']: r for r in json.load(open(sys.argv[2]))} if os.path.exists(sys.argv[2]) else {}
+for f in items:
+    for field in ('ruling', 'reason', 'fix'):
+        f.pop(field, None)
+    r = rul.get(f['fingerprint'])
+    if r:
+        f.update(ruling=r['ruling'], reason=r['reason'], fix=r.get('fix', ''))
+json.dump(items, open(sys.argv[1], 'w'), indent=1)
+for f in items:
+    print('- [%s] %s %s: %s%s' % (f.get('ruling', 'no ruling'), f['severity'], f['fingerprint'],
+          f['description'], ' (%s)' % f['reason'] if f.get('reason') else ''))
+fixes = [f for f in items if f.get('ruling') == 'fix']
+if os.path.exists(sys.argv[3]):
+    print('Unattended run: do not ask — ' + ('take option 2, one more fix round' if fixes and sys.argv[4] == '1' else
+                                             'take option 3, then record as-is'))
+    if fixes and sys.argv[4] != '1' and not any(f['severity'] == 'high' for f in fixes):
+        print('Only if the owner asked in advance to apply such rulings: option 1, then record apply')
+else:
+    print('Recommended: option %d' % (2 if any(f['severity'] == 'high' for f in fixes) else 1))
+PY
+}
+
+step_record() {
+CHOICE="$1"
+N=$("$KB"/koji-loop get "$RUN_DIR" final round) || exit 1
+# What was verified must still hold: no later check failed, and only applied `fix` rulings moved the tree.
+( "$KB"/koji-final-bound "$RUN_DIR" "$CHOICE" ) || exit 1
+"$KB"/koji-py - "$RUN_DIR" "$N" "$CHOICE" <<'PY' || exit 1
+import json, os, sys
+run, n, choice = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+unattended = os.path.exists(os.path.join(run, 'unattended'))
+lines, open_high, unchecked = [], 0, 0
+for k in range(1, n + 1):
+    sent = os.path.join(run, 'gate-final-fixes-%d-attempt-0.prior.json' % (k + 1))
+    sent = {x.get('fingerprint') for x in json.load(open(sent))} if k < n and os.path.exists(sent) else set()
+    for x in json.load(open(os.path.join(run, 'final-open-%d.json' % k))):   # step 3 writes one each round
+        r = x.get('ruling', 'no ruling')
+        if x['fingerprint'] in sent:
+            continue   # fixed and reviewed in round k+1
+        applied = k == n and choice == 'apply' and r == 'fix'
+        state = ('open' if unattended and x.get('category') == 'unreviewed' else   # no one chose to ship them
+                 'applied, not reviewed' if applied else
+                 'accepted risk' if r == 'accept' else 'covered' if r == 'covered' else 'open')
+        # Unattended, a HIGH whose fix no one reviewed still blocks: the label says what was done, not that it passed.
+        open_high += x.get('severity') == 'high' and (state == 'open' or unattended and applied)
+        unchecked += state == 'applied, not reviewed'
+        lines.append('- round %d `%s` [%s] %s: %s%s' % (k, x['fingerprint'], x.get('severity'), state,
+                     x.get('description'), ' (%s)' % x['reason'] if x.get('reason') else ''))
+fixed = sum(os.path.exists(os.path.join(run, 'gate-final-fixes-%d-attempt-0.base' % k)) for k in range(1, n + 1))
+if not (fixed or lines):
+    print('Final result: the final review verdict stands (nothing was fixed or open)')
+    sys.exit(0)
+result = 'REJECT' if open_high else ('PASS after %d fix round(s)' % fixed if fixed else 'PASS')
+if unchecked:
+    result += ' (%d applied fix(es) not reviewed)' % unchecked
+if unattended:
+    result += ' (unattended: no question asked)'
+fr_path = os.path.join(run, 'final-result')
+if os.path.isfile(fr_path) and open(fr_path, encoding='utf-8', errors='replace').readline().startswith('BLOCKED'):
+    print('Final result: preserved existing BLOCKED status')
+    sys.exit(0)
+with open(os.path.join(run, 'final-fixes.md'), 'w', encoding='utf-8') as f:
+    f.write('# Final review: %s\n\n%s\n' % (result, '\n'.join(lines) or '(nothing open)'))
+open(fr_path, 'w').write(result + '\n')
+print('Final result:', result)
+PY
+# Detect promise-audit staleness after Step 3c (including arbiter-applied edits) without mutating final-diff.*
+if [ -f "$RUN_DIR/promise-audit.ran" ]; then
+  STALE_STATE=$("$KB"/koji-run-record audit-stale "$RUN_DIR" --root "$PROJECT_ROOT" 2>/dev/null) || true
+  printf '%s\n' "${STALE_STATE:-unknown}" > "$RUN_DIR/promise-audit.status" || exit 1
+  [ "$STALE_STATE" = fresh ] || echo "Promise audit: STALE or unverified since Step 3a"
+fi
+}
+
+step_verify_extra() {
+if [ ! -e "$RUN_DIR/no-final-review" ]; then
+  _verdict_json
+  "$KB"/koji-extra-paths verify "$RUN_DIR" "$(dirname "$VERDICT_JSON")/diff.patch" \
+    || {
+      echo "BLOCKED: external files changed after final review. Recover from $RUN_DIR" >&2
+      if [ ! -e "$RUN_DIR/keep" ] && [ ! -L "$RUN_DIR/keep" ]; then
+        (set -C; echo "Blocked external review. Keep until recovery is verified." > "$RUN_DIR/keep")
+      fi
+      echo "BLOCKED: external files changed after final review" > "$RUN_DIR/final-result"
+      exit 1
+    }
+fi
+}
+
+step_keep() {
+"$KB"/koji-run-record finish "$RUN_DIR" --root "$PROJECT_ROOT" --base "$START_SHA" >/dev/null 2>&1 || true
+NAME=$(basename "$PLAN_FILE" .md); [ ! -f "$RUN_DIR/walk" ] || NAME="$NAME-$(sed -n 1p "$RUN_DIR/walk")"
+ARGS=()
+while IFS= read -r D; do ARGS+=(--review-dir "$D"); done < <(_review_dirs)
+VERDICT_JSON="$(cat "$RUN_DIR/review-dir" 2>/dev/null)/verdict.json"; [ ! -f "$VERDICT_JSON" ] || ARGS+=("$VERDICT_JSON")
+KEPT=$("$KB"/koji-run-keep "$RUN_DIR" "$NAME" ${ARGS[@]+"${ARGS[@]}"}) || KEPT=""
+echo "Kept run records: ${KEPT:-none (not a koji project, or git does not ignore the folder; they stay in $RUN_DIR)}"
+}
+
+step_report() {
+"$KB"/koji-keepawake stop "$RUN_DIR/keepawake" || true   # run concluding — release keep-awake started in Step 2
+if [ -s "$RUN_DIR/final-diff.numstat" ]; then           # -s not -f: an empty snapshot (Step-3 write failed; the `> file` redirect truncates even on helper error) falls through to the live fallback instead of reading a bogus "0 0"
+  read -r ADDS DELS < "$RUN_DIR/final-diff.numstat"   # final-review snapshot (Step 3)
+else
+  # No snapshot (neither Step 3 path ran) — compute live now. Command
+  # substitution preserves the helper's exit; process substitution would not.
+  RATIO_RAW=$("$KB"/koji-diff-numstat "$START_SHA") \
+    || echo 'WARN: code-delta ratio may be inaccurate (koji-diff-numstat failed)' >&2
+  read -r ADDS DELS <<< "$RATIO_RAW"
+fi
+ADDS="${ADDS:-0}"; DELS="${DELS:-0}"   # guard empty reads so the arithmetic below is safe
+if [ "$DELS" -gt 0 ]; then
+  RATIO=$("$KB"/koji-py -c "print(f'{$ADDS/$DELS:.1f}:1')")
+elif [ "$ADDS" -gt 0 ]; then
+  RATIO="∞:1"
+else
+  RATIO="0:0"
+fi
+echo "Code delta: +$ADDS / −$DELS (ratio $RATIO)"
+[ ! -f "$RUN_DIR/promise-audit.ran" ] || cat "$RUN_DIR/promise-audit.line" 2>/dev/null || echo "Promise audit: INCOMPLETE — not counted as clean"
+case "$(cat "$RUN_DIR/promise-audit.status" 2>/dev/null)" in ''|fresh) ;; *) echo "  stale: files changed after the audit, so its counts are historical" ;; esac
+"$KB"/koji-py - "$RUN_DIR" "$LEAD_CLI" <<'PY'
+import collections, glob, json, os, re, sys
+run, lead = sys.argv[1], sys.argv[2]
+def load(name):
+    try:
+        return json.load(open(os.path.join(run, name)))
+    except (OSError, ValueError):
+        return None
+last = {}   # gate id -> its last attempt, in walk order
+backends = glob.glob(os.path.join(run, 'gate-*-attempt-*-backend.txt'))
+for p in sorted(backends, key=lambda path: (os.stat(path).st_mtime_ns, path)):
+    g, n = re.match(r'gate-(.+)-attempt-(\d+)-backend\.txt$', os.path.basename(p)).groups()
+    last[g] = max(last.get(g, -1), int(n))
+rev, alone, meds, total = [], [], [], {}
+files = sorted(os.listdir(run))   # once, not once per gate
+for g, n in last.items():
+    a = 'gate-%s-attempt-%d' % (g, n)
+    rec = open(os.path.join(run, a + '-backend.txt')).read().split() or ['?']
+    who = []   # line 1 of each provider record: who answered, at what effort
+    for f in files:
+        m = re.match(r'(?:gate|codex)-%s-attempt-%d[-.](.*)\.provider$' % (re.escape(g), n), f)
+        if m:
+            tag = 'cross: ' if 'cross' in m.group(1) else 'consult: ' if 'consult' in m.group(1) else ''
+            who.append(tag + ' '.join(open(os.path.join(run, f)).readline().split()[:2]))
+    rev.append('%s=%s[%s]' % (g, rec[0] if rec[0].startswith('claude+codex-') else '+'.join(rec), ', '.join(who) or 'none'))
+    v = load(a + '-verdict.json') or {}
+    outside = set(v['reviewers']) - {lead, lead + '-b'} if 'yield' in v else rec[0] not in (   # an old verdict names slots, not families
+        lead, 'codex-quota-substituted', 'codex-error-substituted', 'both:claude-only', 'claude+codex-unavailable')
+    if not outside:
+        alone.append(g)
+    m = (v.get('medium') if v else load('findings-%s-attempt-%d.json' % (g, n))) or []
+    if rec[0].startswith('claude+codex-'):   # a confirm: the lead's mediums are in its archive
+        m += load('findings-%s-attempt-%d-%s.json' % (g, n, lead)) or []
+    m = {'%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category')): f.get('category') for f in m if f.get('severity') == 'medium'}
+    if m:
+        meds.append('%s: %d (%s)' % (g, len(m), ', '.join('%s ×%d' % c for c in collections.Counter(m.values()).items())))
+for p in glob.glob(os.path.join(run, 'gate-*-attempt-*-verdict.json')):   # every gate review of the run
+    v_obj = load(os.path.basename(p)) or {}
+    y_map = v_obj.get('yield') or {}
+    for fam, y in y_map.items():
+        t = total.setdefault(fam, [0, 0, 0, 0])   # [raised, agreed, measured_reviews, total_reviews]
+        t[0] += y['raised']
+        t[1] += y['agreed']
+        if y.get('measured', len(y_map) > 1):
+            t[2] += 1
+        t[3] += 1
+print('Reviewers: ' + ' '.join(rev))
+for p in sorted(glob.glob(os.path.join(run, '*.provider'))):
+    print(''.join('  ' + line for line in open(p) if '⚠' in line), end='')
+if alone:
+    print('  Note: same-model review at %s — no outside family answered: the lead reviewed its own family\'s work, so the cross-model signal is missing.' % ', '.join(alone))
+if total:
+    def _fmt_y(f, t):
+        r, a, m, n = t
+        if m == 0:
+            return '%s %d raised, agreement unmeasured in %d review(s)' % (f, r, n)
+        if m < n:
+            return '%s %d raised, %d agreed in %d/%d multi-family review(s)' % (f, r, a, m, n)
+        return '%s %d raised, %d agreed in %d review(s)' % (f, r, a, n)
+    print('Yield:     ' + ' · '.join(_fmt_y(f, total[f]) for f in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b') if f in total))
+if meds:
+    print('Mediums:   ' + '; '.join(meds))
+PY
+echo "Attempts (gate #attempt: verdict · time · findings per family):"
+"$KB"/koji-run-record attempts "$RUN_DIR" || true
+}
+
+step_cleanup_list() {
+# The run dir goes only when koji-run-keep copied every record (kept-dir); else it stays, named in the line.
+LEFT=$("$KB"/koji-slices left "$RUN_DIR") || LEFT="(koji-slices cannot tell)"
+[ -z "$LEFT" ] || { : > "$RUN_DIR/keep"; printf '⚠ Built ahead and not landed, so the run folder stays:\n%s\n' "$LEFT"; }
+DIRS=("$RUN_DIR"); while IFS= read -r D; do DIRS+=("$D"); done < <(_review_dirs)
+if [ -f "$RUN_DIR/kept-dir" ]; then for D in "${DIRS[@]}"; do : > "$D/koji-done"; done; fi
+"$KB"/koji-scratch finish --list "${DIRS[@]}" || true
+echo "A build path that you made and the list lacks: koji-scratch mark \"$RUN_DIR\" <path>. Then: cleanup"
+}
+
+step_cleanup() {
+DIRS=("$RUN_DIR"); while IFS= read -r D; do DIRS+=("$D"); done < <(_review_dirs)
+"$KB"/koji-scratch finish "${DIRS[@]}" || true
+}
+
+STEP="${1:-}"; [ "$#" = 0 ] || shift
+case "$STEP:$#:${2:-}" in
+  record:2:apply|record:2:as-is) ;;
+  left:1:|audit:1:|audit-count:1:|bind:1:|verify:1:|fix-round:1:|open:1:|rulings:1:|verify-extra:1:|keep:1:|report:1:|cleanup-list:1:|cleanup:1:) ;;
+  *) usage ;;
+esac
+_open_run "koji-final $STEP" "$1"; shift
+START_SHA=$(_scope base); PLAN_FILE=$(_scope plan)
+"step_${STEP//-/_}" "$@"
+exit $?
+}

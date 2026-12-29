@@ -37,7 +37,6 @@ KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-gate: cannot resolve its own
 usage() { sed -n '/^#   \[VAR/,/^#$/s/^#   //p' "$0" >&2; exit 79; }
 
 source "$KB/koji-steps" || exit 1
-_write_gate() { printf 'base=%s\nname=%s\n' "$3" "$2" > "$RUN_DIR/gate-$1.segment" || exit 1; }   # <id> <name> <base>
 _gate() {   # _gate <id> — gate_id, gate_name and SEGMENT_START_SHA
   gate_id="$1"
   SEGMENT_START_SHA=$(sed -n '1s/^base=//p' "$RUN_DIR/gate-$1.segment" 2>/dev/null); gate_name=$(sed -n '2s/^name=//p' "$RUN_DIR/gate-$1.segment" 2>/dev/null)

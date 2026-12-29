@@ -4,6 +4,7 @@
 # and the next action.
 #
 #   [VAR=value ...] koji-review start <setup tuple>   scope, diff and setup of a new run; prints RUN_DIR=<folder>
+#   koji-review start --parent <RUN_DIR of /duet-impl>   its final review: all of that comes from the parent's folder
 #   koji-review plan        <RUN_DIR> <0|1>           every call of the first pass (1: this session runs at /effort max)
 #   koji-review call        <RUN_DIR> <leg> <label>   send one outside call, wait, publish its reply (run it in the background)
 #   koji-review collect     <RUN_DIR> <leg> <label>   the same for a call that has ended; it never sends
@@ -22,9 +23,8 @@
 # it has a checked X.json, or X.failed with the reason. [] is never written for a
 # reply that did not pass the check.
 #
-# Variables of start: BASE STAGED WORKTREE SINCE NO_AUTO_APPLY KNOWN_ISSUES_FROM RULES_FROM
-# EXTERNAL_PATCH_FROM EXCLUDE_FAMILIES_FROM QUOTA_BACKOFF QUOTA_MAX_WAITS EMBEDDED RUN_FANOUT
-# SETUP_RUN_ONLY SETUP_SOURCE.
+# Variables of start (without --parent): BASE STAGED WORKTREE SINCE NO_AUTO_APPLY QUOTA_BACKOFF
+# QUOTA_MAX_WAITS RUN_FANOUT SETUP_RUN_ONLY SETUP_SOURCE.
 #
 # Exit: 0 (WAIT and BACKOFF too) · 1 an error · 2 this call still runs · 78 refused and
 # 79 a broken call: both stop the run.
@@ -65,12 +65,14 @@ _known_call() {   # _known_call <leg> <label> — the call plan has this line; s
 }
 
 step_start() {
+local PARENT="" F
 HEAD_SHA=""
+if [ "${1:-}" = --parent ]; then
+  [ "$#" = 2 ] && [ -s "$2/scope" ] && [ -s "$2/quota" ] || { echo "ERROR: '${2:-}' is no run folder of /duet-impl" >&2; exit 1; }
+  PARENT=$(cd "$2" && pwd) || exit 1
+fi
 # koji-detect only: it sets PROJECT_ROOT, and every later step runs there too.
 source "$KB/koji-source" koji-detect || exit 1
-for V in KNOWN_ISSUES_FROM RULES_FROM EXTERNAL_PATCH_FROM EXCLUDE_FAMILIES_FROM; do   # a relative path is the caller's
-  case "${!V:-}" in ''|/*|[A-Za-z]:*) ;; *) printf -v "$V" '%s' "$PWD/${!V}" ;; esac
-done
 cd "$PROJECT_ROOT" || exit 1
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-XXXXXX") || exit 1
 # Register before creating any files in a temporary folder that may be inside a build.
@@ -83,36 +85,33 @@ STAGED="${STAGED:-}"                 # "1" → review the staged diff only
 WORKTREE="${WORKTREE:-}"             # "1" → review uncommitted working-tree changes (ignores BASE/STAGED)
 SINCE="${SINCE:-}"                   # floor ref for WORKTREE mode (default HEAD)
 NO_AUTO_APPLY="${NO_AUTO_APPLY:-}"   # "1" → skip the apply prompt, emit verdict only (apply-check)
-KNOWN_ISSUES_FROM="${KNOWN_ISSUES_FROM:-}"   # "known issues: <path>" from /duet-impl → copied below
-RULES_FROM="${RULES_FROM:-}"                 # "rules: <path>" from /duet-impl → copied below
-EXTERNAL_PATCH_FROM="${EXTERNAL_PATCH_FROM:-}"
-EXCLUDE_FAMILIES_FROM="${EXCLUDE_FAMILIES_FROM:-}"   # "exclude families: <path>" from /duet-impl → copied below
 QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"      # outside-voice quota back-off interval (s), default 15 min
 QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off retries (~5h)
-# The tuple that the lead resolved. Validate it, save it as the last pick (not when
-# embedded: the parent saved it) once its reviewers can run, and record it for the run.
+RUN_FANOUT="${RUN_FANOUT:-}"   # depth words (+claude, none): this run only, never saved
+SETUP_SOURCE="${SETUP_SOURCE:-saved}"; [ "${SETUP_RUN_ONLY:-}" != 1 ] || SETUP_SOURCE=run-only
+# The final review of a /duet-impl run: its working tree since its base, with its setup and quota wait.
+# Its rules and outside files are copied below. /duet-impl itself fixes what is found.
+if [ -n "$PARENT" ]; then
+  [ "$PROJECT_ROOT" -ef "$(sed -n 's/^root=//p' "$PARENT/scope")" ] || { echo "ERROR: that run works in another checkout: $(sed -n 's/^root=//p' "$PARENT/scope")" >&2; exit 1; }
+  WORKTREE=1; SINCE=$(sed -n 's/^base=//p' "$PARENT/scope"); BASE=""; STAGED=""; RUN_FANOUT=""; NO_AUTO_APPLY=1; SETUP_SOURCE=embedded
+  read -r QUOTA_BACKOFF QUOTA_MAX_WAITS < "$PARENT/quota"
+  F="$PARENT/duet-setup.final"; [ -f "$F" ] || F="$PARENT/duet-setup"
+  set -- "$(head -n1 "$F")"
+  for F in known-issues.md exclude-families; do   # what every gate read
+    [ ! -e "$PARENT/$F" ] || cp "$PARENT/$F" "$RUN_DIR/$F" || { echo "ERROR: cannot read $PARENT/$F — no review started" >&2; exit 1; }
+  done
+fi
+# The tuple that the lead resolved. Validate it, save it as the last pick (not for a parent:
+# it saved its own) once its reviewers can run, and record it for the run.
 KDS="$KB"/koji-duet-setup
 TUPLE=$("$KDS" validate "${1:-}") || exit 1
-EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl with its tuple
 ASKED="$TUPLE"
-RUN_FANOUT="${RUN_FANOUT:-}"   # depth words (+claude, none): this run only, never saved
 [ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
 printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
 WHY=$("$KB"/koji-duet-backend final-legs "$RUN_DIR/duet-setup" 2>&1 >/dev/null) || { printf '%s\n' "$WHY" >&2; exit 1; }
-[ "$EMBEDDED" = "1" ] || [ "${SETUP_RUN_ONLY:-}" = 1 ] || "$KB"/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
+[ -n "$PARENT" ] || [ "${SETUP_RUN_ONLY:-}" = 1 ] || "$KB"/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 printf '%s %s\n' "$QUOTA_BACKOFF" "$QUOTA_MAX_WAITS" > "$RUN_DIR/quota"   # the step checks run in fresh shells
-# The skip of the apply step lives in a file. Embedded: /duet-impl's Step 3c owns every fix.
-if [ "$NO_AUTO_APPLY" = "1" ] || [ "$EMBEDDED" = "1" ]; then : > "$RUN_DIR/no-auto-apply"; fi
-# Known issues (see Arguments): an embedded review copies its parent's file
-# verbatim, so the final review reads the same list as every gate did.
-if [ -n "$KNOWN_ISSUES_FROM" ]; then
-  cp "$KNOWN_ISSUES_FROM" "$RUN_DIR/known-issues.md" 2>/dev/null \
-    || echo "⚠ known issues file $KNOWN_ISSUES_FROM is not readable — reviewing without it"
-fi
-if [ -n "$EXCLUDE_FAMILIES_FROM" ]; then
-  [ -f "$EXCLUDE_FAMILIES_FROM" ] && cp "$EXCLUDE_FAMILIES_FROM" "$RUN_DIR/exclude-families" 2>/dev/null \
-    || { echo "ERROR: exclude-families file $EXCLUDE_FAMILIES_FROM is missing or unreadable — refusing to review without prior-author exclusions" >&2; exit 1; }
-fi
+[ "$NO_AUTO_APPLY" != 1 ] || : > "$RUN_DIR/no-auto-apply"
 
 if [ "$WORKTREE" != "1" ] && [ -z "$BASE" ] && [ "$STAGED" != "1" ]; then
   BASE=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|origin/||')
@@ -133,14 +132,14 @@ if [ "$WORKTREE" = "1" ]; then
   # and the empty diff read as a false "nothing to review". Surface it loudly.
   git rev-parse --verify "$SINCE^{commit}" >/dev/null 2>&1 || { echo "ERROR: bad SINCE ref: $SINCE"; exit 1; }
   BASE="$SINCE"   # label only — feeds the synthesizer's --base
-  if [ "$EMBEDDED" = "1" ]; then
+  if [ -n "$PARENT" ]; then
     # /duet-impl's final gate runs unattended, so its verdict must describe ONE
     # tree: freeze everything, untracked files included, as a tree object
     # (staged into a temporary index — yours is untouched), and diff from it. Step 3 and 4c re-check it
     # (`koji-tree-snapshot stale`): a moved tree latches snapshot.stale and the
     # verdict is forced to REJECT. A failed capture stops the review before any
     # reviewer starts: its verdict could only be REJECT.
-    : > "$RUN_DIR/embedded"
+    echo "$PARENT" > "$RUN_DIR/embedded"
     if REVIEW_TREE=$("$KB"/koji-tree-snapshot capture "$RUN_DIR/review.tree"); then
       "$KB"/koji-review-diff "$SINCE" "$REVIEW_TREE" > "$DIFF_FILE" \
         || { echo "ERROR: cannot diff $SINCE against the frozen tree (git's reason is above)"; exit 1; }
@@ -148,15 +147,10 @@ if [ "$WORKTREE" = "1" ]; then
       echo "ERROR: cannot bind this embedded review to a tree object (git's reason is above) — stopping before any reviewer starts. Fix it and re-run."
       exit 1
     fi
-    if [ -n "$EXTERNAL_PATCH_FROM" ]; then
-      PARENT_DIR=$(dirname "$EXTERNAL_PATCH_FROM")
-      [ -f "$EXTERNAL_PATCH_FROM" ] && [ ! -L "$EXTERNAL_PATCH_FROM" ] &&
-        [ -f "$PARENT_DIR/external.final" ] && [ ! -L "$PARENT_DIR/external.final" ] &&
-        cp "$PARENT_DIR/external.final" "$RUN_DIR/external.final" &&
-        cat < "$EXTERNAL_PATCH_FROM" >> "$DIFF_FILE" &&
-        "$KB"/koji-extra-paths verify "$PARENT_DIR" "$DIFF_FILE" &&
-        cmp -s "$RUN_DIR/external.final" "$PARENT_DIR/external.final" || { echo "Cannot include the external patch" >&2; exit 1; }
+    if [ -e "$PARENT/external.final" ]; then
+      cp "$PARENT/external.final" "$RUN_DIR/external.final" && cat "$PARENT/external.patch" >> "$DIFF_FILE" || exit 1
     fi
+    "$KB"/koji-extra-paths verify "$PARENT" "$DIFF_FILE" || { echo "Cannot include the selected files outside the project" >&2; exit 1; }
     echo "Scope: working tree since $SINCE (HEAD $HEAD_SHA), bound to tree ${REVIEW_TREE:-<none>}"
   else
     # koji-review-diff: git diff without the memory notes; git's error surfaces.
@@ -184,8 +178,8 @@ fi
 
 # The owner's rules, once per run, from the revision this scope starts at. An embedded
 # review copies its parent's file. A failure is an empty file: the prompts add nothing.
-if [ -n "$RULES_FROM" ]; then
-  cp "$RULES_FROM" "$RUN_DIR/rules.md" 2>/dev/null || { echo "⚠ rules file $RULES_FROM is not readable — reviewing without it"; : > "$RUN_DIR/rules.md"; }
+if [ -n "$PARENT" ]; then
+  cp "$PARENT/rules.md" "$RUN_DIR/rules.md" 2>/dev/null || { echo "⚠ $PARENT/rules.md is not readable — reviewing without the rules"; : > "$RUN_DIR/rules.md"; }
 else
   if [ "$WORKTREE" = "1" ]; then RULES_REV="$SINCE"
   elif [ "$STAGED" = "1" ]; then RULES_REV=HEAD
@@ -195,12 +189,10 @@ fi
 
 "$KB"/koji-review-evidence "$RUN_DIR" > "$RUN_DIR/review.evidence" || exit 1
 DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
-SETUP_SOURCE="${SETUP_SOURCE:-saved}"; [ "${SETUP_RUN_ONLY:-}" != 1 ] || SETUP_SOURCE=run-only
-[ "$EMBEDDED" = "1" ] && SETUP_SOURCE="embedded"
 RECORD_BASE="${BASE:-HEAD}"
 [ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
 printf 'root=%s\nbase=%s\nhead=%s\n' "$PROJECT_ROOT" "$BASE" "$HEAD_SHA" > "$RUN_DIR/scope" || exit 1   # the later steps read it
-"$KB"/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --review-state "$REVIEW_STATE" || exit 1
+"$KB"/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --review-state "$REVIEW_STATE" ${PARENT:+--parent "$PARENT"} || exit 1
 echo "Diff: $DIFF_LINES lines, $((($(wc -c < "$DIFF_FILE") + 999) / 1000)) KB → $DIFF_FILE"
 
 if [ "$DIFF_LINES" = "0" ]; then
@@ -208,6 +200,9 @@ if [ "$DIFF_LINES" = "0" ]; then
   : > "$RUN_DIR/koji-done"
   "$KB"/koji-scratch finish "$RUN_DIR" || true
   exit 0
+fi
+if [ -n "$PARENT" ]; then   # koji-final accepts only the review that is named there; it keeps and removes this folder
+  echo "$RUN_DIR" >> "$PARENT/review-dirs" && _mark "$PARENT/review-dir" "$RUN_DIR" || exit 1
 fi
 echo "RUN_DIR=$RUN_DIR"
 }

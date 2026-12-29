@@ -157,10 +157,17 @@ _step1() {   # _step1 [VAR=value ...] — a repo with two commits on main plus a
     && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qam two && printf 'c\n' >> a.txt && git add a.txt )
   printf '#!/bin/sh\nprintf "%%s" "$2" > "%s/rev"\nprintf "PROJECT RULES:\\n- a stub rule\\n"\n' "$TMP" > "$TMP/stub-memory"; chmod +x "$TMP/stub-memory"
   _koji_tree "$TMP/k1" koji-memory; ln -s "$TMP/stub-memory" "$TMP/k1/bin/koji-memory"
-  printf '%s\n' '"$TMPDIR/k1/bin/koji-review" start "${T_TUPLE:-codex|high|high|inherit|one|auto}"' > "$TMP/s1.sh"
+  printf '%s\n' 'if [ -n "${T_PARENT:-}" ]; then set -- --parent "$T_PARENT"; else set -- "${T_TUPLE:-codex|high|high|inherit|one|auto}"; fi' '"$TMPDIR/k1/bin/koji-review" start "$@"' > "$TMP/s1.sh"
+  [ -z "${T_PARENT:-}" ] || printf 'root=%s\nbase=main\nplan=\n' "$P" > "$T_PARENT/scope"
   RC=0
   ( export KOJI TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; [ "$#" = 0 ] || export "$@"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
   RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
+}
+
+_parent() {   # the run folder of a /duet-impl run, as koji-gate start leaves it → T_PARENT
+  T_PARENT="$TMP/parent"; rm -rf "$T_PARENT"; mkdir -p "$T_PARENT" "$TMP/proj"
+  echo '600 3' > "$T_PARENT/quota"; echo 'codex|high|high|inherit|one|none' > "$T_PARENT/duet-setup"
+  printf 'PROJECT RULES:\n- from the parent\n' > "$T_PARENT/rules.md"
 }
 
 test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
@@ -174,8 +181,8 @@ test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_eq "$saved" "$(_cfg get duet_setup)" "this run only: the saved pick stays"
   assert_file_contains '"source": "run-only"' "$RUN_DIR/run-record.json"
-  _step1 STAGED=1 EMBEDDED=1
-  assert_eq "$saved" "$(_cfg get duet_setup)" "embedded: never saved"
+  _parent; T_PARENT="$T_PARENT" _step1
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_eq "$saved" "$(_cfg get duet_setup)" "embedded: never saved"
   _step1 STAGED=1
   assert_eq 'codex|high|high|inherit|one|auto' "$(_cfg get duet_setup)" "an ordinary run saves it"
 }
@@ -236,15 +243,37 @@ test_step_1_builds_rules_from_the_scope_revision() {
   assert_eq "main" "$(cat "$TMP/rev")" "worktree: SINCE"
 }
 
-test_step_1_copies_an_embedded_rules_file_and_survives_a_failing_helper() {
-  printf 'PROJECT RULES:\n- from the parent\n' > "$TMP/parent-rules.md"
-  _step1 STAGED=1 RULES_FROM="$TMP/parent-rules.md"
+test_a_final_review_takes_everything_from_its_parent() {
+  local p f; _parent; p="$T_PARENT"
+  echo 'codex|high|high|inherit|agy|none' > "$p/duet-setup.final"; echo '- a.txt: accepted' > "$p/known-issues.md"; echo gemini > "$p/exclude-families"
+  T_PARENT="$p" _step1 BASE=HEAD STAGED=1 NO_AUTO_APPLY= QUOTA_BACKOFF=9 RUN_FANOUT=+claude
+  assert_exit 1 "$RC" "the final setup names a family that wrote the code: $(cat "$TMP/out")"; [ ! -e "$p/review-dir" ]; assert_exit 0 $? "a review that did not start is not named"
+  echo claude > "$p/exclude-families"
+  T_PARENT="$p" _step1 BASE=HEAD STAGED=1 NO_AUTO_APPLY= QUOTA_BACKOFF=9 RUN_FANOUT=+claude
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
-  assert_eq "$(cat "$TMP/parent-rules.md")" "$(cat "$RUN_DIR/rules.md")" "copied verbatim"
+  for f in rules.md known-issues.md exclude-families; do assert_eq "$(cat "$p/$f")" "$(cat "$RUN_DIR/$f")" "$f: copied verbatim"; done
   [ ! -e "$TMP/rev" ] && _ok || _fail "koji-memory is not called for an embedded review"
-  _step1 STAGED=1 RULES_FROM="$TMP/nope.md"
-  assert_exit 0 "$RC" "$(cat "$TMP/out")"
-  [ -f "$RUN_DIR/rules.md" ] && [ ! -s "$RUN_DIR/rules.md" ] && _ok || _fail "an unreadable parent file leaves an empty rules.md"
+  assert_eq "600 3" "$(cat "$RUN_DIR/quota")"; assert_eq 'codex|high|high|inherit|agy|none' "$(cat "$RUN_DIR/duet-setup")" "the final setup, without depth words"
+  assert_file_contains "base=main" "$RUN_DIR/scope"; assert_file_contains "+c" "$RUN_DIR/diff.patch" "the working tree"; [ -e "$RUN_DIR/no-auto-apply" ]; assert_exit 0 $?
+  assert_eq "$p" "$(cat "$RUN_DIR/embedded")"; assert_eq "$RUN_DIR" "$(cat "$p/review-dir")"
+  f="$RUN_DIR"; rm "$p/rules.md" "$p/known-issues.md"; T_PARENT="$p" _step1
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -f "$RUN_DIR/rules.md" ] && [ ! -s "$RUN_DIR/rules.md" ] && _ok || _fail "an unreadable parent file leaves an empty rules.md"
+  assert_eq "$RUN_DIR" "$(cat "$p/review-dir")" "the last one"; assert_eq "$f $RUN_DIR" "$(paste -sd' ' "$p/review-dirs")" "every one"
+}
+
+test_a_final_review_stops_for_another_lead_or_checkout() {
+  local p; _parent; p="$T_PARENT"
+  echo '{"lead": {"cli": "codex", "family": "gpt"}}' > "$p/run-record.json"
+  T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "the run started with the lead codex (gpt)" "$TMP/out"; [ ! -e "$p/review-dir" ]; assert_exit 0 $?
+  rm "$p/run-record.json"; T_PARENT="$p" _step1; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  printf 'root=%s\nbase=main\n' "$TMP" > "$p/scope"; RC=0
+  ( export TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; cd "$TMP/proj" && "$KOJI/bin/koji-review" start --parent "$p" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 1 "$RC"; assert_file_contains "another checkout" "$TMP/out"
+  RC=0; ( cd "$TMP/proj" && "$KOJI/bin/koji-review" start --parent "$TMP" ) > "$TMP/out" 2>&1 || RC=$?; assert_exit 1 "$RC"; assert_file_contains "no run folder" "$TMP/out"
+}
+
+test_step_1_survives_a_failing_rules_helper() {
+  _step1 STAGED=1
   printf '#!/bin/sh\nexit 1\n' > "$TMP/stub-memory"
   # a failing helper: rerun the cut block with the stub swapped
   RC=0; ( export KOJI TMPDIR="$TMP" STAGED=1; cd "$TMP/proj" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
@@ -569,24 +598,23 @@ test_a_lead_call_by_cli_needs_a_recorded_exit() {
 }
 
 test_step_1_embedded_review_includes_parent_external_patch() {
-  local parent="$TMP/parent" patch="$TMP/parent/external.patch" ep="$KOJI/bin/koji-extra-paths"
+  local parent="$TMP/parent" patch="$TMP/parent/external.patch" ep="$KOJI/bin/koji-extra-paths"; _parent
   local file="$(cd "$TMP" && pwd -P)/selected changes"
-  mkdir -p "$parent" "$TMP/proj"
   echo "$file" > "$parent/gate-g1-extra-paths"
   (cd "$TMP/proj" && "$ep" start "$parent/gate-g1")
   echo 'covered outside Git' > "$file"
   (cd "$TMP/proj" && "$ep" final "$parent")
-  _step1 WORKTREE=1 EMBEDDED=1 SINCE=main EXTERNAL_PATCH_FROM="$patch"
+  T_PARENT="$parent" _step1
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_file_contains '+covered outside Git' "$RUN_DIR/diff.patch"
   assert_file_contains "diff --extra $file" "$RUN_DIR/review.evidence"
   cmp -s "$RUN_DIR/external.final" "$parent/external.final"
   assert_exit 0 $? 'embedded review pins its own copy'
   echo 'changed before dispatch' > "$file"
-  _step1 WORKTREE=1 EMBEDDED=1 SINCE=main EXTERNAL_PATCH_FROM="$patch"
+  T_PARENT="$parent" _step1
   assert_exit 1 "$RC" "changed after parent freeze"
   rm "$patch"
-  _step1 WORKTREE=1 EMBEDDED=1 SINCE=main EXTERNAL_PATCH_FROM="$patch"
+  T_PARENT="$parent" _step1
   assert_exit 1 "$RC" "missing parent patch"
 }
 

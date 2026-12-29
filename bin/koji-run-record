@@ -344,10 +344,20 @@ def format_start_summary(rec):
     return " · ".join(parts)
 
 
+def same_lead(rec, what):
+    """Stop when another lead started this run: it could ask its own family as the outside voice."""
+    was, lead = rec.get("lead") or {}, read_lead_info()
+    require(not was.get("cli") or all(lead[k] == was.get(k) for k in ("cli", "family")),
+            "%s: the run started with the lead %s (%s), and this shell is %s (%s)"
+            % (what, was.get("cli"), was.get("family"), lead["cli"], lead["family"]))
+
+
 def cmd_start(args):
     run_dir = os.path.abspath(args.run_dir)
     if not os.path.isdir(run_dir):
         die("run dir does not exist: %s" % run_dir)
+    if args.parent:   # the final review of a /duet-impl run
+        same_lead(load_record(args.parent), "start")
 
     worktree = os.path.abspath(args.worktree) if args.worktree else os.getcwd()
     branch = args.branch
@@ -1694,11 +1704,7 @@ def pending(live):
 def cmd_claim(args):
     require(all(p.isdecimal() for p in args.pid), "claim: the pid must be a number")
     d = os.path.dirname(args.stem) or "."
-    was = load_record(Path(d)).get("lead") or {}
-    if was.get("cli"):   # a lead that changed in between could ask its own family as the outside voice
-        lead = read_lead_info()
-        require(all(lead[k] == was.get(k) for k in ("cli", "family")), "claim: this run started with the lead %s (%s), and this shell is %s (%s)"
-                % (was.get("cli"), was.get("family"), lead["cli"], lead["family"]))
+    same_lead(load_record(d), "claim")
     with locked_dir(d):
         live = in_flight(args.stem + ".provider", args.pid)
         if live:
@@ -1780,6 +1786,7 @@ def main():
     ps.add_argument("--worktree")
     ps.add_argument("--resume-from")
     ps.add_argument("--review-state")
+    ps.add_argument("--parent")
     ps.add_argument("--exclude", action="append")
     ps.add_argument("--freeze", action="append")
 

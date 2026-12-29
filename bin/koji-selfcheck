@@ -242,14 +242,13 @@ case "$SKILL" in
       # Each block is a fresh shell: the mode must be set where the marker is written.
       "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
       "Verify the embedded review actually ran its cross-review"
-      "caller-side structural backstop"
+      'koji-final verify "$RUN_DIR"'
       "Never substitute a fresh-context reviewer of the lead's own family"
       "claude+codex-confirm"
       "A slot file exists only when it holds a validated array"
       # The final review ends: one fix round, one fix review, the arbiter, the owner.
       "Step 3c — One fix round, then the arbiter and the owner"
       "koji-duet-findings-check --arbiter"
-      'koji-loop start "$RUN_DIR" "gate-$FX" gate 0'
     )
     # Literal call phrase: 2c Claude leg, Claude cross leg, Claude consult leg,
     # 3a promise auditor, 3c arbiter. Never-a-fork rule: all but the auditor.
@@ -260,6 +259,8 @@ case "$SKILL" in
       4 'fresh Agent context, never a fork'
       # The gate's attempt lives on disk; 2d advances it in both re-review arms.
       2 'koji-loop next "$RUN_DIR" "gate-$gate_id"'
+      # The final fix round is one review, never a retry.
+      1 'koji-loop start "$RUN_DIR" "gate-$FX" gate 0'
       # Every outside call (gate leg, cross leg, consult) goes through koji-leg, by one command.
       3 'koji-gate call "$RUN_DIR"'
       1 '"$KB"/koji-leg "$X" --expect "$EXPECT" --root "$PROJECT_ROOT" "${ASK[@]}" --setup "$RUN_DIR/duet-setup"'
@@ -368,7 +369,7 @@ FORBIDDEN=('koji-codex-exec "' 'koji-codex-preflight' 'read -r B_BACKEND _')
 # the one dispatch of its outside calls.
 case "$SKILL" in
   duet-review) CODE=(koji-review koji-leg) ;;
-  duet-impl)   CODE=(koji-gate koji-leg) ;;
+  duet-impl)   CODE=(koji-gate koji-final koji-leg) ;;
   *) CODE=() ;;
 esac
 FILES=("$FILE"); for c in ${CODE[@]+"${CODE[@]}"}; do FILES+=("$KOJI_DIR/bin/$c"); done

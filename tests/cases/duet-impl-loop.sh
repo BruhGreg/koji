@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# tests/cases/duet-impl-loop.sh — /duet-impl's review loops, run from the
-# skill's own text: a gate's fix review (2c, 2d) and the final review's one fix
-# round (Step 3c). The bash blocks are cut out of duet-impl/SKILL.md.
+# tests/cases/duet-impl-loop.sh — /duet-impl's review loops: a gate's fix review
+# (2c, 2d: koji-gate) and the final review's one fix round (Step 3c: koji-final).
 
 SKILL="$KOJI/duet-impl/SKILL.md"
 KL="$KOJI/bin/koji-loop"
@@ -18,20 +17,17 @@ _cut() {   # _cut <heading> <nth step of it, from 1> <out> — the step of koji-
     "$D2:3") _gate_step "$3" consult-ask ;;
     "$D2:4") _gate_step "$3" consult-call ;;
     "$D2:5") _gate_step "$3" shown ;;
-    *) _cut_text "$@" ;;
+    "### Step 3b — Final:1") _gate_step "$3" bind ;;
+    "### Step 3b-gate:1") _gate_step "$3" verify ;;
+    "### Step 3c — One fix round:1") _gate_step "$3" fix-round ;;
+    "### Step 3c — One fix round:2") _gate_step "$3" open ;;
+    "### Step 3c — One fix round:3") _gate_step "$3" rulings ;;
+    "### Step 3c — One fix round:4") _gate_step "$3" record '"$CHOICE"' ;;
+    "If a final fix changes a selected external file:1") _gate_step "$3" verify-extra ;;
+    "## Step 4 — Plan reconciliation:1") _gate_step "$3" keep ;;
+    "## Step 6 — Report:2") _gate_step "$3" report ;;
+    *) echo "no such step: $1 $2" >&2; exit 1 ;;
   esac
-}
-_cut_text() {   # the nth bash block after a heading of SKILL.md
-  python3 -I - "$SKILL" "$1" "$2" "$3" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index(sys.argv[2])
-for _ in range(int(sys.argv[3])):
-    j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j); i = k + 4
-b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
-b = b.replace('VERDICT_JSON="<Output JSON path captured from /duet-review\'s Step 6 summary>"', 'VERDICT_JSON="$TEST_VERDICT"')
-open(sys.argv[4], "w").write(b + "\n")
-PY
 }
 _repo() {   # a project with one commit; START is its sha
   P="$TMP/proj"; rm -rf "$P" "$TMP/run"; mkdir -p "$P" "$TMP/run"
@@ -231,7 +227,7 @@ test_the_final_review_does_not_start_on_a_lost_final_setup() {
   _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "duet setup: codex|max|max|opus|one|none" "$TMP/out"
   rm "$TMP/run/duet-setup.final"
   _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 1 "$RC" "$(cat "$TMP/out")"
-  assert_file_contains "final review setup changed" "$TMP/out"; assert_file_not_contains "Running /duet-review" "$TMP/out" "never on the gates' reviewers"
+  assert_file_contains "final review setup changed" "$TMP/out"; assert_file_not_contains "the skill duet-review" "$TMP/out" "never on the gates' reviewers"
 }
 
 test_final_review_runs_the_listed_checks_for_the_last_segment() {
@@ -320,7 +316,7 @@ test_final_unattended_run_reviews_its_fix_rulings_in_one_more_round() {
   _reviewed 2; printf '[]' > "$TMP/run/findings-final-fixes-2-attempt-0.json"
   _run "$TMP/3c-2.sh"
   _run "$TMP/3c-3.sh"
-  assert_file_contains "take option 3, then Record with CHOICE=as-is" "$TMP/out"
+  assert_file_contains "take option 3, then record as-is" "$TMP/out"
   CHOICE=as-is _run "$TMP/3c-4.sh"
   assert_eq "PASS after 2 fix round(s) (unattended: no question asked)" "$(cat "$TMP/run/final-result")"
 }
@@ -333,7 +329,7 @@ test_final_unattended_fix_rulings_of_round_two_are_not_applied() {
   _run "$TMP/3c-2.sh"
   printf '[%s]' "$H3_FIX" > "$TMP/run/arbiter-2.json"
   _run "$TMP/3c-3.sh"
-  assert_file_contains "take option 3, then Record with CHOICE=as-is" "$TMP/out" "two rounds are the limit"
+  assert_file_contains "take option 3, then record as-is" "$TMP/out" "two rounds are the limit"
   assert_file_not_contains "CHOICE=apply" "$TMP/out" "a HIGH: applying it cannot help"
   CHOICE=apply _run "$TMP/3c-4.sh"
   assert_eq "REJECT (1 applied fix(es) not reviewed) (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "a HIGH fix no one reviewed never passes, whatever CHOICE says"
@@ -350,8 +346,8 @@ test_final_unattended_applied_mediums_are_recorded_as_applied() {
   _run "$TMP/3c-2.sh"
   printf '[{"fingerprint":"d.txt:4:perf","ruling":"fix","reason":"cheap","fix":"cache it"}]' > "$TMP/run/arbiter-2.json"
   _run "$TMP/3c-3.sh"
-  assert_file_contains "take option 3, then Record with CHOICE=as-is" "$TMP/out" "the default stays"
-  assert_file_contains "Only if the owner asked in advance to apply such rulings: option 1, then Record with CHOICE=apply" "$TMP/out"
+  assert_file_contains "take option 3, then record as-is" "$TMP/out" "the default stays"
+  assert_file_contains "Only if the owner asked in advance to apply such rulings: option 1, then record apply" "$TMP/out"
   CHOICE=as-is _run "$TMP/3c-4.sh"
   assert_file_contains '`d.txt:4:perf` [medium] open' "$TMP/run/final-fixes.md" "not applied: open"
   ( cd "$P" && "$KOJI/bin/koji-final-bound" "$TMP/run" before-apply ) > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
@@ -1355,22 +1351,15 @@ test_step_1_records_the_walk_and_its_scope() {
 test_step_4_keeps_the_run_records_and_names_the_path() {
   _repo; mkdir -p "$P/.koji"; printf 'docs_dir: .koji\n' > "$P/.koji.yaml"
   printf 'PASS\n' > "$TMP/run/final-result"; printf '{"verdict":"PASS"}\n' > "$TMP/verdict.json"
-  python3 -I - "$SKILL" "$TMP/s4.sh" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index("## Step 4 — Plan reconciliation"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
-b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
-b = b.replace("<plan file name without .md>", "my-plan").replace("<Output JSON path, or leave this argument out>", "$TEST_VERDICT")
-open(sys.argv[2], "w").write(b + "\n")
-PY
-  RC=0; ( export KOJI RUN_DIR="$TMP/run" TEST_VERDICT="$TMP/verdict.json"; cd "$P" && bash "$TMP/s4.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  _cut "## Step 4 — Plan reconciliation" 1 "$TMP/s4.sh"
+  _run "$TMP/s4.sh" TEST_VERDICT="$TMP/verdict.json" PLAN_FILE="$P/my-plan.md"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   local K=".koji/runs/$(date +%Y-%m-%d)-duet-impl-my-plan"
   assert_file_contains "Kept run records: $K" "$TMP/out"
   assert_eq "$K" "$(cat "$TMP/run/kept-dir")"
   [ -f "$P/$K/final-result" ] && [ -f "$P/$K/verdict.json" ] && _ok || _fail "records and the final verdict.json are kept"
   rm -f "$P/.koji.yaml" "$TMP/run/kept-dir"; rm -rf "$P/.koji"
-  RC=0; ( export KOJI RUN_DIR="$TMP/run" TEST_VERDICT="$TMP/verdict.json"; cd "$P" && bash "$TMP/s4.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  _run "$TMP/s4.sh" TEST_VERDICT="$TMP/verdict.json" PLAN_FILE="$P/my-plan.md"
   assert_exit 0 "$RC" "a non-koji project: the block never fails"
   assert_file_contains "Kept run records: none" "$TMP/out"
   [ ! -e "$TMP/run/kept-dir" ] && _ok || _fail "no kept-dir"
@@ -1526,10 +1515,10 @@ test_a_check_that_changes_files_stops_the_final_review() {
   _final_fixture; _cut '### Step 3b — Final' 1 "$TMP/3b.sh"; echo .koji.yaml > "$P/.git/info/exclude"; echo new >> "$P/a.txt"
   _final() { _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; }
   _checks "echo tidy > tidy.txt"; _final
-  assert_exit 1 "$RC"; assert_file_contains "the check 'echo tidy > tidy.txt' changed files" "$TMP/out"; assert_file_not_contains "Running /duet-review" "$TMP/out"
+  assert_exit 1 "$RC"; assert_file_contains "the check 'echo tidy > tidy.txt' changed files" "$TMP/out"; assert_file_not_contains "the skill duet-review" "$TMP/out"
   [ ! -e "$TMP/run/gate-final-fixes-0-receipts.json" ] && [ ! -e "$TMP/run/final-diff.numstat" ]; assert_exit 0 $? "nothing is recorded for a review that did not start"
   echo "9 9" > "$TMP/run/final-diff.numstat"   # 3a counted before the check wrote its file
-  _final; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "Running /duet-review" "$TMP/out"
+  _final; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "the skill duet-review" "$TMP/out"
   assert_file_contains "+tidy" "$TMP/run/final-diff.patch" "a file no one staged"; assert_eq "2 0" "$(cat "$TMP/run/final-diff.numstat")" "the counts are of the tree under review"
   _checks "echo more >> a.txt"; _final; assert_exit 1 "$RC"; _final; assert_exit 1 "$RC"; assert_file_contains "on every run" "$TMP/out"
   [ ! -e "$TMP/run/final-result" ]; assert_exit 0 $? "attended: the owner decides"
@@ -1545,7 +1534,7 @@ test_a_check_that_changes_a_selected_external_file_stops_too() {
   _run "$TMP/2c.sh"; assert_exit 1 "$RC"; _no_gate_review "external"; assert_file_contains "changed files" "$TMP/out"; assert_file_contains "outside the checkout" "$TMP/out"
   _run "$TMP/2c.sh"; assert_exit 0 "$RC"; _no_gate_review "external, twice"; assert_file_contains "NO review is dispatched" "$TMP/out"
   _checks "grep -q tidy '$file' || echo tidy >> '$file'"
-  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 1 "$RC"; assert_file_not_contains "Running /duet-review" "$TMP/out"
+  _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 1 "$RC"; assert_file_not_contains "the skill duet-review" "$TMP/out"
   _run "$TMP/3b.sh" START_SHA="$START" NO_FINAL_REVIEW=; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "+tidy" "$TMP/run/final-diff.patch"
 }
 
@@ -1579,6 +1568,20 @@ test_consults_retain_decisions_before_slots_are_cleared() {
   assert_file_contains 'TIMEOUT' "$TMP/history"
 }
 
+test_only_the_review_of_this_run_and_tree_counts() {
+  _repo; _gate_step "$TMP/bind.sh" bind; _gate_step "$TMP/ok.sh" verify; echo change >> "$P/a.txt"
+  local r="$TMP/run" v="$TMP/rev"; rm -rf "$v"; mkdir "$v"
+  _run "$TMP/bind.sh" TEST_VERDICT="$v/verdict.json"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "parent run: $r" "$TMP/out"
+  [ ! -e "$r/review-dir" ]; assert_exit 0 $? "a review of an earlier tree does not count"
+  _run "$TMP/ok.sh" TEST_VERDICT=; assert_exit 1 "$RC"; assert_file_contains "no review started on this run" "$TMP/out"
+  echo '{"cross_review_required":false,"cross_review_done":false,"exit_code":2}' > "$v/verdict.json"
+  _run "$TMP/ok.sh" TEST_VERDICT="$v/verdict.json"; assert_exit 1 "$RC" "a standalone review"; assert_file_contains "did not read the tree" "$TMP/out"
+  echo "$TMP/other" > "$v/embedded"; cp "$r/final.tree" "$v/review.tree"
+  _run "$TMP/ok.sh" TEST_VERDICT="$v/verdict.json"; assert_exit 1 "$RC" "the review of another run"
+  echo "$r" > "$v/embedded"; _run "$TMP/ok.sh" TEST_VERDICT="$v/verdict.json"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  echo "tree HEAD" > "$v/review.tree"; _run "$TMP/ok.sh" TEST_VERDICT="$v/verdict.json"; assert_exit 1 "$RC" "another tree"
+}
+
 test_restarting_final_review_rejects_a_delayed_external_verdict() {
   _repo
   _cut '### Step 3b — Final' 1 "$TMP/refreeze.sh"
@@ -1595,6 +1598,7 @@ test_restarting_final_review_rejects_a_delayed_external_verdict() {
   cp "$r/external.final" "$review/external.final"
   cp "$r/final-diff.patch" "$review/diff.patch"
   echo '{"cross_review_required":true,"cross_review_done":true,"exit_code":0}' > "$review/verdict.json"
+  echo "$r" > "$review/embedded"; cp "$r/final.tree" "$review/review.tree"   # as koji-review start --parent leaves them
   _run "$TMP/accept.sh" TEST_VERDICT="$review/verdict.json" NO_FINAL_REVIEW=
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   # Reverting A leaves B as a suffix of the old patch. Reverting B leaves

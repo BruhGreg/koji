@@ -55,3 +55,6 @@ _lead_exit() {   # _lead_exit <the call, in words> [--failed <reason>]
     *) STATE=ERROR ;;
   esac
 }
+
+# A gate of /duet-impl: its id names its files, this one holds its name and its base.
+_write_gate() { printf 'base=%s\nname=%s\n' "$3" "$2" > "$RUN_DIR/gate-$1.segment" || exit 1; }   # <id> <name> <base>
