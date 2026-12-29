@@ -65,3 +65,31 @@ test_the_step_names_the_script_and_keeps_pins() {
   local step; step=$(awk '/^## Step 2c /{f=1} /^## Step 3 /{f=0} f' "$KOJI/wrap/SKILL.md")
   assert_contains "bin/koji-loko facts" "$step"; assert_contains "Only the owner removes a pin" "$step"; assert_contains "To undo" "$step"
 }
+
+test_a_stale_document_that_kick_off_skips_is_not_in_the_total() {
+  _project; _doc .koji.yaml 'docs_dir: notes\ndocs:\n  stale_threshold: 0\n  stale_action: skip\n'
+  _doc src/api/a.c 'a2\n'; G commit -qam api
+  _loko total; local skip; skip="$(cat "$TMP/out")"
+  _doc .koji.yaml 'docs_dir: notes\ndocs:\n  stale_threshold: 0\n'
+  _loko total; local warn; warn="$(cat "$TMP/out")"
+  assert_ne "$warn" "$skip"; assert_contains "Total: 3 documents" "$skip"; assert_contains "Total: 4 documents" "$warn"
+  _doc .koji.yaml 'docs_dir: notes\ndocs:\n  stale_threshold: 0\n  stale_action: skip\n'; _loko facts
+  assert_contains "skipped by /kick-off" "$(_row notes/api.md)"
+}
+
+test_a_covers_path_can_hold_spaces() {
+  _project
+  _doc 'src/My App/a.swift' 'a\n'; _doc src/My/x.swift 'x\n'; _doc notes/app.md '---\ncovers: ["src/My App/"]\n---\n# The app\n'
+  G add -A; G commit -qm app; git -C "$P" rev-parse HEAD > "$S/start"
+  _doc 'src/My App/a.swift' 'a2\n'; _doc src/My/x.swift 'x2\n'
+  _loko facts
+  assert_contains "covers 1 changed file(s)" "$(_row notes/app.md)"
+  _doc 'src/My App/a.swift' 'a\n'; _loko facts
+  assert_eq "notes/app.md$(printf '\t')The app" "$(_row notes/app.md)" "src/My/x.swift is not covered"
+}
+
+test_a_plan_is_listed_once_whatever_docs_dir_looks_like() {
+  _project; _doc .koji.yaml 'docs_dir: ./notes/\n'; _loko facts
+  assert_eq 1 "$(grep -c 'plans/open\.md' "$TMP/out")" "$(cat "$TMP/out")"
+  assert_contains "active plan" "$(_row notes/plans/next.md)"
+}

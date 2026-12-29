@@ -660,6 +660,9 @@ case "${1:-}" in
       compute_status "$PROJECT_ROOT/$rel"
     done
     ;;
+  --covers)
+    parse_covers "$PROJECT_ROOT/${2:?--covers requires a path}"
+    ;;
   --loko-pins)
     list_loko_bullets | awk 'tolower($0) ~ /<!--[[:space:]]*pin(ned)?[[:space:]]*-->/ {print}' | extract_loko_paths
     ;;
@@ -724,6 +727,7 @@ Usage:
   koji-doc-status --covers-changes [sha] # session diff excluding tests and comment-only hunks
   koji-doc-status --decision-sources <phrase>   # up to 20 Markdown references with line dates
   koji-doc-status --load-on-kickoff      # bullets from ## Load on Kick-Off
+  koji-doc-status --covers <path>        # the doc's covers: paths, one per line
   koji-doc-status --loko-pins            # paths marked <!-- pin --> or <!-- pinned -->
   koji-doc-status --sections <path>      # path#heading, first line, last line and bytes
   koji-doc-status --loko-ranges          # paths loaded in part and their line ranges
