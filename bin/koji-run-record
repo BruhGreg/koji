@@ -357,7 +357,10 @@ def cmd_start(args):
     if not os.path.isdir(run_dir):
         die("run dir does not exist: %s" % run_dir)
     if args.parent:   # the final review of a /duet-impl run
-        same_lead(load_record(args.parent), "start")
+        try:
+            same_lead(load_record(args.parent), "start")
+        except ValueError as e:
+            die(str(e))
 
     worktree = os.path.abspath(args.worktree) if args.worktree else os.getcwd()
     branch = args.branch
@@ -1574,9 +1577,10 @@ def call_status(d, cp):
     for name in cp["evidence"]["calls"]:
         files = [ext for ext in (".json", ".failed") if (d / (name + ext)).exists()]
         status = d / (name + ".exit")
-        if status.exists():
-            rc = read(status)
-            require(rc.isdecimal() and rc not in ("78", "79"), "check fatal dispatch: " + name)
+        for at in (status, d / (name + ".out.exit")):   # the second: a call of the lead by koji-lead-exec
+            if at.exists():
+                rc = read(at)
+                require(rc.isdecimal() and rc not in ("78", "79"), "check fatal dispatch: " + name)
         pin = cp["results"].get(name)
         if files:
             require(len(files) == 1 and pin == result_pin(d, name, files[0]), "unverified result: " + name)

@@ -512,7 +512,7 @@ def end(d, files, extras):
     write(d, LIST, json.dumps({"files": files, "extras": sorted(set(extras) & set(files))}, indent=1))
     if failed == "0":
         write(d, WHOLE, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ\n"))
-    print(d.replace(os.sep, "/"))
+    print(os.path.basename(d))
     sys.exit(0)
 
 def earlier():
@@ -596,7 +596,7 @@ for name in [base] + ["%s-%d" % (base, k) for k in range(2, 1000)]:
 sys.exit("koji-run-keep: no free name under %s" % runs)
 PY
 ) || skip "cannot finish the copy in $RUNS/.new-$$"
-REL="${DEST#"$PROJECT_ROOT"/}"
+REL="${RUNS#"$PROJECT_ROOT"/}/$DEST"
 # kept-dir is the run's licence to delete its run dir: only a complete copy earns it.
 if [ "$FAILED" -gt 0 ]; then
   echo "koji-run-keep: $FAILED file(s) not copied — the run dir stays (partial copy in $REL)" >&2

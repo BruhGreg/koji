@@ -812,6 +812,26 @@ test_a_call_that_cannot_be_made_leaves_no_claim() {
   [ ! -e "$(_g agy.claim)" ]; assert_exit 0 $? "nothing works on it"
 }
 
+test_prepare_never_takes_the_files_of_a_call_that_runs() {
+  local X; _repo; _gate_step "$TMP/p.sh" prepare; echo 'codex|high|high|inherit|agy|auto' > "$TMP/run/duet-setup"; echo two >> "$P/a.txt"
+  _run "$TMP/p.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  for X in agy agy.cross consult-agy; do   # also when the confirm keeps the lead's part
+    echo '[]' > "$(_s agy.json)"; echo old > "$(_g backend.txt)"; "$KOJI/bin/koji-run-record" claim "$(_g "$X")" $$
+    _run "$TMP/p.sh"; assert_exit 2 "$RC" "$X: $(cat "$TMP/out")"; assert_file_contains "$X still runs" "$TMP/out"
+    [ -e "$(_s agy.json)" ] && [ "$(cat "$(_g backend.txt)")" = old ]; assert_exit 0 $? "$X: nothing was changed"; rm "$(_g "$X.claim")"
+  done
+  echo 79 > "$(_g agy.exit)"; _run "$TMP/p.sh"; assert_exit 0 "$RC" "a broken call that is corrected can start again: $(cat "$TMP/out")"
+  [ ! -e "$(_s agy.json)" ] && [ ! -e "$(_g agy.exit)" ]; assert_exit 0 $?
+}
+
+test_a_later_reply_of_the_same_call_replaces_the_first() {
+  _repo; "$KL" start "$TMP/run" gate-g1 gate 1; _gate_step "$TMP/ok.sh" reply claude; _gate_step "$TMP/no.sh" reply claude --failed ERROR
+  echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; [ -e "$(_s claude.json)" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+  _run "$TMP/no.sh" attempt=0; [ ! -e "$(_s claude.json)" ] && [ -e "$(_g claude.unavailable)" ]; assert_exit 0 $? "a call that failed keeps no slot"
+  echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; [ -e "$(_s claude.json)" ] && [ ! -e "$(_g claude.unavailable)" ]; assert_exit 0 $? "one result"
+  echo '{"no": "array"}' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; assert_file_contains '"no"' "$(_g claude.malformed)" "a reply that failed the check can be read later"
+}
+
 test_a_reply_takes_only_the_words_it_knows() {
   local w; _repo; "$KL" start "$TMP/run" gate-g1 gate 1
   for w in consut '--fail TIMEOUT' '--failed' 'cross extra'; do

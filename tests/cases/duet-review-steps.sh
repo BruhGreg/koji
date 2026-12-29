@@ -158,7 +158,7 @@ _step1() {   # _step1 [VAR=value ...] — a repo with two commits on main plus a
   printf '#!/bin/sh\nprintf "%%s" "$2" > "%s/rev"\nprintf "PROJECT RULES:\\n- a stub rule\\n"\n' "$TMP" > "$TMP/stub-memory"; chmod +x "$TMP/stub-memory"
   _koji_tree "$TMP/k1" koji-memory; ln -s "$TMP/stub-memory" "$TMP/k1/bin/koji-memory"
   printf '%s\n' 'if [ -n "${T_PARENT:-}" ]; then set -- --parent "$T_PARENT"; else set -- "${T_TUPLE:-codex|high|high|inherit|one|auto}"; fi' '"$TMPDIR/k1/bin/koji-review" start "$@"' > "$TMP/s1.sh"
-  [ -z "${T_PARENT:-}" ] || printf 'root=%s\nbase=main\nplan=\n' "$P" > "$T_PARENT/scope"
+  [ -z "${T_PARENT:-}" ] || { printf 'root=%s\nbase=main\nplan=\n' "$P" > "$T_PARENT/scope"; ( cd "$P" && "$KOJI/bin/koji-tree-snapshot" capture "$T_PARENT/final.tree" ) > /dev/null; }   # as bind does
   RC=0
   ( export KOJI TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; [ "$#" = 0 ] || export "$@"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
   RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
@@ -167,7 +167,7 @@ _step1() {   # _step1 [VAR=value ...] — a repo with two commits on main plus a
 _parent() {   # the run folder of a /duet-impl run, as koji-gate start leaves it → T_PARENT
   T_PARENT="$TMP/parent"; rm -rf "$T_PARENT"; mkdir -p "$T_PARENT" "$TMP/proj"
   echo '600 3' > "$T_PARENT/quota"; echo 'codex|high|high|inherit|one|none' > "$T_PARENT/duet-setup"
-  printf 'PROJECT RULES:\n- from the parent\n' > "$T_PARENT/rules.md"; echo "tree head" > "$T_PARENT/final.tree"   # bind wrote it
+  printf 'PROJECT RULES:\n- from the parent\n' > "$T_PARENT/rules.md"
 }
 
 test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
@@ -266,7 +266,13 @@ test_a_final_review_starts_only_on_a_run_that_is_at_it() {
   for f in kept-dir koji-done; do
     : > "$p/$f"; T_PARENT="$p" _step1; assert_exit 1 "$RC" "$f"; assert_file_contains "not at its final review" "$TMP/out"; rm "$p/$f"
   done
-  mv "$p/final.tree" "$TMP/ft"; T_PARENT="$p" _step1; assert_exit 1 "$RC"; mv "$TMP/ft" "$p/final.tree"
+  # The tree moved after bind, or bind never ran: a review of it could not count.
+  for f in 'echo moved >> a.txt' 'rm "$p/final.tree"'; do
+    T_PARENT="$p" _step1; ( cd "$TMP/proj" && eval "$f" ); RC=0
+    ( export KOJI TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state" T_PARENT="$p"; cd "$TMP/proj" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
+    assert_exit 1 "$RC" "$f"; assert_file_contains "bind \"$p\"" "$TMP/out"
+  done
+  rm "$p/review-dir" "$p/review-dirs"
   # What bind has checked may be lost since: the review never falls back to other reviewers.
   printf '{"run_id":"x","setup":{"tuple":"%s","final_tuple":"codex|high|high|inherit|agy|none"},"excluded_families":["claude"]}' "$(cat "$p/duet-setup")" > "$p/run-record.json"
   T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "final review setup changed" "$TMP/out"
@@ -277,7 +283,9 @@ test_a_final_review_starts_only_on_a_run_that_is_at_it() {
 test_a_final_review_stops_for_another_lead_or_checkout() {
   local p; _parent; p="$T_PARENT"
   echo '{"lead": {"cli": "codex", "family": "gpt"}}' > "$p/run-record.json"
-  T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "the run started with the lead codex (gpt)" "$TMP/out"; [ ! -e "$p/review-dir" ]; assert_exit 0 $?
+  T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "the run started with the lead codex (gpt)" "$TMP/out"; assert_file_not_contains Traceback "$TMP/out"; [ ! -e "$p/review-dir" ]; assert_exit 0 $?
+  RC=0; ( mkdir -p "$TMP/other"; cd "$TMP/proj" && "$KOJI/bin/koji-run-record" start "$TMP/other" --skill duet-review --parent "$p" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 1 "$RC"; assert_file_contains "the run started with the lead codex (gpt)" "$TMP/out"; assert_file_not_contains Traceback "$TMP/out"
   rm "$p/run-record.json"; T_PARENT="$p" _step1; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   printf 'root=%s\nbase=main\n' "$TMP" > "$p/scope"; RC=0
   ( export TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; cd "$TMP/proj" && "$KOJI/bin/koji-review" start --parent "$p" ) > "$TMP/out" 2>&1 || RC=$?

@@ -278,6 +278,14 @@ _attempt
 BASE_REC="$G.base"   # present = a fix review: the tree before the fix (decide, fix-round)
 ( "$KB"/koji-final-bound "$RUN_DIR" outside "$gate_id" ) || exit 1   # Step 3c's gates only
 "$KB"/koji-run-record gate-setup "$RUN_DIR" --check || exit 1
+# From here the attempt's old files go. A call that still works on them would write into the new review.
+for F in "$G"-*.claim "$G"-*.provider.dispatch.json; do
+  [ -e "$F" ] || continue
+  X="${F%.claim}"; X="${X%.provider.dispatch.json}"
+  if "$KB"/koji-run-record running "$X.provider"; then
+    echo "Gate $gate_name: ${X#"$G-"} still runs, so nothing was changed. Wait for its notification, then prepare again." >&2; exit 2
+  fi
+done
 case "$(head -n1 "$REC" 2>/dev/null)" in
   claude+codex-confirm)
     # Confirm re-entry (decide armed it): the outside legs must review the SAME snapshot
@@ -408,7 +416,7 @@ _outside() {
     '')
       FAM=$LEG; [ "$LEG" = outside ] && FAM=$("$KB"/koji-duet-backend provider "$X.provider")   # the slot names who answered
       case "$STATE" in
-        OK) mv "$X.json.tmp" "$S-$FAM.json" || exit 1 ;;
+        OK) rm "$X.unavailable" 2>/dev/null || :; mv "$X.json.tmp" "$S-$FAM.json" || exit 1 ;;
         EMPTY) STATE=MALFORMED ;;   # exit 0 but no array: not a review
       esac
       if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then
@@ -459,6 +467,7 @@ step_reply() {
     if "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$ARRAY"; then STATE=OK; else STATE=MALFORMED; fi
   fi
   if [ -z "$KIND" ]; then
+    rm "$X.unavailable" "$S-$LEG.json" 2>/dev/null || :   # one result per call
     if [ "$STATE" = OK ]; then mv "$ARRAY" "$S-$LEG.json" || exit 1
     else
       [ ! -e "$ARRAY" ] || mv "$ARRAY" "$X.malformed" || exit 1

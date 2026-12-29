@@ -155,6 +155,7 @@ test_review_slots_and_progress() {
   printf 'original\nchanged\n' > "$P/file"
   echo 78 > "$R/agy.exit"
   _status resume 1 'fatal dispatch'
+  mv "$R/agy.exit" "$R/agy.out.exit"; _status resume 1 'fatal dispatch'; rm "$R/agy.out.exit"   # a call of the lead by its CLI
   echo 0 > "$R/agy.exit"
   _status resume 0 'agy (collect)'
   echo '["invalid"]' > "$R/claude.json"

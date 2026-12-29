@@ -38,7 +38,9 @@ test_default_arbiter_prepares_a_fresh_lead_call() {
   echo 'both|max|high|opus' > "$RUN_DIR/duet-setup"
   _arbiter
   assert_exit 0 "$RC"
-  assert_eq "lead high opus $RUN_DIR/arbiter-1.prompt" "$(cat "$TMP/out")"
+  assert_eq "lead koji-reviewer-high opus $RUN_DIR/arbiter-1.prompt" "$(cat "$TMP/out")"
+  : > "$RUN_DIR/claude-effort-fallback"; _arbiter; assert_file_contains "lead general-purpose opus" "$TMP/out" "the agents are not installed"; rm "$RUN_DIR/claude-effort-fallback"
+  echo 'both|max|inherit|inherit' > "$RUN_DIR/duet-setup"; _arbiter; assert_file_contains "lead general-purpose inherit" "$TMP/out"
   [ ! -e "$FAKE_AGY_DIR/stream.argv" ] && _ok || _fail "an outside provider ran"
 }
 

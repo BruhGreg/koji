@@ -22,6 +22,9 @@ PROMPT=$("$BIN/koji-arbiter-prompt" "$RUN" "$N") || exit 79
 # A failed retry must never leave the previous array for the owner block.
 if [ -e "$X.json" ]; then mv "$X.json" "$X.previous.json" || exit 79; fi
 if [ "$CLI" = lead ]; then
+  if [ "$("$BIN/koji-lead" name)" != Claude ]; then :
+  elif [ "$EFFORT" = inherit ] || [ -e "$RUN/claude-effort-fallback" ]; then EFFORT=general-purpose
+  else EFFORT="koji-reviewer-$EFFORT"; fi   # the agent
   printf 'lead %s %s %s\n' "$EFFORT" "$MODEL" "$PROMPT"
   exit 0
 fi

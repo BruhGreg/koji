@@ -204,9 +204,9 @@ verdict, last_open, out, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv
 if n == 1:   # the final review's HIGHs, and the MEDIUMs both reviewers agreed on
     v = json.load(open(verdict))
     if v.get('snapshot_stale'):
-        sys.exit('STALE: the final review did not review this tree, so nothing is fixed from it. Re-run the final review.')
+        sys.exit('STALE: the final review did not review this tree, so nothing is fixed from it. Repeat Step 3b, from bind.')
     if v.get('unread_groups'):
-        sys.exit('NOT READ: no reviewer read file group(s) %s of the diff. Re-run the final review.' % v['unread_groups'])
+        sys.exit('NOT READ: no reviewer read file group(s) %s of the diff. Repeat Step 3b, from bind.' % v['unread_groups'])
     todo = v.get('high_consensus', []) + v.get('high_contested', []) \
         + [f for f in v.get('medium', []) if len(f.get('agreed_by') or []) > 1]
     if sys.argv[6]:

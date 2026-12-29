@@ -48,7 +48,7 @@ The plan is the path that the user gave; or the plan in `$DOCS_PATH/plans/` that
 
 **Intent, not flags** — koji skills read natural-language intent; there is no argv to parse. When the user's words signal one of these, put the variable **in front of Step 1's command, on the same line**; otherwise the default holds:
 
-- **Resume from a gate** → `FROM_GATE=<gate name>` ("resume from the handlers gate", "skip the foundation"), and `PREVIOUS_RUN=<folder>`: the earlier run of this checkout, plan, walk and base. `PREVIOUS_RUN=--prior-run-git-only` only when you verified that the whole earlier run touched no file outside Git. If you cannot verify it, or the earlier records are lost, stop and report the missing coverage. Work already done in that gate belongs to its review.
+- **Resume from a gate** → `FROM_GATE=<gate name>` ("resume from the handlers gate", "skip the foundation"): the exact name you will give to `segment`, so read the plan and pick the checkpoints first. And `PREVIOUS_RUN=<folder>`: the earlier run of this checkout, plan, walk and base. `PREVIOUS_RUN=--prior-run-git-only` only when you verified that the whole earlier run touched no file outside Git. If you cannot verify it, or the earlier records are lost, stop and report the missing coverage. Work already done in that gate belongs to its review.
 - **Skip the final review** → `NO_FINAL_REVIEW=1` ("skip duet-review", "partial impl only"). The last gate is then the run's last review, and the outside voice may have no part in it: the report says who reviewed.
 - **Skip the promise audit** → `NO_PROMISE_AUDIT=1`.
 - **Retry budget per gate** → `RETRIES=<n>`, default 1 ("no retries", "2 retries"). The re-review reads only the fix.
@@ -299,7 +299,7 @@ The final review ends here, by rule: **one fix round, one review of the fixes, t
 
 **4. The arbiter** (only with open findings). Optionally write the owner's intent and your decisions to `$RUN_DIR/arbiter-note.md`. Run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-arbiter "$RUN_DIR" "$N" "$PROJECT_ROOT"` in the background. It builds the [prompt](references/arbiter-prompt.md) and reads the gate setup. On exit 1, do what its STOP text says and do not continue.
 
-- `lead` → **Call the `Agent` tool** in a **fresh Agent context, never a fork** (other leads use `koji-lead-exec`). Follow 2c's lead leg with the printed effort, model and prompt. Write `$RUN_DIR/arbiter-$N.json.tmp`, validate with `koji-duet-findings-check --arbiter`, then rename to `arbiter-$N.json`. Retry a malformed reply once.
+- `lead` → **Call the `Agent` tool** in a **fresh Agent context, never a fork** (other leads use `koji-lead-exec`). Follow 2c's lead leg with the printed agent (an effort for another lead), model and prompt. Write `$RUN_DIR/arbiter-$N.json.tmp`, validate with `koji-duet-findings-check --arbiter`, then rename to `arbiter-$N.json`. Retry a malformed reply once.
 - `rulings` → the selected outside CLI already wrote a validated array. Never substitute another reviewer. Stop on exit 78 or 79. Exit 75 or two malformed replies leave no rulings.
 
 The arbiter only recommends.

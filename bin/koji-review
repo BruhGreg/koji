@@ -145,6 +145,8 @@ if [ "$WORKTREE" = "1" ]; then
     # reviewer starts: its verdict could only be REJECT.
     echo "$PARENT" > "$RUN_DIR/embedded"
     if REVIEW_TREE=$("$KB"/koji-tree-snapshot capture "$RUN_DIR/review.tree"); then
+      cmp -s "$RUN_DIR/review.tree" "$PARENT/final.tree" \
+        || { echo "ERROR: the tree is not the one that bind froze, so this review could not count — run \"$KB/koji-final\" bind \"$PARENT\" again, then start the review" >&2; exit 1; }
       "$KB"/koji-review-diff "$SINCE" "$REVIEW_TREE" > "$DIFF_FILE" \
         || { echo "ERROR: cannot diff $SINCE against the frozen tree (git's reason is above)"; exit 1; }
     else
