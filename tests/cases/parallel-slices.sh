@@ -422,6 +422,7 @@ test_land_applies_all_or_nothing() {
   sed 's/^20$/slice/' "$L/long" > "$A/long"; echo more > "$A/added"
   sed 's/^20$/fix/' "$L/long" > "$TMP/l" && cp "$TMP/l" "$L/long"; _close; before=$(_lead_now); _land
   assert_exit 1 "$RC"; assert_file_contains "the slice does not merge: nothing applied" "$TMP/out"
+  assert_file_contains "copy the final files so that both sides are equal, then run land again, which closes the slice" "$TMP/out"
   assert_eq "  long" "$(grep '^  ' "$TMP/out")" "it names the file both sides changed"
   _same_lead "$before" "a half would be worse"; [ -d "$A" ]; assert_exit 0 $? "the slice stays"
   assert_contains "$A" "$("$SLICES" left "$R")"

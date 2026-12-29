@@ -436,7 +436,7 @@ case "${1:-}" in
           LC_ALL=C comm -12 <(git diff-tree -r --name-only --no-renames "$base" "$now" | LC_ALL=C sort) \
             <(git diff-tree -r --name-only --no-renames "$base" "$tree" | LC_ALL=C sort) | sed 's/^/  /' >&2
           hint=""; [ -z "$run" ] || [ -n "$threeway" ] || hint=" (land --3way leaves conflict marks for you)"
-          die "the slice does not merge: nothing applied$hint. Bring $patch in by hand, or redo the slice"
+          die "the slice does not merge: nothing applied$hint. If the lead already has its work: copy the final files so that both sides are equal, then run land again, which closes the slice. Else bring $patch in by hand the same way, or redo the slice"
         fi
         conflict=1
       fi
