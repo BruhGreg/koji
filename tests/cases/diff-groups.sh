@@ -123,3 +123,37 @@ test_select_leaves_a_small_diff_whole() {
   { _sec a 400; } | _diff; printf '[{"line":1}]' > "$R/targets.json"; _sel
   assert_exit 1 "$RC" "a finding without a file"
 }
+
+test_select_refuses_an_output_that_is_an_input_and_takes_no_other_file() {
+  { _sec a 200; _sec b 200; } | _diff; cp "$R/diff.patch" "$TMP/patch"
+  printf '[{"file":"a"}]' > "$R/targets.json"; cp "$R/targets.json" "$TMP/targets"
+  local out rc
+  for out in "$R/diff.patch" "$R/./targets.json"; do
+    rc=0; "$DG" select "$R/diff.patch" "$R/targets.json" "$out" > /dev/null 2>&1 || rc=$?; assert_exit 2 "$rc" "$out"
+  done
+  cmp -s "$TMP/patch" "$R/diff.patch" && cmp -s "$TMP/targets" "$R/targets.json" && _ok || _fail "an input changed"
+  echo mine > "$R/cut.patch.tmp"; _sel; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq mine "$(cat "$R/cut.patch.tmp" 2>/dev/null)" "a file beside the output stays"
+}
+
+test_select_finds_a_file_outside_the_project_by_its_relative_path() {
+  local top; top="$(cd "$TMP" && pwd -P)/outer"; rm -rf "$top"; mkdir -p "$top/repo/sub"
+  ( cd "$top/repo" && git init -q )
+  { _sec a 301; printf 'diff --extra %s/thing\nnew file\n--- /dev/null\n+++ %s/thing\n@@ -0,0 +1 @@\n+x\n' "$top" "$top"; } | _diff
+  printf '[{"file":"../thing"}]' > "$R/targets.json"
+  RC=0; ( cd "$top/repo/sub" && "$DG" select "$R/diff.patch" "$R/targets.json" "$R/cut.patch" ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "diff --extra $top/thing" "$R/cut.patch"
+  assert_file_not_contains "not changed by this diff" "$TMP/out"
+}
+
+test_select_names_the_omitted_files_without_sending_the_checker_to_the_checkout() {
+  { _sec a 301
+    printf 'diff --git a/link b/link\ndeleted file mode 100644\n--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n'
+    printf 'diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+aa\n'; } | _diff
+  printf '[{"file":"a"}]' > "$R/targets.json"; _sel
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "T link" "$(grep '^[MADRTX] ' "$TMP/out")" "one changed file, not a deleted one"
+  assert_file_contains "NEEDS-MORE-CONTEXT" "$TMP/out"
+  assert_file_not_contains "Read them in the checkout" "$TMP/out"
+}

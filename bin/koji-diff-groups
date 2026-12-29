@@ -18,6 +18,7 @@
       the findings in <targets.json>. Above 300 KB: writes to <out> only the sections of
       the files that the findings name, and prints the text that tells the checker what
       was left out. Else it prints nothing and leaves no <out>: use the whole patch.
+      Exit 2, nothing changed: <out> is one of the two inputs.
 
 /duet-review gives each reviewer of a cut diff one group, in place of one pass or
 one angle over the whole diff. Groups come from size alone, before any call: a
@@ -28,7 +29,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 # Bytes. In real reviews agy began to compact its context at a 379 KB prompt; a group's prompt
 # is up to 41 KB bigger than its patch. The /duet-impl gates before the final review are never
@@ -147,9 +150,12 @@ def unread(run, lead=None):
 
 
 def status(section):
-    """M, A, D or R as git names them; X for a file outside the project."""
+    """M, A, D or R as git names them; T for a changed file type; X for a file outside the project."""
     if section[0].startswith(b"diff --extra "):
         return "X"
+    # A changed file type is a delete and an add, kept in one section by sections_of.
+    if all(any(line.startswith(mode) for line in section) for mode in (b"deleted file mode", b"new file mode")):
+        return "T"
     for line in section[1:]:
         if line.startswith(b"@@"):
             break
@@ -159,7 +165,20 @@ def status(section):
     return "M"
 
 
+def project_root():
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    except OSError:
+        top = b""
+    return top.decode("utf-8", "replace").rstrip("\r\n") or os.getcwd()
+
+
 def select(patch, targets, out):
+    for source in (patch, targets):
+        if os.path.realpath(out) == os.path.realpath(source) or (
+                os.path.exists(out) and os.path.exists(source) and os.path.samefile(out, source)):
+            print("koji-diff-groups: the output %s is one of the inputs" % out, file=sys.stderr)
+            sys.exit(2)
     if os.path.exists(out):
         os.remove(out)
     with open(patch, "rb") as fh:
@@ -171,23 +190,29 @@ def select(patch, targets, out):
     rows = [([text(f) for f in files_of(s)], s) for s in sections_of(data)]
     known = {name for names, _ in rows for name in names}
 
+    # A file outside the project has its full path in the diff; a finding may give it from the project root.
+    outside = {os.path.realpath(names[0]): names[0] for names, s in rows if status(s) == "X"}
+    root = project_root() if outside else ""
+
     def resolve(name):   # as the diff spells it; a reviewer may add ./ or git's a/ and b/
         short = re.sub(r"^(\./)+", "", name)
-        return next((n for n in (name, short, re.sub(r"^[ab]/", "", short)) if n in known), None)
+        found = next((n for n in (name, short, re.sub(r"^[ab]/", "", short)) if n in known), None)
+        return found or (outside.get(os.path.realpath(os.path.join(root, name))) if outside else None)
 
     wanted = {resolve(name) for name in named}
     kept = [(names, s) for names, s in rows if wanted & set(names)]
     rest = ["%s %s" % (status(s), names[-1]) for names, s in rows if not wanted & set(names)]
-    with open(out + ".tmp", "wb") as fh:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(out)), prefix=".koji-cut.")
+    with os.fdopen(fd, "wb") as fh:
         fh.write(b"".join(b"".join(s) for _, s in kept))
-    os.replace(out + ".tmp", out)
+    os.replace(tmp, out)
     print("THIS DIFF IS CUT. The whole diff is %d KB, too much for one check. Shown: every change to the files that the findings name (%s)."
           % (-(-len(data) // 1000), ", ".join(names[-1] for names, _ in kept) or "none of them is in the diff"))
     missing = [name for name in named if resolve(name) is None]
     if missing:
         print("Named by a finding, but not changed by this diff: %s." % ", ".join(missing))
     if rest:
-        print("Also changed, not shown (M changed, A new, D deleted, R renamed, X outside the project). Read them in the checkout when a finding needs them:")
+        print("Also changed, not shown (M changed, A new, D deleted, R renamed, T type changed, X outside the project). These files changed too: the checkout can differ from this diff. When your answer depends on one of them, answer NEEDS-MORE-CONTEXT:")
         print("\n".join(rest[:400]) + ("\n… and %d more" % (len(rest) - 400) if len(rest) > 400 else ""))
 
 
