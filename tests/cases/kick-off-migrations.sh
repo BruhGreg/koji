@@ -162,3 +162,12 @@ test_every_id_has_its_section() {
     grep -qx "## $id" "$KOJI/kick-off/references/migrations.md"; assert_exit 0 $? "section $id"
   done
 }
+
+test_a_choice_that_cannot_be_read_asks_and_scaffolds_nothing() {
+  _repo; _bypass; rm -rf "$TMP/noconf"; mkdir -p "$TMP/noconf"; cp -R "$KOJI/bin" "$TMP/noconf/"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/noconf/bin/koji-config"
+  rm -f "$R"/docs/CODEBASE_CONVENTIONS.md "$R"/.koji/CODEBASE_CONVENTIONS.md
+  local out; out=$(cd "$R" && "$TMP/noconf/bin/koji-migrations" 2>&1)
+  assert_contains "koji-config failed" "$out"
+  assert_not_contains "MIGRATION" "$out"; assert_not_contains "Set up CODEBASE_CONVENTIONS" "$out"
+}

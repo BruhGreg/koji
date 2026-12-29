@@ -35,7 +35,8 @@ CLAUDE_MD="$PROJECT_ROOT/CLAUDE.md"
 
 declined() {   # declined <key> — the owner said "never ask again" for this project
   local v
-  v=$("$BIN/koji-config" get "$1_$SESSION_HASH") || { failed koji-config; return 1; }
+  # An unknown choice counts as declined: nothing is asked or scaffolded.
+  v=$("$BIN/koji-config" get "$1_$SESSION_HASH") || { failed koji-config; return 0; }
   [ "$v" = true ]
 }
 
