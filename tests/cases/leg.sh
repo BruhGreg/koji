@@ -134,8 +134,11 @@ test_a_mark_promises_one_retry() {
     [ ! -e "$X.failed" ] && [ ! -e "$X.unavailable" ] && [ ! -e "$X.$m" ]; assert_exit 0 $? "$m: the old outcome and the mark are gone"
     _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK 1" "$RC $OUT $(_calls)" "$m: used once"
   done
-  # A crash after the clearing, with the new walk finished: the walk is replayed.
-  _fk; echo '{}' > "$X.provider.dispatch.json"; echo "0 $TMP/none" > "$R/replay"; : > "$X.fresh"
+  # A crash between two removals: the mark is still there, and the old walk still is not wanted.
+  _fk; echo '{}' > "$X.provider.dispatch.json"; echo "0 $TMP/none" > "$R/replay"; echo "0 $TMP/one" > "$R/plan"; : > "$X.fresh"
+  _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK 1" "$RC $OUT $(_calls)"; assert_eq "$(cat "$TMP/one")" "$(cat "$X.json.tmp")" "a new answer"
+  # A crash after the send, before its exit was recorded: no mark is left, and the finished walk is used.
+  _fk; echo '{}' > "$X.provider.dispatch.json"; echo "0 $TMP/none" > "$R/replay"
   _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK []" "$RC $OUT $(cat "$X.json.tmp")"
 }
 
@@ -168,6 +171,30 @@ test_the_claim_of_a_live_worker_holds() {
   rc=0; "$KOJI/bin/koji-run-record" running "$X.provider" >/dev/null || rc=$?; assert_exit 1 "$rc"
 }
 
+test_a_call_lives_on_when_only_its_holder_was_killed() {
+  _fk; echo "0 $TMP/one" > "$R/plan"; local a b rc
+  sleep 30 & a=$!; sleep 30 & b=$!
+  ps -ww -p "$a" -o command= >/dev/null 2>&1 || { kill "$a" "$b"; _ok; return; }
+  "$KOJI/bin/koji-run-record" claim "$X" "$a" "$b"; kill "$a"; wait "$a" 2>/dev/null   # the step script is gone, koji-leg is not
+  _leg --expect findings --setup "$R/duet-setup"; assert_eq "2 0" "$RC $(_calls)" "its worker still sends"
+  kill "$b"; wait "$b" 2>/dev/null
+  _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK 1" "$RC $OUT $(_calls)"
+}
+
+test_another_lead_cannot_send_a_call_of_this_run() {
+  _fk; echo "0 $TMP/one" > "$R/plan"; local rc
+  echo '{"lead": {"cli": "claude", "family": "claude"}}' > "$R/run-record.json"
+  RC=0; OUT=$(CODEX_THREAD_ID=t1 "$TMP/fk/bin/koji-leg" "$X" --root "$TMP" --expect findings --setup "$R/duet-setup" 2>"$TMP/err") || RC=$?
+  assert_eq "79 0" "$RC $(_calls)"; assert_file_contains "started with the lead claude" "$TMP/err"; [ ! -e "$X.claim" ]; assert_exit 0 $?
+  RC=0; OUT=$(KOJI_LEAD_FAMILY=claude "$TMP/fk/bin/koji-leg" "$X" --root "$TMP" --expect findings --setup "$R/duet-setup" 2>"$TMP/err") || RC=$?
+  assert_eq "0 OK 1" "$RC $OUT $(_calls)"
+}
+
+test_a_record_without_the_suffix_is_still_found() {
+  _fk; _live "$R/plain-record" || { _ok; return; }
+  "$KOJI/bin/koji-run-record" running "$R/plain-record" > /dev/null; assert_exit 0 $?; _dead
+}
+
 test_the_holder_keeps_its_claim_until_it_has_published() {
   _fk; echo "0 $TMP/one" > "$R/plan"
   cat > "$TMP/holder" <<SH
@@ -176,7 +203,7 @@ echo ready > "$TMP/ready"; while [ ! -e "$TMP/go" ]; do sleep .1; done; rm "$X.c
 SH
   rm -f "$TMP/ready" "$TMP/go"; bash "$TMP/holder" & local pid=$!
   while [ ! -e "$TMP/ready" ]; do sleep .1; done
-  assert_eq OK "$(cat "$TMP/state")"; assert_eq "$pid" "$(cut -d' ' -f1 "$X.claim")"
+  assert_eq OK "$(cat "$TMP/state")"; assert_eq "$pid" "$(head -n1 "$X.claim" | cut -d' ' -f1)"
   if ps -ww -p "$pid" -o command= >/dev/null 2>&1; then
     _leg --expect findings --setup "$R/duet-setup" --collect; assert_exit 2 "$RC" "the reply is in, not published yet"
   fi

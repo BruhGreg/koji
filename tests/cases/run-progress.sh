@@ -452,6 +452,12 @@ PY
   assert_exit 1 "$rc" 'missing external gate records'
 }
 
+test_the_scope_file_is_part_of_the_evidence() {
+  _review_setup scope before-checkpoint
+  _rr checkpoint "$R" calls; _status resume 0 'claude (check job)'
+  echo 'base=another' >> "$R/scope"; _status resume 1 'checkpoint inputs changed'
+}
+
 test_embedded_resume_checks_live_external_inputs() {
   _review_setup embedded before-checkpoint
   local file="$(cd "$TMP" && pwd -P)/external file"

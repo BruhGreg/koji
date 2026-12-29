@@ -23,3 +23,30 @@ if errors:
 PY
   assert_exit 0 $? "allowed-tools"
 }
+
+# A step command in a SKILL.md or a reference runs in a fresh shell: its step must exist, and the
+# only variables it can use are the ones that the lead fills in or that the same command sets.
+test_every_step_command_is_one_that_its_script_has() {
+  python3 -I - "$KOJI" > "$TMP/bad" <<'PY'
+import glob, os, re, sys
+root, n = sys.argv[1], 0
+steps = {}
+for name in ("review", "gate", "final", "plan"):
+    path = "%s/bin/koji-%s" % (root, name)
+    if os.path.exists(path):
+        steps[name] = set(re.findall(r"^step_(\w+)\(\)", open(path, encoding="utf-8").read(), re.M))
+for path in sorted(glob.glob(root + "/*/SKILL.md") + glob.glob(root + "/*/references/*.md") + glob.glob(root + "/references/*.md")):
+    for i, line in enumerate(open(path, encoding="utf-8"), 1):
+        for m in re.finditer(r'bin/koji-(review|gate|final|plan) ([^`|#]*)', line):
+            n += 1
+            args = re.findall(r'"[^"]*"|\S+', m.group(2))
+            if not args or args[0].replace("-", "_") not in steps.get(m.group(1), ()):
+                print("%s:%d: no such step: %s" % (os.path.relpath(path, root), i, m.group(0)))
+            for var in re.findall(r"\$\{?(\w+)", m.group(2)):
+                if var not in ("RUN_DIR", "LEG", "FAM", "PLAN_FILE", "CONSULT_FAILURE"):
+                    print("%s:%d: $%s is not set in a fresh shell: %s" % (os.path.relpath(path, root), i, var, m.group(0)))
+if n < 10:
+    print("found only %d step commands" % n)
+PY
+  assert_eq "" "$(cat "$TMP/bad")"
+}

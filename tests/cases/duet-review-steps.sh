@@ -211,11 +211,12 @@ test_step_2_refuses_a_head_change_after_step_1() {
 # A standalone review writes koji-done and nothing else about cleanup; /wrap's clean removes it later.
 test_step_6_standalone_only_marks_the_run_done() {
   _cut "## Step 6 — Output" 1 "$TMP/s6.sh"
-  assert_not_contains "koji-scratch finish" "$(cat "$TMP/s6.sh")" "no finish in a standalone review"
+  assert_not_contains "koji-scratch finish" "$(sed -n '/^step_report()/,/^}/p' "$KOJI/bin/koji-review")" "no finish in a standalone review"
   local sh
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
-    rm -rf "$TMP/run"; mkdir -p "$TMP/run"
+    rm -rf "$TMP/run"; mkdir -p "$TMP/run"; : > "$TMP/run/shapes"; echo claude > "$TMP/run/legs"
+    echo '{"verdict":"PASS","cross_review_required":false,"cross_review_done":false,"reviewers":["claude"]}' > "$TMP/run/verdict.json"
     ( export KOJI RUN_DIR="$TMP/run"; cd "$TMP" && "$sh" "$TMP/s6.sh" ) > "$TMP/out" 2>&1
     [ -f "$TMP/run/koji-done" ]; assert_exit 0 $? "$sh: koji-done is written"
     : > "$TMP/run/embedded"; rm -f "$TMP/run/koji-done"
@@ -335,6 +336,10 @@ _in() {   # _in <shell> <script> [VAR=value ...] — a later block, in the proje
   ( export KOJI RUN_DIR="$TMP/run" BASE="" HEAD_SHA=""; [ "$#" = 0 ] || export "$@"; cd "$TMP/proj" && "$sh" "$script" ) > "$TMP/out" 2>&1 || RC=$?
 }
 
+_crossed() {   # as if Step 4c had run: the report waits for an owed cross-review
+  python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); v["cross_review_done"]=True; json.dump(v,open(sys.argv[1],"w"))' "$TMP/run/verdict.json"
+}
+
 test_lead_off_runs_the_final_review_without_the_lead() {
   local sh
   _proj; _cut_plan; _cut "### 2d. On each notification: collect that call" 2 "$TMP/sc.sh"; _cut "## Step 3 — Synthesize" 1 "$TMP/s3.sh"
@@ -359,7 +364,7 @@ test_lead_off_runs_the_final_review_without_the_lead() {
     _in "$sh" "$TMP/s3.sh"; assert_file_contains "(cross_review_required=true)" "$TMP/out"
     _in "$sh" "$TMP/c4a.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
     assert_eq "$(printf 'agy cross\ncodex cross')" "$(cat "$TMP/run/cross-calls")" "$sh"
-    _in "$sh" "$TMP/s6.sh"; assert_file_contains "Families: agy, codex | unavailable: none" "$TMP/out"
+    _crossed; _in "$sh" "$TMP/s6.sh"; assert_file_contains "Families: agy, codex | unavailable: none" "$TMP/out"
   done
 }
 
@@ -437,7 +442,7 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   rm "$TMP/run"/*.wake.* "$TMP/run/calls.waits"; echo ERROR > "$TMP/run/agy-angle-2.failed"; echo QUOTA > "$TMP/run/codex-angle-1.failed"
   _run "$TMP/2d.sh"; assert_file_contains "DONE:" "$TMP/out" "a quota on a group that an outside voice read is not"
   _run "$TMP/s3.sh"; echo '[]' > "$TMP/run/codex-angle-2.json"   # a late reply again
-  _run "$TMP/s6.sh"; assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out" "the report names what the verdict lacks"
+  _crossed; _run "$TMP/s6.sh"; assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out" "the report names what the verdict lacks"
   assert_file_not_contains "NOT READ" "$TMP/out" "the lead read it"
   rm "$TMP/run/unread.outside" "$TMP/run/codex-angle-2.json"; _run "$TMP/s6.sh"   # Step 3 ran on an earlier koji
   assert_file_contains "⚠ No outside voice read file group(s) 2 of" "$TMP/out"
@@ -456,7 +461,7 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
   echo '[]' > "$TMP/run/agy-angle-2.json"
   _run "$TMP/s3.sh"
   assert_file_not_contains "verdict: REJECT" "$TMP/out" "all three groups are read"
-  _run "$TMP/s6.sh"; assert_file_not_contains "No outside voice" "$TMP/out"
+  _crossed; _run "$TMP/s6.sh"; assert_file_not_contains "No outside voice" "$TMP/out"
   echo 'koji-note: ⚠ claude compacted its context 3 time(s)' > "$TMP/run/claude-angle-1.out.err"   # a lead call by CLI
   _run "$TMP/s6.sh"; assert_file_not_contains "NOT READ" "$TMP/out"
   assert_file_contains "claude compacted its context 3 time(s)" "$TMP/out"
@@ -535,7 +540,7 @@ test_2e_publishes_the_leads_own_list_only_when_it_passes_the_check() {
   _reply() { RC=0; "$KOJI/bin/koji-review" reply "$TMP/run" "$@" > "$TMP/out" 2>&1 || RC=$?; }
   echo '[{"severity":"high"}]' > "$TMP/run/claude.json.tmp"; _reply claude merged
   assert_exit 1 "$RC"; assert_file_contains "is your own list" "$TMP/out"; [ ! -e "$TMP/run/claude.json" ] && [ -e "$TMP/run/claude.json.tmp" ]; assert_exit 0 $? "nothing published, nothing lost"
-  printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/claude.json.tmp"; _reply claude merged
+  printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/claude.json.tmp"; _reply lead merged   # the skill cannot know the CLI's name in a fresh shell
   assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -s "$TMP/run/claude.json" ] && [ ! -e "$TMP/run/claude.json.tmp" ]; assert_exit 0 $?
 }
 
@@ -549,6 +554,18 @@ test_a_lead_reply_gets_one_retry() {
   rm "$x.json"; echo '["text"]' > "$x.json.tmp"; _reply claude 1; assert_eq MALFORMED "$(cat "$x.failed")" "the second bad reply ends it"
   rm "$x.failed" "$x.retried"; _reply claude 1 --failed "NO REPLY"; assert_eq "NO REPLY" "$(cat "$x.failed")"
   _reply claude 2; assert_exit 79 "$RC" "no such call in the plan"
+  _reply agy single; assert_exit 79 "$RC" "an outside call publishes its own reply"
+}
+
+test_a_lead_call_by_cli_needs_a_recorded_exit() {
+  local x="$TMP/run/codex"
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'codex single\nagy single\n' > "$TMP/run/calls"; echo '[]' > "$TMP/run/agy.json"
+  _st() { RC=0; CODEX_THREAD_ID=t1 "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  echo '[]' > "$x.json.tmp"; _st reply "$TMP/run" codex single
+  assert_exit 1 "$RC"; assert_file_contains "has recorded no exit code" "$TMP/out"
+  [ ! -e "$x.json" ] && [ ! -e "$x.failed" ] && [ ! -e "$x.retried" ]; assert_exit 0 $? "a cut-off call is no clean review"
+  echo 0 > "$x.out.exit"; _st check "$TMP/run"; assert_file_contains "ENDED: codex/single" "$TMP/out"; assert_file_not_contains WAIT "$TMP/out"
+  _st reply "$TMP/run" codex single; assert_file_contains "codex single: OK" "$TMP/out"
 }
 
 test_step_1_embedded_review_includes_parent_external_patch() {
@@ -671,7 +688,9 @@ test_a_refused_call_stops_every_deciding_step() {
     _st synth "$TMP/run"; assert_exit "$rc" "$RC" "synth, $f"; [ ! -e "$TMP/run/verdict.json" ]; assert_exit 0 $? "no verdict"
     rm "$TMP/run/$f"
   done; done
-  echo 78 > "$TMP/run/agy.cross.exit"; _st check "$TMP/run" cross; assert_exit 78 "$RC"; _st final "$TMP/run"; assert_exit 78 "$RC"
+  echo 79 > "$TMP/run/claude.out.exit"   # the first pass's call ends late
+  _st check "$TMP/run" cross; assert_exit 79 "$RC" "a refusal of the first pass counts in the cross-review"; _st final "$TMP/run"; assert_exit 79 "$RC"
+  rm "$TMP/run/claude.out.exit"; echo 78 > "$TMP/run/agy.cross.exit"; _st check "$TMP/run" cross; assert_exit 78 "$RC"; _st final "$TMP/run"; assert_exit 78 "$RC"
   rm "$TMP/run/agy.cross.exit" "$TMP/run/claude.json"; echo 124 > "$TMP/run/claude.out.exit"
   _st reply "$TMP/run" claude single; assert_eq TIMEOUT "$(cat "$TMP/run/claude.failed")" "a reply of a failed CLI call is not read"
 }
@@ -679,9 +698,30 @@ test_a_refused_call_stops_every_deciding_step() {
 test_a_lost_call_is_named_and_an_agent_call_is_waited_for() {
   _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'claude single\nagy single\ncodex single\n' > "$TMP/run/calls"; echo '[]' > "$TMP/run/codex.json"
   _st() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
-  _st check "$TMP/run"; assert_file_contains "WAIT: 2 call(s) still out" "$TMP/out" "no claim: an Agent call, or one that has not started"
+  _st check "$TMP/run"; assert_file_contains "LOST: agy/single" "$TMP/out" "an outside call that nothing works on"
+  assert_file_not_contains "claude/single" "$TMP/out" "an Agent call: only its notification tells"
+  : > "$TMP/run/agy.retried"; _st check "$TMP/run"; assert_file_contains "LOST: agy/single" "$TMP/out" "a retry that was never sent"; rm "$TMP/run/agy.retried"
+  echo "$(date +%s) 900" > "$TMP/run/agy.wake.1"; echo 1 > "$TMP/run/calls.waits"; echo QUOTA > "$TMP/run/agy.failed"
+  _st check "$TMP/run"; assert_file_contains "WAIT: 2 call(s) still out" "$TMP/out" "a quota wait is not over"; assert_file_not_contains LOST "$TMP/out"
+  echo "$(( $(date +%s) - 901 )) 900" > "$TMP/run/agy.wake.1"; _st check "$TMP/run"; assert_file_contains "LOST: agy/single" "$TMP/out" "its time is over and no retry runs"
+  rm "$TMP/run/agy.wake.1" "$TMP/run/calls.waits" "$TMP/run/agy.failed"
   sleep 30 & local pid=$!; "$KOJI/bin/koji-run-record" claim "$TMP/run/agy" "$pid"
   _st check "$TMP/run"; assert_file_contains "WAIT: 2 call(s) still out" "$TMP/out" "its worker lives"
-  kill "$pid"; wait "$pid" 2>/dev/null
-  _st check "$TMP/run"; assert_exit 0 "$RC"; assert_file_contains "LOST: agy/single — the task ended" "$TMP/out"
+  echo '[]' > "$TMP/run/agy.json"; _st check "$TMP/run"; assert_file_contains "WAIT: 2 call(s) still out" "$TMP/out" "its result is there, its checkpoint is not"
+  kill "$pid"; wait "$pid" 2>/dev/null; _st check "$TMP/run"; assert_file_contains "LOST: agy/single" "$TMP/out" "killed before the checkpoint"; rm "$TMP/run/agy.json"
+  _st check "$TMP/run" --cross; assert_exit 79 "$RC" "an unknown word is no first pass"
+  _st check "$TMP/run"; assert_exit 0 "$RC"; assert_file_contains "LOST: agy/single — no result, and nothing works on it" "$TMP/out"
+}
+
+test_there_is_no_report_while_a_cross_review_is_owed() {
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'claude single\nagy single\n' > "$TMP/run/calls"; : > "$TMP/run/shapes"
+  printf 'claude\nagy\n' > "$TMP/run/legs"; : > "$TMP/run/unread.outside"; echo '[]' > "$TMP/run/claude.json"; echo '[]' > "$TMP/run/agy.json"
+  _st() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  _st report "$TMP/run"; assert_exit 1 "$RC" "no verdict"; assert_file_contains "Go back to Step 3" "$TMP/out"
+  echo '{"verdict":"PASS-PRELIMINARY","cross_review_required":true,"cross_review_done":false,"reviewers":["claude","agy"]}' > "$TMP/run/verdict.json"
+  _st report "$TMP/run"; assert_exit 1 "$RC"; assert_file_contains "Go back to Step 4" "$TMP/out"
+  _st apply-check "$TMP/run"; assert_exit 1 "$RC"; assert_file_contains "Go back to Step 4" "$TMP/out"
+  [ ! -e "$TMP/run/koji-done" ]; assert_exit 0 $? "an open review is not given up to the cleanup"
+  echo '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true,"reviewers":["claude","agy"],"yield":{"claude":{"raised":0,"agreed":0}}}' > "$TMP/run/verdict.json"
+  _st report "$TMP/run"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -e "$TMP/run/koji-done" ]; assert_exit 0 $?
 }

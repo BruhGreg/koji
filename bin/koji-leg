@@ -12,8 +12,8 @@
 # Without --leg and --only the setup decides who answers.
 #
 # 1. A call that still runs is left alone: one PENDING line, exit 2, nothing
-#    changed. The claim (X.claim) names the process that works on this call. With
-#    --holder that is the caller: it keeps the claim until its result and its
+#    changed. The claim (X.claim) names the processes that work on this call. With
+#    --holder the caller is one: it keeps the claim until its result and its
 #    checkpoint are written, and then removes X.claim.
 # 2. A mark promises a retry: X.fresh, or X.wake.<n> of a quota wait. It clears the
 #    outcome of the attempt before (X.exit, X.failed, X.unavailable) and then goes too.
@@ -67,7 +67,7 @@ case "$HOLDER" in *[!0-9]*) die "--holder must be a process id" ;; esac
 PROMPT="${PROMPT:-$X.prompt}"; OUT="${OUT:-$X.json.tmp}"
 
 # 1. One worker at a time. The claim is made under the folder's lock.
-"$KB/koji-run-record" claim "$X" "${HOLDER:-$$}" >&2; RC=$?
+"$KB/koji-run-record" claim "$X" ${HOLDER:+"$HOLDER"} $$ >&2; RC=$?   # both names: each can outlive the other
 case "$RC" in 0) ;; 2) exit 2 ;; *) die "cannot claim $X" ;; esac
 [ -n "$HOLDER" ] || trap 'rm "$X.claim" 2>/dev/null || :' EXIT
 
@@ -77,7 +77,7 @@ for OLD in "$X.fresh" "$X".wake.*; do [ ! -e "$OLD" ] || MARKED=1; done
 if [ "$MARKED" = 1 ] && [ "$COLLECT" = 1 ]; then
   echo "PENDING — a retry of this call is promised and has not started. Run the call itself." >&2; exit 2
 elif [ "$MARKED" = 1 ]; then
-  [ ! -e "$X.exit" ] || REPLAY=0   # its journal holds the outcome that is not wanted
+  REPLAY=0   # the journal holds the outcome that is not wanted, also when a crash came between two of these
   # The marks go last: a crash between two of these still leaves a promised retry.
   for OLD in "$X.failed" "$X.unavailable" "$X.exit" "$X.fresh" "$X".wake.*; do
     [ ! -e "$OLD" ] || rm "$OLD" || die "cannot clear $OLD"

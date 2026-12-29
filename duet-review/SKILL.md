@@ -49,6 +49,7 @@ echo "Session: $SESSION_DIR"
 - **Review only staged changes** → `STAGED`. By default the review spans `base..HEAD`. If the user wants the staged diff only ("just the staged changes", "review what's staged", "only the index"), set `STAGED=1` (this ignores `BASE`).
 - **Review the working tree (uncommitted)** → `WORKTREE`. By default the review spans `base..HEAD` — committed only. If the user wants the uncommitted working-tree changes ("review my working tree", "review uncommitted changes", "review the working tree since `<sha>`"), set `WORKTREE=1` and optionally `SINCE` to the floor ref (default `HEAD`). This ignores `BASE` and `STAGED`. This is the scope `/duet-impl`'s final review uses — its cumulative work lives uncommitted in the working tree (`HEAD` never moves during the walk).
 - **Verdict only, no auto-apply** → `NO_AUTO_APPLY`. By default consensus mechanical fixes prompt the 4-choice apply menu. If the user wants the report without any apply prompt ("no auto-apply", "just the verdict", "report only, don't touch my files", "don't apply anything"), set `NO_AUTO_APPLY=1` — the apply step is skipped and the verdict is emitted as-is. (A required cross-review still runs first; see Step 5.)
+- **Quota wait** → `QUOTA_BACKOFF` (seconds between two tries, default 900) and `QUOTA_MAX_WAITS` (how many, default 20): "retry every 10 minutes", "give up after an hour".
 - **Known issues** → `$RUN_DIR/known-issues.md`. By default there is none. If the user or the plan names issues as already known and accepted, write the file with the Write tool right after Step 1's block, in the format and under the rules of "Known issues" in [`../references/reviewer-backend.md`](../references/reviewer-backend.md). If the invocation phrase carries `known issues: <path>` — `/duet-impl`'s embedded final review — set `KNOWN_ISSUES_FROM` to that path instead: Step 1 copies the file verbatim, and no new list is written.
 - **Project rules** → `$RUN_DIR/rules.md`. Step 1 builds it, with no input from you. If the phrase carries `rules: <path>` (the embedded final review), set `RULES_FROM` to that path: Step 1 copies the file verbatim.
 - **External patch** → When the parent supplies `external patch: <path>`, set `EXTERNAL_PATCH_FROM` to the exact path. Only the embedded final working-tree review accepts a frozen patch from its parent.
@@ -62,7 +63,7 @@ echo "Session: $SESSION_DIR"
 
 **Interrupted review or status request.** In the original worktree, with the saved `RUN_DIR`: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record progress "$RUN_DIR"`. Report recorded checks, next action, observed process, quota wake target, elapsed time and recent activity separately. A target does not prove that a timer runs, and a job that koji does not see may still run in the harness.
 
-To continue, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record resume "$RUN_DIR"` **before Step 1**. On success keep the plan, the diff and every validated call. Then run `check`, and do what it prints. Start a missing Agent call only when the harness no longer has it. If a timer was lost, wait the rest of the interval. A saved verdict still needs its next step, a required cross-review included. Look for earlier edits before Step 5, and never repeat an apply action by yourself.
+To continue, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record resume "$RUN_DIR"` **before Step 1**. On success keep the plan, the diff and every validated call. Then run `check` (with `cross` in Step 4c), and do what it prints. Start a missing lead call only when the harness no longer has it. If a quota timer was lost, wait the rest of its interval, then run `check` again. A saved verdict still needs its next step, a required cross-review included. Look for earlier edits before Step 5, and never repeat an apply action by yourself.
 
 On a blocked resume keep the evidence and start a new review. Never infer a clean result from missing files.
 
@@ -138,7 +139,7 @@ It checks and publishes the array. On `RETRY` make the same call again, with the
 ```
 
 - **`WAIT`** → return control.
-- **`LOST`** → run the calls that it names again now, in the background.
+- **`LOST`** or **`ENDED`** → do now what the line says for the calls that it names, in the background.
 - **`BACKOFF`** → tell the user *"outside voice quota/rate-limit — backing off <s>s, retry <k>/<max>"*, run a background `sleep` of that many seconds and return control. When it ends, run every call that the line listed, all at once.
 - **`NONE`** → no family answered: print `ERROR: no reviewer completed — no verdict` and stop before Step 3.
 - **`DONE`** → Step 2e when your family ran the five angles, then Step 3. A family with no answer goes on as unavailable, and Step 6 names it.
@@ -154,7 +155,7 @@ It checks and publishes the array. On `RETRY` make the same call again, with the
 
 Skip this step when the lead ran one pass (`$LEAD_CLI.json` came from 2d), when the diff was cut into file groups (`$RUN_DIR/diff.groups`: Step 3 merges them), or when no lead angle validated (the lead family is then unavailable).
 
-Otherwise **you (the main agent) consolidate the validated `$RUN_DIR/$LEAD_CLI-angle-<N>.json` files into one `$RUN_DIR/$LEAD_CLI.json`** — yourself, NOT via a subagent: it is judgment work, and you hold the diff and the task intent. Follow `references/claude-synthesis.md`: pool, semantically dedup, treat cross-angle disagreement as signal, verify each survivor against the diff, assign final severity + `suggested_fix`. **The lead's angles only, never another family's slot**: an outside family's angles merge mechanically in the synthesizer, by exact fingerprint. Write the array to `$RUN_DIR/$LEAD_CLI.json.tmp` via the Write tool (`[]` if nothing survives), then run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review reply "<RUN_DIR>" $LEAD_CLI merged`. A failed check is **your own output** — fix the JSON (every entry needs severity, file, integer line, category, description) and re-write it; never substitute `[]` for findings you actually have.
+Otherwise **you (the main agent) consolidate the validated `$RUN_DIR/$LEAD_CLI-angle-<N>.json` files into one `$RUN_DIR/$LEAD_CLI.json`** — yourself, NOT via a subagent: it is judgment work, and you hold the diff and the task intent. Follow `references/claude-synthesis.md`: pool, semantically dedup, treat cross-angle disagreement as signal, verify each survivor against the diff, assign final severity + `suggested_fix`. **The lead's angles only, never another family's slot**: an outside family's angles merge mechanically in the synthesizer, by exact fingerprint. Write the array to `$RUN_DIR/$LEAD_CLI.json.tmp` via the Write tool (`[]` if nothing survives), then run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review reply "<RUN_DIR>" lead merged`. A failed check is **your own output** — fix the JSON (every entry needs severity, file, integer line, category, description) and re-write it; never substitute `[]` for findings you actually have.
 
 > **Fan-out priming trap.** You just hand-consolidated your angles in 2e — that was the **last** manual-judgment step in this run. 2e produces `$LEAD_CLI.json`; it does **not** decide what to fix. Do not let "I already did the synthesis myself" bleed into hand-triaging the verdict — the Step 2d STOP guard applies here unchanged. Run **Step 3** (`koji-duet-synthesize`) next; it, not you, computes consensus and arms the cross-review.
 
@@ -216,7 +217,7 @@ Collect each cross leg as in 2d — the label is `cross` — then run `check "<R
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review apply-check "<RUN_DIR>"
 ```
 
-Exit 1: a required cross-review is not done. Go back to Step 4, and print no summary. `APPLY: skip` (verdict only, a stale snapshot, or a file group that no one read): leave verdict.json as it is and go to Step 6. `APPLY: ask`: go on; it printed the two rule files.
+Exit 1: the line names the step to go back to. Print no summary. `APPLY: skip` (verdict only, a stale snapshot, or a file group that no one read): leave verdict.json as it is and go to Step 6. `APPLY: ask`: go on; it printed the two rule files.
 
 Read `$RUN_DIR/verdict.json`. For each finding in `high_consensus` with `suggested_fix.type == "mechanical"` AND `suggested_fix.scope == "single-file"`:
 
@@ -249,7 +250,7 @@ For choices 1, 3, 4: invoke the Edit tool with `suggested_fix.details` to apply 
 
 ## Step 6 — Output
 
-Never print a summary while a required cross-review is not done. Collect what each family did:
+Collect what each family did. Exit 1: the line names the step to go back to, and there is no summary yet.
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review report "<RUN_DIR>"

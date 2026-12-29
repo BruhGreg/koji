@@ -36,7 +36,7 @@ KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-gate: cannot resolve its own
 
 usage() { sed -n '/^#   \[VAR/,/^#$/s/^#   //p' "$0" >&2; exit 79; }
 
-_scope() { sed -n "s/^$1=//p" "$RUN_DIR/scope"; }
+source "$KB/koji-steps" || exit 1
 _write_gate() { printf 'base=%s\nname=%s\n' "$3" "$2" > "$RUN_DIR/gate-$1.segment" || exit 1; }   # <id> <name> <base>
 _gate() {   # _gate <id> — gate_id, gate_name and SEGMENT_START_SHA
   gate_id="$1"
@@ -53,7 +53,6 @@ _attempt() {   # the attempt, and the names of its files
 _stem() {   # _stem <leg> <kind> — X, the stem of that call's files
   case "$2" in cross) X="$G-$1.cross" ;; consult) X="$G-consult-$1" ;; '') X="$G-$1" ;; *) usage ;; esac
 }
-_is_lead() { [ "$1" = "$LEAD_CLI" ] || [ "$1" = "$LEAD_CLI-b" ]; }
 
 # A gate that the plan marks as blocking never goes on without a decision. Returns when it is no such gate.
 _blocking() {   # _blocking <why, for the lead> <why, for the result>
@@ -344,7 +343,7 @@ step_collect() { _outside --collect "$@"; }
 _outside() {
   local MODE="$1" LEG="$2" KIND="${3:-}" ASK STATE RC FAM EXPECT="${3:-findings}"
   _is_lead "$LEG" && { echo "FATAL: $LEG is the lead — its ${KIND:-review} is a lead call, never an outside voice" >&2; exit 79; }
-  _stem "$LEG" "$KIND"; ASK=(--leg "$LEG")
+  _stem "$LEG" "$KIND"; ASK=(--leg "$LEG"); _claim
   if [ "$MODE" = "" ] && [ ! -f "$X.exit" ]; then
     case "$KIND" in
       '')   # The leg's own copy; a retry (its first reply left .retried) asks for the array again.
@@ -366,7 +365,6 @@ _outside() {
   # koji-leg passes 78 and 79 on: neither is a state of a reviewer, and neither is substituted.
   { STATE=$("$KB"/koji-leg "$X" --expect "$EXPECT" --root "$PROJECT_ROOT" "${ASK[@]}" --setup "$RUN_DIR/duet-setup" \
       --out "$X.json.tmp" --holder $$ $MODE 2>&3); RC=$?; } 3>&1
-  trap '_release' EXIT
   [ "$RC" = 0 ] || exit "$RC"
   case "$KIND" in
     '')
@@ -385,8 +383,6 @@ _outside() {
     consult) _consult_result "$LEG" "$STATE" ;;
   esac
 }
-_release() { local P; read -r P _ < "$X.claim" && [ "$P" = $$ ] && rm "$X.claim"; } 2>/dev/null
-_mark() { printf '%s\n' "$2" > "$1.tmp" && mv "$1.tmp" "$1" || exit 1; }   # _mark <file> <text>
 _cross_result() {   # _cross_result <leg> <state> — X.json.tmp holds a checked array under OK
   if [ "$2" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1
   else rm "$X.json.tmp" 2>/dev/null || :; echo '[]' > "$X.json"; echo "⚠ $1 cross leg $2 at gate $gate_name — that side is [] (its solo findings stay solo)"; return; fi
@@ -410,16 +406,10 @@ step_reply() {
   shift; case "${1:-}" in cross|consult) KIND="$1"; SHAPE=("--$1"); shift ;; esac
   _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-gate call publishes its reply" >&2; exit 79; }
   _stem "$LEG" "$KIND"; ARRAY="$X.json.tmp"; [ -n "$KIND" ] || ARRAY="$S-$LEG.json.tmp"
-  case "$(cat "$X.out.exit" 2>/dev/null)" in   # a call by koji-lead-exec: only exit 0 has a reply
-    ''|0) ;;
-    78) echo "FATAL: the call was refused (exit 78). Stop the run; do not substitute." >&2; exit 78 ;;
-    79) echo "FATAL: the call was broken (exit 79). Fix it; do not substitute." >&2; exit 79 ;;
-    124) STATE=TIMEOUT ;;
-    *) STATE=ERROR ;;
-  esac
   if [ "${1:-}" = --failed ]; then
-    case "${2:-}" in TIMEOUT|MALFORMED|QUOTA|EMPTY|ERROR) STATE="$2" ;; *) echo "FATAL: --failed takes TIMEOUT, MALFORMED, QUOTA, EMPTY or ERROR" >&2; exit 79 ;; esac
+    case "${2:-}" in TIMEOUT|MALFORMED|QUOTA|EMPTY|ERROR) ;; *) echo "FATAL: --failed takes TIMEOUT, MALFORMED, QUOTA, EMPTY or ERROR" >&2; exit 79 ;; esac
   fi
+  _lead_exit "$LEG ${KIND:-review}" "$@"
   [ "$KIND" != consult ] || { [ -f "$G-consult-ask-$LEG.json" ] && [ ! -e "$X.json" ]; } || { echo "FATAL: $LEG was not asked, or its reply is there already" >&2; exit 1; }
   if [ -z "$STATE" ]; then
     if "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$ARRAY"; then STATE=OK; else STATE=MALFORMED; fi
@@ -800,12 +790,8 @@ case "$STEP" in
   segment|extra|prepare|receipt|refresh|call|collect|reply|merge|decide|defer|consult-ask|consult-prompts|after-consult) ;;
   *) usage ;;
 esac
-RUN_DIR="${1:-}"; [ "$#" = 0 ] || shift
-[ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ] || { echo "FATAL: koji-gate $STEP: the run folder '$RUN_DIR' does not exist" >&2; exit 79; }
-[ -s "$RUN_DIR/scope" ] || { echo "ERROR: $RUN_DIR/scope is missing — run state lost; start a new run" >&2; exit 1; }
-PROJECT_ROOT=$(_scope root); START_SHA=$(_scope base); PLAN_FILE=$(_scope plan)
-cd "$PROJECT_ROOT" || exit 1
-LEAD_CLI=$("$KB"/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+_open_run "koji-gate $STEP" "${1:-}"; shift
+START_SHA=$(_scope base); PLAN_FILE=$(_scope plan)
 case "$STEP" in call|collect|reply) [ "$#" -ge 1 ] || usage ;; esac
 if [ "$STEP" != segment ]; then
   _gate "$(cat "$RUN_DIR/gate" 2>/dev/null)"

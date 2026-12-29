@@ -32,8 +32,9 @@ Subcommands:
                          call that writes <record> is alive; else exit 1.
                          Spell <record> as the call did. The holder of the
                          call's claim counts too: it still publishes the reply
-  claim <stem> <pid>     exit 0: process pid works on the call <stem> now, and
-                         <stem>.claim says so until pid removes it or ends.
+  claim <stem> <pid>...  exit 0: these processes work on the call <stem> now, and
+                         <stem>.claim says so until they remove it or end. It stops
+                         when the lead is not the one that started this run.
                          Exit 2 and the PENDING line: another one does
   receipt <run_dir> <gate_id> --attempt <n> --tree <tree_file> --cmd <cmd> --exit <rc>
         [--check <name>] [--expected-tests] [--tests <n>] [--skips <n>]
@@ -1361,7 +1362,7 @@ def evidence(d, rec, cp):
         gate = "gate-" + cp["gate"]
         if any(x.get("gate_id") == cp["gate"] for x in rec.get("receipts", [])):
             require((d / (gate + "-receipts.json")).is_file(), "missing gate receipts")
-        optional = [gate + ".blocking", gate + "-receipts.json", "unattended",
+        optional = [gate + ".blocking", gate + ".segment", gate + "-receipts.json", "unattended",
                     gate + "-extra-paths"]
         optional += ["gate-%s-attempt-%d%s" % (cp["gate"], cp["attempt"], x) for x in (".extra", ".checks", ".idle")]
     else:
@@ -1380,7 +1381,7 @@ def evidence(d, rec, cp):
             require(cp["first_pass"] == first_pass_files(d), "first-pass inputs changed")
         rc, base, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-fingerprint"), "--state"])
         require(rc == 0 and base and base != "nogit", "cannot verify review tree")
-    optional += ["known-issues.md", "rules.md", "exclude-families"]
+    optional += ["scope", "known-issues.md", "rules.md", "exclude-families"]
     files += ["duet-setup"] + [n for n in optional if (d / n).exists()]
     digests = {n: sha256_file(d / n) for n in files}
     if rec["skill"] == "duet-review":
@@ -1650,34 +1651,37 @@ def command_of(pid):
     return "" if run_cmd(["ps", "-ww", "-p", str(os.getpid()), "-o", "command="], timeout=2)[0] == 0 else None
 
 
-def live_claim(stem):
-    """(pid, start epoch) of the live process that holds <stem>.claim, else None."""
-    pid, start, command = read(Path(stem + ".claim")).split(" ", 2)
-    if not (pid.isdecimal() and start.isdecimal()):
-        return None
-    now = command_of(pid)
-    if now is None:   # only "no such process" means dead, and an old claim is not believed: see live_dispatch
-        if time.time() - int(start) > 6 * 3600:
-            return None
-        try:
-            os.kill(int(pid), 0)
-        except PermissionError:
-            pass
-        except OSError:
-            return None
-    elif not now or (command != "-" and now != command):
-        return None   # gone, or its number belongs to another process now
-    return pid, int(start)
+def live_claim(stem, own=()):
+    """(pid, start epoch) of a live process, not in own, that <stem>.claim names, else None."""
+    for line in read(Path(stem + ".claim")).splitlines():
+        pid, start, command = line.split(" ", 2)
+        if not (pid.isdecimal() and start.isdecimal()) or pid in own:
+            continue
+        now = command_of(pid)
+        if now is None:   # only "no such process" means dead, and an old claim is not believed: see live_dispatch
+            if time.time() - int(start) > 6 * 3600:
+                continue
+            try:
+                os.kill(int(pid), 0)
+            except PermissionError:
+                pass
+            except OSError:
+                continue
+        elif not now or (command != "-" and now != command):
+            continue   # gone, or its number belongs to another process now
+        return pid, int(start)
+    return None
 
 
-def in_flight(stem, own=""):
-    """The live process behind a call, not counting pid own: the holder of its claim, or its provider."""
-    for find, arg in ((live_claim, stem), (live_dispatch, stem + ".provider.dispatch.json")):
+def in_flight(record, own=()):
+    """The live process behind a call, not counting the pids own: one that its claim names, or its provider."""
+    stem = record[:-len(".provider")] if record.endswith(".provider") else record
+    for find, args in ((live_claim, (stem, own)), (live_dispatch, (record + ".dispatch.json",))):
         try:
-            live = find(arg)
+            live = find(*args)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             live = None
-        if live and live[0] != own:
+        if live and live[0] not in own:
             return live
     return None
 
@@ -1688,18 +1692,24 @@ def pending(live):
 
 
 def cmd_claim(args):
-    require(args.pid.isdecimal(), "claim: the pid must be a number")
-    with locked_dir(os.path.dirname(args.stem) or "."):
-        live = in_flight(args.stem, args.pid)
+    require(all(p.isdecimal() for p in args.pid), "claim: the pid must be a number")
+    d = os.path.dirname(args.stem) or "."
+    was = load_record(Path(d)).get("lead") or {}
+    if was.get("cli"):   # a lead that changed in between could ask its own family as the outside voice
+        lead = read_lead_info()
+        require(all(lead[k] == was.get(k) for k in ("cli", "family")), "claim: this run started with the lead %s (%s), and this shell is %s (%s)"
+                % (was.get("cli"), was.get("family"), lead["cli"], lead["family"]))
+    with locked_dir(d):
+        live = in_flight(args.stem + ".provider", args.pid)
         if live:
             pending(live)
             sys.exit(2)
-        atomic_write_text(args.stem + ".claim", "%s %d %s\n" % (args.pid, time.time(), command_of(args.pid) or "-"))
+        atomic_write_text(args.stem + ".claim", "".join(
+            "%s %d %s\n" % (p, time.time(), command_of(p) or "-") for p in dict.fromkeys(args.pid)))
 
 
 def cmd_running(args):
-    stem = args.record[:-len(".provider")] if args.record.endswith(".provider") else args.record
-    live = in_flight(stem)
+    live = in_flight(args.record)
     if not live:
         sys.exit(1)
     pending(live)
@@ -1804,7 +1814,7 @@ def main():
     sub.add_parser("running").add_argument("record")
     pc = sub.add_parser("claim")
     pc.add_argument("stem")
-    pc.add_argument("pid")
+    pc.add_argument("pid", nargs="+")
 
     pr = sub.add_parser("receipt")
     pr.add_argument("run_dir")

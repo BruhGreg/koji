@@ -1,0 +1,57 @@
+# koji-steps — what the step scripts share (koji-review, koji-gate, koji-final, koji-plan).
+# Sourced, never run. They set KB (this folder), RUN_DIR, LEAD_CLI (the lead's own CLI:
+# claude | codex | agy) and, for a call, X (the stem of its files).
+
+_scope() { sed -n "s/^$1=//p" "$RUN_DIR/scope"; }
+# The run of a step: every step works in the project that `start` recorded, wherever the lead calls it.
+_open_run() {   # _open_run <script and step> <run folder>
+  RUN_DIR="$2"
+  [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ] || { echo "FATAL: $1: the run folder '$RUN_DIR' does not exist" >&2; exit 79; }
+  case "$RUN_DIR" in /*|[A-Za-z]:*) ;; *) RUN_DIR="$PWD/$RUN_DIR" ;; esac
+  [ -s "$RUN_DIR/scope" ] || { echo "ERROR: $RUN_DIR/scope is missing — run state lost; start a new run" >&2; exit 1; }
+  PROJECT_ROOT=$(_scope root); cd "$PROJECT_ROOT" || exit 1
+  LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
+}
+_mark() { printf '%s\n' "$2" > "$1.tmp" && mv "$1.tmp" "$1" || exit 1; }   # _mark <file> <text>
+_is_lead() { [ "$1" = "$LEAD_CLI" ] || [ "$1" = "$LEAD_CLI-b" ]; }
+
+# One worker for each outside call, from before its prompt is written until its result is there.
+_claim() {
+  local RC=0
+  "$KB"/koji-run-record claim "$X" $$ || RC=$?
+  case "$RC" in 0) trap '_release' EXIT ;; 2) exit 2 ;; *) echo "FATAL: cannot claim $X — no call was made. Do not substitute." >&2; exit 79 ;; esac
+}
+_release() { local P; read -r P _ < "$X.claim" && [ "$P" = $$ ] && rm "$X.claim"; } 2>/dev/null
+
+# An outside call X with no result: does nothing work on it, with no quota wait left? Then it has
+# to run again. That is always safe: it uses the reply that is there, or sends the call.
+_idle() {
+  local W AT FOR
+  for W in "$X".wake.*; do
+    [ ! -f "$W" ] || { read -r AT FOR < "$W"; [ "$(date +%s)" -ge "$((AT + FOR))" ] || return 1; }
+  done
+  ! "$KB"/koji-run-record running "$X.provider" > /dev/null
+}
+
+# A refused (78) or broken (79) call is no state of a reviewer: it stops the step, before any reply
+# is read. A shell that starts several calls and waits for them returns 0 all the same.
+_refused() {   # _refused <the call, in words>
+  local F RC
+  for F in "$X.exit" "$X.out.exit"; do   # .out.exit: a call of the lead by koji-lead-exec
+    RC=$(cat "$F" 2>/dev/null)
+    case "$RC" in 78|79) echo "FATAL: $1 ended with exit $RC ($F): $([ "$RC" = 78 ] && echo refused || echo "a broken call"), no review happened. Stop the run; do not substitute." >&2; exit "$RC" ;; esac
+  done
+}
+
+# How the lead's own call X ended: STATE stays empty when its reply can be read. An Agent call has
+# no exit code; a koji-lead-exec call always records one, and only 0 has a reply.
+_lead_exit() {   # _lead_exit <the call, in words> [--failed <reason>]
+  _refused "$1"; STATE=""
+  if [ "${2:-}" = --failed ]; then STATE="${3:?the reason is missing}"; return; fi
+  case "$(cat "$X.out.exit" 2>/dev/null)" in
+    0) ;;
+    '') [ "$LEAD_CLI" = claude ] || { echo "ERROR: $1 has recorded no exit code ($X.out.exit): it still runs, or it was cut off. Wait for its job. When that has ended, make the same call again." >&2; exit 1; } ;;
+    124) STATE=TIMEOUT ;;
+    *) STATE=ERROR ;;
+  esac
+}

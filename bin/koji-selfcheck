@@ -371,7 +371,7 @@ case "$SKILL" in
   duet-impl)   CODE=(koji-gate koji-leg) ;;
   *) CODE=() ;;
 esac
-TEXT=$(cat "$FILE"; for c in ${CODE[@]+"${CODE[@]}"}; do cat "$KOJI_DIR/bin/$c" || echo "missing: $c" >&2; done)
+FILES=("$FILE"); for c in ${CODE[@]+"${CODE[@]}"}; do FILES+=("$KOJI_DIR/bin/$c"); done
 if [ "${#CODE[@]}" -gt 0 ]; then
   COUNTED+=(
     1 '"$KB/koji-outside-exec" "$TIMEOUT" "$EFFORT" "$ROOT" "$X.provider" --expect "$EXPECT"'
@@ -383,7 +383,7 @@ fi
 
 MISSING="$POS_FAIL"
 for m in "${FORBIDDEN[@]}"; do
-  if grep -qF -- "$m" <<< "$TEXT"; then
+  if grep -qF -- "$m" "${FILES[@]}"; then
     echo "RETIRED CALL SHAPE PRESENT: $m"
     MISSING=1
   fi
@@ -401,7 +401,7 @@ while [ "$i" -lt "${#COUNTED[@]}" ]; do
   m="${COUNTED[$((i+1))]}"
   # `|| true`: zero hits makes grep exit 1, and under pipefail + set -e that
   # ended the script silently — still a failure, but with no line saying why.
-  have="$( { grep -oF -- "$m" <<< "$TEXT" || true; } | wc -l | tr -d ' ')"
+  have="$( { grep -hoF -- "$m" "${FILES[@]}" || true; } | wc -l | tr -d ' ')"
   if [ "$have" -lt "$want" ]; then
     echo "MISSING MARKER: '$m' — need >= $want occurrence(s), found $have"
     MISSING=1

@@ -54,8 +54,15 @@ test_duet_calls_carry_setup_through_retries_and_replay() {
   local skill
   for skill in duet-plan duet-impl duet-review; do
     assert_eq '' "$(grep 'koji-outside-exec .*--expect' "$KOJI/$skill/SKILL.md" | grep -vF -- '--setup "$RUN_DIR/duet-setup"')" "$skill"
-    assert_eq '' "$(cat "$KOJI"/bin/koji-{review,gate,final,plan} 2>/dev/null | grep -A1 'koji-leg" .*--expect' | grep -F -- --expect | grep -vF -- '--setup "$RUN_DIR/duet-setup"')" "the step scripts"
   done
+  local f calls=0 line   # each call of koji-leg, with its continued lines
+  for f in "$KOJI"/bin/koji-{review,gate,final,plan}; do
+    [ -f "$f" ] || continue
+    while IFS= read -r line; do
+      calls=$((calls + 1)); assert_contains '--setup "$RUN_DIR/duet-setup"' "$line" "${f##*/}"
+    done < <(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' "$f" | grep '/koji-leg.* --expect')
+  done
+  [ "$calls" -ge 2 ]; assert_exit 0 $? "found the calls: $calls"
   assert_file_contains 'koji-arbiter "$RUN_DIR" "$N" "$PROJECT_ROOT"' "$KOJI/duet-impl/SKILL.md"
 }
 
