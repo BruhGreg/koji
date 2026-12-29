@@ -67,12 +67,13 @@ _koji_tree() {
   for f in "$KOJI"/*; do [ "${f##*/}" = bin ] || ln -s "$f" "$k/"; done
   for f in "$KOJI"/bin/*; do
     case " $* " in *" ${f##*/} "*) continue ;; esac
-    case "${f##*/}" in koji-leg|koji-review|koji-gate|koji-final|koji-plan) cp "$f" "$k/bin/" ;; *) ln -s "$f" "$k/bin/" ;; esac
+    case "${f##*/}" in koji-leg|koji-review|koji-gate|koji-final|koji-plan|koji-triangulate|koji-plan-votes) cp "$f" "$k/bin/" ;; *) ln -s "$f" "$k/bin/" ;; esac
   done
 }
 
 # _code_of <skill> — the file that holds the skill's run setup: its step script, or SKILL.md.
-_code_of() { case "$1" in duet-review) echo "$KOJI/bin/koji-review" ;; duet-impl) echo "$KOJI/bin/koji-gate" ;; duet-plan) echo "$KOJI/bin/koji-plan" ;; *) echo "$KOJI/$1/SKILL.md" ;; esac; }
+_code_of() { case "$1" in duet-review) echo "$KOJI/bin/koji-review" ;; duet-impl) echo "$KOJI/bin/koji-gate" ;; duet-plan) echo "$KOJI/bin/koji-plan" ;;
+  triangulate) echo "$KOJI/bin/koji-triangulate" ;; plan-triangulate-review) echo "$KOJI/bin/koji-plan-votes" ;; *) echo "$KOJI/$1/SKILL.md" ;; esac; }
 
 # _gate_step <out> <step> [args as shell text] — a script that runs one step of koji-gate or
 # koji-final. The test's variables (RUN_DIR PROJECT_ROOT START_SHA PLAN_FILE gate_id gate_name

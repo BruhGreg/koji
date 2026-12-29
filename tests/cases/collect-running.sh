@@ -4,7 +4,8 @@
 # changes nothing, also when an old result file is in place. With no status and no
 # reply there is nothing to collect: koji-leg exits 2, an older block 79, and the
 # message says to wait for the notification first.
-# (/duet-plan collects in `koji-plan check`: duet-plan-round.sh.)
+# (The other skills collect in `koji-plan check`, `koji-triangulate check` and `koji-plan-votes tally`:
+# duet-plan-round.sh, triangulate-steps.sh, plan-triangulate-votes.sh.)
 export PATH="$(_clean_sys_path)"
 
 _block_with() {   # _block_with <skill> <text in the block> <out>
@@ -51,7 +52,6 @@ test_the_gate_collector()         { _collects duet-impl 'koji-gate collect "$RUN
 test_the_gate_cross_collector()   { _collects duet-impl 'koji-gate collect "$RUN_DIR" agy cross' gate-g1-attempt-0-agy.cross; }
 test_the_gate_consult_collector() { _collects duet-impl 'koji-gate collect "$RUN_DIR" agy consult' gate-g1-attempt-0-consult-agy; }
 test_the_review_collector()       { _collects duet-review 'koji-review collect "$RUN_DIR" agy single' agy; }
-test_the_triangulate_collector()  { _collects triangulate "FATAL: the outside-voice dispatch block never recorded a status" round-1-agy.md; }
 
 test_a_retry_leaves_no_old_status_behind() {
   # An early collect of the second call must not read the first call's result.

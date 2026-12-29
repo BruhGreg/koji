@@ -1,4 +1,5 @@
-# koji-steps — what the step scripts share (koji-review, koji-gate, koji-final, koji-plan).
+# koji-steps — what the step scripts share (koji-review, koji-gate, koji-final, koji-plan,
+# koji-triangulate, koji-plan-votes).
 # Sourced, never run. They set KB (this folder), RUN_DIR, LEAD_CLI (the lead's own CLI:
 # claude | codex | agy) and, for a call, X (the stem of its files).
 
@@ -66,6 +67,17 @@ _lead_exit() {   # _lead_exit <the call, in words> [--failed <reason>]
     124) STATE=TIMEOUT ;;
     *) STATE=ERROR ;;
   esac
+}
+
+# Codex and agy have no Agent tool: a step runs the lead's own call X itself, $X.prompt → $X.out, and
+# STATE says how it ended (_lead_exit). A call that was cut off after its reply is not paid for twice.
+_lead_call() {   # _lead_call <the call, in words>
+  if [ "$(cat "$X.out.exit" 2>/dev/null)" != 0 ]; then
+    rm "$X.out.exit" 2>/dev/null
+    "$KB"/koji-lead-exec 1800 inherit "$PROJECT_ROOT" < "$X.prompt" > "$X.out" 2> "$X.out.err"
+    echo $? > "$X.out.exit"
+  fi
+  _lead_exit "$1"
 }
 
 # The first malformed reply of the lead's own call X. The retry has to record an exit code of its own.

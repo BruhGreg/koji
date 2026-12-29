@@ -93,7 +93,7 @@ test_every_skill_call_site_uses_exec() {
       grep -n 'koji-dispatch-abort' "$f" | grep -Fv 'exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort' | grep -qv '^\s*#' && bad=1
     fi
   done
-  for f in "$KOJI"/bin/koji-{steps,review,gate,final,plan}; do   # the step scripts
+  for f in "$KOJI"/bin/koji-{steps,review,gate,final,plan,triangulate,plan-votes}; do   # the step scripts
     [ ! -f "$f" ] || ! grep 'koji-dispatch-abort' "$f" | grep -v '^[[:space:]]*#' | grep -Fqv 'exec "$KB"/koji-dispatch-abort' || bad=1
   done
   assert_eq "0" "$bad" "every call site invokes the helper with exec"

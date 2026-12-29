@@ -193,11 +193,15 @@ case "$SKILL" in
       "Never substitute a fresh-context reviewer of the lead's own family"
     )
     COUNTED=(
-      1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
       1 'koji-outside-preflight || exit $?'
-      1 'exit 78'
-      1 'exit 79'
-      1 'koji-dispatch-abort'
+      # A vote without a VERDICT line never locks, and an exit 78 or 79 is no vote at all.
+      1 '"$KB"/koji-leg "$X" --expect verdict --root "$PROJECT_ROOT" --settings "$RUN_DIR/codex-settings"'
+      1 '[ "$RC" = 0 ] || exit "$RC"'
+      1 'failed, not a real vote)'
+      # Both voices vote on one proposition, for at most three rounds.
+      1 "grep -q '^PROPOSED RESOLUTION: *"
+      1 'CAP=3'
+      1 'concede now and say so plainly'
     )
     ;;
   duet-review)
@@ -328,29 +332,22 @@ case "$SKILL" in
   triangulate)
     MARKERS=(
       "Never substitute a fresh-context reviewer of the lead's own family"
-      "restore the pair Step 1 resolved, never re-default it here"
-      # The legs come from the helper (one per line), never re-derived.
-      'koji-duet-backend outside-legs --voices'
-      # Unattended asks nothing, and its fresh-shell cleanup keeps the run dir.
+      # Unattended asks nothing.
       "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
-      'if [ "${KEEP:-0}" = "1" ] || [ -f "$RUN_DIR/unattended" ]'
-      # 2b is a fresh shell: Step 1's stance and project context come from a file,
-      # and round N's earlier positions from the helper — never pasted into the block.
-      '< "$RUN_DIR/outside-context"'
-      'koji-triangulate-persist positions "$RUN_DIR" "$((ROUND - 1))"'
+      # The question goes in on stdin: a backtick or a dollar sign in it never runs.
+      "koji-triangulate start <<'QUESTION'"
     )
     COUNTED=(
-      # One outside block, run once per leg; the run's agy model reaches it.
-      1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
-      1 '--expect prose --leg "$LEG"'
-      1 'KOJI_AGY_MODEL="$AGY_MODEL"'
       1 'koji-outside-preflight || exit $?'
-      1 'exit 78'
-      2 'exit 79'
-      # 2b records 79 for unresolved settings, a missing context, a missing position.
-      3 'koji-dispatch-abort'
-      # Step 5's four writes save every voice's position.
-      4 'koji-triangulate-persist positions "$RUN_DIR" "$ROUND"'
+      # The legs come from the helper (one per line), never re-derived; each call is pinned to its leg.
+      1 'koji-duet-backend outside-legs --voices'
+      1 'KOJI_AGY_MODEL="$MODEL" "$KB"/koji-leg "$X" --expect prose --root "$PROJECT_ROOT" --leg "$1"'
+      1 '[ "$RC" = 0 ] || exit "$RC"'
+      # Round N gets the earlier positions from the helper; the save adds every voice's position.
+      1 'koji-triangulate-persist positions "$RUN_DIR" "$(($1 - 1))"'
+      1 'pos=$("$0" positions "$run" "$round" "$h") || exit 1'
+      # An unattended run keeps its folder for the caller.
+      1 '[ "${UNATTENDED:-}" = 1 ]; then : > "$RUN_DIR/keep"'
     )
     ;;
 
@@ -375,6 +372,8 @@ case "$SKILL" in
   duet-review) CODE=(koji-review koji-steps koji-leg) ;;
   duet-impl)   CODE=(koji-gate koji-final koji-steps koji-leg) ;;
   duet-plan)   CODE=(koji-plan koji-steps koji-leg) ;;
+  triangulate) CODE=(koji-triangulate koji-triangulate-persist koji-steps koji-leg) ;;
+  plan-triangulate-review) CODE=(koji-plan-votes koji-steps koji-leg) ;;
   *) CODE=() ;;
 esac
 FILES=("$FILE"); for c in ${CODE[@]+"${CODE[@]}"}; do FILES+=("$KOJI_DIR/bin/$c"); done

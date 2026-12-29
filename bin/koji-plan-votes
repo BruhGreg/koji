@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# koji-plan-votes — /plan-triangulate-review: the votes on its contentious findings. Two voices,
+# the lead's own and an outside one, vote on ONE proposed resolution, at most 3 rounds for a
+# finding. The lead runs one step at a time; plan-triangulate-review/SKILL.md says when.
+#
+#   [VAR=value ...] koji-plan-votes start   a new run; prints RUN_DIR=<folder>. KEEP=1 EFFORT TIMEOUT
+#   koji-plan-votes open   <RUN_DIR>        a new finding goes to a vote: its number, and the file for its text
+#   koji-plan-votes ask    <RUN_DIR>        that text is there: the two prompts and the calls
+#   koji-plan-votes call   <RUN_DIR> outside|lead   one vote: send, wait, keep it (run it in the background)
+#   koji-plan-votes tally  <RUN_DIR>        after each notification: wait, locked, or split
+#   koji-plan-votes again  <RUN_DIR>        the next round of this finding, with the last text to refine
+#   koji-plan-votes finish <RUN_DIR>        who voted, and the cleanup (on every way out)
+#
+# finding-n is the number of the last finding, finding-N.round its round. The files of a round:
+# finding-N-rR.ask (the lead's text), and per voice finding-N-rR-<lead cli>.md and
+# finding-N-rR-outside.md: always two files, whoever leads and whoever answers.
+#
+# Exit: 0 · 1 an error · 2 this call still runs · 78 refused and 79 a broken call: both stop the run.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
+case "$0" in */*) KB="${0%/*}" ;; *) KB=. ;; esac
+KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-plan-votes: cannot resolve its own directory" >&2; exit 1; }
+CAP=3
+
+usage() { sed -n '/^#   \[VAR/,/^#$/s/^#   //p' "$0" >&2; exit 79; }
+
+source "$KB/koji-steps" || exit 1
+_text() { grep -q '[^[:space:]]' "$1" 2>/dev/null; }   # a file of blanks is no text
+_next() { echo "Then: \"$KB/koji-plan-votes\" $1 \"$RUN_DIR\""; }
+
+step_start() {
+[ "$#" = 0 ] || usage
+source "$KB/koji-source" koji-detect || exit 1
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX") || exit 1
+"$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
+[ "${KEEP:-0}" != 1 ] || : > "$RUN_DIR/keep" || exit 1   # finish honors it
+printf 'root=%s\n' "$PROJECT_ROOT" > "$RUN_DIR/scope" && printf '%s|%s\n' "${EFFORT:-xhigh}" "${TIMEOUT:-1800}" > "$RUN_DIR/codex-settings" \
+  && echo 0 > "$RUN_DIR/finding-n" || exit 1
+"$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true   # the walk goes on for hours; finish releases it
+echo "RUN_DIR=$RUN_DIR"
+}
+
+# The number of the finding: a lost or damaged one stops the run. It never starts at 1 again, over the files of vote 1.
+_number() {
+  N=$(cat "$RUN_DIR/finding-n" 2>/dev/null)
+  case "$N" in ''|*[!0-9]*|0?*) echo "ERROR: $RUN_DIR/finding-n is missing, empty or not a number (plain decimal, no leading zero) — run state lost" >&2; exit 1 ;; esac
+}
+_finding() {   # N, its round R, and the files of both votes
+  _number; [ "$N" != 0 ] || { echo "ERROR: no finding was opened for a vote — run open first" >&2; exit 1; }
+  R=1; [ ! -e "$RUN_DIR/finding-$N.round" ] || R=$(cat "$RUN_DIR/finding-$N.round")
+  case "$R" in [1-9]) ;; *) echo "ERROR: $RUN_DIR/finding-$N.round is damaged — run state lost" >&2; exit 1 ;; esac
+  ASK="$RUN_DIR/finding-$N-r$R.ask"; OURS="$RUN_DIR/finding-$N-r$R-$LEAD_CLI.md"; X="$RUN_DIR/finding-$N-r$R-outside.md"
+}
+
+step_open() {
+_number; N=$((N + 1))
+( echo "$N" > "$RUN_DIR/finding-n" ) 2>/dev/null || { echo "ERROR: could not write $RUN_DIR/finding-n" >&2; exit 1; }
+echo "Finding $N, round 1: write its text to $RUN_DIR/finding-$N-r1.ask"
+_next ask
+}
+
+step_ask() {
+_finding
+_text "$ASK" || { echo "ERROR: $ASK is missing or empty: write the finding, its options, the proposed resolution and the lens first" >&2; exit 1; }
+# Without one shared proposition two voices can both say AGREE and mean different fixes.
+grep -q '^PROPOSED RESOLUTION: *[^[:space:]]' "$ASK" || { echo "ERROR: $ASK has no line 'PROPOSED RESOLUTION: <the one call to vote on>'" >&2; exit 1; }
+# Both voices vote on one text: once its prompts are there, a later change of it reaches neither.
+if [ ! -s "$X.prompt" ]; then
+  _vote_prompt "$OURS" "$X" > "$OURS.prompt" && _vote_prompt "$X" "$OURS" > "$X.prompt.tmp" && cp "$ASK" "$ASK.sent" && mv "$X.prompt.tmp" "$X.prompt" || exit 1
+elif ! cmp -s "$ASK" "$ASK.sent"; then echo "⚠ $ASK changed after its calls were printed: this round votes on the first text ($ASK.sent). A new text needs the next round."; fi
+echo "Finding $N, round $R: start both calls now, in the background:"
+_call_line lead; _call_line outside
+}
+
+_call_line() {   # _call_line <lead|outside>
+  if [ "$1:$LEAD_CLI" = lead:claude ]; then echo "  lead: agent general-purpose, model inherit, prompt $OURS.prompt; write its reply to $OURS"
+  else echo "  $1: \"$KB/koji-plan-votes\" call \"$RUN_DIR\" $1"; fi
+}
+
+_vote_prompt() {   # _vote_prompt <this voice's file> <the other's file> — on stdout
+  local MINE THEIRS P=$((R - 1))
+  cat "$ASK" || return 1
+  if [ "$R" -gt 1 ]; then
+    MINE="${1/-r$R-/-r$P-}"; THEIRS="${2/-r$R-/-r$P-}"; _text "$MINE" && _text "$THEIRS" || { echo "ERROR: a vote of round $P is missing" >&2; return 1; }
+    printf '\nThis is round %s. YOUR VOTE IN ROUND %s:\n\n%s\n\nTHE OTHER VOICE'"'"'S VOTE IN ROUND %s:\n\n%s\n\nEither (a) prove your position with a concrete scenario, (b) concede now and say so plainly, or (c) propose a new test that genuinely decides it. Be honest — if the other voice is right, say so.\n' \
+      "$R" "$P" "$(cat "$MINE")" "$P" "$(cat "$THEIRS")"
+  fi
+  cat <<'TXT'
+
+Close with EXACTLY one line — a vote on the PROPOSED RESOLUTION above:
+  VERDICT: AGREE      (you support the proposed resolution as written), or
+  VERDICT: DISAGREE   (you do not — name the alternative you would take)
+Before that line, one paragraph: your reasoning + the crux.
+TXT
+}
+
+step_call() {   # step_call <lead|outside>
+local STATE="" RC REPLY
+_finding
+case "$1:$LEAD_CLI" in
+  lead:claude) echo "FATAL: this vote is an Agent call that you make yourself. No call was made." >&2; exit 79 ;;
+  lead:*) X="$OURS" ;;
+esac
+_text "$X" && { echo "Finding $N, round $R: the $1 vote is there"; return; }
+_claim
+if [ "$1" = lead ]; then REPLY="$X.out"; _lead_call "the lead's vote"; [ -n "$STATE" ] || STATE=OK
+else
+  REPLY="$X.raw"
+  # koji-leg passes 78 and 79 on: neither is a vote. A DISAGREE for either would read as an objection.
+  { STATE=$("$KB"/koji-leg "$X" --expect verdict --root "$PROJECT_ROOT" --settings "$RUN_DIR/codex-settings" --holder $$ 2>&3); RC=$?; } 3>&1
+  [ "$RC" = 0 ] || exit "$RC"
+fi
+# Only a clean reply with a VERDICT line is a vote: a half-finished AGREE can never lock.
+if [ "$STATE" = OK ] && [ "$("$KB"/koji-duet-verdict "$REPLY")" != UNKNOWN ]; then cp "$REPLY" "$X.tmp"
+else [ "$STATE" != OK ] || STATE=EMPTY; printf 'VERDICT: DISAGREE\n(%s voice %s — failed, not a real vote)\n' "$1" "$STATE" > "$X.tmp"; fi && mv "$X.tmp" "$X" || exit 1
+echo "Finding $N, round $R: $1 = $STATE$([ "$STATE" = OK ] || echo " (see ${REPLY%.raw}.err): it counts as DISAGREE")"
+}
+
+_open_vote() {   # _open_vote <lead|outside> — what its missing vote needs
+  local X="$X"; [ "$1" = outside ] || X="$OURS"
+  ! _text "$X" || return 0
+  _refused "the $1 vote"
+  if [ "$1:$LEAD_CLI" = lead:claude ]; then echo "Finding $N, round $R, lead: no reply yet. If its call was never started:"; _call_line lead
+  elif _idle; then echo "Finding $N, round $R, $1: it does not run and has no vote. Start it now, in the background:"; _call_line "$1"
+  else echo "Finding $N, round $R, $1: still runs. Wait for its notification."; fi
+}
+
+step_tally() {
+local P=""
+_finding
+_open_vote outside; _open_vote lead
+_text "$X" && _text "$OURS" || exit 0
+[ ! -r "$X.provider" ] || read -r P _ < "$X.provider"
+echo "votes: $LEAD_CLI (lead) and ${P:-none} (outside)"
+if "$KB"/koji-triangulate-review-consensus --names "$LEAD_CLI" "${P:-outside}" "$OURS" "$X"; then
+  echo "LOCKED: finding $N, in round $R. Record the resolution, and who conceded on what evidence."
+elif [ "$R" -lt "$CAP" ]; then echo "SPLIT: finding $N, round $R of $CAP."; _next again
+else echo "STILL SPLIT after $CAP rounds: finding $N goes to the owner, with both positions and the crux."; fi
+}
+
+step_again() {
+_finding
+[ "$R" -lt "$CAP" ] || { echo "ERROR: finding $N had its $CAP rounds: the owner decides it" >&2; exit 1; }
+_text "$X" && _text "$OURS" || { echo "ERROR: round $R of finding $N is not over — run tally" >&2; exit 1; }
+cp "$ASK" "$RUN_DIR/finding-$N-r$((R + 1)).ask" && _mark "$RUN_DIR/finding-$N.round" "$((R + 1))"
+echo "Finding $N, round $((R + 1)): refine the proposed resolution in $RUN_DIR/finding-$N-r$((R + 1)).ask, if the dissent warrants it. Both votes of round $R are added by themselves."
+_next ask
+}
+
+step_finish() {
+local REC P OUTSIDE=""
+"$KB"/koji-keepawake stop "$RUN_DIR/keepawake" || true
+# Who voted, from the records, before they are deleted.
+while IFS= read -r REC; do
+  P=""; read -r P _ < "$REC"
+  case " $OUTSIDE " in *" $P "*) ;; *) OUTSIDE="${OUTSIDE:+$OUTSIDE }$P" ;; esac
+done < <(find "$RUN_DIR" -name 'finding-*-outside.md.provider' 2>/dev/null | sort)
+echo "outside voice(s) on record: ${OUTSIDE:-none — nothing was debated}"
+: > "$RUN_DIR/koji-done"
+"$KB"/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)
+}
+
+STEP="${1:-}"; [ "$#" = 0 ] || shift
+if [ "$STEP" = start ]; then step_start "$@"; exit $?; fi
+case "$STEP:$#:${2:-}" in open:1:|ask:1:|call:2:outside|call:2:lead|tally:1:|again:1:|finish:1:) ;; *) usage ;; esac
+_open_run "koji-plan-votes $STEP" "$1"; shift
+"step_$STEP" "$@"
+exit $?
+}

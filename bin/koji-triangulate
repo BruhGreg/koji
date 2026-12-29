@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# koji-triangulate — /triangulate: one question, two or three voices, in rounds. The lead runs
+# one step at a time and does what the step prints; triangulate/SKILL.md says when. The lead
+# writes the synthesis, and koji-triangulate-persist saves it.
+#
+#   [VAR=value ...] koji-triangulate start       a new run with its first round, the question on stdin; prints RUN_DIR=<folder>
+#   koji-triangulate call   <RUN_DIR> <voice>    one voice: send, wait, keep its position (run it in the background)
+#   koji-triangulate check  <RUN_DIR>            after each notification: is every position there?
+#   koji-triangulate round  <RUN_DIR> [--more]   the next round; --more raises the limit by 2 when it is reached
+#   koji-triangulate finish <RUN_DIR>            who answered, and the cleanup
+#
+# The run folder keeps what a step learns: scope (root, plans, research), question.txt, legs (one
+# outside voice per line: outside is the walk through the order, a name is pinned), stances (the
+# lead's, then the outside one), round, limit, codex-settings (EFFORT|TIMEOUT), agy-model, unattended.
+# Round N: round-N-<voice>.md is a position, and beside it lie the .prompt and the call's files.
+#
+# Variables of start: VOICES=one|both|agy|codex|claude NO_CODEX=1 EFFORT TIMEOUT ROUNDS STANCES=<a>,<b>
+# AGY_MODEL UNATTENDED=1 KEEP=1.
+#
+# Exit: 0 · 1 an error · 2 this call still runs · 78 refused and 79 a broken call: both stop the run.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
+case "$0" in */*) KB="${0%/*}" ;; *) KB=. ;; esac
+KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-triangulate: cannot resolve its own directory" >&2; exit 1; }
+
+usage() { sed -n '/^#   \[VAR/,/^#$/s/^#   //p' "$0" >&2; exit 79; }
+
+source "$KB/koji-steps" || exit 1
+_text() { grep -q '[^[:space:]]' "$1" 2>/dev/null; }   # a file of blanks is no text
+_position() { echo "$RUN_DIR/round-$ROUND-$1.md"; }
+
+step_start() {
+local QUESTION; QUESTION=$(cat)   # on stdin: a backtick or `$` in an argument would run in the shell of the lead
+[ -n "${QUESTION//[[:space:]]/}" ] || { echo "ERROR: no question given" >&2; exit 1; }
+source "$KB/koji-source" koji-detect || exit 1   # PROJECT_ROOT, where every later step runs, and DOCS_PATH
+cd "$PROJECT_ROOT" || exit 1
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
+case "${VOICES:-one}" in agy|codex|claude) ;;   # named by the owner: without it the run stops below
+  *) "$KB"/koji-outside-exec --available > /dev/null 2>&1 || NO_CODEX=1 ;; esac
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/triangulate-XXXXXX") || exit 1
+"$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
+printf 'root=%s\nplans=%s\nresearch=%s\n' "$PROJECT_ROOT" "$DOCS_PATH/plans" "$DOCS_PATH/research" > "$RUN_DIR/scope" || exit 1
+printf '%s\n' "$QUESTION" > "$RUN_DIR/question.txt" || exit 1
+if [ "${NO_CODEX:-0}" = 1 ]; then echo outside > "$RUN_DIR/legs" && : > "$RUN_DIR/lead-only" || exit 1
+else "$KB"/koji-duet-backend outside-legs --voices "${VOICES:-one}" > "$RUN_DIR/legs" || exit 1; fi
+printf '%s|%s\n' "${EFFORT:-xhigh}" "${TIMEOUT:-1800}" > "$RUN_DIR/codex-settings" || exit 1
+[ -z "${AGY_MODEL:-}" ] || printf '%s\n' "$AGY_MODEL" > "$RUN_DIR/agy-model" || exit 1
+if [ "${UNATTENDED:-}" = 1 ]; then : > "$RUN_DIR/unattended" || exit 1; fi
+if [ "${KEEP:-0}" = 1 ] || [ "${UNATTENDED:-}" = 1 ]; then : > "$RUN_DIR/keep" || exit 1; fi   # finish honors it
+case "${STANCES:-}" in '') printf '\n\n' ;; *) printf '%s\n%s\n' "${STANCES%,*}" "${STANCES#*,}" ;; esac > "$RUN_DIR/stances" || exit 1
+echo "${ROUNDS:-1}" > "$RUN_DIR/limit" || exit 1
+
+echo "Question: $QUESTION"
+echo "Round limit: ${ROUNDS:-1}, effort: ${EFFORT:-xhigh}$([ -f "$RUN_DIR/unattended" ] && echo ", unattended")"
+echo "Voices: $LEAD_CLI $(paste -s -d ' ' - < "$RUN_DIR/legs")$([ -f "$RUN_DIR/agy-model" ] && echo " (agy on $(cat "$RUN_DIR/agy-model"))")"
+[ ! -f "$RUN_DIR/lead-only" ] || echo "⚠ no outside voice: only your own voice answers, so this is no triangulation, and the owner is the second perspective"
+# A pinned agy has no next provider, and without bypass no web tools: say so now.
+if grep -qx agy "$RUN_DIR/legs" && [ "$("$KB"/koji-config get agy_bypass 2>/dev/null)" != yes ]; then
+  echo "⚠ agy cannot search the web this run (agy_bypass is off) — its leg may drop out; koji-config set agy_bypass yes enables it"
+fi
+echo "RUN_DIR=$RUN_DIR"
+_open_round 1
+}
+
+# A round begins: every prompt first, its number last. A step that stops before that leaves the round before it.
+_open_round() {   # _open_round <n>
+  local V N=1 NAMES="" PREVIOUS=""
+  if [ "$1" -gt 1 ]; then
+    PREVIOUS=$("$KB"/koji-triangulate-persist positions "$RUN_DIR" "$(($1 - 1))" '#') || exit 1
+  fi
+  ROUND=$1
+  while IFS= read -r V; do N=$((N + 1)); done < "$RUN_DIR/legs"
+  { echo "$LEAD_CLI"; cat "$RUN_DIR/legs"; } > "$RUN_DIR/voices" || exit 1
+  while IFS= read -r V; do _prompt "$V" "$N" "$PREVIOUS" > "$(_position "$V").prompt" || exit 1; done < "$RUN_DIR/voices"
+  if [ -f "$RUN_DIR/lead-only" ]; then
+    printf '## Position\n\n(outside voice unavailable — lead-only triangulation; this is degraded mode, the user is the second perspective)\n' > "$(_position outside)" || exit 1
+    printf 'none - — skipped (NO_CODEX=1)\n' > "$(_position outside).provider" || exit 1   # the saved headings read it
+  fi
+  _mark "$RUN_DIR/round" "$ROUND"
+  echo "Round $ROUND: start every call now, in the background, then return control:"
+  while IFS= read -r V; do _call_line "$V"; done < "$RUN_DIR/voices"
+}
+
+_call_line() {   # _call_line <voice>
+  local F; F=$(_position "$1")
+  ! _text "$F" || return 0
+  if [ "$1:$LEAD_CLI" = claude:claude ]; then echo "  claude: agent general-purpose, model inherit, prompt $F.prompt; write its reply to $F"
+  else echo "  $1: \"$KB/koji-triangulate\" call \"$RUN_DIR\" $1"; fi
+}
+
+_prompt() {   # _prompt <voice> <number of voices> <the last round's positions> — on stdout
+  local V OTHERS="" STANCE LINE=2
+  while IFS= read -r V; do
+    [ "$V" != "$1" ] || continue
+    case "$V" in "$LEAD_CLI") V=$("$KB"/koji-lead name) || return 1 ;; outside) V="an outside model" ;; esac
+    OTHERS="${OTHERS:+$OTHERS and }$V"
+  done < "$RUN_DIR/voices"
+  [ "$1" != "$LEAD_CLI" ] || LINE=1   # an outside voice is never the lead's CLI
+  STANCE=$(sed -n "${LINE}p" "$RUN_DIR/stances")
+  if [ -f "$RUN_DIR/lead-only" ]; then
+    printf 'You are asked one question. The user will read your position and make the call. Argue from your strongest reasoning.\n\n'
+  else printf 'You are one of %s AI voices being asked the same question in parallel. Also answering: %s. Each voice is a different model family, with different training and priors. The user will read every position and synthesize the call — you do NOT need to reach consensus. Argue from your strongest reasoning.\n\n' "$2" "$OTHERS"; fi
+  printf 'QUESTION: %s\nREPOSITORY: %s\n(repo: %s; branch: %s)\n\n' "$(cat "$RUN_DIR/question.txt")" "$PROJECT_ROOT" "$(basename "$PROJECT_ROOT")" "$(git branch --show-current 2>/dev/null || echo unknown)"
+  if [ -n "$STANCE" ]; then
+    printf 'Your assigned stance: argue strongly for the "%s" position. Make the strongest case you can; do not hedge.\n' "$STANCE"
+  else
+    echo 'Pick the angle from which your answer feels most clear — and commit to it. Do not try to cover every consideration; trust the other voices to bring the angles you skip. Bring your strongest reasoning from one viewpoint, not a balanced survey. Do not hedge.'
+  fi
+  [ -z "$3" ] || printf '\nThis is round %s. Every voice'"'"'s round-%s position follows. Defend or revise your position against them, and answer the question each one ends with.\n\n%s\n' "$ROUND" "$((ROUND - 1))" "$3"
+  printf '\nYou may read files in the repo and search the web as needed (community best practice, framework docs, prior art).%s\n' "$([ "$1" != "$LEAD_CLI" ] || echo ' You may start sub-agents for a deep investigation.')"
+  cat <<'TXT'
+
+Output structure (markdown):
+
+## Position
+<your recommendation in one paragraph>
+
+## Reasoning
+<bullet points or short prose, including any evidence from research/code>
+
+## Tradeoffs
+<honest acknowledgment of downsides>
+
+## What I would want the other voices to defend
+<one question or angle you would push the other voices on: it opens the next round, if there is one>
+
+Be specific. The user is the synthesizer: give material to weigh.
+TXT
+}
+
+step_call() {   # step_call <voice>
+  local STATE="" RC MODEL WHO="outside voice" REPLY
+  grep -qxF -- "$1" "$RUN_DIR/voices" && [ "$1:$LEAD_CLI" != claude:claude ] || { echo "FATAL: round $ROUND has no call '$1' ($(paste -s -d ' ' - < "$RUN_DIR/voices"); under Claude Code the claude voice is an Agent call)" >&2; exit 79; }
+  X=$(_position "$1")
+  ! _text "$X" || { echo "Round $ROUND: the position of $1 is there"; return; }
+  _claim
+  if [ "$1" = "$LEAD_CLI" ]; then
+    WHO="the lead's own voice"; REPLY="$X.out"; _lead_call "$WHO"
+    [ -n "$STATE" ] || { _text "$REPLY" && STATE=OK; } || STATE=EMPTY
+  else
+    REPLY="$X.raw"; MODEL=$(cat "$RUN_DIR/agy-model" 2>/dev/null)   # every agy call of the run; empty: agy's own
+    # koji-leg passes 78 and 79 on: a run without that voice is no debate. Nobody stands in for it.
+    { STATE=$(KOJI_AGY_MODEL="$MODEL" "$KB"/koji-leg "$X" --expect prose --root "$PROJECT_ROOT" --leg "$1" --settings "$RUN_DIR/codex-settings" --holder $$ 2>&3); RC=$?; } 3>&1
+    [ "$RC" = 0 ] || exit "$RC"
+  fi
+  case "$STATE" in
+    OK)      cp "$REPLY" "$X.tmp" ;;
+    TIMEOUT) printf '## Position\n(%s timeout — no position available)\n' "$WHO" > "$X.tmp" ;;
+    *)       printf '## Position\n(%s failed to respond)\n' "$WHO" > "$X.tmp" ;;
+  esac && mv "$X.tmp" "$X" || exit 1
+  echo "Round $ROUND: $1 = $STATE$([ "$STATE" = OK ] || echo " (see ${REPLY%.raw}.err): this voice has no position in this round")"
+}
+
+step_check() {
+  local V F OPEN=""
+  while IFS= read -r V; do
+    F=$(_position "$V"); ! _text "$F" || continue
+    OPEN="$OPEN $V"
+    if [ "$V:$LEAD_CLI" = claude:claude ]; then echo "Round $ROUND, claude: no reply yet. If its call was never started:"; _call_line claude; continue; fi
+    X="$F"; _refused "$V"
+    if _idle; then echo "Round $ROUND, $V: it does not run and has no position. Start it now, in the background:"; _call_line "$V"
+    else echo "Round $ROUND, $V: still runs. Wait for its notification."; fi
+  done < "$RUN_DIR/voices"
+  [ -z "$OPEN" ] || exit 0
+  echo "Round $ROUND of $(cat "$RUN_DIR/limit"): every position is there. Read each one, then the synthesis:"
+  "$KB"/koji-triangulate-persist voices "$RUN_DIR" "$ROUND"
+  while IFS= read -r V; do echo "  $(_position "$V")"; done < "$RUN_DIR/voices"
+}
+
+step_round() {   # step_round [--more]
+  local V LIMIT; LIMIT=$(cat "$RUN_DIR/limit")
+  while IFS= read -r V; do
+    _text "$(_position "$V")" || { echo "Round $ROUND is not over: $V has no position. Nothing was changed."; step_check; exit 0; }
+  done < "$RUN_DIR/voices"
+  if [ "$ROUND" -ge "$LIMIT" ]; then
+    [ "${1:-}" = --more ] || { echo "The round limit ($LIMIT) is reached. The owner can raise it by 2: \"$KB/koji-triangulate\" round \"$RUN_DIR\" --more"; exit 0; }
+    _mark "$RUN_DIR/limit" "$((LIMIT + 2))"
+  fi
+  _open_round "$((ROUND + 1))"
+}
+
+step_finish() {
+"$KB"/koji-triangulate-persist voices "$RUN_DIR" || true   # who answered: the records go with the folder
+[ ! -f "$RUN_DIR/keep" ] || echo "Process artifacts kept at: $RUN_DIR"
+: > "$RUN_DIR/koji-done"
+"$KB"/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead
+}
+
+STEP="${1:-}"; [ "$#" = 0 ] || shift
+if [ "$STEP:$#" = start:0 ]; then step_start; exit $?; fi
+case "$STEP:$#:${2:-}" in
+  call:2:?*|check:1:|round:1:|round:2:--more|finish:1:) ;;
+  *) usage ;;
+esac
+_open_run "koji-triangulate $STEP" "$1"; shift
+[ -s "$RUN_DIR/legs" ] && ROUND=$(cat "$RUN_DIR/round") || { echo "ERROR: $RUN_DIR has no round — run state lost; start a new run" >&2; exit 1; }
+"step_$STEP" "$@"
+exit $?
+}

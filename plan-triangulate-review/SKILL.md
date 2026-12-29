@@ -93,22 +93,15 @@ Before any model spend or keep-awake, show a one-time estimate and get one opt-i
 > Hardening `<plan>` with `/plan-eng-review` + per-finding lead↔outside-voice (agy, codex or claude, never your own family) debate.
 > Up to ~`F` findings × 2 voices × ≤3 rounds at `<xhigh|high>` — but **most findings resolve by reading source with zero model calls; only genuinely contentious ones spend.** The outside voice runs serial (~up to 30 min per provider, worst case). Reference run: 4 calls / 2 findings.
 
-`AskUserQuestion` — options: **Proceed (recommended)** / **Lighter (outside voice `high`)** / **Include Outside-Voice red-team** (+1 fresh agent; default OFF for leanness; see Step 4) / **Cancel** (`exit 0`; nothing spawned).
+`AskUserQuestion` — options: **Proceed (recommended)** / **Lighter (outside voice `high`)** (`EFFORT=high TIMEOUT=900` in Step 2) / **Include Outside-Voice red-team** (+1 fresh agent; default OFF for leanness; see Step 4) / **Cancel** (`exit 0`; nothing spawned).
 
 ## Step 2 — Start the review (keep-awake, run dir, then drive plan-eng-review inline)
 
 ```bash
-T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX") || exit 1   # per-finding debate artifacts
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
-if [ "${KEEP:-0}" = "1" ]; then : > "$RUN_DIR/keep"; fi   # finish honors it
-echo "Run dir: $RUN_DIR"   # every later block re-substitutes it
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-keepawake start "$RUN_DIR/keepawake" || true   # once; torn down once in Step 8
-# Persist the RESOLVED codex settings; every dispatch runs in a fresh shell and
-# restores them from here. Agent sets EFFORT=high TIMEOUT=900 BEFORE this block
-# when the user picked "Lighter".
-printf '%s|%s\n' "${EFFORT:-xhigh}" "${TIMEOUT:-1800}" > "$RUN_DIR/codex-settings"
-printf '0\n' > "$RUN_DIR/finding-n"   # the count of DEBATED findings (file naming); each block is a fresh shell, so it lives in a file
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes start
 ```
+
+It prints `RUN_DIR=<folder>` and keeps the machine awake until Step 8. Put `EFFORT`, `TIMEOUT` or `KEEP=1` (keep the run folder) before the command. Every later step takes that folder: **do what it prints.** Exit 78 or 79 of any step stops the run: no cross-model vote is possible, so record no vote, and never put a reviewer of your own family in its place.
 
 Keep these running counters in your head for the report + log: **`TRIAGED`** (every finding surfaced, any bucket), **`DEBATED`** (went to a vote), **`STILL_SPLIT`** (hit the round cap), **`UNRESOLVED`** (still-splits you left open at escalation — usually 0, since escalation resolves them).
 
@@ -138,14 +131,10 @@ Count every finding you triage in **`TRIAGED`** (any bucket) — it feeds the re
 A debate is a vote on a **single proposed resolution**, not an open-ended "what do you think." This is load-bearing: without a shared proposition, two voices can both say "AGREE" while meaning *different* fixes. So FIRST commit to the **proposed resolution** you'd lock (from your triage read), then ask both voices to vote on exactly that.
 
 ```bash
-: "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
-FINDING_N=$(cat "$RUN_DIR/finding-n" 2>/dev/null)
-case "$FINDING_N" in ''|*[!0-9]*|0?*) echo "ERROR: $RUN_DIR/finding-n is missing, empty or not a number (plain decimal, no leading zero) — run state lost; restarting at 1 would overwrite debate 1's files"; exit 1 ;; esac
-FINDING_N=$((FINDING_N + 1)); printf '%s\n' "$FINDING_N" > "$RUN_DIR/finding-n" || { echo "ERROR: could not write $RUN_DIR/finding-n"; exit 1; }   # once per debate, here only; later blocks of the debate re-read the file
-ROUND=1   # ROUND floors the per-round filenames so a re-debate never reads round 1's stale files
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes open "$RUN_DIR"
 ```
 
-Build each voice's prompt with the **big-picture lens** baked in **from finding #1** (derive the downstream phases by reading the plan's roadmap):
+Write the text of this finding to the file that it names, with the Write tool. The **big-picture lens** is in it **from finding #1** (derive the downstream phases by reading the plan's roadmap):
 
 ```
 FINDING: <plan-eng-review's finding>
@@ -157,95 +146,38 @@ BIG-PICTURE LENS: this plan ships in phases. Downstream phases (from the plan):
 - <…enumerate the named downstream phases…>
 Does any downstream phase ABSORB this decision (make it moot) or FLIP it (force a
 different shape)? Address this explicitly in your reasoning.
-
-Close with EXACTLY one line — a vote on the PROPOSED RESOLUTION above:
-  VERDICT: AGREE      (you support the proposed resolution as written), or
-  VERDICT: DISAGREE   (you do not — name the alternative you would take)
-Then one paragraph: your reasoning + the crux.
 ```
-
-Later blocks of this debate re-read `$RUN_DIR/finding-n`; only the block above increments it.
-
-Dispatch both voices in parallel, backgrounded, each to its own file:
-
-- **Your own voice** — `Agent` tool, `run_in_background: true`, `general-purpose`. When it returns, **you (the main agent) write its full output to `$RUN_DIR/finding-$FINDING_N-r$ROUND-$LEAD_CLI.md`** via the Write tool — the subagent does not write the file. `LEAD_CLI` is `koji-lead cli` (`claude`, `codex` or `agy`). The outside voice's file is always `-outside.md`, so the two files never share a name, whoever leads or answers.
-- **outside voice** (the outside_order walk) — embedded bash, `run_in_background: true` (the canonical koji dispatch via `bin/koji-outside-exec` — prompt on stdin as a regular file, deadline enforced by `bin/koji-timeout`, the provider order walked inside; the record says who voted):
 
 ```bash
-# Fresh shell: these come from earlier blocks and are EMPTY here unless the
-# agent re-substitutes them. Unset, they do not fail — they build a prompt with
-# a hole in it, or write output to the wrong path, and the reviewer's honest
-# answer to the wrong question then classifies as a clean pass.
-: "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
-: "${PROJECT_ROOT:?PROJECT_ROOT unset — koji-detect assigns, never exports; re-source it in this block}"
-: "${OUTSIDE_PROMPT:?OUTSIDE_PROMPT unset — re-substitute it in this block}"
-FINDING_N=$(cat "$RUN_DIR/finding-n" 2>/dev/null) || { echo "ERROR: $RUN_DIR/finding-n is missing — no debate was started"; exit 1; }   # this debate's number: re-read, never increment
-case "$FINDING_N" in ''|0|*[!0-9]*|0?*) echo "ERROR: $RUN_DIR/finding-n is missing, empty or not a number (plain decimal, no leading zero) — no debate was started"; exit 1 ;; esac   # 010 is 8 in bash, 10 in zsh
-: "${ROUND:?ROUND unset — re-substitute it in this block}"
-# Restore the pair Step 1 resolved, never re-default it here: these are not
-# exported, so re-defaulting turns a user's "Lighter" high/900 back into
-# xhigh/1800 — raising effort and doubling the deadline against their choice.
-# $CF first: it is where every guard below records its terminal status, so a
-# guard that names it before it is assigned writes 79 to ./.exit in the agent's
-# CWD and the collector finds nothing where it looks.
-CF="$RUN_DIR/finding-$FINDING_N-r$ROUND-outside.md"   # the outside slot, whichever CLI answers
-IFS='|' read -r EFFORT TIMEOUT < "$RUN_DIR/codex-settings" \
-  || exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort "$CF.exit" 79 "cannot read the run's codex settings — effort/timeout unresolved"
-# $OUTSIDE_PROMPT = the finding + options + proposed resolution + lens + the
-# VERDICT-closing instruction above.
-# Prompt to a file, then the outside voice reads it from stdin — a prompt on argv
-# can exceed the argv ceiling; printf is a builtin and has no such limit.
-printf '%s\n' "$OUTSIDE_PROMPT" > "$CF.prompt"
-
-# --expect verdict: a vote without a VERDICT line moves to the next provider.
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$CF.provider" --expect verdict \
-  < "$CF.prompt" > "$CF.raw" 2> "$CF.err"
-CE=$?; echo "$CE" > "$CF.exit"
-# Exit 78 is a refusal, NOT a reviewer failure: stop the run, report
-# missing coverage, and do not substitute a reviewer of your own family. An `if` block, not
-# `[ ... ] && ...`: as the last command of the block the && form returns 1 on a
-# SUCCESSFUL review, so the harness would report every good dispatch as failed.
-# Only a CLEAN exit is a real vote. Timeout (124) or any nonzero → DISAGREE, so a
-# half-finished "AGREE" can NEVER auto-lock. (Copy raw only on success.)
-# 78 and 79 are the exceptions: neither is a vote at all, and a DISAGREE for
-# either would read as a real cross-model objection and drive another round.
-if [ "$CE" = "78" ]; then
-  echo "FATAL: dispatch refused (exit 78, reason above) — no cross-model vote possible. Stop the run; do not record a vote." >&2
-  exit 78
-elif [ "$CE" = "79" ]; then
-  echo "FATAL: the outside-voice dispatch block was malformed — no call was made. Fix the block; do not record a vote." >&2
-  exit 79
-fi
-sed 's/^/outside voice: /' "$CF.provider" 2>/dev/null || echo "outside voice: (no record)"
-if [ "$CE" = "0" ]; then
-  cp "$CF.raw" "$CF"
-else
-  printf 'VERDICT: DISAGREE\n(outside voice exit %s — failed/timeout, not a real vote)\n' "$CE" > "$CF"
-fi
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes ask "$RUN_DIR"
 ```
+
+It makes both prompts from that text (it adds the vote itself: the reasoning, then one `VERDICT:` line) and prints the two calls. Start both in the background, before you return control:
+
+- **`lead: agent …`** (your own voice, under Claude Code) → the `Agent` tool, `run_in_background: true`, `general-purpose`, `prompt`: `Read <the printed prompt file>: it is your whole task.` When it returns, **you** write its full output to the printed file with the Write tool. If it failed, start it once more; if it fails again, write `VERDICT: DISAGREE` and `(the lead's vote failed, not a real vote)` there.
+- **every other line** → the printed command, with `run_in_background: true`:
+
+  ```bash
+  "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes call "$RUN_DIR" outside
+  ```
+
+  Under a Codex or agy lead your own vote is `call "$RUN_DIR" lead`: start both in one shell call and `wait` for them ([agent-leads.md](../references/agent-leads.md)).
+
+A vote that timed out, failed or has no `VERDICT:` line is kept as `DISAGREE`: a half-finished "AGREE" can never lock.
 
 ### Step 3b — Consensus, rounds, the cap
 
-When BOTH voice files exist, check consensus (the `VERDICT:` parse is render-unsafe, so it lives in `bin/`):
+After each notification:
 
 ```bash
-: "${RUN_DIR:?RUN_DIR unset — re-substitute it in this block}"
-FINDING_N=$(cat "$RUN_DIR/finding-n" 2>/dev/null) || { echo "ERROR: $RUN_DIR/finding-n is missing — no debate was started"; exit 1; }   # this debate's number: re-read, never increment
-case "$FINDING_N" in ''|0|*[!0-9]*|0?*) echo "ERROR: $RUN_DIR/finding-n is missing, empty or not a number (plain decimal, no leading zero) — no debate was started"; exit 1 ;; esac   # 010 is 8 in bash, 10 in zsh
-: "${ROUND:?ROUND unset — re-substitute it in this block}"
-LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1
-OUT="$RUN_DIR/finding-$FINDING_N-r$ROUND-outside.md"
-P=""; if [ -r "$OUT.provider" ]; then read -r P _ < "$OUT.provider"; fi   # who answered the outside slot
-echo "votes: $LEAD_CLI (lead) and ${P:-none} (outside)"
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-review-consensus --names "$LEAD_CLI" "${P:-outside}" \
-  "$RUN_DIR/finding-$FINDING_N-r$ROUND-$LEAD_CLI.md" "$OUT"
-# exit 0 → both AGREE on the proposed resolution → auto-lock it
-# exit 1 → split → another round (if ROUND < cap) or escalate (if at the cap)
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes tally "$RUN_DIR"
 ```
+
+It says which vote is still out, or who voted and the result: `LOCKED`, `SPLIT` or `STILL SPLIT`.
 
 - **`consensus (both AGREE) auto-locks`** the proposed resolution — no per-finding prompt. Record the locked decision + any concession (who conceded, on what evidence). `DEBATED=$((DEBATED+1))`.
 - **`hard round cap = 3`** — no user-extendable hatch (unlike lone `/triangulate`). Most findings settle in round 1.
-- **Round 2/3** — bump `ROUND=$((ROUND + 1))` FIRST, so this round writes fresh `-r$ROUND-` files and the consensus check reads *this* round's pair, never round 1's. Then refine the proposed resolution if the dissent warrants, and re-dispatch both voices with each one's prior output verbatim + the other's + the close: **"Either (a) prove your position with a concrete scenario, (b) concede now and say so plainly, or (c) propose a new test that genuinely decides it. Be honest — if the other voice is right, say so."** A generic "argue again" does not produce clean concessions; this close does.
+- **`SPLIT` → round 2/3**: `koji-plan-votes again "$RUN_DIR"`, as `tally` prints it. Refine the proposed resolution in the file that it names, if the dissent warrants it, then `ask` again. The step gives each voice both votes of the last round and the close that produces clean concessions: prove your position with a concrete scenario, concede now and say so plainly, or propose a new test that decides it.
 - **Still split at the cap** → `STILL_SPLIT=$((STILL_SPLIT+1))`; escalate (a permitted AUQ): present both positions + the crux; the user picks. **If no AskUserQuestion is callable here** (headless host), do not auto-pick — this is BLOCKED exactly like Step 6's no-AUQ path: write nothing, log nothing, go to Step 8. The user's pick *resolves* the finding (not unresolved); only bump `UNRESOLVED` if they explicitly leave it open.
 
 Then return to plan-eng-review's next finding.
@@ -285,7 +217,7 @@ per-finding lead + outside-voice (<provider(s), e.g. agy>) debate (via /plan-tri
 - <finding> — <lead pos> vs <provider pos> after 3 rounds; you picked <…>.
 ```
 
-`<provider>` is the voter named in that vote's `outside voice:` line (its record, printed by the dispatch block): `agy`, `codex` or `claude`. Read it while the run dir exists — the erratum is written in Step 7, before Step 8 deletes `$RUN_DIR`.
+`<provider>` is the outside voter that `tally` named in its `votes:` line: `agy`, `codex` or `claude`.
 
 ## Step 6 — Ratify (the single end-of-run AUQ)
 
@@ -330,21 +262,13 @@ fi
 
 ## Step 8 — Cleanup + report
 
+On EVERY way out (ratify, discard, BLOCKED, escalation), once:
+
 ```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-keepawake stop "$RUN_DIR/keepawake" || true   # once, on EVERY exit path (ratify, discard, BLOCKED, escalation)
-# The report's "Outside:" line — who voted, from the vote records, read before
-# they are deleted (`read`, not awk — render-safe). find, not a glob: zsh aborts
-# the block on a glob with no match (a run that debated nothing), which would
-# skip the cleanup below.
-OUTSIDE=""
-while IFS= read -r rec; do
-  P=""; read -r P _ < "$rec"
-  case " $OUTSIDE " in *" $P "*) ;; *) OUTSIDE="${OUTSIDE:+$OUTSIDE }$P" ;; esac
-done < <(find "$RUN_DIR" -name 'finding-*-outside.md.provider' 2>/dev/null)
-echo "outside voice(s) on record: ${OUTSIDE:-none — nothing was debated}"
-: > "$RUN_DIR/koji-done"
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scratch finish "$RUN_DIR" || true   # prints one line: show it to the lead (keep: it removes nothing)
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes finish "$RUN_DIR"
 ```
+
+It releases the machine, prints who voted, for the report, and removes the run folder.
 
 ```
 plan-triangulate-review: <ratified | discarded | BLOCKED | concerns>
@@ -380,7 +304,7 @@ Reference run: **4 model calls / 2 findings**. If a run spawns tens of agents, i
 |---|---|---|
 | gstack or an outside voice absent | a hard dependency is missing | Preamble probes both and exits 0 (before keep-awake), pointing the user at the missing one. |
 | Every finding goes to debate | triage discipline lost | The fan-out regression. Refute/record-solo by reading source; debate only what you can't settle or that flips a locked decision. |
-| The outside voice exits 124 at a finding | xhigh ran past 30 min (each provider in the order gets the full deadline) | The dispatch writes `VERDICT: DISAGREE` on any nonzero exit, so it can't auto-lock; another round or escalate. Opt down to `high`. |
+| The outside voice exits 124 at a finding | xhigh ran past 30 min (each provider in the order gets the full deadline) | The vote is kept as `VERDICT: DISAGREE`, so it can't auto-lock; another round or escalate. Opt down to `high`. |
 | Two voices "both AGREE" but meant different fixes | no shared proposition | Can't happen here — both vote on ONE proposed resolution; AGREE means agreement on that exact call. |
 | `/ship` dashboard doesn't show the review | didn't log explicitly | koji must emit `gstack-review-log` itself, once, with `via` (Step 7b) — driving plan-eng-review inline does NOT auto-log for a non-plan-mode run. |
 | Research persistence errors on a new topic | `decisions-merge` needs an existing target | Step 7c creates the topic file (frontmatter + `## Decisions`) before merging. |
@@ -392,4 +316,4 @@ Reference run: **4 model calls / 2 findings**. If a run spawns tens of agents, i
 - `/triangulate` — the pure single-question debate engine; this skill reuses its **method** + `bin/` persistence (`koji-triangulate-persist`), not the skill itself.
 - `/duet-impl` — consumes the erratum's absorption list.
 - Autonomy principle: [../references/agent-autonomy.md](../references/agent-autonomy.md).
-- Drift canary: `bin/koji-selfcheck`. Consensus helper: `bin/koji-triangulate-review-consensus`.
+- Drift canary: `bin/koji-selfcheck`. The vote steps: `bin/koji-plan-votes` (it reads both votes with `bin/koji-triangulate-review-consensus`).

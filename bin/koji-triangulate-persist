@@ -36,8 +36,19 @@
 #       <heading> is a run of `#`. Exit 1 and print nothing when the legs file or
 #       a position file is missing, so a save never writes half a section.
 #
-#   koji-triangulate-persist voices <run-dir>
-#       One line per round and leg, `round <n> outside voice: <provider> <effort>`,
+#   koji-triangulate-persist save <run-dir> new plans/<slug>.md | research/<slug>.md
+#   koji-triangulate-persist save <run-dir> topic <slug> [<headline>]
+#   koji-triangulate-persist save <run-dir> into <doc>
+#       /triangulate Step 5: keep the synthesis (<run-dir>/synthesis.md) with every voice's position
+#       of the last round. `new` is a file of its own, never over another one (-2, -3, …).
+#       `plans/` and `research/` name the kind, not a subfolder; without a slug (`plans/`) the
+#       question gives one. `topic` puts a dated section on top of the "## Decisions" of
+#       research/<slug>.md, and makes that file when it is gone. `into` adds a section at the end of
+#       an existing doc under the project's plans or research folder, and nowhere else. A path that
+#       leaves those folders, a missing synthesis or a missing position: exit 1, nothing written.
+#
+#   koji-triangulate-persist voices <run-dir> [<round>]
+#       One line per round (or for that round) and leg, `round <n> outside voice: <provider> <effort>`,
 #       for the report — read before the run dir is deleted.
 #
 #       <provider>: a pinned leg (agy, codex, claude) names its own family, also when it
@@ -53,7 +64,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: koji-triangulate-persist {slug|decisions-merge|emit-frontmatter|positions|voices} ..." >&2
+  echo "Usage: koji-triangulate-persist {slug|decisions-merge|emit-frontmatter|positions|voices|save} ..." >&2
 }
 
 # _legs <run-dir> — the run's outside legs into LEGS; exit 1 when unknown.
@@ -107,9 +118,9 @@ case "$cmd" in
     ;;
 
   voices)
-    run="${2:?Usage: koji-triangulate-persist voices <run-dir>}"
+    run="${2:?Usage: koji-triangulate-persist voices <run-dir> [<round>]}"
     _legs "$run"; _lead
-    n=1
+    n="${3:-1}"
     while :; do
       seen=0; [ -e "$run/round-$n-$LEAD.md" ] && seen=1
       for leg in "${LEGS[@]}"; do [ -e "$run/round-$n-$leg.md.provider" ] && seen=1; done
@@ -118,8 +129,75 @@ case "$cmd" in
         _who "$leg" "$run/round-$n-$leg.md.provider"
         printf 'round %s outside voice: %s %s\n' "$n" "$WHO" "$EFF"
       done
+      [ -z "${3:-}" ] || break
       n=$((n + 1))
     done
+    ;;
+
+  save)
+    run="${2:?Usage: koji-triangulate-persist save <run-dir> new|topic|into <target>}"
+    how="${3:-}"; target="${4:-}"
+    case "$how:$#" in new:4|topic:4|topic:5|into:4) ;; *) usage; exit 2 ;; esac
+    [ -s "$run/scope" ] && [ -s "$run/question.txt" ] && round=$(cat "$run/round" 2>/dev/null) || { echo "ERROR: $run is no run of /triangulate — nothing written" >&2; exit 1; }
+    grep -q '[^[:space:]]' "$run/synthesis.md" 2>/dev/null || { echo "ERROR: $run/synthesis.md is missing or empty: write the synthesis there first. Nothing was written." >&2; exit 1; }
+    plans=$(sed -n 's/^plans=//p' "$run/scope"); research=$(sed -n 's/^research=//p' "$run/scope"); root=$(sed -n 's/^root=//p' "$run/scope")
+    question=$(tr '\n' ' ' < "$run/question.txt" | sed 's/ *$//'); today=$(date +%Y-%m-%d)
+    # Everything is read before anything is written: a save never leaves half a section.
+    h='###'; [ "$how" != topic ] || h='####'
+    pos=$("$0" positions "$run" "$round" "$h") || exit 1
+    synthesis=$(cat "$run/synthesis.md")
+    details=$(printf '<details><summary>Voice positions</summary>\n\n%s\n\n</details>' "$pos")
+
+    if [ "$how" = into ]; then
+      # The path may come from the lead's own reading: it is checked, not trusted. Dots go first, then
+      # the real folder decides, so a linked folder does not lead to another file of the repo.
+      case "$target" in /*|[A-Za-z]:*) doc="$target" ;; *) doc="$root/$target" ;; esac
+      ok=1; case "$doc" in *"/.."*|*"/./"*|*"/.") ok=0 ;; esac
+      [ "$ok" = 1 ] && [ -f "$doc" ] || { echo "ERROR: '$target' is not an existing doc of the plans or research folder. Nothing was written." >&2; exit 1; }
+      doc="$(cd "$(dirname "$doc")" && pwd -P)/$(basename "$doc")"; ok=0
+      for dir in "$plans" "$research"; do
+        dir=$(cd "$dir" 2>/dev/null && pwd -P) || continue
+        case "$doc" in "$dir"/*) ok=1 ;; esac
+      done
+      [ "$ok" = 1 ] || { echo "ERROR: '$target' is not under $plans or $research (it is $doc). Nothing was written." >&2; exit 1; }
+      printf '\n\n---\n\n## Triangulated decision: %s — %s\n\n%s\n\n%s\n' "$today" "$question" "$synthesis" "$details" >> "$doc" || { echo "ERROR: could not write $doc" >&2; exit 1; }
+      echo "Folded synthesis into: $doc"; exit 0
+    fi
+
+    if [ "$how" = topic ]; then
+      case "$target" in ''|*/*|*..*) echo "ERROR: '$target' is no slug of a research file. Nothing was written." >&2; exit 1 ;; esac
+      doc="$research/${target%.md}.md"
+      if [ -f "$doc" ]; then
+        section=$(mktemp "${TMPDIR:-/tmp}/triangulate-decsec-XXXXXX") || exit 1
+        printf '\n### %s — %s\n\n%s\n\n%s\n' "$today" "${5:-$question}" "$synthesis" "$details" > "$section" || exit 1
+        rc=0; "$0" decisions-merge "$doc" "$section" || rc=$?
+        rm "$section"
+        [ "$rc" = 0 ] || { echo "ERROR: $doc was NOT updated (see the message above)" >&2; exit 1; }
+        echo "Research appended: $doc (## Decisions)"; exit 0
+      fi
+      echo "WARN: $doc is gone — the synthesis gets a new file"; target="research/${target%.md}.md"
+    fi
+
+    case "$target" in
+      plans/*)    kind=plan;     dir="$plans" ;;
+      research/*) kind=research; dir="$research" ;;
+      *) echo "ERROR: the target must be plans/<slug>.md or research/<slug>.md. Nothing was written." >&2; exit 1 ;;
+    esac
+    slug="${target#*/}"
+    case "$slug" in
+      '') slug=$("$0" slug "$question") ;;
+      */*) echo "ERROR: no subfolders: use a flat <slug>.md. Nothing was written." >&2; exit 1 ;;
+      .*) echo "ERROR: '$slug' is no file name. Nothing was written." >&2; exit 1 ;;
+      *.md) slug="${slug%.md}" ;;
+      *) echo "ERROR: the target must end in .md. Nothing was written." >&2; exit 1 ;;
+    esac
+    mkdir -p "$dir" || exit 1
+    doc="$dir/$slug.md"; n=2
+    while [ -e "$doc" ]; do doc="$dir/$slug-$n.md"; n=$((n + 1)); done
+    { "$0" emit-frontmatter "$kind"
+      printf '<!-- triangulated decision from /triangulate -->\n\n# %s\n\n## Synthesis\n\n%s\n\n## Voice positions\n\n%s\n' "$question" "$synthesis" "$pos"
+    } > "$doc" || { echo "ERROR: could not write $doc" >&2; exit 1; }
+    echo "Saved synthesis to: $doc"
     ;;
 
   slug)

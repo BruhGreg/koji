@@ -1,157 +1,118 @@
 #!/usr/bin/env bash
-# tests/cases/plan-triangulate-votes.sh — /plan-triangulate-review's vote blocks,
-# cut from its SKILL.md and run as an agent would (bash and zsh): the outside
-# dispatch writes finding-N-rR-outside.md, the consensus reads the lead's own file
-# (finding-N-rR-<lead cli>.md) next to it. Under a Codex lead the two votes must
-# never share one file, or the consensus would lock on a single vote.
-
+# tests/cases/plan-triangulate-votes.sh — /plan-triangulate-review's votes (bin/koji-plan-votes),
+# with a fake koji-outside-exec and koji-lead-exec. The outside vote is finding-N-rR-outside.md and
+# the lead's own finding-N-rR-<lead cli>.md: under a Codex lead the two must never share one file,
+# or the consensus would lock on a single vote.
+export PATH="$(_clean_sys_path)"
 SKILL="$KOJI/plan-triangulate-review/SKILL.md"
 
-_cut() {   # _cut <text inside the block> <out> [stub dir]: helpers → this checkout; koji-outside-exec → <stub dir>
-  python3 -I - "$SKILL" "$1" "$2" "${3:-}" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index(sys.argv[2]); j = s.rindex("```bash\n", 0, i) + len("```bash\n"); k = s.index("\n```", i)
-b = s[j:k]
-if sys.argv[4]:
-    b = b.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-outside-exec", '"' + sys.argv[4] + '"/koji-outside-exec')
-open(sys.argv[3], "w").write(b.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
-PY
-}
-
-_vote() {   # _vote <shell> <lead marker VAR=value|-> <lead verdict> <outside verdict> → RC, OUT; run dir $R
-  local sh="$1" marker="$2" lead
-  R="$TMP/run"; rm -rf "$R" "$TMP/stub"; mkdir -p "$R" "$TMP/stub"
-  cat > "$TMP/stub/koji-outside-exec" <<STUB
-#!/usr/bin/env bash
-cat > /dev/null; printf 'agy xhigh — ok\n' > "\$4"; printf 'VERDICT: $4\n'
-STUB
-  chmod +x "$TMP/stub/koji-outside-exec"
-  printf 'xhigh|1800\n' > "$R/codex-settings"; printf '1\n' > "$R/finding-n"
-  _cut 'OUTSIDE_PROMPT:?' "$TMP/dispatch.sh" "$TMP/stub"
-  _cut 'koji-triangulate-review-consensus --names' "$TMP/consensus.sh"
-  local envs=(); [ "$marker" = - ] || envs=("$marker")
-  lead=$(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY \
-    KOJI_STATE_DIR="$TMP/state" ${envs[@]+"${envs[@]}"} "$KOJI/bin/koji-lead" cli)
-  RC=0; OUT=$( env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY \
-    KOJI_STATE_DIR="$TMP/state" ${envs[@]+"${envs[@]}"} KOJI="$KOJI" RUN_DIR="$R" PROJECT_ROOT="$TMP" \
-    OUTSIDE_PROMPT="the finding" FINDING_N=1 ROUND=1 "$sh" "$TMP/dispatch.sh" 2>&1 ) || RC=$?
-  assert_exit 0 "$RC" "$sh dispatch: $OUT"
-  printf 'VERDICT: %s\n' "$3" > "$R/finding-1-r1-$lead.md"   # the lead's vote, written by the agent
-  RC=0; OUT=$( env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u KOJI_LEAD_FAMILY \
-    KOJI_STATE_DIR="$TMP/state" ${envs[@]+"${envs[@]}"} KOJI="$KOJI" RUN_DIR="$R" FINDING_N=1 ROUND=1 \
-    "$sh" "$TMP/consensus.sh" 2>&1 ) || RC=$?
-  LEAD="$lead"
-}
-
 _each_shell() { local sh; for sh in bash zsh; do command -v "$sh" >/dev/null 2>&1 && "$@" "$sh"; done; }
-
-_codex_lead() {
-  _vote "$1" CODEX_THREAD_ID=t1 AGREE AGREE
-  assert_eq codex "$LEAD"
-  [ -f "$R/finding-1-r1-codex.md" ] && [ -f "$R/finding-1-r1-outside.md" ]; assert_exit 0 $? "$1: two vote files"
-  assert_exit 0 "$RC" "$1: $OUT"
-  assert_contains "votes: codex (lead) and agy (outside)" "$OUT" "$1: the line names who voted"
-  assert_contains "consensus: both AGREE" "$OUT" "$1"
-  # a split names both sides, the lead's CLI and the provider that answered
-  _vote "$1" CODEX_THREAD_ID=t1 AGREE DISAGREE
-  assert_exit 1 "$RC" "$1: a DISAGREE never locks"
-  assert_contains "split: codex=AGREE agy=DISAGREE" "$OUT" "$1"
-}
-test_under_a_codex_lead_the_two_votes_are_two_files() { _each_shell _codex_lead; }
-
-_claude_lead() {
-  _vote "$1" - AGREE AGREE
-  assert_eq claude "$LEAD"
-  [ -f "$R/finding-1-r1-claude.md" ] && [ -f "$R/finding-1-r1-outside.md" ]; assert_exit 0 $? "$1: the 0.15 lead name is unchanged"
-  assert_contains "consensus: both AGREE" "$OUT" "$1"
-}
-test_under_a_claude_lead_the_leads_file_keeps_its_0_15_name() { _each_shell _claude_lead; }
-
-_agy_lead() {
-  _vote "$1" ANTIGRAVITY_CONVERSATION_ID=c1 AGREE AGREE
-  assert_eq agy "$LEAD"
-  [ -f "$R/finding-1-r1-agy.md" ] && [ -f "$R/finding-1-r1-outside.md" ]; assert_exit 0 $? "$1: an agy lead and an agy answer stay two files"
-  assert_contains "consensus: both AGREE" "$OUT" "$1"
-}
-test_under_an_agy_lead_the_two_votes_are_two_files() { _each_shell _agy_lead; }
-
-test_the_provider_scan_reads_the_outside_records() {
-  _cut "finding-*-outside.md.provider" "$TMP/scan.sh"
-  R="$TMP/run"; rm -rf "$R"; mkdir -p "$R"
-  printf 'agy xhigh — ok\n' > "$R/finding-1-r1-outside.md.provider"
-  printf 'codex xhigh — ok\n' > "$R/finding-2-r1-outside.md.provider"
-  assert_eq "outside voice(s) on record: agy codex" "$(RUN_DIR="$R" KEEP=1 bash "$TMP/scan.sh" | grep '^outside voice')"
-}
-
-# 0.16: the run dir is snapped at setup, KEEP=1 writes the keep file, the end finishes it.
-_setup_ptr() {   # _setup_ptr <shell> [VAR=value…] → R: the run dir Step 1 made
-  local sh="$1"; shift
-  _cut 'ptr-XXXXXX' "$TMP/setup.sh"
-  sed -i.bak 's|^.*koji-keepawake start.*$|:|' "$TMP/setup.sh"   # no caffeinate in a test
-  mkdir -p "$TMP/t"; rm -rf "$TMP/t"/ptr-*
-  env KOJI="$KOJI" TMPDIR="$TMP/t" KOJI_STATE_DIR="$TMP/state" "$@" "$sh" "$TMP/setup.sh" > "$TMP/out" 2>&1
-  R=$(ls -d "$TMP/t"/ptr-* | head -n1)
-}
-_setup_snaps() {
-  _setup_ptr "$1"
-  [ -s "$R/snapshot" ] && [ -d "$R/work" ]; assert_exit 0 $? "$1: a snapshot and work/"
-  assert_file_contains "koji-scratch: your own files go in" "$TMP/out" "$1: snap's line is shown"
-  [ ! -e "$R/keep" ]; assert_exit 0 $? "$1: no keep file by default"
-  _setup_ptr "$1" KEEP=1
-  [ -f "$R/keep" ]; assert_exit 0 $? "$1: KEEP=1 writes the keep file"
-}
-test_step_1_snaps_the_run_dir_and_keep_writes_the_keep_file() { _each_shell _setup_snaps; }
-
-_end_finishes() {
-  _setup_ptr "$1"
-  _cut 'finding-*-outside.md.provider' "$TMP/end.sh"
-  sed -i.bak 's|^.*koji-keepawake stop.*$|:|' "$TMP/end.sh"
-  local out; out=$(env KOJI="$KOJI" RUN_DIR="$R" KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/t" "$1" "$TMP/end.sh" 2>&1)
-  [ ! -e "$R" ]; assert_exit 0 $? "$1: koji-done, then finish removed the run dir: $out"
-  assert_contains "koji cleanup:" "$out" "$1: finish's line"
-  _setup_ptr "$1" KEEP=1
-  out=$(env KOJI="$KOJI" RUN_DIR="$R" KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/t" "$1" "$TMP/end.sh" 2>&1)
-  [ -d "$R" ] && [ -f "$R/koji-done" ]; assert_exit 0 $? "$1: a kept run survives finish, marked done: $out"
-}
-test_step_8_finishes_the_run_and_a_kept_run_survives() { _each_shell _end_finishes; }
-
-# 0.16: each block is a fresh shell, so the debate number lives in a file: two debates, two numbers.
-_debates_count() {
-  _cut 'once per debate, here only' "$TMP/debate.sh"
-  R="$TMP/run"; rm -rf "$R"; mkdir -p "$R"
-  _cut 'printf '"'"'0\n'"'"' > "$RUN_DIR/finding-n"' "$TMP/init.sh"
-  sed -i.bak 's|^.*koji-keepawake start.*$|:|' "$TMP/init.sh"
-  printf '0\n' > "$R/finding-n"
-  env KOJI="$KOJI" RUN_DIR="$R" "$1" "$TMP/debate.sh"; assert_eq 1 "$(cat "$R/finding-n")" "$1: the first debate is 1"
-  env KOJI="$KOJI" RUN_DIR="$R" "$1" "$TMP/debate.sh"; assert_eq 2 "$(cat "$R/finding-n")" "$1: the second debate is 2, not 1 again"
-  printf 'VERDICT: AGREE\n' > "$R/finding-2-r1-codex.md"; [ ! -e "$R/finding-1-r1-codex.md" ]; assert_exit 0 $? "$1: no overwrite of debate 1"
-}
-test_two_debates_get_two_numbers() { _each_shell _debates_count; }
-
-# 0.16: a lost or damaged counter stops the run; it never restarts at 1 over debate 1's files.
-_counter_damaged() {
-  _cut 'once per debate, here only' "$TMP/debate.sh"
-  R="$TMP/run"; local how rc out
-  for how in missing empty text zero; do
-    rm -rf "$R"; mkdir -p "$R"; printf 'VERDICT: AGREE\n' > "$R/finding-1-r1-codex.md"
-    case "$how" in empty) : > "$R/finding-n" ;; text) printf 'abc\n' > "$R/finding-n" ;; zero) printf '010\n' > "$R/finding-n" ;; esac
-    rc=0; out=$(env KOJI="$KOJI" RUN_DIR="$R" "$1" "$TMP/debate.sh" 2>&1) || rc=$?
-    if [ "$rc" -ne 0 ]; then _ok; else _fail "$1 $how: the counter did not stop the block"; fi
-    assert_contains "finding-n is missing, empty or not a number" "$out" "$1 $how"
-    assert_contains "VERDICT: AGREE" "$(cat "$R/finding-1-r1-codex.md")" "$1 $how: debate 1 is untouched"
-    [ "$how" = missing ] && { [ ! -e "$R/finding-n" ]; assert_exit 0 $? "$1: nothing written for a missing counter"; }
-  done
-  rm -rf "$R"; mkdir -p "$R"; printf '4\n' > "$R/finding-n"; chmod 444 "$R/finding-n"
-  if [ -w "$R/finding-n" ]; then _ok   # running as root: a read-only file still writes
-  else
-    rc=0; out=$(env KOJI="$KOJI" RUN_DIR="$R" "$1" "$TMP/debate.sh" 2>&1) || rc=$?
-    if [ "$rc" -ne 0 ]; then _ok; else _fail "$1: a failed write-back did not stop the block"; fi
-    assert_contains "could not write" "$out" "$1 write-back"
+_new() {   # _new [VAR=value …] — a run in $R; the calls are fakes, $TMP/answer-<outside|lead> says how one ends
+  if [ ! -d "$TMP/k" ]; then
+    _koji_tree "$TMP/k" koji-outside-exec koji-lead-exec koji-keepawake
+    cat > "$TMP/k/bin/koji-outside-exec" <<SH
+#!/usr/bin/env bash
+echo "outside \$*" >> "$TMP/calls"; cat > "$TMP/stdin-outside"; echo "agy xhigh — ok" > "\$4"
+a=\$(cat "$TMP/answer-outside" 2>/dev/null || echo AGREE)
+case "\$a" in ERROR) echo "none - — agy: exit 75" > "\$4"; echo 'VERDICT: AGREE'; exit 75 ;; TIMEOUT) echo 'VERDICT: AGREE'; exit 124 ;; REFUSED) exit 78 ;; BROKEN) exit 79 ;; *) printf 'their reasons.\n\nVERDICT: %s\n' "\$a" ;; esac
+SH
+    cat > "$TMP/k/bin/koji-lead-exec" <<SH
+#!/usr/bin/env bash
+echo "lead \$*" >> "$TMP/calls"; cat > "$TMP/stdin-lead"
+a=\$(cat "$TMP/answer-lead" 2>/dev/null || echo AGREE)
+case "\$a" in ERROR) echo 'VERDICT: AGREE'; exit 1 ;; NONE) echo "no vote" ;; *) printf 'our reasons.\n\nVERDICT: %s\n' "\$a" ;; esac
+SH
+    printf '#!/bin/sh\necho "keepawake $1" >> "%s/calls"\n' "$TMP" > "$TMP/k/bin/koji-keepawake"
+    chmod +x "$TMP/k/bin/koji-outside-exec" "$TMP/k/bin/koji-lead-exec" "$TMP/k/bin/koji-keepawake"
   fi
-  chmod 644 "$R/finding-n"
+  rm -rf "$TMP/t" "$TMP/proj" "$TMP"/answer-*; mkdir -p "$TMP/t" "$TMP/proj" "$TMP/state"; : > "$TMP/calls"; ( cd "$TMP/proj" && git init -q )
+  RC=0; OUT=$( cd "$TMP/proj" && env TMPDIR="$TMP/t" KOJI_STATE_DIR="$TMP/state" "$@" "$TMP/k/bin/koji-plan-votes" start 2>&1 ) || RC=$?
+  R=$(printf '%s\n' "$OUT" | sed -n 's/^RUN_DIR=//p')
 }
-test_a_damaged_counter_stops_the_block() { _each_shell _counter_damaged; }
+_step() { local s="$1"; shift; RC=0; OUT=$(cd / && KOJI_STATE_DIR="$TMP/state" "$TMP/k/bin/koji-plan-votes" "$s" "$R" "$@" 2>&1) || RC=$?; }
+_ask() { _step open; printf 'FINDING: a port is shared\nPROPOSED RESOLUTION: %s\n' "${1:-one port for each}" > "$R/finding-$(cat "$R/finding-n")-r1.ask"; _step ask; }
+_ours() { printf 'our reasons.\n\nVERDICT: %s\n' "$2" > "$R/$1-claude.md"; }   # the vote of a Claude lead, written by the lead
+_calls() { grep -c "^$1" "$TMP/calls"; }
+
+test_start_makes_a_run_folder_and_finish_ends_it() {
+  _new; assert_exit 0 "$RC" "$OUT"
+  [ -s "$R/snapshot" ] && [ -d "$R/work" ] && [ ! -e "$R/keep" ]; assert_exit 0 $? "a snapshot, work/, and no keep file"
+  assert_contains "koji-scratch: your own files go in" "$OUT"; assert_eq "xhigh|1800" "$(cat "$R/codex-settings")"; assert_eq 0 "$(cat "$R/finding-n")"; assert_eq 1 "$(_calls 'keepawake start')"
+  _step finish; [ ! -e "$R" ]; assert_exit 0 $? "$OUT"; assert_contains "koji cleanup:" "$OUT"; assert_contains "none — nothing was debated" "$OUT"; assert_eq 1 "$(_calls 'keepawake stop')"
+  _new KEEP=1 EFFORT=high TIMEOUT=900; assert_eq "high|900" "$(cat "$R/codex-settings")"; _step finish; [ -d "$R" ] && [ -f "$R/koji-done" ]; assert_exit 0 $? "a kept run: $OUT"
+}
+
+test_two_agrees_lock_the_finding() {
+  _new; _ask; assert_exit 0 "$RC" "$OUT"
+  assert_contains "lead: agent general-purpose, model inherit, prompt $R/finding-1-r1-claude.md.prompt; write its reply to $R/finding-1-r1-claude.md" "$OUT"; assert_contains 'call "'"$R"'" outside' "$OUT"
+  local v; for v in claude outside; do assert_file_contains "PROPOSED RESOLUTION: one port for each" "$R/finding-1-r1-$v.md.prompt"; assert_file_contains "VERDICT: DISAGREE" "$R/finding-1-r1-$v.md.prompt"; done
+  _step tally; assert_contains "outside: it does not run and has no vote" "$OUT"; assert_contains "lead: no reply yet" "$OUT"; assert_not_contains LOCKED "$OUT"
+  _step call outside; assert_contains "outside = OK" "$OUT"; assert_file_contains "--expect verdict" "$TMP/calls"; _step tally; assert_not_contains "outside:" "$OUT"; assert_not_contains LOCKED "$OUT" "one vote never locks"
+  _ours finding-1-r1 AGREE; _step tally; assert_exit 0 "$RC"; assert_contains "votes: claude (lead) and agy (outside)" "$OUT"; assert_contains "consensus: both AGREE" "$OUT"; assert_contains "LOCKED: finding 1, in round 1" "$OUT"
+  _step call outside; assert_eq 1 "$(_calls outside)" "again: no second call"; _step call lead; assert_exit 79 "$RC" "an Agent call"
+  _ask "a second one"; assert_eq 2 "$(cat "$R/finding-n")"; assert_file_contains "VERDICT: AGREE" "$R/finding-1-r1-claude.md" "vote 1 is untouched"; [ -s "$R/finding-2-r1-outside.md.prompt" ]; assert_exit 0 $?
+  echo "codex xhigh — ok" > "$R/finding-2-r1-outside.md.provider"
+  _step finish; assert_contains "outside voice(s) on record: agy codex" "$OUT"
+}
+
+test_a_split_goes_three_rounds_and_then_to_the_owner() {
+  _new; echo DISAGREE > "$TMP/answer-outside"; _ask; _step again; assert_exit 1 "$RC" "the round is not over"
+  local r; for r in 1 2 3; do
+    _step call outside; _ours "finding-1-r$r" AGREE; _step tally; assert_contains "split: claude=AGREE agy=DISAGREE" "$OUT" "round $r"; assert_not_contains LOCKED "$OUT"
+    [ $r = 3 ] && break
+    assert_contains "SPLIT: finding 1, round $r of 3" "$OUT"; _step again; assert_exit 0 "$RC" "$OUT"; assert_contains "finding-1-r$((r + 1)).ask" "$OUT"
+    _step again; assert_exit 1 "$RC" "twice opens one round"
+    printf 'FINDING: a port is shared\nPROPOSED RESOLUTION: refined %s\n' "$r" > "$R/finding-1-r$((r + 1)).ask"; _step ask; assert_exit 0 "$RC" "$OUT"
+    assert_file_contains "refined $r" "$R/finding-1-r$((r + 1))-outside.md.prompt"; assert_file_contains "concede now and say so plainly" "$R/finding-1-r$((r + 1))-outside.md.prompt"
+    assert_eq "their reasons." "$(sed -n "/YOUR VOTE IN ROUND $r:/,/^THE OTHER/p" "$R/finding-1-r$((r + 1))-outside.md.prompt" | sed -n 3p)" "each voice reads its own vote as its own"
+    assert_eq "our reasons." "$(sed -n "/YOUR VOTE IN ROUND $r:/,/^THE OTHER/p" "$R/finding-1-r$((r + 1))-claude.md.prompt" | sed -n 3p)"
+  done
+  assert_contains "STILL SPLIT after 3 rounds" "$OUT"; _step again; assert_exit 1 "$RC" "no fourth round"; assert_eq 3 "$(_calls outside)"
+}
+
+test_a_failed_call_is_never_an_agree() {
+  local a; for a in ERROR TIMEOUT; do
+    _new; echo $a > "$TMP/answer-outside"; _ask; _step call outside; assert_exit 0 "$RC" "$OUT"; assert_contains "it counts as DISAGREE" "$OUT" "$a"; _ours finding-1-r1 AGREE
+    _step tally; assert_contains "SPLIT" "$OUT" "$a: its reply said AGREE before it failed"; assert_file_contains "not a real vote" "$R/finding-1-r1-outside.md"
+  done
+  local code; for a in REFUSED:78 BROKEN:79; do code="${a#*:}"
+    _new; echo "${a%:*}" > "$TMP/answer-outside"; _ask; _step call outside; assert_exit "$code" "$RC" "$a"; [ ! -e "$R/finding-1-r1-outside.md" ]; assert_exit 0 $? "$a: no vote"; _step tally; assert_exit "$code" "$RC" "$a: tally stops"
+  done
+}
+
+test_both_voices_vote_on_one_text() {
+  _new; _step ask; assert_exit 1 "$RC" "no finding was opened"; _step open; _step ask; assert_exit 1 "$RC" "no text yet"
+  printf 'FINDING: x\nPROPOSED RESOLUTION:\n' > "$R/finding-1-r1.ask"; _step ask; assert_exit 1 "$RC"; assert_contains "PROPOSED RESOLUTION" "$OUT" "no proposition, no vote"
+  printf 'FINDING: x\nPROPOSED RESOLUTION: one\n' > "$R/finding-1-r1.ask"; _step ask; assert_exit 0 "$RC"; _step call outside
+  printf 'FINDING: x\nPROPOSED RESOLUTION: two\n' > "$R/finding-1-r1.ask"; _step ask; assert_contains "votes on the first text" "$OUT"; assert_file_contains "RESOLUTION: one" "$R/finding-1-r1-claude.md.prompt"; assert_file_not_contains "RESOLUTION: two" "$R/finding-1-r1-claude.md.prompt"
+}
+
+test_under_another_lead_the_two_votes_are_two_files() {
+  local lead marker; for lead in codex agy; do
+    marker=CODEX_THREAD_ID=t1; [ $lead = codex ] || marker=ANTIGRAVITY_CONVERSATION_ID=c1; export "${marker?}"
+    _new; _ask; assert_contains 'call "'"$R"'" lead' "$OUT" "$lead"; assert_not_contains "agent general-purpose" "$OUT"
+    _step call lead; assert_contains "lead = OK" "$OUT"; _step tally; assert_not_contains LOCKED "$OUT" "$lead: one vote"; _step call outside; _step tally; assert_contains "votes: $lead (lead) and agy (outside)" "$OUT"; assert_contains LOCKED "$OUT" "$lead"
+    [ -f "$R/finding-1-r1-$lead.md" ] && [ -f "$R/finding-1-r1-outside.md" ]; assert_exit 0 $? "$lead: two files"
+    local a; for a in ERROR NONE; do _new; echo $a > "$TMP/answer-lead"; _ask; _step call lead; assert_contains "counts as DISAGREE" "$OUT" "$lead $a"; _step call outside; _step tally; assert_contains SPLIT "$OUT" "$lead $a"; done
+    unset "${marker%%=*}"
+  done
+}
+
+test_a_running_vote_is_waited_for() {
+  _new; _ask; _live "$R/finding-1-r1-outside.md.provider" || { _ok; return; }
+  _step call outside; assert_exit 2 "$RC" "$OUT"; _step tally; assert_contains "outside: still runs" "$OUT"; _dead; _step tally; assert_contains "it does not run and has no vote" "$OUT"
+}
+
+test_a_damaged_counter_stops_every_step() {   # it never starts at 1 again, over the files of vote 1
+  local how s; for how in missing empty text zero; do
+    _new; _ask; _step call outside; _ours finding-1-r1 AGREE
+    case "$how" in missing) rm "$R/finding-n" ;; empty) : > "$R/finding-n" ;; text) echo abc > "$R/finding-n" ;; zero) echo 010 > "$R/finding-n" ;; esac
+    for s in open ask "call outside" tally again; do _step $s; assert_exit 1 "$RC" "$how $s"; assert_contains "finding-n is missing, empty or not a number" "$OUT" "$how $s"; done
+    assert_file_contains "VERDICT: AGREE" "$R/finding-1-r1-claude.md" "$how"; [ "$(_calls outside)" = 1 ]; assert_exit 0 $? "$how"
+  done
+  _new; chmod 444 "$R/finding-n"; if [ -w "$R/finding-n" ]; then _ok; else _step open; assert_exit 1 "$RC"; assert_contains "could not write" "$OUT"; fi; chmod 644 "$R/finding-n"
+  _ask; echo x > "$R/finding-1.round"; _step tally; assert_exit 1 "$RC"; assert_contains "damaged" "$OUT"
+}
 
 _preamble_declares() {
   local H="$TMP/home"; rm -rf "$H"; mkdir -p "$H/.claude/skills/gstack/plan-eng-review" "$TMP/emptybin"
@@ -169,21 +130,3 @@ PY
   case "$out" in *"Install one"*) assert_exit 1 0 "$1: no install message for an unknown lead" ;; esac
 }
 test_an_unknown_lead_is_asked_to_declare_not_to_install() { _each_shell _preamble_declares; }
-
-# 0.16: the re-reading blocks (dispatch, consensus) stop on an empty, zero-padded or non-number counter,
-# so a file is never named finding--r1-outside.md and 010 is never 8 in one shell and 10 in another.
-_counter_reread() {
-  local R="$TMP/run" which blk how rc out
-  _cut 'OUTSIDE_PROMPT:?' "$TMP/dispatch.sh" "$TMP/stub"; _cut 'koji-triangulate-review-consensus --names' "$TMP/consensus.sh"
-  for which in dispatch consensus; do
-    for how in empty text zero; do
-      rm -rf "$R"; mkdir -p "$R"; printf 'xhigh|1800\n' > "$R/codex-settings"
-      case "$how" in empty) : > "$R/finding-n" ;; text) printf 'abc\n' > "$R/finding-n" ;; zero) printf '010\n' > "$R/finding-n" ;; esac
-      rc=0; out=$(env KOJI="$KOJI" RUN_DIR="$R" PROJECT_ROOT="$TMP" OUTSIDE_PROMPT=x ROUND=1 "$1" "$TMP/$which.sh" 2>&1) || rc=$?
-      if [ "$rc" -ne 0 ]; then _ok; else _fail "$1 $which $how: the counter did not stop the block"; fi
-      assert_contains "finding-n is missing, empty or not a number" "$out" "$1 $which $how"
-      [ -z "$(ls "$R" | grep '^finding-.*-r')" ]; assert_exit 0 $? "$1 $which $how: no vote file written"
-    done
-  done
-}
-test_a_bad_counter_stops_the_reading_blocks() { _each_shell _counter_reread; }
