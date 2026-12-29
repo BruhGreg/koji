@@ -89,7 +89,7 @@ _blocking() {   # _blocking <why, for the lead> <why, for the result>
     printf 'BLOCKED (gate %s: %s)\n' "$gate_name" "$2" > "$RUN_DIR/final-result"
     echo "Unattended blocking gate stopped — skip Step 3 and finish via Steps 4 & 6."
   else
-    echo "Attended blocking gate: ask once — (1) Fix/re-review (koji-loop grant), (2) Override & defer, or (3) Stop BLOCKED."
+    echo "Attended blocking gate: ask once — (1) Fix now & re-review (\"$KB/koji-loop\" grant \"$RUN_DIR\" gate-$gate_id, once), (2) Override & defer, or (3) Stop BLOCKED."
   fi
   exit 0
 }
@@ -112,7 +112,7 @@ _record() { printf '%s\n' "$@" > "$REC.tmp" && mv "$REC.tmp" "$REC" || exit 1; }
 _calls() {   # _calls [cross|consult]
   local KIND="${1:-}" LEG F WHO MODEL TO
   case "$KIND" in
-    cross) cat "$G-cross.legs" ;;
+    cross) cat "$G-cross.legs.tmp" ;;   # merge publishes the list when every call can start
     consult) _asked ;;
     *) case "$(head -n1 "$REC")" in claude+codex-confirm) sed 1d "$REC" ;; codex-*-substituted) echo "$LEAD_CLI" ;; *) cat "$REC" ;; esac ;;
   esac > "$G.legs" || exit 1
@@ -307,7 +307,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     _no_review() {   # $WHY says why — no leg and no decide: the gate is deferred, or BLOCKED
       rm "$TREE_REC" 2>/dev/null || :
       _blocking "$WHY" "reviewed tree not recorded"
-      echo "⚠ gate $gate_name: $WHY — NO review is dispatched: run koji-gate defer with 'reviewed tree not recorded', then go to the next gate"
+      echo "⚠ gate $gate_name: $WHY — NO review is dispatched: run \"$KB/koji-gate\" defer \"$RUN_DIR\" 'reviewed tree not recorded', then go to the next gate"
       exit 0
     }
     if TREE=$( "$KB"/koji-tree-snapshot capture "$TREE_REC" ) \
@@ -370,6 +370,10 @@ step_refresh() {
 
 # One outside call, sent (or only collected), then published. A slot file exists only when it
 # holds a checked array: [] is never written for a review that did not pass the check.
+_leg_prompt() {   # the leg's own copy of the gate's prompt; `again` asks for the array once more
+  { cat "$PROMPT_TXT"; [ -z "${1:-}" ] || printf '\n%s\n' 'Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none.'; } > "$X.prompt.tmp" \
+    && mv "$X.prompt.tmp" "$X.prompt" || exit 1
+}
 step_call() { _outside "" "$@"; }
 step_collect() { _outside --collect "$@"; }
 _outside() {
@@ -378,18 +382,16 @@ _outside() {
   _stem "$LEG" "$KIND"; ASK=(--leg "$LEG"); _claim
   if [ "$MODE" = "" ] && [ ! -f "$X.exit" ]; then
     case "$KIND" in
-      '')   # The leg's own copy; a retry (its first reply left .retried) asks for the array again.
-        grep -q '[^[:space:]]' "$PROMPT_TXT" 2>/dev/null \
-          || exec "$KB"/koji-dispatch-abort "$X.exit" 79 "gate prompt missing or empty — not dispatching a review of nothing, and not substituting either"
-        { cat "$PROMPT_TXT"; [ ! -e "$X.retried" ] || printf '\n%s\n' 'Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none.'; } > "$X.prompt.tmp" \
-          && mv "$X.prompt.tmp" "$X.prompt" || exit 1 ;;
+      '') grep -q '[^[:space:]]' "$PROMPT_TXT" 2>/dev/null \
+          || _abort "gate prompt missing or empty — not dispatching a review of nothing, and not substituting either"
+        if [ -e "$X.retried" ]; then _leg_prompt again; else _leg_prompt; fi ;;
       cross) [ -s "$X.prompt" ] \
-          || exec "$KB"/koji-dispatch-abort "$X.exit" 79 "cross prompt missing (merge writes it) — not dispatching a cross-review of nothing" ;;
+          || _abort "cross prompt missing (merge writes it) — not dispatching a cross-review of nothing" ;;
     esac
   fi
   # A restarted attempt may have the same HIGH and planned fix on different external files.
   [ "$MODE$KIND" != consult ] || "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null \
-    || exec "$KB"/koji-dispatch-abort "$X.exit" 79 "cannot verify external consult scope"
+    || _abort "cannot verify external consult scope"
   case "$KIND" in
     cross) ! grep -qx outside "$REC" 2>/dev/null || ASK=(--leg outside) ;;   # one voice walks the order, as the first pass did
     consult) ASK=(--only "$LEG") ;;   # pinned: a fallback provider never saw the finding
@@ -406,7 +408,8 @@ _outside() {
         EMPTY) STATE=MALFORMED ;;   # exit 0 but no array: not a review
       esac
       if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then
-        mv "$X.exit" "$X.retried" || exit 1; STATE="MALFORMED — run this call once more: it asks for the array again"
+        # First the new prompt: the journal of this answer belongs to the old one, so no replay finds it again.
+        _leg_prompt again; mv "$X.exit" "$X.retried" || exit 1; STATE="MALFORMED — run this call once more: it asks for the array again"
       elif [ "$STATE" != OK ]; then
         _mark "$X.unavailable" "$STATE"; STATE="$STATE — unavailable"
       fi
@@ -425,6 +428,7 @@ _cross_result() {   # _cross_result <leg> <state> — X.json.tmp holds a checked
 }
 _consult_result() {
   local RESULT="$X.json"
+  rm "$X.failed" 2>/dev/null || :
   if [ "$2" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; echo "Gate $gate_name: $1 consult = OK"
   else
     rm "$X.json.tmp" "$X.json" 2>/dev/null || :
@@ -440,6 +444,7 @@ step_reply() {
   local LEG="$1" KIND="" STATE="" ARRAY SHAPE=()
   shift; case "${1:-}" in cross|consult) KIND="$1"; SHAPE=("--$1"); shift ;; esac
   _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-gate call publishes its reply" >&2; exit 79; }
+  case "$#:${1:-}" in 0:|2:--failed) ;; *) usage ;; esac
   _stem "$LEG" "$KIND"; ARRAY="$X.json.tmp"; [ -n "$KIND" ] || ARRAY="$S-$LEG.json.tmp"
   if [ "${1:-}" = --failed ]; then
     case "${2:-}" in TIMEOUT|MALFORMED|QUOTA|EMPTY|ERROR) ;; *) echo "FATAL: --failed takes TIMEOUT, MALFORMED, QUOTA, EMPTY or ERROR" >&2; exit 79 ;; esac
@@ -498,7 +503,7 @@ if [ "$N" = 0 ]; then   # no slot at all
     echo "⚠ outside voice unavailable ($WHY ) — gate $gate_name is reviewed by a fresh-context reviewer of your own family, on the same prompt, then merge again:"; _calls; exit 0
   else   # a substitute that failed too is never substituted again
     _blocking "no family answered ($WHY)" "reviewer unavailable —$WHY"
-    echo "Gate $gate_name: no family answered — run koji-gate defer with 'reviewer unavailable —$WHY', then go to the next gate"; exit 0
+    echo "Gate $gate_name: no family answered — run \"$KB/koji-gate\" defer \"$RUN_DIR\" 'reviewer unavailable —$WHY', then go to the next gate"; exit 0
   fi
 fi
 if [ -f "$G-cross.legs" ]; then   # the second pass: apply each cross leg, named by who answered it
@@ -515,7 +520,7 @@ fi
 RC=0; "$KB/koji-duet-synthesize" "${ARGS[@]}" --base "$SEGMENT_START_SHA" --out "$V" || RC=$?
 case "$RC" in 0|1|2) ;; *)
   _blocking "the merge failed" "reviewer unavailable — merge"
-  echo "Gate $gate_name: the merge failed — run koji-gate defer with 'reviewer unavailable — merge', then go to the next gate"; exit 0 ;; esac
+  echo "Gate $gate_name: the merge failed — run \"$KB/koji-gate\" defer \"$RUN_DIR\" 'reviewer unavailable — merge', then go to the next gate"; exit 0 ;; esac
 [ "$(head -n1 "$REC")" != claude+codex-unavailable ] || rm "$G-$LEAD_CLI-verdict.json" 2>/dev/null || :   # $V holds the lead's review now: Step 6 counts it once
 rm "$S.json.tmp" 2>/dev/null || :
 PY_RC=0
@@ -535,12 +540,11 @@ print('%d high (%d consensus, %d contested), %d medium, from %s' % (len(high), l
 PY
 if [ "$PY_RC" != 0 ]; then
   _blocking "the merge wrote no usable verdict" "reviewer unavailable — merge"
-  echo "Gate $gate_name: the merge wrote no usable verdict — run koji-gate defer with 'reviewer unavailable — merge', then go to the next gate"; exit 0
+  echo "Gate $gate_name: the merge wrote no usable verdict — run \"$KB/koji-gate\" defer \"$RUN_DIR\" 'reviewer unavailable — merge', then go to the next gate"; exit 0
 fi
 if [ ! -f "$S.json.tmp" ]; then   # the cross legs come first: write each one's prompt, then the list
   while IFS= read -r FAM; do "$KB/koji-gate-prompt" "$RUN_DIR" "$gate_id" "$attempt" "$gate_name" --cross "$FAM" || exit 1; done < "$G-cross.legs.tmp"
-  mv "$G-cross.legs.tmp" "$G-cross.legs" || exit 1
-  _calls cross; exit 0
+  _calls cross; mv "$G-cross.legs.tmp" "$G-cross.legs" || exit 1; exit 0
 fi
 if "$KB/koji-duet-findings-check" "$S.json.tmp"; then
   mv "$S.json.tmp" "$S.json" || exit 1
@@ -550,7 +554,7 @@ if "$KB/koji-duet-findings-check" "$S.json.tmp"; then
 else
   rm "$S.json.tmp" 2>/dev/null || :
   _blocking "the merged HIGHs failed the check" "reviewer unavailable — merge"
-  echo "Gate $gate_name: the merged HIGHs failed the check — run koji-gate defer with 'reviewer unavailable — merge', then go to the next gate"
+  echo "Gate $gate_name: the merged HIGHs failed the check — run \"$KB/koji-gate\" defer \"$RUN_DIR\" 'reviewer unavailable — merge', then go to the next gate"
 fi
 }
 
@@ -649,7 +653,7 @@ PY
       echo "Next: prepare, with no fix applied: it freezes the tree as it is now."
     else
       _blocking "$WHY — attempt cap reached" "$WHY"
-      echo "⚠ gate $gate_name: $WHY — attempt cap reached: run koji-gate defer with the reason (tree changed during review, or reviewed tree not recorded)"
+      echo "⚠ gate $gate_name: $WHY — attempt cap reached: run \"$KB/koji-gate\" defer \"$RUN_DIR\" '<tree changed during review | reviewed tree not recorded>'"
       # The unreviewed change stays in the cumulative diff, so the final review examines it.
     fi
   fi
@@ -785,11 +789,11 @@ if [ "$HIGH_COUNT" = "0" ]; then
 elif [ -f "$RUN_DIR/gate-${gate_id}.blocking" ]; then
   # Explicit `<!-- gate: NAME blocking -->`: never silently defer.
   if [ -f "$RUN_DIR/unattended" ]; then
-    printf 'BLOCKED (gate %s: %s unresolved HIGH)\n' "$gate_name" "$HIGH_COUNT" > "$RUN_DIR/final-result"
     _deferral "the retries and the consult are used up" || exit 1
+    printf 'BLOCKED (gate %s: %s unresolved HIGH)\n' "$gate_name" "$HIGH_COUNT" > "$RUN_DIR/final-result" || exit 1
     echo "BLOCKING gate $gate_name: $HIGH_COUNT unresolved HIGH (unattended) — skip Step 3, and finish via Steps 4 & 6."
   else
-    echo "BLOCKING gate $gate_name: $HIGH_COUNT unresolved HIGH — ask once: (1) Fix now & re-review (run koji-loop grant once, then rerun the 2d decision before editing), (2) Override & defer, or (3) Stop BLOCKED (write final-result, skip Step 3, run Steps 4 & 6)."
+    echo "BLOCKING gate $gate_name: $HIGH_COUNT unresolved HIGH — ask once: (1) Fix now & re-review (\"$KB/koji-loop\" grant \"$RUN_DIR\" gate-$gate_id, once, then decide again before you edit), (2) Override & defer, or (3) Stop BLOCKED (write final-result, skip Step 3, run Steps 4 & 6)."
   fi
   exit 0
 else

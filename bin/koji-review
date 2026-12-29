@@ -295,7 +295,7 @@ _outside() {
     # lens, known issues, the diff inline (koji-angle-prompt). It exits 1 on a missing
     # part or a blank diff: a review of nothing is never dispatched.
     [ -n "$MODE" ] || [ -s "$X.prompt" ] || [ -f "$X.exit" ] || "$KB"/koji-angle-prompt "$RUN_DIR" "$LEG" "$N" > /dev/null \
-      || exec "$KB"/koji-dispatch-abort "$X.exit" 79 "the review prompt could not be built (the reason is above) — not dispatching a review of nothing"
+      || _abort "the review prompt could not be built (the reason is above) — not dispatching a review of nothing"
   fi
   INPUT="$X.prompt"; [ ! -e "$X.retried" ] || INPUT="$X.retry.prompt"
   # koji-leg passes 78 and 79 on: neither is a state of a reviewer, and neither is substituted.
@@ -303,7 +303,7 @@ _outside() {
       --prompt "$INPUT" --out "$X.json.tmp" --holder $$ ${ARGS[@]+"${ARGS[@]}"} $MODE 2>&3); RC=$?; } 3>&1
   [ "$RC" = 0 ] || exit "$RC"
   case "$STATE" in
-    OK) mv "$X.json.tmp" "$X.json" || exit 1 ;;
+    OK) rm "$X.failed" 2>/dev/null || :; mv "$X.json.tmp" "$X.json" || exit 1 ;;
     EMPTY) STATE=MALFORMED ;;   # exit 0 but no array: not a review
   esac
   if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then   # one retry per call, with a reminder
@@ -323,7 +323,9 @@ _outside() {
 # koji-codex-classify here: its quota scan would read a review of rate-limiting code as QUOTA.
 step_reply() {
   local LEG="$1" N="$2" STATE SHAPE=()
+  case "$#:${3:-}" in 2:|4:--failed) ;; *) usage ;; esac
   [ "$LEG" != lead ] || LEG="$LEAD_CLI"
+  _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-review call publishes its reply" >&2; exit 79; }
   if [ "$N" = merged ]; then   # the lead's own list from its angles
     _stem "$LEG" merged
     "$KB"/koji-duet-findings-check "$X.json.tmp" && mv "$X.json.tmp" "$X.json" \
@@ -331,7 +333,6 @@ step_reply() {
     echo "$LEG: $X.json"; exit 0
   fi
   _known_call "$LEG" "$N"; [ "$N" != cross ] || SHAPE=(--cross)
-  _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-review call publishes its reply" >&2; exit 79; }
   _lead_exit "$LEG $N" "${@:3}"
   if [ -n "$STATE" ]; then :
   elif "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$X.json.tmp"; then STATE=OK
@@ -339,7 +340,7 @@ step_reply() {
     rm "$X.json.tmp" 2>/dev/null || :; _retry
     echo "$LEG $N: RETRY — make the same call once more, with this line added to its prompt: Your last response was not a JSON array of the requested shape — re-output ONLY the array, [] if none."; exit 0
   else STATE=MALFORMED; fi
-  if [ "$STATE" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; RESULT="$X.json"
+  if [ "$STATE" = OK ]; then rm "$X.failed" 2>/dev/null || :; mv "$X.json.tmp" "$X.json" || exit 1; RESULT="$X.json"
   else rm "$X.json.tmp" 2>/dev/null || :; RESULT="$X.failed"; _mark "$RESULT" "$STATE"; fi
   "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: result not checkpointed" >&2
   echo "$LEG $N: $STATE"

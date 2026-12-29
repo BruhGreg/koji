@@ -219,7 +219,7 @@ case "$SKILL" in
       2 'koji-review call "<RUN_DIR>"'
       1 '"$KB"/koji-leg "$X" --expect "$KIND" --root "$PROJECT_ROOT" --leg "$ASK" --setup "$RUN_DIR/duet-setup"'
       1 'koji-outside-preflight || exit $?'
-      1 'exec "$KB"/koji-dispatch-abort'
+      1 '|| _abort "'
       # The families come from the helpers, never re-derived: final-legs (Steps 1, 2),
       # fanout at the plan and at an angle's dispatch, every first-pass prompt
       # from koji-angle-prompt, the ring's targets from the synthesizer, and the
@@ -240,7 +240,7 @@ case "$SKILL" in
   duet-impl)
     MARKERS=(
       # Each block is a fresh shell: the mode must be set where the marker is written.
-      "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
+      "set \`UNATTENDED=1\` in the Preamble block and in front of Step 1's command"
       "Verify the embedded review actually ran its cross-review"
       'koji-final verify "$RUN_DIR"'
       "Never substitute a fresh-context reviewer of the lead's own family"
@@ -265,7 +265,7 @@ case "$SKILL" in
       3 'koji-gate call "$RUN_DIR"'
       1 '"$KB"/koji-leg "$X" --expect "$EXPECT" --root "$PROJECT_ROOT" "${ASK[@]}" --setup "$RUN_DIR/duet-setup"'
       1 'koji-outside-preflight || exit $?'
-      3 'exec "$KB"/koji-dispatch-abort'
+      3 '|| _abort "'
       # The legs come from one table (Step 1 and 2c; the confirm's outside legs),
       # and each runs as given: the pair pins each family, never a breaker skip.
       2 'koji-duet-backend gate-legs "$RUN_DIR/duet-setup"'
@@ -368,8 +368,8 @@ FORBIDDEN=('koji-codex-exec "' 'koji-codex-preflight' 'read -r B_BACKEND _')
 # The code of a skill whose blocks moved into a step script: pinned there, with koji-leg,
 # the one dispatch of its outside calls.
 case "$SKILL" in
-  duet-review) CODE=(koji-review koji-leg) ;;
-  duet-impl)   CODE=(koji-gate koji-final koji-leg) ;;
+  duet-review) CODE=(koji-review koji-steps koji-leg) ;;
+  duet-impl)   CODE=(koji-gate koji-final koji-steps koji-leg) ;;
   *) CODE=() ;;
 esac
 FILES=("$FILE"); for c in ${CODE[@]+"${CODE[@]}"}; do FILES+=("$KOJI_DIR/bin/$c"); done
@@ -379,6 +379,7 @@ if [ "${#CODE[@]}" -gt 0 ]; then
     1 'reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;'
     1 'no call was made. Fix it; do not substitute." >&2; exit 79 ;;'
     1 '"$KB/koji-dispatch-abort" "$X.exit" 79'
+    1 'exec "$KB"/koji-dispatch-abort "$X.exit" 79 "$1"'
   )
 fi
 

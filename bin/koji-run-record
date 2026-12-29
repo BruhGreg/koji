@@ -1890,7 +1890,7 @@ def main():
     pap.add_argument("--out")
 
     args = p.parse_args()
-    if args.subcmd in ("progress", "resume", "checkpoint", "collected", "consult-scope", "final-setup", "gate-setup"):
+    if args.subcmd in ("progress", "resume", "checkpoint", "collected", "consult-scope", "final-setup", "gate-setup", "claim"):
         try:
             if args.subcmd == "consult-scope":
                 digest = gate_external_sha256(Path(args.run_dir).absolute(), args.gate_id, args.attempt)
@@ -1898,6 +1898,8 @@ def main():
                     print("External snapshot SHA-256: " + digest)
             elif args.subcmd in ("final-setup", "gate-setup"):
                 cmd_setup(args)
+            elif args.subcmd == "claim":
+                cmd_claim(args)
             elif args.subcmd in ("progress", "resume"):
                 cmd_progress(args)
             else:
@@ -1911,7 +1913,6 @@ def main():
         "final-scope": cmd_final_scope,
         "finish": cmd_finish,
         "running": cmd_running,
-        "claim": cmd_claim,
         "summary": cmd_summary,
         "attempts": cmd_attempts,
         "receipt": cmd_receipt,

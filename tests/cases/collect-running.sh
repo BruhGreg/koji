@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # tests/cases/collect-running.sh — every skill block that collects an outside call,
 # cut from its SKILL.md. While the call still runs it says PENDING (exit 2) and
-# changes nothing, also when an old result file is in place. A call that ended with
-# no status is exit 79, and the message says to wait for the notification first.
+# changes nothing, also when an old result file is in place. With no status and no
+# reply there is nothing to collect: koji-leg exits 2, an older block 79, and the
+# message says to wait for the notification first.
 # (koji-plan-pair collect has its own test in plan-pair.sh.)
 export PATH="$(_clean_sys_path)"
 
@@ -20,9 +21,9 @@ PY
 }
 
 _collects() {   # _collects <skill> <text in the block> <the call's file stem in the run dir>
-  local sh rc out R before
+  local sh rc out R before want=79
   case "$2" in
-    koji-*) printf '%s\n' "\"\$KOJI/bin/${2%% *}\" ${2#* }" > "$TMP/collect.sh" ;;
+    koji-*) want=2; printf '%s\n' "\"\$KOJI/bin/${2%% *}\" ${2#* }" > "$TMP/collect.sh" ;;
     *) _block_with "$1" "$2" "$TMP/collect.sh" || { _fail "$1: no single block with [$2]"; return; } ;;
   esac
   for sh in bash zsh; do
@@ -41,7 +42,7 @@ _collects() {   # _collects <skill> <text in the block> <the call's file stem in
     _dead
     rm "$R/$3.exit" "$R/$3.prompt"   # no status, and nothing to replay
     _block_run
-    assert_exit 79 "$rc" "$1 $3 ($sh): $out"
+    assert_exit "$want" "$rc" "$1 $3 ($sh): $out"
     assert_contains "If its background task is still open, wait for the notification" "$out" "$1 $3 ($sh)"
   done
 }

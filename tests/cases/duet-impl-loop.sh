@@ -785,6 +785,46 @@ test_an_outside_leg_names_its_slot_and_retries_once() {
   [ ! -e "$(_s codex.json)" ]; assert_exit 0 $? "no slot for a reply that failed twice"
 }
 
+test_a_malformed_reply_is_never_collected_twice() {
+  local d="$TMP/twice"; _repo; _gate_step "$TMP/call.sh" call '"$LEG"'; _gate_step "$TMP/coll.sh" collect '"$LEG"'
+  printf 'codex|high|high|inherit|agy|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1; echo 'Review the gate.' > "$TMP/run/prompt-g1-attempt-0.txt"
+  mkdir -p "$d/home"; cp "$KOJI/tests/fixtures/fake-agy" "$d/agy"; chmod +x "$d/agy"
+  local -a E=(attempt=0 LEG=agy "PATH=$d:$(_clean_sys_path)" "HOME=$d/home" "FAKE_AGY_DIR=$d" FAKE_AGY_MODE=success)
+  _run "$TMP/call.sh" "${E[@]}" 'FAKE_AGY_REPLY=[{"file":"a.txt"}]'; assert_file_contains "run this call once more" "$TMP/out"
+  [ -s "$(_g agy.provider.dispatch.json)" ]; assert_exit 0 $? "a real journal of the first answer"
+  _run "$TMP/coll.sh" "${E[@]}"; assert_exit 2 "$RC" "$(cat "$TMP/out")"; [ ! -e "$(_g agy.unavailable)" ]; assert_exit 0 $? "the first answer is not the second one"
+  _run "$TMP/call.sh" "${E[@]}" "FAKE_AGY_REPLY=[$(_f medium 1 bug)]"; assert_file_contains "agy leg = OK" "$TMP/out"
+  assert_eq 2 "$(grep -c call "$d/stream.calls")" "the retry was sent"
+}
+
+test_a_call_that_cannot_be_made_leaves_no_claim() {
+  _repo; _gate_step "$TMP/call.sh" call '"$LEG"'; "$KL" start "$TMP/run" gate-g1 gate 1
+  _run "$TMP/call.sh" attempt=0 LEG=agy; assert_exit 79 "$RC" "no prompt"; assert_eq 79 "$(cat "$(_g agy.exit)")"
+  [ ! -e "$(_g agy.claim)" ]; assert_exit 0 $? "nothing works on it"
+}
+
+test_a_reply_takes_only_the_words_it_knows() {
+  local w; _repo; "$KL" start "$TMP/run" gate-g1 gate 1
+  for w in consut '--fail TIMEOUT' '--failed' 'cross extra'; do
+    _gate_step "$TMP/r.sh" reply claude $w; echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/r.sh" attempt=0
+    assert_exit 79 "$RC" "[$w]"; [ ! -e "$(_s claude.json)" ]; assert_exit 0 $? "[$w] publishes nothing"
+  done
+}
+
+test_a_late_consult_reply_replaces_the_failure() {
+  _repo; _gate_step "$TMP/bad.sh" reply claude consult --failed TIMEOUT; _gate_step "$TMP/ok.sh" reply claude consult; _gate_step "$TMP/after.sh" after-consult
+  "$KL" start "$TMP/run" gate-g1 gate 0; printf '[%s]' "$(_f high 1 bug claude)" | tee "$TMP/run/findings-g1-attempt-0.json" > "$(_g consult-ask-claude.json)"
+  _run "$TMP/bad.sh" attempt=0; [ -e "$(_g consult-claude.failed)" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+  echo '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0
+  [ ! -e "$(_g consult-claude.failed)" ]; assert_exit 0 $? "one result"; _run "$TMP/after.sh" attempt=0; assert_file_contains "every HIGH withdrawn" "$TMP/out"
+}
+
+test_the_fix_round_is_the_gate_that_the_next_steps_work_on() {
+  _final_fixture; _final_tree; _run "$TMP/3c-1.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  ( cd "$P" && KOJI_LEAD_FAMILY=claude "$KOJI/bin/koji-gate" prepare "$TMP/run" ) > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  assert_file_contains "Gate final fixes 1 attempt 1: legs" "$TMP/out"; [ -s "$TMP/run/gate-final-fixes-1-attempt-0-backend.txt" ]; assert_exit 0 $? "with nothing but the run folder"
+}
+
 test_an_empty_outside_reply_is_retried_once() {
   _repo; _fk; _cut "$C2" 2 "$TMP/leg.sh"; _cut "$C2" 3 "$TMP/collect.sh"
   "$KL" start "$TMP/run" gate-g1 gate 1
@@ -1002,7 +1042,7 @@ test_no_family_answered_substitutes_once_then_defers() {
   assert_eq "['claude'] ['agy', 'codex']" "$(_v "'%s %s' % (v['reviewers'], v['unavailable'])")" "the substitute's verdict names the legs that failed"
   rm "$(_s claude.json)"; printf 'MALFORMED\n' > "$(_g claude.unavailable)"
   _run "$TMP/merge.sh" attempt=0
-  assert_file_contains "run koji-gate defer with 'reviewer unavailable — agy: QUOTA codex: ERROR claude: MALFORMED'" "$TMP/out" "never substitute twice; every failed leg is named"
+  assert_file_contains "defer \"$TMP/run\" 'reviewer unavailable — agy: QUOTA codex: ERROR claude: MALFORMED'" "$TMP/out" "never substitute twice; every failed leg is named"
   printf 'claude\n' > "$(_g backend.txt)"
   _run "$TMP/merge.sh" attempt=0
   assert_file_contains "no family answered" "$TMP/out" "a Claude leg that failed is not substituted"
@@ -1443,7 +1483,7 @@ test_granted_consult_retry_uses_the_normal_fix_handoff() {
   echo codex > "$g-backend.txt"
   echo '{"example":"old text"}' > "$g.extra"
   _after g1
-  assert_file_contains 'grant once, then rerun the 2d decision' "$TMP/out"
+  assert_file_contains 'once, then decide again before you edit' "$TMP/out"
   "$KL" grant "$r" gate-g1 >/dev/null
   _run "$TMP/2d.sh"
   assert_file_contains 'attempting fix' "$TMP/out"
@@ -1545,7 +1585,7 @@ test_a_gate_check_that_changes_files_on_every_run_defers_the_gate() {
   _repo; echo .koji.yaml > "$P/.git/info/exclude"; _checks "echo more >> a.txt"; echo x >> "$P/a.txt"
   _run "$TMP/2c.sh"; assert_exit 1 "$RC"
   _run "$TMP/2c.sh"; assert_exit 0 "$RC"; _no_gate_review "twice"
-  assert_file_contains "NO review is dispatched: run koji-gate defer with 'reviewed tree not recorded'" "$TMP/out"; [ ! -e "$TMP/run/gate-g1-attempt-0.tree" ]; assert_exit 0 $? "2d cannot pass it"
+  assert_file_contains "NO review is dispatched: run \"$KOJI/bin/koji-gate\" defer \"$TMP/run\" 'reviewed tree not recorded'" "$TMP/out"; [ ! -e "$TMP/run/gate-g1-attempt-0.tree" ]; assert_exit 0 $? "2d cannot pass it"
   : > "$TMP/run/gate-g1.blocking"; : > "$TMP/run/unattended"; _run "$TMP/2c.sh"
   assert_eq "BLOCKED (gate g1: reviewed tree not recorded)" "$(cat "$TMP/run/final-result")" "a blocking gate, with nobody to ask"
   # Two checks that undo each other never settle either.

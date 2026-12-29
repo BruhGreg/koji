@@ -584,6 +584,9 @@ test_a_lead_reply_gets_one_retry() {
   rm "$x.failed" "$x.retried"; _reply claude 1 --failed "NO REPLY"; assert_eq "NO REPLY" "$(cat "$x.failed")"
   _reply claude 2; assert_exit 79 "$RC" "no such call in the plan"
   _reply agy single; assert_exit 79 "$RC" "an outside call publishes its own reply"
+  echo '[]' > "$TMP/run/agy.json.tmp"; _reply agy merged; assert_exit 79 "$RC"; [ ! -e "$TMP/run/agy.json" ]; assert_exit 0 $? "nor does the lead merge it"
+  echo '[]' > "$x.json.tmp"; _reply claude 1 --fail TIMEOUT; assert_exit 79 "$RC" "an unknown word publishes nothing"
+  _reply claude 1; [ -e "$x.json" ] && [ ! -e "$x.failed" ]; assert_exit 0 $? "a late reply replaces the failure"
 }
 
 test_a_lead_call_by_cli_needs_a_recorded_exit() {
