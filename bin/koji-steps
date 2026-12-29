@@ -61,6 +61,9 @@ _lead_exit() {   # _lead_exit <the call, in words> [--failed <reason>]
 # The first malformed reply of the lead's own call X. The retry has to record an exit code of its own.
 _retry() { if [ -e "$X.out.exit" ]; then mv "$X.out.exit" "$X.retried" || exit 1; else : > "$X.retried" || exit 1; fi; }
 
+# A run that has ended and goes on. It stops when that is not possible: blocked, another lead or branch, a folder that is gone.
+_reopen() { "$KB"/koji-run-record reopen "$RUN_DIR" || exit 1; }
+
 # A gate of /duet-impl: its id names its files, this one holds its name and its base.
 _write_gate() { _mark "$RUN_DIR/gate-$1.segment" "base=$3
 name=$2"; }   # <id> <name> <base>

@@ -10,6 +10,7 @@
 #   koji-scratch snap <run-dir> [--allow-unregistered]
 #   koji-scratch mark <run-dir> [--purpose <text>] <path>…
 #   koji-scratch finish [--list] <run-dir>…
+#   koji-scratch reopen <run-dir>…
 #
 # For a newly created run, --allow-unregistered also accepts a protected
 # fallback when the registry is unavailable. A directory change is fatal.
@@ -844,6 +845,20 @@ with it:
     done
     exit 0 ;;
 
+  reopen)   # finished runs go on: from now on they are unfinished, and registered as of today
+    [ $# -ge 1 ] || _usage
+    for P in "$@"; do   # all of them, or none
+      [ -d "$P" ] || { echo "koji-scratch: reopen: $P is gone" >&2; exit 2; }
+    done
+    for P in "$@"; do
+      RD="$(_real_dir "$P")"
+      rm -f "$RD/koji-done" "$RD/kept-dir" || { echo "koji-scratch: reopen: cannot write in $RD" >&2; exit 2; }
+      [ "$LR" = 0 ] && _registered_run "$RD" || continue
+      T="$(mktemp "$REG_DIR/.reopen.XXXXXX")" && P="$RD" NOW="$NOW" awk -F'\t' 'BEGIN { OFS = FS } $3 == "run" && $4 == ENVIRON["P"] { $1 = ENVIRON["NOW"] } { print }' "$REG" > "$T" && mv -f "$T" "$REG" \
+        || { echo "koji-scratch: reopen: cannot write $REG" >&2; exit 2; }
+    done
+    exit 0 ;;
+
   finish)
     LIST=0; RDS=""; rest=""
     while [ $# -gt 0 ]; do
@@ -1088,7 +1103,7 @@ case " $* " in
 esac
 case "${1:-}" in
   add|mark) LR="" ;;   # capture identity first, then take the lock
-  watch|finish|clean)
+  watch|finish|clean|reopen)
     WAIT_FOR=10
     case "$1" in finish|clean) WAIT_FOR=30 ;; watch) [ "${2:-}" = --clear ] || WAIT_FOR=0 ;; esac
     _lock "$WAIT_FOR" || LR=$?

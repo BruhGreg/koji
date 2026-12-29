@@ -231,13 +231,16 @@ gate_name="${1:-}"; [ -n "$gate_name" ] || usage
 if [ -s "$RUN_DIR/from-gate" ] && [ "$gate_name" != "$(cat "$RUN_DIR/from-gate")" ] && [ ! -e "$RUN_DIR/from-gate.reached" ]; then
   echo "SKIP: $gate_name (this run starts at the gate $(cat "$RUN_DIR/from-gate"))"; exit 0
 fi
-: > "$RUN_DIR/from-gate.reached" || exit 1
 # Filesystem-safe gate id for every $RUN_DIR file keyed by this gate: a plan
 # marker like `<!-- gate: API / UI -->` is a legal name but not a legal path.
 # The cksum suffix keeps ids unique: "API / UI" and "API---UI" must not share files.
 gate_id="$(printf '%s' "$gate_name" | tr -c 'A-Za-z0-9._-' '-')-$(printf '%s' "$gate_name" | cksum | cut -d' ' -f1)"
 # Reserve numbered fix gates and keep positional IDs distinct from options.
 case "$gate_id" in -*|final-fixes-*) gate_id="segment-$gate_id" ;; esac
+# Its loop, its base and its prompts belong to the review that closed it.
+! "$KB"/koji-slices closed "$RUN_DIR" "$gate_id" || { echo "ERROR: the gate '$gate_name' is closed. Give this work a gate name of its own." >&2; exit 1; }
+_reopen
+: > "$RUN_DIR/from-gate.reached" || exit 1
 # Record authoring family scoped to START_SHA BEFORE editing code (R1 cross-lead resume).
 LEAD_FAM=$("$KB"/koji-lead family 2>/dev/null || echo unknown)
 if [ "$LEAD_FAM" != unknown ]; then

@@ -943,12 +943,104 @@ def cmd_consult(args):
         atomic_write_json(str(source) + ".tmp", remaining)
 
 
+def rotate_final(d):
+    """Move the rounds of the final loop to verdict-history: the next verdict starts at round 1."""
+    pin, history = d / "final-scope.json", d / "verdict-history"
+    previous = json.loads(pin.read_text(encoding="utf-8")) if pin.is_file() else {}
+    # Keep the original pin until every old slot is out of the way.
+    # If interrupted, re-entry moves only the remaining files.
+    if history.is_symlink() or (d / "loop").is_symlink():
+        die("cannot rotate linked final-review state")
+    # Plan gate IDs also end with numbers (their checksums). Rotate
+    # only rounds reached by this final loop, even after interruption.
+    counter = d / "loop/final/round"
+    if "rotating_through" not in previous:
+        previous["rotating_through"] = int(read(counter)) if counter.is_file() else 0
+        atomic_write_json(pin, previous)
+
+    def belongs(name):
+        match = re.search(r"(?:^|-)final-fixes-(\d+)(?:[.-]|$)", name)
+        return match and 1 <= int(match.group(1)) <= previous["rotating_through"]
+
+    history.mkdir(exist_ok=True)
+    archive = Path(tempfile.mkdtemp(dir=history, prefix="replaced-"))
+    patterns = [
+        (d, r"(?:final-result|final-fixes\.md|(?:final-open|final-lows|arbiter)-\d+\..*|"
+            r"(?:(?:diff|findings|gate|prompt|codex)-)?final-fixes-\d+(?:[.-].*)?)"),
+        (d / "loop", r"(?:final|gate-final-fixes-\d+)"),
+        (history, r"final-open-\d+\.pre-arbiter\.json|"
+                  r"findings-final-fixes-\d+-attempt-\d+\.(?:pre-consult|consult-\d+)\.json"),
+    ]
+    for folder, pattern in patterns:
+        if not folder.is_dir():
+            continue
+        for old in folder.iterdir():
+            if re.fullmatch(pattern, old.name):
+                if "final-fixes-" in old.name and not belongs(old.name):
+                    continue
+                dest = archive / old.relative_to(d)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(old, dest)
+    if pin.is_file():
+        shutil.copyfile(pin, archive / pin.name)
+    # The replacement reuses the same round names. Its progress and
+    # checkpoints must not require records that just moved to history.
+    rec = load_record(d)
+    def replaced(gate):
+        return re.fullmatch(r"final-fixes-\d+", gate) and belongs(gate)
+    for key, gate in (("receipts", "gate_id"), ("verdicts", "gate")):
+        old_rows = [row for row in rec.get(key, []) if replaced(row.get(gate) or "")]
+        if old_rows:
+            rec.setdefault("replaced_" + key, []).extend(old_rows)
+            rec[key] = [row for row in rec[key] if not replaced(row.get(gate) or "")]
+    if replaced(rec.get("checkpoint", {}).get("gate", "")):
+        del rec["checkpoint"]
+    if rec:
+        save_record(d, rec)
+    return archive
+
+
+def cmd_reopen(args):
+    """A run that has ended goes on: its end becomes history, and it needs a new final review."""
+    d = Path(args.run_dir).absolute()
+    rec, result = load_record(d), read(d / "final-result") if (d / "final-result").is_file() else ""
+    ended = rec.get("finished_at") or any((d / n).exists() for n in ("kept-dir", "koji-done"))
+    if not ended and not result:
+        return
+    new_run = " Start a new run with FROM_GATE."
+    # Outside files that changed after the final review only need that review again.
+    if ended or not result.startswith("BLOCKED: external files changed"):
+        require(not any(e.startswith("BLOCKED") for e in (result, rec.get("final_result") or "")),
+                "the run ended as BLOCKED." + new_run)
+    if ended:
+        require(rec.get("started_at"), "missing run record." + new_run)
+        same_place(rec)
+        dirs = d / "review-dirs"
+        reviews = [r for r in read(dirs).splitlines() if r] if dirs.is_file() else []
+        # From here no cleanup takes these folders. It changes nothing when one is gone.
+        rc, _, err = run_cmd([os.path.join(KOJI_BIN, "koji-scratch"), "reopen", str(d)] + reviews)
+        require(rc == 0, (err or "koji-scratch reopen failed") + "." + new_run)
+    with locked_dir(d):
+        if any((d / n).exists() for n in ("final-scope.json", "loop/final", "final-result")):
+            print("The rounds of the last final review are in %s" % rotate_final(d))
+        for name in ("final-scope.json", "final-diff.numstat", "final.tree", "review-dir"):
+            if (d / name).exists():
+                os.unlink(d / name)
+        if (d / "promise-audit.ran").exists():
+            atomic_write_text(d / "promise-audit.status", "stale\n")
+        rec = load_record(d)   # last: until then the next step comes here again
+        end = {k: rec.pop(k, None) for k in ("finished_at", "final_result", "final_tree", "head_sha", "touched_paths")}
+        if end["finished_at"]:
+            rec.setdefault("earlier_ends", []).append(end)
+            save_record(d, rec)
+    print("The run is open again. It needs a new final review (Step 3) before it can end.")
+
+
 def cmd_final_scope(args):
     """Resume this verdict, or retain the previous verdict's fixes as history."""
     d = Path(args.run_dir)
     verdict = Path(args.verdict_json).resolve(strict=True)
     pin = d / "final-scope.json"
-    history = d / "verdict-history"
     with locked_dir(d):
         # A fresh embedded review has a new temp path and version counter.
         # Keep all substantive verdict fields, including findings and stage.
@@ -965,57 +1057,7 @@ def cmd_final_scope(args):
         if previous.get("scope") == scope and "rotating_through" not in previous:
             return
         if pin.exists() or (d / "loop/final").exists():
-            # Keep the original pin until every old slot is out of the way.
-            # If interrupted, re-entry moves only the remaining files.
-            if history.is_symlink() or (d / "loop").is_symlink():
-                die("cannot rotate linked final-review state")
-            # Plan gate IDs also end with numbers (their checksums). Rotate
-            # only rounds reached by this final loop, even after interruption.
-            counter = d / "loop/final/round"
-            if "rotating_through" not in previous:
-                previous["rotating_through"] = int(read(counter)) if counter.is_file() else 0
-                atomic_write_json(pin, previous)
-
-            def belongs(name):
-                match = re.search(r"(?:^|-)final-fixes-(\d+)(?:[.-]|$)", name)
-                return match and 1 <= int(match.group(1)) <= previous["rotating_through"]
-
-            history.mkdir(exist_ok=True)
-            archive = Path(tempfile.mkdtemp(dir=history, prefix="replaced-"))
-            patterns = [
-                (d, r"(?:final-result|final-fixes\.md|(?:final-open|final-lows|arbiter)-\d+\..*|"
-                    r"(?:(?:diff|findings|gate|prompt|codex)-)?final-fixes-\d+(?:[.-].*)?)"),
-                (d / "loop", r"(?:final|gate-final-fixes-\d+)"),
-                (history, r"final-open-\d+\.pre-arbiter\.json|"
-                          r"findings-final-fixes-\d+-attempt-\d+\.(?:pre-consult|consult-\d+)\.json"),
-            ]
-            for folder, pattern in patterns:
-                if not folder.is_dir():
-                    continue
-                for old in folder.iterdir():
-                    if re.fullmatch(pattern, old.name):
-                        if "final-fixes-" in old.name and not belongs(old.name):
-                            continue
-                        dest = archive / old.relative_to(d)
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        os.replace(old, dest)
-            if pin.is_file():
-                shutil.copyfile(pin, archive / pin.name)
-            # The replacement reuses the same round names. Its progress and
-            # checkpoints must not require records that just moved to history.
-            rec = load_record(d)
-            def replaced(gate):
-                return re.fullmatch(r"final-fixes-\d+", gate) and belongs(gate)
-            for key, gate in (("receipts", "gate_id"), ("verdicts", "gate")):
-                old_rows = [row for row in rec.get(key, []) if replaced(row.get(gate) or "")]
-                if old_rows:
-                    rec.setdefault("replaced_" + key, []).extend(old_rows)
-                    rec[key] = [row for row in rec[key] if not replaced(row.get(gate) or "")]
-            if replaced(rec.get("checkpoint", {}).get("gate", "")):
-                del rec["checkpoint"]
-            if rec:
-                save_record(d, rec)
-            print("Replaced final review. Previous rounds saved in %s" % archive)
+            print("Replaced final review. Previous rounds saved in %s" % rotate_final(d))
         atomic_write_json(pin, {"scope": scope, "verdict": str(verdict), "original": original})
 
 
@@ -1223,10 +1265,7 @@ def open_gate(d):
     return None
 
 
-def check_run(d, rec, gate=True, final=True):
-    require(rec.get("started_at") and rec.get("run_id") == d.name, "missing run identity")
-    require(not rec.get("finished_at") and not any((d / n).exists() for n in
-            ("koji-done", "final-result", "snapshot.stale")), "run closed or snapshot stale")
+def same_place(rec):
     require(os.path.realpath(rec["worktree"]) == os.path.realpath(os.getcwd()),
             "return to the original worktree")
     lead = read_lead_info()
@@ -1234,6 +1273,13 @@ def check_run(d, rec, gate=True, final=True):
             all(lead[k] == rec["lead"][k] for k in ("cli", "family")), "different or unknown lead")
     rc, branch, _ = run_cmd(["git", "symbolic-ref", "-q", "--short", "HEAD"])
     require(rc in (0, 1) and (branch or "DETACHED") == rec["branch"], "branch changed")
+
+
+def check_run(d, rec, gate=True, final=True):
+    require(rec.get("started_at") and rec.get("run_id") == d.name, "missing run identity")
+    require(not rec.get("finished_at") and not any((d / n).exists() for n in
+            ("koji-done", "final-result", "snapshot.stale")), "run closed or snapshot stale")
+    same_place(rec)
     if gate:
         check_setup(d, rec, final=False)
     if final:
@@ -1820,6 +1866,9 @@ def main():
     for name in ("resume", "progress"):
         sub.add_parser(name).add_argument("run_dir")
     sub.add_parser("running").add_argument("record")
+    pc = sub.add_parser("reopen")
+    pc.add_argument("run_dir")
+
     pc = sub.add_parser("claim")
     pc.add_argument("stem")
     pc.add_argument("pid", nargs="+")
@@ -1890,7 +1939,7 @@ def main():
     pap.add_argument("--out")
 
     args = p.parse_args()
-    if args.subcmd in ("progress", "resume", "checkpoint", "collected", "consult-scope", "final-setup", "gate-setup", "claim"):
+    if args.subcmd in ("progress", "resume", "checkpoint", "collected", "consult-scope", "final-setup", "gate-setup", "claim", "reopen"):
         try:
             if args.subcmd == "consult-scope":
                 digest = gate_external_sha256(Path(args.run_dir).absolute(), args.gate_id, args.attempt)
@@ -1900,6 +1949,8 @@ def main():
                 cmd_setup(args)
             elif args.subcmd == "claim":
                 cmd_claim(args)
+            elif args.subcmd == "reopen":
+                cmd_reopen(args)
             elif args.subcmd in ("progress", "resume"):
                 cmd_progress(args)
             else:

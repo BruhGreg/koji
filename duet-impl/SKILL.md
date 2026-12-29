@@ -85,6 +85,8 @@ A `<!-- gate: NAME -->` marker is a place where a gate may land, not one that mu
 
 To continue the same attempt, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-run-record resume "$RUN_DIR"` **before Step 1**. It names the gate, the attempt and the next action; each step then says what is still missing. Keep every validated reply. Check the harness for a pending call, and start one again only when its job has ended without a result. A missing file is no failure. A blocked resume never clears a gate: keep the run, resolve live jobs, then go on with 2c for an unfinished attempt. A changed lead has the separate cross-lead resume path; an interrupted embedded review has its own run folder and recovery steps.
 
+**More work after the end.** While the run folder is still there, `koji-gate segment` with a new gate name opens the run again (`koji-final bind` does too): what ended goes to `verdict-history/`, and the run needs a new final review. A blocked run, or one whose folder is gone, needs a new run with `FROM_GATE`.
+
 ## Step 1 — Identify checkpoints from the plan
 
 ```bash

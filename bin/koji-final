@@ -47,6 +47,8 @@ if [ -e "$RUN_DIR/no-promise-audit" ] || [ -e "$RUN_DIR/no-final-review" ]; then
   echo "Skipping promise audit: go to bind"
 else
   : > "$RUN_DIR/promise-audit.ran"   # the later steps test this file
+  # The answer of an earlier audit is no answer to this one. Its counts are in the record.
+  for F in json line status; do rm "$RUN_DIR/promise-audit.$F" 2>/dev/null || :; done
   # Capture audit.tree FIRST, then generate final-diff.patch and final-diff.numstat from that
   # exact frozen tree object so the diff, numstat, and audit-stale check describe identical bytes.
   AUDIT_TREE=$("$KB"/koji-tree-snapshot capture "$RUN_DIR/audit.tree") \
@@ -84,6 +86,7 @@ step_bind() {
 if [ -e "$RUN_DIR/no-final-review" ]; then
   echo "Skipping final /duet-review (NO_FINAL_REVIEW set): go to Step 4"
 else
+  _reopen
   [ ! -e "$RUN_DIR/review-dir" ] || rm "$RUN_DIR/review-dir" || exit 1   # an earlier review does not count for this tree
   # Backstop for the embedded review's own tree binding: freeze the tree the
   # final review is given. Step 3b-gate requires it unchanged when the verdict
@@ -504,7 +507,7 @@ step_cleanup_list() {
 LEFT=$("$KB"/koji-slices left "$RUN_DIR") || LEFT="(koji-slices cannot tell)"
 [ -z "$LEFT" ] || { : > "$RUN_DIR/keep"; printf '⚠ Built ahead and not landed, so the run folder stays:\n%s\n' "$LEFT"; }
 DIRS=("$RUN_DIR"); while IFS= read -r D; do DIRS+=("$D"); done < <(_review_dirs)
-if [ -f "$RUN_DIR/kept-dir" ]; then for D in "${DIRS[@]}"; do : > "$D/koji-done"; done; fi
+if [ -f "$RUN_DIR/kept-dir" ] && [ ! -e "$RUN_DIR/keep" ]; then for D in "${DIRS[@]}"; do : > "$D/koji-done"; done; fi
 "$KB"/koji-scratch finish --list "${DIRS[@]}" || true
 echo "A build path that you made and the list lacks: koji-scratch mark \"$RUN_DIR\" <path>. Then: cleanup"
 }
