@@ -72,7 +72,7 @@ if [ "${1:-}" = --parent ]; then
   [ "$#" = 2 ] && [ -s "$2/scope" ] && [ -s "$2/quota" ] || { echo "ERROR: '${2:-}' is no run folder of /duet-impl" >&2; exit 1; }
   PARENT=$(cd "$2" && pwd) || exit 1
   # bind removes both and freezes the tree: a run that has ended keeps and removes the reviews it knows.
-  [ -s "$PARENT/final.tree" ] && [ ! -e "$PARENT/kept-dir" ] && [ ! -e "$PARENT/koji-done" ] || { echo "ERROR: that run is not at its final review — run \"$KB/koji-final\" bind \"$PARENT\" first" >&2; exit 1; }
+  [ -s "$PARENT/final.tree" ] && "$KB"/koji-run-record is-open "$PARENT" || { echo "ERROR: that run is not at its final review — run \"$KB/koji-final\" bind \"$PARENT\" first" >&2; exit 1; }
 fi
 # koji-detect only: it sets PROJECT_ROOT, and every later step runs there too.
 source "$KB/koji-source" koji-detect || exit 1

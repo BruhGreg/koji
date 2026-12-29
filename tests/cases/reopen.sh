@@ -83,3 +83,51 @@ test_an_audit_that_gave_no_answer_does_not_show_the_earlier_one() {
   _do "$KF" bind "$R"; _do "$KF" audit "$R"; assert_exit 0 "$RC" "$OUT"; [ ! -e "$R/promise-audit.json" ] && [ -s "$R/verdict-history/promise-audit-1.json" ]; assert_exit 0 $? "it is history"
   _do "$KF" audit-count "$R"; assert_contains INCOMPLETE "$OUT"; assert_file_not_contains "Promise audit: 1" "$R/promise-audit.line" "a timeout is no clean audit"
 }
+
+test_a_run_with_a_result_only_is_checked_too() {   # Step 3c wrote the result, and Step 4 never ran
+  local how; for how in ok branch gone; do
+    _ended "early-$how"; rm "$R/kept-dir" "$R/koji-done" "$V/koji-done"
+    "$KOJI/bin/koji-py" -c 'import json,sys; p=sys.argv[1]; r=json.load(open(p)); r.pop("finished_at"); r.pop("final_result"); json.dump(r, open(p,"w"))' "$R/run-record.json"
+    case $how in branch) git checkout -q -b other ;; gone) rm -r "$V" ;; esac
+    _do "$RR" reopen "$R"
+    if [ $how = ok ]; then assert_exit 0 "$RC" "$OUT"; [ ! -e "$R/final-result" ] && [ ! -e "$R/final-scope.json" ]; assert_exit 0 $?
+    else assert_exit 1 "$RC" "$how"; [ -e "$R/final-result" ]; assert_exit 0 $? "$how: nothing changed"; fi
+  done
+}
+
+test_a_reopen_that_stopped_while_it_moved_the_rounds_is_finished() {
+  _ended half; rm "$R/kept-dir" "$R/koji-done" "$V/koji-done"; mkdir -p "$R/verdict-history/replaced-a"; mv "$R/final-result" "$R/verdict-history/replaced-a/"
+  "$KOJI/bin/koji-py" -c 'import json,sys; p=sys.argv[1]; r=json.load(open(p)); r.pop("finished_at"); r.pop("final_result"); json.dump(r, open(p,"w"))' "$R/run-record.json"
+  printf '{"scope":{},"rotating_through":1}' > "$R/final-scope.json"
+  _do "$RR" reopen "$R"; assert_exit 0 "$RC" "$OUT"; [ ! -e "$R/loop/final" ] && [ ! -e "$R/final-scope.json" ] && [ ! -e "$R/review-dir" ]; assert_exit 0 $?
+  _do "$RR" reopen "$R"; assert_eq "" "$OUT" "once"
+}
+
+test_an_audit_opens_the_run_first_and_stays_fresh() {
+  _ended first; _do "$KF" audit "$R"; assert_exit 0 "$RC" "$OUT"; assert_contains "open again" "$OUT"
+  [ ! -e "$R/koji-done" ] && [ ! -e "$V/koji-done" ]; assert_exit 0 $? "no cleanup takes it while the auditor reads"
+  echo fresh > "$R/promise-audit.status"; _do "$KF" bind "$R"; assert_eq fresh "$(cat "$R/promise-audit.status")" "bind has nothing to open"
+  _ended blocked "BLOCKED (gate core)"; _do "$KF" audit "$R"; assert_exit 1 "$RC"; [ -e "$R/promise-audit.json" ]; assert_exit 0 $? "a run that cannot go on keeps its audit"
+}
+
+test_a_registry_that_cannot_be_written_opens_nothing() {
+  _ended ro; chmod 555 "$TMP/state/scratch"
+  if [ -w "$TMP/state/scratch" ]; then chmod 755 "$TMP/state/scratch"; echo "  (skip: writable despite mode)"; return; fi
+  _do "$RR" reopen "$R"; chmod 755 "$TMP/state/scratch"
+  assert_exit 1 "$RC" "$OUT"; assert_contains "cannot write" "$OUT"; [ -e "$R/koji-done" ] && [ -e "$V/koji-done" ] && [ -e "$R/final-result" ]; assert_exit 0 $? "an old registration would let the next clean delete it"
+}
+
+test_marks_of_a_cleanup_never_stay_on_a_run_that_goes_on() {
+  _ended marks; rm "$R/koji-done" "$V/koji-done"
+  _do "$KF" cleanup-list "$R"; [ -e "$R/koji-done" ]; assert_exit 0 $? "a kept run is marked"
+  # Another session reopens it while the marks are written: a pipe holds the second one back.
+  rm "$R/koji-done" "$V/koji-done" 2>/dev/null; mkfifo "$V/koji-done"
+  ( "$KF" cleanup-list "$R" > /dev/null 2>&1 ) & sleep 1; rm "$R/kept-dir"; "$(command -v cat)" "$V/koji-done" > /dev/null; wait
+  [ ! -e "$R/koji-done" ] && [ ! -e "$V/koji-done" ]; assert_exit 0 $? "reopened between the marks"
+}
+
+test_a_folder_lock_lets_one_command_in() {
+  local i; mkdir -p "$TMP/lk"; echo 0 > "$TMP/lk/n"
+  for i in 1 2 3 4 5 6; do "$RR" locked "$TMP/lk" sh -c 'n=$(cat "$1"); sleep 0.1; echo $((n + 1)) > "$1"' sh "$TMP/lk/n" & done; wait
+  assert_eq 6 "$(cat "$TMP/lk/n")"; _do "$RR" locked "$TMP/lk" sh -c 'exit 7'; assert_exit 7 "$RC" "its exit code"
+}

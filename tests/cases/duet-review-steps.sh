@@ -263,9 +263,10 @@ test_a_final_review_takes_everything_from_its_parent() {
 
 test_a_final_review_starts_only_on_a_run_that_is_at_it() {
   local p f; _parent; p="$T_PARENT"
-  for f in kept-dir koji-done; do
+  for f in kept-dir koji-done final-result; do
     : > "$p/$f"; T_PARENT="$p" _step1; assert_exit 1 "$RC" "$f"; assert_file_contains "not at its final review" "$TMP/out"; rm "$p/$f"
   done
+  echo '{"finished_at":"2026-01-01T00:00:00Z"}' > "$p/run-record.json"; T_PARENT="$p" _step1; assert_exit 1 "$RC" "ended, and nothing was kept"; assert_file_contains "not at its final review" "$TMP/out"; rm "$p/run-record.json"
   # The tree moved after bind, or bind never ran: a review of it could not count.
   for f in 'echo moved >> a.txt' 'rm "$p/final.tree"'; do
     T_PARENT="$p" _step1; ( cd "$TMP/proj" && eval "$f" ); RC=0
@@ -277,6 +278,7 @@ test_a_final_review_starts_only_on_a_run_that_is_at_it() {
   printf '{"run_id":"x","setup":{"tuple":"%s","final_tuple":"codex|high|high|inherit|agy|none"},"excluded_families":["claude"]}' "$(cat "$p/duet-setup")" > "$p/run-record.json"
   T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "final review setup changed" "$TMP/out"
   echo 'codex|high|high|inherit|agy|none' > "$p/duet-setup.final"; T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "must name the authors of earlier parts: claude" "$TMP/out"
+  echo '# claude' > "$p/exclude-families"; T_PARENT="$p" _step1; assert_exit 1 "$RC" "a comment excludes nobody"; assert_file_contains "must name the authors" "$TMP/out"
   [ ! -e "$p/review-dir" ]; assert_exit 0 $? "none of them is the run's review"
 }
 

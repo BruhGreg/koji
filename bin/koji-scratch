@@ -850,12 +850,15 @@ with it:
     for P in "$@"; do   # all of them, or none
       [ -d "$P" ] || { echo "koji-scratch: reopen: $P is gone" >&2; exit 2; }
     done
+    for P in "$@"; do   # first: a run that stays registered as old would go with the next clean
+      RD="$(_real_dir "$P")"
+      _registered_run "$RD" || continue
+      [ "$LR" = 0 ] && T="$(mktemp "$REG_DIR/.reopen.XXXXXX")" && P="$RD" NOW="$NOW" awk -F'\t' 'BEGIN { OFS = FS } $3 == "run" && $4 == ENVIRON["P"] { $1 = ENVIRON["NOW"] } { print }' "$REG" > "$T" && mv -f "$T" "$REG" \
+        || { echo "koji-scratch: reopen: cannot write $REG" >&2; exit 2; }
+    done
     for P in "$@"; do
       RD="$(_real_dir "$P")"
       rm -f "$RD/koji-done" "$RD/kept-dir" || { echo "koji-scratch: reopen: cannot write in $RD" >&2; exit 2; }
-      [ "$LR" = 0 ] && _registered_run "$RD" || continue
-      T="$(mktemp "$REG_DIR/.reopen.XXXXXX")" && P="$RD" NOW="$NOW" awk -F'\t' 'BEGIN { OFS = FS } $3 == "run" && $4 == ENVIRON["P"] { $1 = ENVIRON["NOW"] } { print }' "$REG" > "$T" && mv -f "$T" "$REG" \
-        || { echo "koji-scratch: reopen: cannot write $REG" >&2; exit 2; }
     done
     exit 0 ;;
 

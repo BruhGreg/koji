@@ -88,8 +88,8 @@ _blocking() {   # _blocking <why, for the lead> <why, for the result>
   if [ -f "$RUN_DIR/unattended" ]; then
     printf 'BLOCKED (gate %s: %s)\n' "$gate_name" "$2" > "$RUN_DIR/final-result"
     echo "Unattended blocking gate stopped — skip Step 3 and finish via Steps 4 & 6."
-  elif [ -s "$V" ]; then
-    echo "Attended blocking gate: ask once — (1) Review again (\"$KB/koji-loop\" grant \"$RUN_DIR\" gate-$gate_id once, then \"$KB/koji-gate\" decide \"$RUN_DIR\"), (2) Override & defer, or (3) Stop BLOCKED."
+  elif [ -s "$V" ] && [ -s "$S.json" ]; then
+    echo "Attended blocking gate: ask once — (1) Review again (\"$KB/koji-loop\" grant \"$RUN_DIR\" gate-$gate_id, one time, then \"$KB/koji-gate\" decide \"$RUN_DIR\"), (2) Override & defer, or (3) Stop BLOCKED."
   else   # there is nothing to decide on
     echo "Attended blocking gate: ask once — (1) Review again (correct the cause, then \"$KB/koji-gate\" prepare \"$RUN_DIR\"), (2) Override & defer, or (3) Stop BLOCKED."
   fi
@@ -298,6 +298,11 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     for F in outside agy codex claude; do [ "$F" = "$LEAD_CLI" ] || rm "$S-$F.json" "$G-$F.unavailable" "$G-$F.exit" 2>/dev/null || :; done   # .retried stays: a replay needs the same prompt
     _record claude+codex-confirm "$LEGS" ;;   # the token, then the legs the merge reads
   *)
+    for F in "$G"-*.fp; do   # an Agent call leaves no process to wait for
+      X="${F%.fp}"; LEG="${X#"$G-"}"
+      [ ! -e "$F" ] || ! _is_lead "$LEG" || [ -e "$S-$LEG.json" ] || [ -e "$X.unavailable" ] \
+        || echo "⚠ the earlier $LEG call has no reply yet. It read what was prepared before: ignore its reply when it comes, and use only the call below."
+    done
     # A fresh attempt: clear all derived slots, verdicts, legs, .unavailable and .retried so
     # merge can never revive stale findings; keep only walk-level replay journals/raw attempts.
     find "$RUN_DIR" -maxdepth 1 \( \
@@ -412,7 +417,8 @@ _outside() {
     '')
       FAM=$LEG; [ "$LEG" = outside ] && FAM=$("$KB"/koji-duet-backend provider "$X.provider")   # the slot names who answered
       case "$STATE" in
-        OK) rm "$X.unavailable" 2>/dev/null || :; mv "$X.json.tmp" "$S-$FAM.json" || exit 1 ;;
+        OK) [ ! -e "$X.unavailable" ] && cmp -s "$X.json.tmp" "$S-$FAM.json" || _unmerge
+          rm "$X.unavailable" 2>/dev/null || :; mv "$X.json.tmp" "$S-$FAM.json" || exit 1 ;;
         EMPTY) STATE=MALFORMED ;;   # exit 0 but no array: not a review
       esac
       if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then
@@ -446,6 +452,8 @@ _consult_result() {
   "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: consult result not checkpointed" >&2
 }
 
+_unmerge() { rm "$V" "$S.json" "$G-cross.legs" 2>/dev/null || :; }   # a call has another result than the one that was merged
+
 # The lead's own call: the array that the lead found in the reply. Never koji-codex-classify
 # here: its quota scan would read a review of rate-limiting code as QUOTA.
 step_reply() {
@@ -463,6 +471,7 @@ step_reply() {
     if "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$ARRAY"; then STATE=OK; else STATE=MALFORMED; fi
   fi
   if [ -z "$KIND" ]; then
+    [ "$STATE" = OK ] && [ ! -e "$X.unavailable" ] && cmp -s "$ARRAY" "$S-$LEG.json" || _unmerge
     rm "$X.unavailable" "$S-$LEG.json" 2>/dev/null || :   # one result per call
     if [ "$STATE" = OK ]; then mv "$ARRAY" "$S-$LEG.json" || exit 1
     else
@@ -522,6 +531,7 @@ if [ -f "$G-cross.legs" ]; then   # the second pass: apply each cross leg, named
 else
   rm "$G"-{claude,claude-b,agy,agy-b,codex,codex-b}.cross.{json,failed} 2>/dev/null || :; ARGS+=(--targets "$G-")
 fi
+rm "$S.json" 2>/dev/null || :   # a merge that fails leaves nothing to decide on
 RC=0; "$KB/koji-duet-synthesize" "${ARGS[@]}" --base "$SEGMENT_START_SHA" --out "$V" || RC=$?
 case "$RC" in 0|1|2) ;; *)
   _blocking "the merge failed" "reviewer unavailable — merge"

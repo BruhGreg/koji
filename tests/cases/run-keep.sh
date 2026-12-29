@@ -489,3 +489,36 @@ test_prune_takes_no_file_that_koji_did_not_write() {
   ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" prune --apply ) > "$TMP/out" 2>&1; assert_file_contains mine "$d/my-note.md"
   rm "$d/my-note.md"; : > "$d/.DS_Store"; ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>&1; [ ! -d "$d" ] && _ok || _fail "koji's own copy goes: $(cat "$TMP/out")"
 }
+
+test_two_finishes_at_once_lose_no_review() {
+  local d n; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _review "$TMP/ra" a A; _review "$TMP/rb" b B; _review "$TMP/rc" c C
+  _rk plan --review-dir "$TMP/ra"; d="$P/$(cat "$TMP/out")"
+  ( cd "$P" && "$RK" "$R" plan --review-dir "$TMP/rb" ) > /dev/null 2>&1 & ( cd "$P" && "$RK" "$R" plan --review-dir "$TMP/rc" ) > /dev/null 2>&1 & wait
+  for n in A B C; do grep -lq "\"n\":\"$n\"" "$d"/review*/verdict.json; assert_exit 0 $? "the verdict of $n is kept"; done
+}
+
+test_a_renamed_note_and_a_linked_folder_lose_nothing() {
+  local d; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; mkdir "$R/work"; echo note > "$R/work/Notes.md"; echo n > "$R/work/n.md"; echo w > "$R/work.md"
+  _rk plan; d="$P/$(cat "$TMP/out")"; mv "$R/work/Notes.md" "$R/work/x"; mv "$R/work/x" "$R/work/notes.md"; _rk plan
+  assert_eq note "$(cat "$d/work/notes.md")" "only its case changed: it is one file on some disks"; [ -e "$R/kept-dir" ]; assert_exit 0 $?
+  # The owner moved the folder and left a link: a note that the run has no more is not deleted through it.
+  mv "$d/work" "$TMP/moved"; ln -s "$TMP/moved" "$d/work"; rm -r "$R/work"; _rk plan
+  assert_eq n "$(cat "$TMP/moved/n.md")"
+}
+
+test_a_refresh_that_stopped_half_way_is_finished() {
+  local rel d; _proj; echo '{"run_id":"r1","finished_at":"1"}' > "$R/run-record.json"; _rk plan; rel="$(cat "$TMP/out")"; d="$P/$rel"
+  # It had replaced one record; its list was not final, and each finish writes another time into the record.
+  echo '{"run_id":"r1","finished_at":"2"}' > "$d/run-record.json"; rm "$d/.koji-keep-complete"
+  "$KOJI/bin/koji-py" -c 'import hashlib,json,sys; p=sys.argv[1]+"/.koji-keep-files"; v=json.load(open(p)); v["pending"]={"run-record.json": hashlib.sha256(open(sys.argv[1]+"/run-record.json","rb").read()).hexdigest()}; json.dump(v, open(p,"w"))' "$d"
+  echo '{"run_id":"r1","finished_at":"3"}' > "$R/run-record.json"; _rk plan
+  assert_eq "$rel" "$(cat "$TMP/out")" "$(cat "$TMP/err")"; [ -e "$d/.koji-keep-complete" ] && _ok || _fail "whole again"; assert_file_not_contains pending "$d/.koji-keep-files"
+}
+
+test_a_run_that_was_reopened_during_the_copy_is_not_marked_as_kept() {
+  _proj; echo '{"run_id":"r1","finished_at":"1"}' > "$R/run-record.json"
+  # The other session reopens it between the copy and its mark.
+  _shim cmp 'case "$2" in (*/run-record.json) echo "{\"run_id\":\"r1\"}" > "$2" ;; esac; exec "$REAL" "$@"'
+  RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC"; [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "no licence to delete it"; assert_file_contains "went on meanwhile" "$TMP/err"
+}

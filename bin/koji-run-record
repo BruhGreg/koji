@@ -235,6 +235,20 @@ def family_of(tok):
     return out if rc == 0 and out in ("claude", "gpt", "gemini") else None
 
 
+def read_excluded(path):
+    """The families of an exclude-families file, as koji_excluded_families (koji-dispatch-lib) reads it."""
+    out = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                f = family_of("".join(line.split("#", 1)[0].split()).lower())
+                if f and f not in out:
+                    out.append(f)
+    except OSError:
+        pass
+    return out
+
+
 def read_plan_author_families(plan_path, base_sha, worktree):
     """Return prior authoring families whose work overlaps this run's diff."""
     if not plan_path:
@@ -409,13 +423,7 @@ def cmd_start(args):
             atomic_write_text(excl_path, "\n".join(prior_fams) + "\n")
         elif os.path.isfile(excl_path):
             # Preserve an already-copied exclude-families (e.g. embedded review) unless explicitly empty.
-            try:
-                for ln in open(excl_path, encoding="utf-8"):
-                    f = family_of(ln.split("#", 1)[0].strip())
-                    if f and f != lead.get("family") and f not in prior_fams:
-                        prior_fams.append(f)
-            except OSError:
-                pass
+            prior_fams += [f for f in read_excluded(excl_path) if f != lead.get("family")]
 
         setup_tuple = None
         setup_summary = None
@@ -1002,38 +1010,54 @@ def rotate_final(d):
 
 def cmd_reopen(args):
     """A run that has ended goes on: its end becomes history, and it needs a new final review."""
-    d = Path(args.run_dir).absolute()
-    rec, result = load_record(d), read(d / "final-result") if (d / "final-result").is_file() else ""
-    ended = rec.get("finished_at") or any((d / n).exists() for n in ("kept-dir", "koji-done"))
-    if not ended and not result:
-        return
-    new_run = " Start a new run with FROM_GATE."
-    # Outside files that changed after the final review only need that review again.
-    if ended or not result.startswith("BLOCKED: external files changed"):
-        require(not any(e.startswith("BLOCKED") for e in (result, rec.get("final_result") or "")),
-                "the run ended as BLOCKED." + new_run)
-    if ended:
-        require(rec.get("started_at"), "missing run record." + new_run)
-        same_place(rec)
+    d, new_run = Path(args.run_dir).absolute(), " Start a new run with FROM_GATE."
+    require(d.is_dir(), "%s is gone" % d)
+    with locked_dir(d):   # from the first look: another session may end or reopen the same run
+        rec, pin = load_record(d), d / "final-scope.json"
+        result = read(d / "final-result") if (d / "final-result").is_file() else ""
+        cut_off = pin.is_file() and "rotating_through" in json.loads(read(pin))   # a reopen that stopped half way
+        ended = not is_open(d, rec, but="final-result")
+        if not ended and not result and not cut_off:
+            return
+        # Outside files that changed after the final review only need that review again.
+        if ended or not result.startswith("BLOCKED: external files changed"):
+            require(not any(e.startswith("BLOCKED") for e in (result, rec.get("final_result") or "")),
+                    "the run ended as BLOCKED." + new_run)
+        if ended or rec:
+            require(rec.get("started_at"), "missing run record." + new_run)
+            same_place(rec)
         dirs = d / "review-dirs"
         reviews = [r for r in read(dirs).splitlines() if r] if dirs.is_file() else []
         # From here no cleanup takes these folders. It changes nothing when one is gone.
         rc, _, err = run_cmd([os.path.join(KOJI_BIN, "koji-scratch"), "reopen", str(d)] + reviews)
         require(rc == 0, (err or "koji-scratch reopen failed") + "." + new_run)
-    with locked_dir(d):
         if any((d / n).exists() for n in ("final-scope.json", "loop/final", "final-result")):
             print("The rounds of the last final review are in %s" % rotate_final(d))
-        for name in ("final-scope.json", "final-diff.numstat", "final.tree", "review-dir"):
+        for name in ("final-diff.numstat", "final.tree", "review-dir"):
             if (d / name).exists():
                 os.unlink(d / name)
         if (d / "promise-audit.ran").exists():
             atomic_write_text(d / "promise-audit.status", "stale\n")
-        rec = load_record(d)   # last: until then the next step comes here again
+        rec = load_record(d)
         end = {k: rec.pop(k, None) for k in ("finished_at", "final_result", "final_tree", "head_sha", "touched_paths")}
         if end["finished_at"]:
             rec.setdefault("earlier_ends", []).append(end)
             save_record(d, rec)
+        if pin.exists():   # last: until then the next step comes here again
+            os.unlink(pin)
     print("The run is open again. It needs a new final review (Step 3) before it can end.")
+
+
+def is_open(d, rec, but=None):
+    """False when the run has ended, by any of its signs."""
+    return not (rec.get("finished_at") or any((d / n).exists() for n in ("kept-dir", "koji-done", "final-result") if n != but))
+
+
+def cmd_locked(args):
+    """Run a command while this process holds the folder's lock."""
+    with locked_dir(args.dir):
+        rc = subprocess.run(helper_argv(args.command)).returncode
+    sys.exit(rc)
 
 
 def cmd_final_scope(args):
@@ -1253,7 +1277,7 @@ def check_setup(d, rec, final):
     require((read(path) if path.exists() else None) == recorded,   # a lost duet-setup.final would hand the final review to the gates' reviewers
             "%s changed (recorded: %s)%s" % (what, recorded or "none", hint if rec.get("skill") == "duet-impl" else ""))
     path = d / "exclude-families"   # without it an earlier author could review its own work
-    lost = set(rec.get("excluded_families") or []) - set(read(path).split() if path.is_file() else [])
+    lost = set(rec.get("excluded_families") or []) - set(read_excluded(path))
     require(not lost, "%s must name the authors of earlier parts: %s. Write one family per line" % (path, ", ".join(sorted(lost))))
 
 
@@ -1870,8 +1894,11 @@ def main():
     for name in ("resume", "progress"):
         sub.add_parser(name).add_argument("run_dir")
     sub.add_parser("running").add_argument("record")
-    pc = sub.add_parser("reopen")
-    pc.add_argument("run_dir")
+    for name in ("reopen", "is-open"):
+        sub.add_parser(name).add_argument("run_dir")
+    pc = sub.add_parser("locked")
+    pc.add_argument("dir")
+    pc.add_argument("command", nargs=argparse.REMAINDER)
 
     pc = sub.add_parser("claim")
     pc.add_argument("stem")
@@ -1965,6 +1992,8 @@ def main():
         "final-scope": cmd_final_scope,
         "finish": cmd_finish,
         "running": cmd_running,
+        "is-open": lambda a: sys.exit(0 if is_open(Path(a.run_dir), load_record(a.run_dir)) else 1),
+        "locked": cmd_locked,
         "summary": cmd_summary,
         "attempts": cmd_attempts,
         "receipt": cmd_receipt,

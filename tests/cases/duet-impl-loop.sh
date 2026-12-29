@@ -832,6 +832,23 @@ test_a_later_reply_of_the_same_call_replaces_the_first() {
   echo '{"no": "array"}' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; assert_file_contains '"no"' "$(_g claude.malformed)" "a reply that failed the check can be read later"
 }
 
+test_another_result_of_a_call_takes_the_merge_away() {
+  local v; _repo; echo 'claude|high|high|inherit' > "$TMP/run/duet-setup"; echo x >> "$P/a.txt"; : > "$TMP/run/gate-g1.blocking"
+  _gate_step "$TMP/prep.sh" prepare; _gate_step "$TMP/ok.sh" reply claude; _gate_step "$TMP/no.sh" reply claude --failed ERROR; _gate_step "$TMP/merge.sh" merge; _gate_step "$TMP/dec.sh" decide
+  _run "$TMP/prep.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; v="$(_g claude.x)"; v="${v%-claude.x}-verdict.json"
+  _run "$TMP/prep.sh"; assert_file_contains "the earlier claude call has no reply yet" "$TMP/out" "prepared again with that call still out"
+  echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; _run "$TMP/merge.sh"; [ -s "$v" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+  echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; [ -s "$v" ]; assert_exit 0 $? "the same reply again changes nothing"
+  _run "$TMP/no.sh" attempt=0; [ ! -e "$v" ]; assert_exit 0 $? "a clean merge of a review that has failed since"
+  _run "$TMP/merge.sh"; assert_file_contains 'prepare "' "$TMP/out" "there is nothing to decide on"; assert_file_not_contains "decide \"" "$TMP/out"
+  _run "$TMP/dec.sh"; assert_exit 1 "$RC"; assert_file_contains "has no merged review" "$TMP/out"
+  _run "$TMP/prep.sh"; assert_file_not_contains "has no reply yet" "$TMP/out" "that one has a result"
+}
+
+test_a_blocking_gate_prints_a_grant_that_runs() {
+  assert_eq 1 "$(grep -c 'grant \\"$RUN_DIR\\" gate-$gate_id, one time' "$KOJI/bin/koji-gate")" "no word of the sentence is an argument"
+}
+
 test_a_reply_takes_only_the_words_it_knows() {
   local w; _repo; "$KL" start "$TMP/run" gate-g1 gate 1
   for w in consut '--fail TIMEOUT' '--failed' 'cross extra'; do
