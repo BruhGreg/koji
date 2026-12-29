@@ -1,0 +1,611 @@
+#!/usr/bin/env bash
+# koji-review — the steps of /duet-review. The lead runs one step at a time and
+# decides what comes next; duet-review/SKILL.md says when. A step prints its result
+# and the next action.
+#
+#   [VAR=value ...] koji-review start <setup tuple>   scope, diff and setup of a new run; prints RUN_DIR=<folder>
+#   koji-review plan        <RUN_DIR> <0|1>           every call of the first pass (1: this session runs at /effort max)
+#   koji-review call        <RUN_DIR> <leg> <label>   send one outside call, wait, publish its reply (run it in the background)
+#   koji-review collect     <RUN_DIR> <leg> <label>   the same for a call that has ended; it never sends
+#   koji-review reply       <RUN_DIR> <leg> <label> [--failed <reason>]   publish X.json.tmp, the lead's reply
+#   koji-review check       <RUN_DIR> [cross]         WAIT, BACKOFF, NONE or DONE
+#   koji-review synth       <RUN_DIR>                 the first-pass verdict
+#   koji-review cross       <RUN_DIR>                 the prompts of the cross-review
+#   koji-review final       <RUN_DIR>                 the verdict after the cross-review
+#   koji-review apply-check <RUN_DIR>                 may the lead offer fixes?
+#   koji-review report      <RUN_DIR>                 what each family did
+#
+# <leg> <label> is one line of RUN_DIR/calls or RUN_DIR/cross-calls: <label> is
+# single, a number (an angle or a file group) or cross. `reply <leg> merged` takes
+# the lead's own list from its angles. The files of a call are X.*, with X =
+# RUN_DIR/<leg>, RUN_DIR/<leg>-angle-<N> or RUN_DIR/<leg>.cross. A call is done when
+# it has a checked X.json, or X.failed with the reason. [] is never written for a
+# reply that did not pass the check.
+#
+# Variables of start: BASE STAGED WORKTREE SINCE NO_AUTO_APPLY KNOWN_ISSUES_FROM RULES_FROM
+# EXTERNAL_PATCH_FROM EXCLUDE_FAMILIES_FROM QUOTA_BACKOFF QUOTA_MAX_WAITS EMBEDDED RUN_FANOUT
+# SETUP_RUN_ONLY SETUP_SOURCE.
+#
+# Exit: 0 (WAIT and BACKOFF too) · 1 an error · 2 this call still runs · 78 refused and
+# 79 a broken call: both stop the run.
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
+case "$0" in */*) KB="${0%/*}" ;; *) KB=. ;; esac
+KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-review: cannot resolve its own directory" >&2; exit 1; }
+
+usage() { sed -n '/^#   \[VAR/,/^#$/s/^#   //p' "$0" >&2; exit 79; }
+
+_scope() { sed -n "s/^$1=//p" "$RUN_DIR/scope"; }
+_list() { case "$1" in cross) echo "$RUN_DIR/cross-calls" ;; *) echo "$RUN_DIR/calls" ;; esac; }
+_stem() {   # _stem <leg> <label> — X, the stem of that call's files
+  case "$2" in single|merged) X="$RUN_DIR/$1" ;; cross) X="$RUN_DIR/$1.cross" ;; *) X="$RUN_DIR/$1-angle-$2" ;; esac
+}
+_known_call() {   # _known_call <leg> <label> — the call plan has this line; sets X
+  _stem "$1" "$2"
+  grep -qxF -- "$1 $2" "$(_list "$2")" 2>/dev/null || { echo "FATAL: '$1 $2' is not a line of $(_list "$2") — no call was made" >&2; exit 79; }
+}
+
+step_start() {
+HEAD_SHA=""
+# koji-detect only: it sets PROJECT_ROOT, and every later step runs there too.
+source "$KB/koji-source" koji-detect || exit 1
+for V in KNOWN_ISSUES_FROM RULES_FROM EXTERNAL_PATCH_FROM EXCLUDE_FAMILIES_FROM; do   # a relative path is the caller's
+  case "${!V:-}" in ''|/*|[A-Za-z]:*) ;; *) printf -v "$V" '%s' "$PWD/${!V}" ;; esac
+done
+cd "$PROJECT_ROOT" || exit 1
+T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-XXXXXX") || exit 1
+# Register before creating any files in a temporary folder that may be inside a build.
+"$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1
+DIFF_FILE="$RUN_DIR/diff.patch"
+
+# What the lead read from the user's words ("Intent, not flags" in SKILL.md), as variables in front of the command.
+BASE="${BASE:-}"                     # base ref for the diff (auto-detected below if empty)
+STAGED="${STAGED:-}"                 # "1" → review the staged diff only
+WORKTREE="${WORKTREE:-}"             # "1" → review uncommitted working-tree changes (ignores BASE/STAGED)
+SINCE="${SINCE:-}"                   # floor ref for WORKTREE mode (default HEAD)
+NO_AUTO_APPLY="${NO_AUTO_APPLY:-}"   # "1" → skip the apply prompt, emit verdict only (apply-check)
+KNOWN_ISSUES_FROM="${KNOWN_ISSUES_FROM:-}"   # "known issues: <path>" from /duet-impl → copied below
+RULES_FROM="${RULES_FROM:-}"                 # "rules: <path>" from /duet-impl → copied below
+EXTERNAL_PATCH_FROM="${EXTERNAL_PATCH_FROM:-}"
+EXCLUDE_FAMILIES_FROM="${EXCLUDE_FAMILIES_FROM:-}"   # "exclude families: <path>" from /duet-impl → copied below
+QUOTA_BACKOFF="${QUOTA_BACKOFF:-900}"      # outside-voice quota back-off interval (s), default 15 min
+QUOTA_MAX_WAITS="${QUOTA_MAX_WAITS:-20}"   # cap on outside-voice quota back-off retries (~5h)
+# The tuple that the lead resolved. Validate it, save it as the last pick (not when
+# embedded: the parent saved it) once its reviewers can run, and record it for the run.
+KDS="$KB"/koji-duet-setup
+TUPLE=$("$KDS" validate "${1:-}") || exit 1
+EMBEDDED="${EMBEDDED:-0}"                        # "1" → invoked by /duet-impl with its tuple
+ASKED="$TUPLE"
+RUN_FANOUT="${RUN_FANOUT:-}"   # depth words (+claude, none): this run only, never saved
+[ -z "$RUN_FANOUT" ] || TUPLE=$("$KDS" merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
+printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
+WHY=$("$KB"/koji-duet-backend final-legs "$RUN_DIR/duet-setup" 2>&1 >/dev/null) || { printf '%s\n' "$WHY" >&2; exit 1; }
+[ "$EMBEDDED" = "1" ] || [ "${SETUP_RUN_ONLY:-}" = 1 ] || "$KB"/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
+printf '%s %s\n' "$QUOTA_BACKOFF" "$QUOTA_MAX_WAITS" > "$RUN_DIR/quota"   # the step checks run in fresh shells
+# The skip of the apply step lives in a file. Embedded: /duet-impl's Step 3c owns every fix.
+if [ "$NO_AUTO_APPLY" = "1" ] || [ "$EMBEDDED" = "1" ]; then : > "$RUN_DIR/no-auto-apply"; fi
+# Known issues (see Arguments): an embedded review copies its parent's file
+# verbatim, so the final review reads the same list as every gate did.
+if [ -n "$KNOWN_ISSUES_FROM" ]; then
+  cp "$KNOWN_ISSUES_FROM" "$RUN_DIR/known-issues.md" 2>/dev/null \
+    || echo "⚠ known issues file $KNOWN_ISSUES_FROM is not readable — reviewing without it"
+fi
+if [ -n "$EXCLUDE_FAMILIES_FROM" ]; then
+  [ -f "$EXCLUDE_FAMILIES_FROM" ] && cp "$EXCLUDE_FAMILIES_FROM" "$RUN_DIR/exclude-families" 2>/dev/null \
+    || { echo "ERROR: exclude-families file $EXCLUDE_FAMILIES_FROM is missing or unreadable — refusing to review without prior-author exclusions" >&2; exit 1; }
+fi
+
+if [ "$WORKTREE" != "1" ] && [ -z "$BASE" ] && [ "$STAGED" != "1" ]; then
+  BASE=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|origin/||')
+  [ -z "$BASE" ] && BASE=$(git for-each-ref --format='%(refname:short)' refs/heads/main refs/heads/master 2>/dev/null | head -1)
+  [ -z "$BASE" ] && BASE="main"
+fi
+
+# Verify that the diff, the call plan and any resumed review refer to the same checkout.
+REVIEW_STATE=$("$KB"/koji-tree-fingerprint --state) || exit 1
+if [ "$WORKTREE" = "1" ]; then
+  # Uncommitted working-tree review (used by /duet-impl, whose work is never
+  # committed). SINCE floors the diff — default HEAD; /duet-impl passes its
+  # session START_SHA (== HEAD, since it never commits).
+  SINCE="${SINCE:-HEAD}"
+  HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits to review"; exit 1; }
+  # Validate SINCE up front — WORKTREE is the one mode that takes a user-typed
+  # ref. A bad ref would otherwise make `git diff` fail, the error get swallowed,
+  # and the empty diff read as a false "nothing to review". Surface it loudly.
+  git rev-parse --verify "$SINCE^{commit}" >/dev/null 2>&1 || { echo "ERROR: bad SINCE ref: $SINCE"; exit 1; }
+  BASE="$SINCE"   # label only — feeds the synthesizer's --base
+  if [ "$EMBEDDED" = "1" ]; then
+    # /duet-impl's final gate runs unattended, so its verdict must describe ONE
+    # tree: freeze everything, untracked files included, as a tree object
+    # (staged into a temporary index — yours is untouched), and diff from it. Step 3 and 4c re-check it
+    # (`koji-tree-snapshot stale`): a moved tree latches snapshot.stale and the
+    # verdict is forced to REJECT. A failed capture stops the review before any
+    # reviewer starts: its verdict could only be REJECT.
+    : > "$RUN_DIR/embedded"
+    if REVIEW_TREE=$("$KB"/koji-tree-snapshot capture "$RUN_DIR/review.tree"); then
+      "$KB"/koji-review-diff "$SINCE" "$REVIEW_TREE" > "$DIFF_FILE" \
+        || { echo "ERROR: cannot diff $SINCE against the frozen tree (git's reason is above)"; exit 1; }
+    else
+      echo "ERROR: cannot bind this embedded review to a tree object (git's reason is above) — stopping before any reviewer starts. Fix it and re-run."
+      exit 1
+    fi
+    if [ -n "$EXTERNAL_PATCH_FROM" ]; then
+      PARENT_DIR=$(dirname "$EXTERNAL_PATCH_FROM")
+      [ -f "$EXTERNAL_PATCH_FROM" ] && [ ! -L "$EXTERNAL_PATCH_FROM" ] &&
+        [ -f "$PARENT_DIR/external.final" ] && [ ! -L "$PARENT_DIR/external.final" ] &&
+        cp "$PARENT_DIR/external.final" "$RUN_DIR/external.final" &&
+        cat < "$EXTERNAL_PATCH_FROM" >> "$DIFF_FILE" &&
+        "$KB"/koji-extra-paths verify "$PARENT_DIR" "$DIFF_FILE" &&
+        cmp -s "$RUN_DIR/external.final" "$PARENT_DIR/external.final" || { echo "Cannot include the external patch" >&2; exit 1; }
+    fi
+    echo "Scope: working tree since $SINCE (HEAD $HEAD_SHA), bound to tree ${REVIEW_TREE:-<none>}"
+  else
+    # koji-review-diff: git diff without the memory notes; git's error surfaces.
+    "$KB"/koji-review-diff "$SINCE" > "$DIFF_FILE" \
+      || { echo "ERROR: cannot diff the working tree since $SINCE (git's reason is above)"; exit 1; }
+    echo "Scope: working tree since $SINCE (HEAD $HEAD_SHA)"
+    # Untracked files are NOT in `git diff` until staged — warn so an unstaged
+    # new file isn't silently unreviewed. (The embedded review includes them.)
+    if [ -n "$(git ls-files --others --exclude-standard | head -1)" ]; then
+      echo "WARN: untracked files exist and are NOT in this review — 'git add -A' to include them."
+    fi
+  fi
+elif [ "$STAGED" = "1" ]; then
+  "$KB"/koji-review-diff --cached > "$DIFF_FILE" \
+    || { echo "ERROR: cannot diff the staged changes (git's reason is above)"; exit 1; }
+  echo "Scope: staged diff"
+else
+  HEAD_SHA=$(git rev-parse --verify HEAD 2>/dev/null) || { echo "ERROR: no commits to review"; exit 1; }
+  # No 2>/dev/null and an explicit check: a bad or missing base (e.g. the literal
+  # `main` fallback on a repo whose trunk is named differently) would otherwise
+  # produce an empty diff that reads as "nothing to review" — a silent pass.
+  "$KB"/koji-review-diff "$BASE...HEAD" > "$DIFF_FILE" || { echo "ERROR: cannot diff $BASE...HEAD — name the base ('review against <ref>')"; exit 1; }
+  echo "Scope: $BASE..HEAD ($HEAD_SHA)"
+fi
+
+# The owner's rules, once per run, from the revision this scope starts at. An embedded
+# review copies its parent's file. A failure is an empty file: the prompts add nothing.
+if [ -n "$RULES_FROM" ]; then
+  cp "$RULES_FROM" "$RUN_DIR/rules.md" 2>/dev/null || { echo "⚠ rules file $RULES_FROM is not readable — reviewing without it"; : > "$RUN_DIR/rules.md"; }
+else
+  if [ "$WORKTREE" = "1" ]; then RULES_REV="$SINCE"
+  elif [ "$STAGED" = "1" ]; then RULES_REV=HEAD
+  else RULES_REV=$(git merge-base "$BASE" HEAD 2>/dev/null) || RULES_REV="$BASE"; fi
+  "$KB"/koji-memory rules "$RULES_REV" > "$RUN_DIR/rules.md" 2>/dev/null || : > "$RUN_DIR/rules.md"
+fi
+
+"$KB"/koji-review-evidence "$RUN_DIR" > "$RUN_DIR/review.evidence" || exit 1
+DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
+SETUP_SOURCE="${SETUP_SOURCE:-saved}"; [ "${SETUP_RUN_ONLY:-}" != 1 ] || SETUP_SOURCE=run-only
+[ "$EMBEDDED" = "1" ] && SETUP_SOURCE="embedded"
+RECORD_BASE="${BASE:-HEAD}"
+[ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
+printf 'root=%s\nbase=%s\nhead=%s\n' "$PROJECT_ROOT" "$BASE" "$HEAD_SHA" > "$RUN_DIR/scope" || exit 1   # the later steps read it
+"$KB"/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --review-state "$REVIEW_STATE" || exit 1
+echo "Diff: $DIFF_LINES lines, $((($(wc -c < "$DIFF_FILE") + 999) / 1000)) KB → $DIFF_FILE"
+
+if [ "$DIFF_LINES" = "0" ]; then
+  echo "No diff to review. Exiting."
+  : > "$RUN_DIR/koji-done"
+  "$KB"/koji-scratch finish "$RUN_DIR" || true
+  exit 0
+fi
+echo "RUN_DIR=$RUN_DIR"
+}
+
+step_plan() {
+SESSION_MAX="${1:-0}"   # 1 when the lead's session runs at /effort max
+TUPLE=$(head -n1 "$RUN_DIR/duet-setup")
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+LEAD_NAME=$("$KB"/koji-lead name)
+# The run's families and calls, decided once: every later block reads these files.
+# Its stderr says why a pair fell back to one voice, or why the lead stays: never hide it.
+"$KB"/koji-duet-backend final-legs "$RUN_DIR/duet-setup" > "$RUN_DIR/legs" || exit 1
+: > "$RUN_DIR/calls"; : > "$RUN_DIR/shapes"; : > "$RUN_DIR/lead-calls"
+DG=$("$KB"/koji-diff-groups "$RUN_DIR") || exit 1   # above 300 KB: the number of file groups; else empty
+while IFS= read -r LEG; do
+  SHAPE=$("$KB"/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1
+  case "$SHAPE:$SESSION_MAX" in session:1) SHAPE=inherit ;; session:*) SHAPE=single ;; esac
+  case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") F=3 ;; *) F=2 ;; esac   # the tuple field with a single pass's effort
+  if [ "$SHAPE" = single ]; then EFF=$("$KB"/koji-duet-setup field "$TUPLE" "$F"); KIND="one pass"
+  else EFF="$SHAPE"; KIND="5 angles"; fi
+  # A cut diff: every family reads it by file group. Its shape still picks the settings.
+  if [ -z "$DG" ] && [ "$SHAPE" = single ]; then echo "$LEG single" >> "$RUN_DIR/calls"
+  else N=1; while [ "$N" -le "${DG:-5}" ]; do echo "$LEG $N" >> "$RUN_DIR/calls"; N=$((N+1)); done; fi
+  [ -z "$DG" ] || KIND="$DG file groups"
+  [ -z "$DG" ] || [ "$SHAPE" = single ] || echo "$LEG: the diff is above 300 KB, so $DG file groups replace its 5 angles"
+  case "$LEG" in
+    "$LEAD_CLI"|"$LEAD_CLI-b")   # lead.N sets the effort of one angle (or file group); like agy.N, only when the leg fans out
+      OWN=""
+      while IFS=' ' read -r FAMILY N; do
+        [ "$FAMILY" = "$LEG" ] || continue
+        E=""; [ "$SHAPE" = single ] || E=$("$KB"/koji-duet-setup resolve "$TUPLE" lead "$N") || exit 1
+        [ -z "$E" ] || OWN="${OWN:+$OWN, }$N $E"
+        echo "$LEG $N ${E:-$EFF}" >> "$RUN_DIR/lead-calls"
+      done < "$RUN_DIR/calls"
+      # A Claude Code lead runs its legs as Agent calls; any other lead runs them as CLI calls (effort).
+      case "$LEAD_NAME:$EFF" in Claude:inherit) EFF="agent general-purpose" ;; Claude:*) EFF="agent koji-reviewer-$EFF" ;; *) EFF="effort $EFF" ;; esac
+      EFF="$EFF${OWN:+ (own effort: $OWN)}" ;;
+    outside) EFF="default effort $EFF (see setup for provider overrides)" ;;
+    *)
+      EFF=""
+      while IFS=' ' read -r FAMILY N; do
+        [ "$FAMILY" = "$LEG" ] || continue
+        [ "$SHAPE" != single ] || N=single
+        PICK=$("$KB"/koji-duet-setup resolve "$TUPLE" "$LEG" "$N") || exit 1
+        read -r FAMILY E MODEL LIMIT <<< "$PICK"
+        EFF="${EFF:+$EFF, }$N $E/${LIMIT}s"
+        [ "$SHAPE" != single ] || break
+      done < "$RUN_DIR/calls"
+      EFF="$MODEL, $EFF" ;;
+  esac
+  echo "$LEG: $KIND, $EFF" | tee -a "$RUN_DIR/shapes"
+done < "$RUN_DIR/legs"
+echo "Lead model: $("$KB"/koji-duet-setup field "$TUPLE" 4) (inherit: omit the Agent model param)"
+# The lead's reviewers hold Edit/Write and have no sandbox: fingerprint the tree first.
+"$KB"/koji-tree-fingerprint > "$RUN_DIR/calls.fp"
+# Each lead call: its agent (or effort) and its prompt file (an outside call builds its own when it is sent).
+while IFS=' ' read -r LEG N E; do
+  PROMPT_FILE=$("$KB"/koji-angle-prompt "$RUN_DIR" "$LEG" "$N") || exit 1
+  case "$LEAD_NAME:$E" in Claude:inherit) E="agent general-purpose" ;; Claude:*) E="agent koji-reviewer-$E" ;; *) E="effort $E" ;; esac
+  echo "$LEG $N: $E, prompt $PROMPT_FILE"
+done < "$RUN_DIR/lead-calls"
+"$KB"/koji-run-record checkpoint "$RUN_DIR" calls || exit 1
+}
+
+# One outside call, sent (or only collected), then published. A pinned leg never falls
+# back to the other CLI and is never skipped by the timeout breaker; `outside` walks the order.
+step_call() { _outside "" "$@"; }
+step_collect() { _outside --collect "$@"; }
+_outside() {
+  local MODE="$1" LEG="$2" N="$3" W ASK KIND PASS EFFORT INPUT STATE RC RESULT
+  local ARGS=()
+  _known_call "$LEG" "$N"
+  W=$(cat "$(_list "$N").waits" 2>/dev/null || echo 0)
+  [ ! -e "$X.wake.$W" ] || ARGS+=(--fresh)   # a quota wait promised this retry
+  if [ "$N" = cross ]; then
+    KIND=cross
+    # Pinned to LEG when LEG is a leg of its own (both outside voices, or the one the owner
+    # named), or when two providers answered the file groups of `outside`: the walk could
+    # ask the finder to check itself. Any other `outside` leg walks the order again, so a
+    # failed provider falls to the next at once; `final` names whoever answered.
+    ASK=outside; VOICED=$(sed -n 's/^\([a-z]*\)=.*outside-angle-[0-9]*\.json$/\1/p' "$RUN_DIR/slots" | sort -u | wc -l | tr -d ' ')
+    if grep -qx "$LEG" "$RUN_DIR/legs" || [ "$VOICED" -gt 1 ]; then ASK="$LEG"; fi
+  else
+    KIND=findings; ASK="$LEG"
+    # Base effort for this call. --setup resolves each CLI separately, even on fallback.
+    # A leg that does not fan out reads a file group with its single-pass settings.
+    PASS="$N"; EFFORT=$("$KB"/koji-duet-backend fanout "$RUN_DIR/duet-setup" "$LEG") || exit 1
+    if [ "$EFFORT" = single ]; then PASS=single; EFFORT=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 2) || exit 1; fi
+    ARGS+=(--angle "$PASS" --effort "$EFFORT")
+    # The prompt, built once and kept for a re-run: the reviewer prompt, the angle's
+    # lens, known issues, the diff inline (koji-angle-prompt). It exits 1 on a missing
+    # part or a blank diff: a review of nothing is never dispatched.
+    [ -n "$MODE" ] || [ -s "$X.prompt" ] || [ -f "$X.exit" ] || "$KB"/koji-angle-prompt "$RUN_DIR" "$LEG" "$N" > /dev/null \
+      || exec "$KB"/koji-dispatch-abort "$X.exit" 79 "the review prompt could not be built (the reason is above) — not dispatching a review of nothing"
+  fi
+  INPUT="$X.prompt"; [ ! -e "$X.retried" ] || INPUT="$X.retry.prompt"
+  # koji-leg passes 78 and 79 on: neither is a state of a reviewer, and neither is substituted.
+  { STATE=$("$KB"/koji-leg "$X" --expect "$KIND" --root "$PROJECT_ROOT" --leg "$ASK" --setup "$RUN_DIR/duet-setup" \
+      --prompt "$INPUT" --out "$X.json.tmp" --holder $$ ${ARGS[@]+"${ARGS[@]}"} $MODE 2>&3); RC=$?; } 3>&1
+  trap '_release' EXIT
+  [ "$RC" = 0 ] || exit "$RC"
+  case "$STATE" in
+    OK) mv "$X.json.tmp" "$X.json" || exit 1 ;;
+    EMPTY) STATE=MALFORMED ;;   # exit 0 but no array: not a review
+  esac
+  if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then   # one retry per call, with a reminder
+    # Keep the checkpointed prompt immutable. Rename the old exit into
+    # the retry marker so recovery cannot collect that same answer twice.
+    { cat "$X.prompt" && printf '\n%s\n' "Your last response was not a JSON array of the requested shape — output ONLY the array, [] if none."; } > "$X.retry.prompt" || exit 1
+    mv "$X.exit" "$X.retried" || exit 1
+    echo "$LEG $N: RETRY — run this call once more: it asks for the array again"; exit 0
+  fi
+  RESULT="$X.json"
+  [ "$STATE" = OK ] || { RESULT="$X.failed"; echo "$STATE" > "$X.failed.tmp" && mv "$X.failed.tmp" "$X.failed" || exit 1; }
+  "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: result not checkpointed" >&2
+  echo "$LEG $N: $STATE"
+}
+_release() { local P; read -r P _ < "$X.claim" && [ "$P" = $$ ] && rm "$X.claim"; } 2>/dev/null
+
+# The lead's own call: the array that the lead found in the reply, in X.json.tmp. Never
+# koji-codex-classify here: its quota scan would read a review of rate-limiting code as QUOTA.
+step_reply() {
+  local LEG="$1" N="$2" STATE SHAPE=()
+  if [ "$N" = merged ]; then   # the lead's own list from its angles
+    _stem "$LEG" merged
+    "$KB"/koji-duet-findings-check "$X.json.tmp" && mv "$X.json.tmp" "$X.json" \
+      || { echo "ERROR: $X.json.tmp is your own list: correct it and run this again. Never write [] for findings that you have." >&2; exit 1; }
+    echo "$LEG: $X.json"; exit 0
+  fi
+  _known_call "$LEG" "$N"; [ "$N" != cross ] || SHAPE=(--cross)
+  if [ "${3:-}" = --failed ]; then STATE="${4:?the reason is missing}"
+  elif "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$X.json.tmp"; then STATE=OK
+  elif [ ! -e "$X.retried" ]; then
+    rm "$X.json.tmp" 2>/dev/null || :; : > "$X.retried"
+    echo "$LEG $N: RETRY — make the same call once more, with this line added to its prompt: Your last response was not a JSON array of the requested shape — re-output ONLY the array, [] if none."; exit 0
+  else STATE=MALFORMED; fi
+  if [ "$STATE" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; RESULT="$X.json"
+  else rm "$X.json.tmp" 2>/dev/null || :; echo "$STATE" > "$X.failed.tmp" && mv "$X.failed.tmp" "$X.failed" || exit 1; RESULT="$X.failed"; fi
+  "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: result not checkpointed" >&2
+  echo "$LEG $N: $STATE"
+}
+
+step_check() {
+CALLS=$(_list "${1:-}")
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
+PENDING=0; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
+NEED=0; UNREAD=$("$KB"/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI") || UNREAD=""   # file groups no outside call has read yet
+while IFS=' ' read -r LEG N; do
+  case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross" ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
+  if [ -f "$X.wake.$WAITS" ]; then echo "WAIT: quota retry pending for $LEG/$N — check the saved wake and dispatch list"; exit 0; fi
+  if [ -f "$X.json" ]; then
+    ANSWERED="$ANSWERED $LEG/$N"; case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) OUT_OK=1 ;; esac
+  elif [ -f "$X.failed" ]; then
+    echo "failed: $LEG $N — $(cat "$X.failed")"
+    case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) grep -qx QUOTA "$X.failed" && { REDO="$REDO $LEG/$N"; RETRIES+=("$X"); QUOTA=1   # only a quota is worth a wait
+      [ -z "$UNREAD" ] || case ",single,$UNREAD," in *",$N,"*) NEED=1 ;; esac; } ;; esac
+  else PENDING=$((PENDING+1)); fi
+done < "$CALLS"
+if [ "$PENDING" -gt 0 ]; then echo "WAIT: $PENDING call(s) still out"; exit 0; fi
+# The lead's reviewers hold Edit/Write: compare with the fingerprint taken before dispatch.
+[ "$("$KB"/koji-tree-fingerprint)" = "$(cat "$CALLS.fp" 2>/dev/null)" ] \
+  || echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
+# Quota: one back-off for the whole step, never one per call. The first pass waits only when no outside call
+# answered, or when a file group has no outside reader; a cross step waits on any quota (each leg has its own targets).
+# So does a review without the lead: no one else covers the call.
+read -r BACKOFF MAX < "$RUN_DIR/quota"
+NOLEAD=0
+case "$CALLS" in *cross-calls) OUT_OK=0 ;; *) grep -qx "$LEAD_CLI" "$RUN_DIR/legs" || NOLEAD=1 ;; esac
+case "$NEED$NOLEAD" in *1*) OUT_OK=0 ;; esac
+if [ "$OUT_OK" = 0 ] && [ "$QUOTA" = 1 ] && [ "$WAITS" -lt "$MAX" ]; then
+  # Publish the new wait number only after every promised retry has a marker.
+  NOW=$(date +%s) || exit 1
+  for X in "${RETRIES[@]}"; do echo "$NOW $BACKOFF" > "$X.wake.$((WAITS+1))" || exit 1; done
+  echo "$((WAITS+1))" > "$CALLS.waits.$$.tmp" && mv "$CALLS.waits.$$.tmp" "$CALLS.waits" || exit 1
+  echo "BACKOFF $((WAITS+1))/$MAX: an outside call hit its quota and no other answer covers it — sleep ${BACKOFF}s once, then re-run:$REDO"
+elif [ -z "$ANSWERED" ]; then
+  echo "NONE: no call answered"
+  if [ "$NOLEAD" = 0 ]; then :
+  elif [ -e "$RUN_DIR/embedded" ]; then echo "lead=off kept you out. To review too: \"$KB/koji-run-record\" final-setup \"<the /duet-impl run's folder>\" \"<the tuple without lead=off>\" --reason \"no outside voice answered\", then repeat Step 3b"
+  else echo "lead=off kept you out. To review too: start a new review with lead=on"; fi
+else echo "DONE:$ANSWERED"; fi
+}
+
+step_synth() {
+# A recovered run may reach this step during the last quota retry batch.
+if [ -s "$RUN_DIR/calls.waits" ]; then
+  W=$(cat "$RUN_DIR/calls.waits") || exit 1
+  while IFS=' ' read -r LEG N; do
+    X="$RUN_DIR/$LEG"; [ "$N" = single ] || X="$RUN_DIR/$LEG-angle-$N"
+    if [ -f "$X.wake.$W" ] || { [ ! -f "$X.json" ] && [ ! -f "$X.failed" ]; }; then
+      echo "WAIT: $LEG/$N is pending — return to the step check"; exit 0
+    fi
+  done < "$RUN_DIR/calls" || exit 1
+fi
+# One --slot per validated file: a family's <leg>.json (one pass, or the lead's 2e
+# consolidation), else each of its validated <leg>-angle-N.json (merged by exact
+# fingerprint). A one-voice `outside` file is named after the provider that
+# answered it. A family with no file is --unavailable. 4c reuses these slots.
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+ARGS=()
+while IFS= read -r LEG; do
+  N0=${#ARGS[@]}
+  if [ -f "$RUN_DIR/$LEG.json" ]; then
+    FAM="$LEG"; [ "$LEG" = outside ] && FAM=$("$KB"/koji-duet-backend provider "$RUN_DIR/outside.provider")
+    ARGS+=(--slot "$FAM=$RUN_DIR/$LEG.json")
+  else
+    while IFS=' ' read -r FAM N; do
+      X="$RUN_DIR/$LEG-angle-$N"
+      [ "$FAM" = "$LEG" ] && [ -f "$X.json" ] || continue
+      case "$LEG" in
+        "$LEAD_CLI") [ -f "$RUN_DIR/diff.groups" ] || { echo "ERROR: the lead's angles are not consolidated — run Step 2e, then Step 3"; exit 1; } ;;
+        outside) FAM=$("$KB"/koji-duet-backend provider "$X.provider") ;;
+      esac
+      ARGS+=(--slot "$FAM=$X.json")
+    done < "$RUN_DIR/calls" || exit 1
+  fi
+  [ "${#ARGS[@]}" = "$N0" ] && ARGS+=(--unavailable "$LEG")
+done < "$RUN_DIR/legs"
+# A file group that no call read makes the verdict REJECT: no finding can show what no one read.
+UNREAD=$("$KB"/koji-diff-groups unread "$RUN_DIR") || exit 1
+[ -z "$UNREAD" ] || ARGS+=("--unread=$UNREAD")
+"$KB"/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI" > "$RUN_DIR/unread.outside" || exit 1   # for `report`
+printf '%s\n' "${ARGS[@]}" > "$RUN_DIR/slots"
+# Embedded final review only: is this still the tree that `start` bound it to? A moved
+# tree latches snapshot.stale. STALE stays UNQUOTED below: empty adds no argument.
+STALE=$("$KB"/koji-tree-snapshot stale "$RUN_DIR")
+SYNTH_RC=0
+"$KB"/koji-duet-synthesize "${ARGS[@]}" --targets "$RUN_DIR/" \
+  --base "$BASE" --head "$HEAD_SHA" ${STALE:+--snapshot-stale} \
+  --out "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts
+[ "$SYNTH_RC" -lt 64 ] || { echo "ERROR: no verdict — koji-duet-synthesize exit $SYNTH_RC (its reason is above). Stop; never triage by hand."; exit 1; }
+"$KB"/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage prelim >/dev/null || true
+VERDICT=$("$KB"/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
+CROSS_REQUIRED=$("$KB"/koji-py -c "import json, sys; print(str(json.load(open(sys.argv[1]))['cross_review_required']).lower())" "$RUN_DIR/verdict.json")
+echo "First-pass verdict: $VERDICT  (cross_review_required=$CROSS_REQUIRED)"
+}
+
+step_cross() {
+[ -s "$RUN_DIR/diff.patch" ] || { echo "ERROR: $RUN_DIR/diff.patch is missing or empty — not building a cross-review of nothing"; exit 1; }
+TUPLE=$(head -n1 "$RUN_DIR/duet-setup")
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
+AGENT=$("$KB"/koji-duet-setup field "$TUPLE" 3) || exit 1
+case "$AGENT" in inherit) AGENT=general-purpose ;; *) AGENT="koji-reviewer-$AGENT" ;; esac
+[ -e "$RUN_DIR/claude-effort-fallback" ] && AGENT=general-purpose
+KNOWN=""; [ -s "$RUN_DIR/known-issues.md" ] && KNOWN="$(cat "$RUN_DIR/known-issues.md")
+
+"
+RULES=""; [ -s "$RUN_DIR/rules.md" ] && RULES="$(cat "$RUN_DIR/rules.md")
+
+"
+if [ -s "$RUN_DIR/review.evidence" ]; then
+  RULES="${RULES}$(cat "$RUN_DIR/review.evidence")
+
+"
+fi
+: > "$RUN_DIR/cross-calls.tmp"   # renamed once every prompt is written: 4c never sees half a list
+for F in claude claude-b agy agy-b codex codex-b; do   # one target file per family (the synthesizer's ring)
+  T="$RUN_DIR/$F-cross-targets.json"
+  CNT=$("$KB"/koji-py -c 'import json,os,sys; p=sys.argv[1]; print(len(json.load(open(p))) if os.path.exists(p) else 0)' "$T") || exit 1
+  [ "$CNT" = 0 ] && continue
+  echo "$F cross" >> "$RUN_DIR/cross-calls.tmp"
+  # Above 300 KB: only the files that these findings name, and the text that says so.
+  PATCH="$RUN_DIR/$F.cross.patch"; CUT=$("$KB"/koji-diff-groups select "$RUN_DIR/diff.patch" "$T" "$PATCH") || exit 1
+  if [ -n "$CUT" ]; then CUT="$CUT
+
+"; else PATCH="$RUN_DIR/diff.patch"; fi
+  # A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): they get the diff inline.
+  case "$F:$("$KB"/koji-lead name)" in
+    "$LEAD_CLI":Claude|"$LEAD_CLI-b":Claude) echo "$F checks $CNT finding(s): agent $AGENT, model $("$KB"/koji-duet-setup field "$TUPLE" 4)"
+             DIFF="${CUT}DIFF FILE PATH: $PATCH
+Read the whole diff from that path with the Read tool, in parts if it is long." ;;
+    *)       echo "$F checks $CNT finding(s)"
+             DIFF="${CUT}DIFF:
+$(cat "$PATCH")" ;;
+  esac
+  printf '%s\n' "You are a code reviewer. Other reviewers flagged the findings below on this diff, and you did not raise them. For each, return your assessment with one of these labels:
+
+  AGREE-HIGH         | yes, ship-blocking
+  AGREE-MEDIUM       | yes, should fix but not blocking
+  AGREE-LOW          | yes, nit
+  DISAGREE           | false positive, or it asks for what a PROJECT RULE forbids — explain why
+  NEEDS-MORE-CONTEXT | can't tell from what was shown
+
+AGREE-HIGH needs a trigger the changed code can reach. A finding whose description starts with Pre-existing: gets AGREE-MEDIUM at most. Do not AGREE with a finding that is in the KNOWN ISSUES block, unless the diff makes it worse: label it DISAGREE and name the known issue.
+
+${KNOWN}${RULES}${DIFF}
+
+FINDINGS TO ASSESS (JSON):
+$(cat "$T")
+
+Output STRICT JSON only — an array of {\"fingerprint\": \"...\", \"verdict\": \"AGREE-HIGH\"|..., \"rationale\": \"one line\"}. No markdown fences. Empty array if nothing to assess." > "$RUN_DIR/$F.cross.prompt" || exit 1
+done
+mv "$RUN_DIR/cross-calls.tmp" "$RUN_DIR/cross-calls" || exit 1
+# The lead's checkers hold Edit/Write too: fingerprint the tree (4c compares).
+"$KB"/koji-tree-fingerprint > "$RUN_DIR/cross-calls.fp"
+"$KB"/koji-run-record checkpoint "$RUN_DIR" cross-calls || echo "WARNING: no verified cross-review checkpoint" >&2
+}
+
+step_final() {
+[ -s "$RUN_DIR/cross-calls" ] || { echo "ERROR: no cross-calls list — run 4a first"; exit 1; }
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
+read -r _ MAX < "$RUN_DIR/quota"; W=$(cat "$RUN_DIR/cross-calls.waits" 2>/dev/null || echo 0)
+while IFS=' ' read -r F N; do   # every cross leg is in: a validated reply, or a failure no back-off will retry
+  X="$RUN_DIR/$F.cross"
+  if [ -f "$X.wake.$W" ]; then echo "WAIT: quota retry pending for $F/cross — check the saved wake and dispatch list"; exit 0; fi
+  if [ -f "$X.json" ]; then :
+  elif [ -f "$X.failed" ] && { ! grep -qx QUOTA "$X.failed" || [ "$W" -ge "$MAX" ]; }; then :
+  else echo "WAIT: the $F cross leg is not done — run the step check: koji-review check \"$RUN_DIR\" cross"; exit 0; fi
+done < "$RUN_DIR/cross-calls"
+ARGS=()
+while IFS= read -r A; do ARGS+=("$A"); done < "$RUN_DIR/slots"   # Step 3's slots, exactly
+# Each validated cross leg, named by the family that ACTUALLY answered it: one
+# voice may walk to the next provider for targets another was to check. A failed leg adds nothing (4d).
+while IFS=' ' read -r F N; do
+  [ -f "$RUN_DIR/$F.cross.json" ] || continue
+  BY="$F"; case "$F" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) BY=$("$KB"/koji-duet-backend provider "$RUN_DIR/$F.cross.provider") ;; esac
+  ARGS+=(--cross "$BY=$RUN_DIR/$F.cross.json")
+done < "$RUN_DIR/cross-calls"
+STALE=$("$KB"/koji-tree-snapshot stale "$RUN_DIR")   # same latch as Step 3
+SYNTH_RC=0
+"$KB"/koji-duet-synthesize "${ARGS[@]}" --cross-review-done \
+  --base "$BASE" --head "$HEAD_SHA" ${STALE:+--snapshot-stale} \
+  --out "$RUN_DIR/verdict.json" || SYNTH_RC=$?   # 1/2 = REJECT/CONTESTED — valid verdicts
+[ "$SYNTH_RC" -lt 64 ] || { echo "ERROR: no verdict — koji-duet-synthesize exit $SYNTH_RC (its reason is above). Stop; never triage by hand."; exit 1; }
+"$KB"/koji-run-record verdict "$RUN_DIR" "$RUN_DIR/verdict.json" --diff "$RUN_DIR/diff.patch" --stage final >/dev/null || true
+FINAL_VERDICT=$("$KB"/koji-py -c "import json, sys; print(json.load(open(sys.argv[1]))['verdict'])" "$RUN_DIR/verdict.json")
+echo "Post-cross-review verdict: $FINAL_VERDICT"
+}
+
+step_apply_check() {
+GATE=$("$KB"/koji-py -c "
+import json, sys
+v = json.load(open(sys.argv[1]))
+if v['cross_review_required'] and not v['cross_review_done']:
+    print('BLOCKED')
+else:
+    print('OK')
+" "$RUN_DIR/verdict.json")
+if [ "$GATE" = "BLOCKED" ]; then
+  echo "ERROR: cross_review_required is true but cross_review_done is false."
+  echo "       Go back to Step 4 — do NOT print a summary or apply fixes yet."
+  exit 1
+fi
+[ "$GATE" = OK ] || { echo "ERROR: no readable verdict.json — there is no verdict without the synthesizer (Step 3)"; exit 1; }
+APPLY=ask
+if [ -e "$RUN_DIR/no-auto-apply" ]; then   # written by start
+  echo "NO_AUTO_APPLY set — skipping the apply prompt; emitting verdict only."
+  APPLY=skip
+fi
+# A stale embedded review did not review the tree on disk: applying its fixes
+# would edit code no reviewer saw. Report only.
+if [ -e "$RUN_DIR/snapshot.stale" ]; then
+  echo "Snapshot stale — skipping the apply prompt; this REJECT verdict is reported only."
+  APPLY=skip
+fi
+UNREAD=$("$KB"/koji-py -c "import json, sys; print(*(json.load(open(sys.argv[1])).get('unread_groups') or []), sep=',')" "$RUN_DIR/verdict.json") || UNREAD="unknown"   # the verdict's own list: a late reply is not in it
+if [ -n "$UNREAD" ]; then
+  echo "File group(s) $UNREAD not read — skipping the apply prompt; re-run the review first."
+  APPLY=skip
+fi
+echo "APPLY: $APPLY"
+[ "$APPLY" = ask ] || exit 0
+source "$KB/koji-source" koji-detect || exit 1
+REPO_RULES="$KOJI_STATE_DIR/repos/$(basename "$PROJECT_ROOT")-$SESSION_HASH/duet-rules.json"
+SESSION_RULES="$SESSION_DIR/duet-rules.json"
+mkdir -p "$(dirname "$REPO_RULES")" "$SESSION_DIR"
+echo "Rules of this repo: $REPO_RULES"
+echo "Rules of this session: $SESSION_RULES"
+}
+
+step_report() {
+[ -e "$RUN_DIR/embedded" ] || : > "$RUN_DIR/koji-done"   # standalone (no embedded marker): the session's /wrap removes this run dir
+[ -e "$RUN_DIR/snapshot.stale" ] && echo "⚠ SNAPSHOT STALE: the tree changed while this embedded review ran — the verdict is forced to REJECT"
+cat "$RUN_DIR/shapes"   # each family's shape and effort (Step 2)
+UNREAD=$("$KB"/koji-py -c "import json, sys; print(*(json.load(open(sys.argv[1])).get('unread_groups') or []), sep=',')" "$RUN_DIR/verdict.json") || UNREAD="unknown"   # the verdict's own list: a late reply is not in it
+[ -z "$UNREAD" ] || echo "⚠ NOT READ: no reviewer read file group(s) $UNREAD of $RUN_DIR/diff.groups — the verdict is forced to REJECT; re-run the review"
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
+if grep -qvxF -e "$LEAD_CLI" -e "$LEAD_CLI-b" "$RUN_DIR/legs"; then   # an outside voice was asked
+  UNREAD=$(cat "$RUN_DIR/unread.outside" 2>/dev/null || "$KB"/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI") || UNREAD="unknown"
+  [ -z "$UNREAD" ] || echo "⚠ No outside voice read file group(s) $UNREAD of $RUN_DIR/diff.groups"
+fi
+# Each call: validated or failed, and line 1 of its outside record (the provider
+# that answered, its effort after agy's clamp), then that call's ⚠ notes.
+cat "$RUN_DIR/calls" "$RUN_DIR/cross-calls" 2>/dev/null | while IFS=' ' read -r LEG N; do
+  case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross" ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
+  S=ok; [ -f "$X.json" ] || S="failed: $(cat "$X.failed" 2>/dev/null)"
+  R=""; [ -f "$X.provider" ] && R=" — $(head -n1 "$X.provider")"
+  echo "$LEG $N: $S$R"
+  for NOTES in "$X.provider" "$X.out.err"; do [ ! -f "$NOTES" ] || grep -F '⚠' "$NOTES" || :; done   # .out.err: a lead call by CLI
+done
+"$KB"/koji-py - "$RUN_DIR/verdict.json" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1]))
+print("Families: " + ", ".join(v.get("reviewers", [])) + " | unavailable: " + (", ".join(v.get("unavailable", [])) or "none"))
+y = list(v.get("yield", {}).items())
+def fmt_y(i, f, c):
+    r_lbl = f"{c['raised']}{' raised' if i == 0 else ''}"
+    if c.get("measured") is False or len(y) == 1:
+        return f"{f} {r_lbl}, agreement unmeasured"
+    return f"{f} {r_lbl}, {c['agreed']}{' agreed' if i == 0 else ''}"
+print("Yield: " + " · ".join(fmt_y(i, f, c) for i, (f, c) in enumerate(y)))
+PY
+}
+
+STEP="${1:-}"; [ "$#" = 0 ] || shift
+case "$STEP" in
+  start) step_start "$@"; exit $? ;;
+  plan|call|collect|reply|check|synth|cross|final|apply-check|report) ;;
+  *) usage ;;
+esac
+RUN_DIR="${1:-}"; [ "$#" = 0 ] || shift
+[ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ] || { echo "FATAL: koji-review $STEP: the run folder '$RUN_DIR' does not exist" >&2; exit 79; }
+[ -s "$RUN_DIR/scope" ] || { echo "ERROR: $RUN_DIR/scope is missing — run state lost; start a new review" >&2; exit 1; }
+case "$STEP" in call|collect|reply) [ "$#" -ge 2 ] || usage ;; esac
+PROJECT_ROOT=$(_scope root); BASE=$(_scope base); HEAD_SHA=$(_scope head)
+cd "$PROJECT_ROOT" || exit 1
+"step_${STEP//-/_}" "$@"
+exit $?
+}

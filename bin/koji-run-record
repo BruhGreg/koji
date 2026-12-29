@@ -30,7 +30,11 @@ Subcommands:
   resume <run_dir>       same, but exit 1 without a verified handoff
   running <record>       exit 0 and one PENDING line while the koji-outside-exec
                          call that writes <record> is alive; else exit 1.
-                         Spell <record> as the call did
+                         Spell <record> as the call did. The holder of the
+                         call's claim counts too: it still publishes the reply
+  claim <stem> <pid>     exit 0: process pid works on the call <stem> now, and
+                         <stem>.claim says so until pid removes it or ends.
+                         Exit 2 and the PENDING line: another one does
   receipt <run_dir> <gate_id> --attempt <n> --tree <tree_file> --cmd <cmd> --exit <rc>
         [--check <name>] [--expected-tests] [--tests <n>] [--skips <n>]
         [--required-skip <name>...] [--target <t>] [--selector <s>]
@@ -1634,15 +1638,71 @@ def live_dispatch(journal):
     return pid, int(start), record
 
 
-def cmd_running(args):
-    try:
-        live = live_dispatch(args.record + ".dispatch.json")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        live = None
-    if not live:
-        sys.exit(1)
+def command_of(pid):
+    """The command line of process pid, "" when it is gone, None when this shell cannot see it."""
+    if os.name == "nt":
+        rc, line, _ = run_cmd(["cat", "/proc/%s/cmdline" % pid], timeout=5)
+        return "" if rc else line.replace("\0", " ").strip()
+    rc, line, _ = run_cmd(["ps", "-ww", "-p", pid, "-o", "command="], timeout=2)
+    if rc == 0:
+        return line
+    # A Codex sandbox blocks ps. When it works for this process, the other one is gone.
+    return "" if run_cmd(["ps", "-ww", "-p", str(os.getpid()), "-o", "command="], timeout=2)[0] == 0 else None
+
+
+def live_claim(stem):
+    """(pid, start epoch) of the live process that holds <stem>.claim, else None."""
+    pid, start, command = read(Path(stem + ".claim")).split(" ", 2)
+    if not (pid.isdecimal() and start.isdecimal()):
+        return None
+    now = command_of(pid)
+    if now is None:   # only "no such process" means dead, and an old claim is not believed: see live_dispatch
+        if time.time() - int(start) > 6 * 3600:
+            return None
+        try:
+            os.kill(int(pid), 0)
+        except PermissionError:
+            pass
+        except OSError:
+            return None
+    elif not now or (command != "-" and now != command):
+        return None   # gone, or its number belongs to another process now
+    return pid, int(start)
+
+
+def in_flight(stem, own=""):
+    """The live process behind a call, not counting pid own: the holder of its claim, or its provider."""
+    for find, arg in ((live_claim, stem), (live_dispatch, stem + ".provider.dispatch.json")):
+        try:
+            live = find(arg)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            live = None
+        if live and live[0] != own:
+            return live
+    return None
+
+
+def pending(live):
     print("PENDING — this call is still running (%ds so far). Wait for its notification, then collect again. Do not dispatch it again."
           % max(0, time.time() - live[1]))
+
+
+def cmd_claim(args):
+    require(args.pid.isdecimal(), "claim: the pid must be a number")
+    with locked_dir(os.path.dirname(args.stem) or "."):
+        live = in_flight(args.stem, args.pid)
+        if live:
+            pending(live)
+            sys.exit(2)
+        atomic_write_text(args.stem + ".claim", "%s %d %s\n" % (args.pid, time.time(), command_of(args.pid) or "-"))
+
+
+def cmd_running(args):
+    stem = args.record[:-len(".provider")] if args.record.endswith(".provider") else args.record
+    live = in_flight(stem)
+    if not live:
+        sys.exit(1)
+    pending(live)
 
 
 def activity(d):
@@ -1742,6 +1802,9 @@ def main():
     for name in ("resume", "progress"):
         sub.add_parser(name).add_argument("run_dir")
     sub.add_parser("running").add_argument("record")
+    pc = sub.add_parser("claim")
+    pc.add_argument("stem")
+    pc.add_argument("pid")
 
     pr = sub.add_parser("receipt")
     pr.add_argument("run_dir")
@@ -1830,6 +1893,7 @@ def main():
         "final-scope": cmd_final_scope,
         "finish": cmd_finish,
         "running": cmd_running,
+        "claim": cmd_claim,
         "summary": cmd_summary,
         "attempts": cmd_attempts,
         "receipt": cmd_receipt,

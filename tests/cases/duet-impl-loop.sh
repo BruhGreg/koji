@@ -89,8 +89,9 @@ test_a_deferred_high_gets_its_consult_guidance_but_not_in_step_3c() {
 
 test_an_embedded_review_never_asks_to_apply() {
   # /duet-review's Step 5 runs in a fresh shell, hours after Step 1 wrote the marker.
-  _repo; SKILL="$KOJI/duet-review/SKILL.md" _cut "**Then, and only after that gate has passed" 1 "$TMP/r5.sh"
-  : > "$TMP/run/no-auto-apply"; echo '{}' > "$TMP/run/verdict.json"
+  _repo; echo '"$KOJI/bin/koji-review" apply-check "$RUN_DIR"' > "$TMP/r5.sh"
+  : > "$TMP/run/no-auto-apply"; echo '{"cross_review_required": false, "cross_review_done": false}' > "$TMP/run/verdict.json"
+  printf 'root=%s\n' "$P" > "$TMP/run/scope"
   _run "$TMP/r5.sh"
   assert_file_contains "skipping the apply prompt" "$TMP/out"
   rm "$TMP/run/no-auto-apply"

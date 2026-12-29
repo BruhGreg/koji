@@ -93,6 +93,9 @@ test_every_skill_call_site_uses_exec() {
       grep -n 'koji-dispatch-abort' "$f" | grep -Fv 'exec "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-dispatch-abort' | grep -qv '^\s*#' && bad=1
     fi
   done
+  for f in "$KOJI"/bin/koji-{review,gate,final,plan}; do   # the step scripts
+    [ ! -f "$f" ] || ! grep 'koji-dispatch-abort' "$f" | grep -v '^[[:space:]]*#' | grep -Fqv 'exec "$KB"/koji-dispatch-abort' || bad=1
+  done
   assert_eq "0" "$bad" "every call site invokes the helper with exec"
 }
 
@@ -107,7 +110,11 @@ test_every_outside_dispatch_goes_through_the_wrapper() {
   done
   assert_eq "0" "$bad" "no SKILL.md dispatches codex directly or names the old preflight"
   for s in duet-plan duet-impl duet-review triangulate plan-triangulate-review; do
-    assert_file_contains 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "' "$KOJI/$s/SKILL.md" "$s dispatches through koji-outside-exec with a record"
+    f=$(_code_of "$s")
+    case "$f" in
+      */SKILL.md) assert_file_contains 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "' "$f" "$s dispatches through koji-outside-exec with a record" ;;
+      *) assert_file_contains '"$KB"/koji-leg "$X" --expect' "$f" "$s dispatches through koji-leg"; assert_file_not_contains 'koji-outside-exec "' "$f" "$s has no dispatch of its own" ;;
+    esac
     assert_file_contains 'koji-outside-preflight || exit $?' "$KOJI/$s/SKILL.md" "$s runs the outside preflight"
   done
 }

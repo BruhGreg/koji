@@ -85,7 +85,7 @@ test_step_1_snaps_the_run_dir() { _each_sh _setup_snaps; }
 test_run_setup_stops_when_temporary_parent_disappears() {
   local skill
   for skill in duet-impl duet-plan duet-review plan-triangulate-review triangulate; do
-    sed -n '/RUN_DIR=$(mktemp -d /,/koji-scratch snap /p' "$KOJI/$skill/SKILL.md" > "$TMP/allocate"
+    sed -n '/RUN_DIR=$(mktemp -d /,/koji-scratch snap /p' "$(_code_of "$skill")" > "$TMP/allocate"
     echo 'exit 0' >> "$TMP/allocate"
     TMPDIR="$TMP/no-such-folder" KOJI_SKILLS="$TMP/unused" bash "$TMP/allocate" 2>/dev/null
     assert_exit 1 $? "$skill stops before writing into an absent run directory"

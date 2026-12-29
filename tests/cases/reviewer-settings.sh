@@ -54,6 +54,7 @@ test_duet_calls_carry_setup_through_retries_and_replay() {
   local skill
   for skill in duet-plan duet-impl duet-review; do
     assert_eq '' "$(grep 'koji-outside-exec .*--expect' "$KOJI/$skill/SKILL.md" | grep -vF -- '--setup "$RUN_DIR/duet-setup"')" "$skill"
+    assert_eq '' "$(cat "$KOJI"/bin/koji-{review,gate,final,plan} 2>/dev/null | grep -A1 'koji-leg" .*--expect' | grep -F -- --expect | grep -vF -- '--setup "$RUN_DIR/duet-setup"')" "the step scripts"
   done
   assert_file_contains 'koji-arbiter "$RUN_DIR" "$N" "$PROJECT_ROOT"' "$KOJI/duet-impl/SKILL.md"
 }
@@ -62,14 +63,8 @@ test_review_angle_deadline_reaches_the_cli() {
   _fixture
   echo 'codex|max|max|opus|both|agy:high|agy.3=xhigh:1' > "$RUN_DIR/duet-setup"
   echo 'review the diff' > "$RUN_DIR/agy-angle-3.prompt"
-  python3 -I - "$KOJI/duet-review/SKILL.md" "$TMP/review.sh" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index("```bash\n", s.index("### 2a. An outside call")) + 8
-b = s[i:s.index("\n```", i)].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
-b = b.replace("<outside | agy | codex | claude>", "agy").replace("<single | N>", "3")
-open(sys.argv[2], "w").write(b + "\n")
-PY
+  printf 'root=%s\n' "$PROJECT_ROOT" > "$RUN_DIR/scope"; echo 'agy 3' > "$RUN_DIR/calls"
+  echo '"$KOJI/bin/koji-review" call "$RUN_DIR" agy 3' > "$TMP/review.sh"
   env FAKE_AGY_MODE=hang PATH="$FPATH_TEST" "$BIN/koji-timeout" 20 bash "$TMP/review.sh" > "$TMP/out" 2>&1
   assert_exit 0 $? "$(cat "$TMP/out")"
   assert_eq 124 "$(cat "$RUN_DIR/agy-angle-3.exit")" "the angle's one-second budget stopped the call"

@@ -57,3 +57,19 @@ _live() {
   done
 }
 _dead() { : > "$TMP/live/koji-outside-exec.stop"; wait "$LIVE_PID" 2>/dev/null || :; }
+
+# _koji_tree <dir> [script ...] — a koji tree of links in which the named bin/ scripts
+# are missing: the test puts its own there. The step scripts find their helpers beside
+# themselves, so they are copies, not links.
+_koji_tree() {
+  local k="$1" f; shift
+  rm -rf "$k"; mkdir -p "$k/bin"
+  for f in "$KOJI"/*; do [ "${f##*/}" = bin ] || ln -s "$f" "$k/"; done
+  for f in "$KOJI"/bin/*; do
+    case " $* " in *" ${f##*/} "*) continue ;; esac
+    case "${f##*/}" in koji-leg|koji-review|koji-gate|koji-final|koji-plan) cp "$f" "$k/bin/" ;; *) ln -s "$f" "$k/bin/" ;; esac
+  done
+}
+
+# _code_of <skill> — the file that holds the skill's run setup: its step script, or SKILL.md.
+_code_of() { case "$1" in duet-review) echo "$KOJI/bin/koji-review" ;; *) echo "$KOJI/$1/SKILL.md" ;; esac; }

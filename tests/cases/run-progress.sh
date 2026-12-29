@@ -17,11 +17,32 @@ _progress_setup() {
   echo changed >> "$P/file"
   printf 'codex|high|high|inherit|one|auto\n' > "$R/duet-setup"
   if [ "$2" = duet-review ]; then git -C "$P" diff HEAD > "$R/diff.patch"; fi
+  printf 'root=%s\nbase=%s\nhead=%s\n' "$P" "$BASE" "$BASE" > "$R/scope"
   ( cd "$P" && "$RR" start "$R" --skill "$2" --setup "$R/duet-setup" ) >/dev/null
 }
 
+_review_step() {   # _review_step <a text of the step> <label> <leg> — the step of koji-review, as a script
+  local step
+  case "$1" in
+    'First-pass verdict:') step='synth "$RUN_DIR"' ;;
+    'cross-calls.tmp') step='cross "$RUN_DIR"' ;;
+    'Post-cross-review verdict:') step='final "$RUN_DIR"' ;;
+    'BACKOFF $((WAITS+1))') step='check "$RUN_DIR" "$(echo "${CALLS:-}" | sed "s/.*cross-calls$/cross/")"' ;;
+    'A MISSING status file') step="collect \"\$RUN_DIR\" $3 $2" ;;
+    'the review prompt could not be built'|'cross-review prompt missing (run 4a)') step="call \"\$RUN_DIR\" $3 $2" ;;
+    *) _fail "no step for $1"; return 1 ;;
+  esac
+  printf '%s\n' "\"\$KOJI/bin/koji-review\" $step" > "$TMP/fragment.sh"
+}
+# _sent <leg> <single|cross> — a call that ended after its exit was recorded, and before it was published.
+_sent() {
+  local x="$R/$1" kind=findings; [ "$2" = single ] || { x="$x.cross"; kind=cross; }
+  "$B/koji-leg" "$x" --expect "$kind" --root "$P" --leg "$1" --setup "$R/duet-setup" --fresh >/dev/null 2>&1; rm -f "$x.json.tmp"
+}
+
 _block() {
-  "$B/koji-py" - "$KOJI/$1/SKILL.md" "$2" "$TMP/fragment.sh" "${3:-single}" "${5:-agy}" <<'PY'
+  if [ "$1" = duet-review ]; then _review_step "$2" "${3:-single}" "${5:-agy}" || return
+  else "$B/koji-py" - "$KOJI/$1/SKILL.md" "$2" "$TMP/fragment.sh" "${3:-single}" "${5:-agy}" <<'PY'
 import sys
 text = open(sys.argv[1], encoding="utf-8").read()
 blocks = [b.split("\n```",1)[0] for b in text.split("```bash\n")[1:] if sys.argv[2] in b.split("\n```",1)[0]]
@@ -32,6 +53,7 @@ for key in ("<leg, or a cross leg's checker family>", "<outside | agy | codex | 
 block = block.replace("<single | N | cross>", sys.argv[4]).replace("<single | N>", sys.argv[4])
 open(sys.argv[3],"w").write(block.replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
 PY
+  fi
   local rc=0
   ( cd "$P" && RUN_DIR="$R" PROJECT_ROOT="$P" gate_id=core gate_name="Core API" attempt=0 \
     SEGMENT_START_SHA="$BASE" BASE="$BASE" HEAD_SHA="$BASE" "${4:-bash}" "$TMP/fragment.sh" ) > "$TMP/report" 2>&1 || rc=$?
@@ -315,7 +337,7 @@ SH
     CALLS="$R/$phase" _block duet-review 'BACKOFF $((WAITS+1))' "$n" "$shell"
     assert_file_contains 'BACKOFF 1/1' "$TMP/report"
     _status resume 0 "retrying agy$suffix, codex$suffix" '(due)'
-    _block duet-review "$block" "$n" "$shell" agy
+    _sent agy "$n"
     _status resume 0 "agy$suffix (collect)" "retrying codex$suffix" '(due)'
     _block duet-review 'A MISSING status file' "$n" bash agy
     assert_file_contains ': OK' "$TMP/report"

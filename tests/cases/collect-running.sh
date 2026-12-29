@@ -20,7 +20,11 @@ PY
 }
 
 _collects() {   # _collects <skill> <text in the block> <the call's file stem in the run dir>
-  local sh rc out R before; _block_with "$1" "$2" "$TMP/collect.sh" || { _fail "$1: no single block with [$2]"; return; }
+  local sh rc out R before
+  case "$2" in
+    koji-*) printf '%s\n' "\"\$KOJI/bin/${2%% *}\" ${2#* }" > "$TMP/collect.sh" ;;
+    *) _block_with "$1" "$2" "$TMP/collect.sh" || { _fail "$1: no single block with [$2]"; return; } ;;
+  esac
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
     R="$TMP/run"; rm -rf "$R"; mkdir -p "$R"
@@ -28,6 +32,7 @@ _collects() {   # _collects <skill> <text in the block> <the call's file stem in
     printf 'codex|high|high|inherit\n' > "$R/duet-setup"; printf 'codex\n' > "$R/round-1-backend.txt"
     _live "$R/$3.provider" || { _ok; return; }
     printf '0\n' > "$R/$3.exit"; printf '[]' > "$R/$3.raw"; : > "$R/$3.err"; printf 'prompt\n' > "$R/$3.prompt"
+    printf 'root=%s\n' "$TMP" > "$R/scope"; echo 'agy single' > "$R/calls"; : > "$R/.run-record.lock"
     before=$(cd "$R" && find . -type f -exec cksum {} + | sort)
     _block_run
     assert_exit 2 "$rc" "$1 $3 ($sh): $out"; assert_contains "PENDING — this call is still running" "$out" "$1 $3 ($sh)"
@@ -44,13 +49,13 @@ test_the_gate_collector()         { _collects duet-impl "FATAL: the dispatch blo
 test_the_gate_cross_collector()   { _collects duet-impl "FATAL: the cross dispatch block never recorded a status" gate-g1-attempt-0-agy.cross; }
 test_the_gate_consult_collector() { _collects duet-impl "FATAL: the consult dispatch block never recorded a status" gate-g1-attempt-0-consult-agy; }
 test_the_plan_collector()         { _collects duet-plan "FATAL: the dispatch block never recorded a status" round-1-critique.md; }
-test_the_review_collector()       { _collects duet-review "FATAL: the dispatch block never recorded a status" agy; }
+test_the_review_collector()       { _collects duet-review 'koji-review collect "$RUN_DIR" agy single' agy; }
 test_the_triangulate_collector()  { _collects triangulate "FATAL: the outside-voice dispatch block never recorded a status" round-1-agy.md; }
 
 test_a_retry_leaves_no_old_status_behind() {
   # An early collect of the second call must not read the first call's result.
   assert_file_contains 'mv "$X.exit" "$X.retried"' "$KOJI/duet-impl/SKILL.md"
-  assert_file_contains 'mv "$X.exit" "$X.retried"' "$KOJI/duet-review/SKILL.md"
+  assert_file_contains 'mv "$X.exit" "$X.retried"' "$KOJI/bin/koji-review"
 }
 
 test_the_plan_dispatch_clears_the_old_status_and_then_waits() {

@@ -8,15 +8,22 @@
 
 SKILL="$KOJI/duet-review/SKILL.md"
 
-_cut() {   # _cut <heading> <nth bash block after it, from 1> <out>
-  python3 -I - "$SKILL" "$1" "$2" "$3" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index(sys.argv[2])
-for _ in range(int(sys.argv[3])):
-    j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j); i = k + 4
-open(sys.argv[4], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
-PY
+_cut() {   # _cut <step of the skill> <n> <out> — a script that runs that step of koji-review
+  local step
+  case "$1 $2" in
+    "**First, plan the calls.**"*) step='plan "$RUN_DIR" "${SESSION_MAX:-0}"' ;;
+    "### 2a"*|"### 4b"*) step='call "$RUN_DIR" "$LEG" "$N"' ;;
+    "### 2d"*" 2") step='check "$RUN_DIR" "$(echo "${CALLS:-}" | sed "s/.*cross-calls$/cross/")"' ;;
+    "## Step 3"*) step='synth "$RUN_DIR"' ;;
+    "### 4a"*) step='cross "$RUN_DIR"' ;;
+    "### 4c"*) step='final "$RUN_DIR"' ;;
+    "## Step 5"*) step='apply-check "$RUN_DIR"' ;;
+    "## Step 6"*) step='report "$RUN_DIR"' ;;
+    *) _fail "no step for [$1] $2"; return ;;
+  esac
+  # start writes scope. These fixtures build their run folder by hand.
+  printf '%s\n' '[ -f "$RUN_DIR/scope" ] || printf "root=%s\nbase=%s\nhead=%s\n" "$PWD" "${BASE:-}" "${HEAD_SHA:-}" > "$RUN_DIR/scope"' \
+    "\"\$KOJI/bin/koji-review\" $step" > "$3"
 }
 _run() {   # _run <script> — the block's inputs, as an agent re-substitutes them
   RC=0
@@ -149,14 +156,8 @@ _step1() {   # _step1 [VAR=value ...] — a repo with two commits on main plus a
     && git checkout -q -b feat && printf 'b\n' >> a.txt \
     && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qam two && printf 'c\n' >> a.txt && git add a.txt )
   printf '#!/bin/sh\nprintf "%%s" "$2" > "%s/rev"\nprintf "PROJECT RULES:\\n- a stub rule\\n"\n' "$TMP" > "$TMP/stub-memory"; chmod +x "$TMP/stub-memory"
-  python3 -I - "$SKILL" "$TMP/s1.sh" "$TMP/stub-memory" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index("## Step 1 — Scope the diff"); j = s.index("```bash\n", i) + 8; k = s.index("\n```", j)
-b = s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/bin/koji-memory", sys.argv[3]).replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/')
-b = b.replace("<EFFECTIVE tuple>", "${T_TUPLE:-codex|high|high|inherit|one|auto}").replace("<depth words: +claude, none, or empty>", "")
-open(sys.argv[2], "w").write(b + "\n")
-PY
+  _koji_tree "$TMP/k1" koji-memory; ln -s "$TMP/stub-memory" "$TMP/k1/bin/koji-memory"
+  printf '%s\n' '"$TMPDIR/k1/bin/koji-review" start "${T_TUPLE:-codex|high|high|inherit|one|auto}"' > "$TMP/s1.sh"
   RC=0
   ( export KOJI TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; [ "$#" = 0 ] || export "$@"; cd "$P" && bash "$TMP/s1.sh" ) > "$TMP/out" 2>&1 || RC=$?
   RUN_DIR=$(sed -n 's/^.*Diff: .* → \(.*\)\/diff.patch$/\1/p' "$TMP/out")
@@ -293,7 +294,7 @@ test_pair_plan_lists_per_angle_settings_and_a_single_lead() {
 
 test_one_lead_angle_takes_its_own_effort() {
   local sh t
-  _proj; _cut_plan; sed -i.bak 's/^SESSION_MAX=.*/SESSION_MAX=1/' "$TMP/plan.sh"
+  _proj; _cut_plan; sed -i.bak 's/{SESSION_MAX:-0}/{SESSION_MAX:-1}/' "$TMP/plan.sh"
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
     _plan() {   # _plan <tuple> [VAR=value ...]
@@ -464,7 +465,6 @@ test_a_big_diff_is_read_by_file_group_and_an_unread_group_rejects() {
 test_the_plan_block_names_the_leads_legs() {
   local sh
   _proj; _cut_plan
-  sed -i.bak 's/^SESSION_MAX=.*/SESSION_MAX=0/' "$TMP/plan.sh"
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
     _setup; printf 'claude|high|high|inherit|one|none\n' > "$TMP/run/duet-setup"
@@ -530,9 +530,25 @@ test_the_step_check_and_the_cross_legs_follow_the_lead() {
   assert_file_contains "Post-cross-review verdict:" "$TMP/out"
 }
 
-test_2e_command_sets_the_lead_cli_before_the_check_and_the_mv() {
-  local line; line=$(grep -n 'consolidate the validated' "$SKILL" | head -n1)
-  assert_contains 'LEAD_CLI=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead cli) || exit 1; "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-findings-check "$RUN_DIR/$LEAD_CLI.json.tmp" && mv' "$line" "2e sets LEAD_CLI first, in the same command"
+test_2e_publishes_the_leads_own_list_only_when_it_passes_the_check() {
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'claude 1\nagy single\n' > "$TMP/run/calls"
+  _reply() { RC=0; "$KOJI/bin/koji-review" reply "$TMP/run" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  echo '[{"severity":"high"}]' > "$TMP/run/claude.json.tmp"; _reply claude merged
+  assert_exit 1 "$RC"; assert_file_contains "is your own list" "$TMP/out"; [ ! -e "$TMP/run/claude.json" ] && [ -e "$TMP/run/claude.json.tmp" ]; assert_exit 0 $? "nothing published, nothing lost"
+  printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/claude.json.tmp"; _reply claude merged
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -s "$TMP/run/claude.json" ] && [ ! -e "$TMP/run/claude.json.tmp" ]; assert_exit 0 $?
+}
+
+test_a_lead_reply_gets_one_retry() {
+  local x="$TMP/run/claude-angle-1"
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'claude 1\nagy single\n' > "$TMP/run/calls"
+  _reply() { RC=0; "$KOJI/bin/koji-review" reply "$TMP/run" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  _reply claude 1; assert_exit 0 "$RC"; assert_file_contains "claude 1: RETRY" "$TMP/out" "no array was written"
+  [ ! -e "$x.json" ] && [ ! -e "$x.failed" ]; assert_exit 0 $? "not done yet"
+  printf '[%s]' "$(_f medium 1 bug)" > "$x.json.tmp"; _reply claude 1; assert_file_contains "claude 1: OK" "$TMP/out"; [ -s "$x.json" ]; assert_exit 0 $?
+  rm "$x.json"; echo '["text"]' > "$x.json.tmp"; _reply claude 1; assert_eq MALFORMED "$(cat "$x.failed")" "the second bad reply ends it"
+  rm "$x.failed" "$x.retried"; _reply claude 1 --failed "NO REPLY"; assert_eq "NO REPLY" "$(cat "$x.failed")"
+  _reply claude 2; assert_exit 79 "$RC" "no such call in the plan"
 }
 
 test_step_1_embedded_review_includes_parent_external_patch() {
@@ -592,12 +608,13 @@ test_without_fan_out_every_family_reads_the_groups() {
 
 # 2a and 4b with a fake koji-outside-exec that records its arguments.
 _fake_dispatch() {
-  rm -rf "$TMP/k"; mkdir -p "$TMP/k"; cp -R "$KOJI/bin" "$KOJI/references" "$KOJI/duet-review" "$TMP/k/"
-  printf '#!/bin/sh\necho "$@" > "%s/args"\necho "[]"\n' "$TMP" > "$TMP/k/bin/koji-outside-exec"
+  _koji_tree "$TMP/k" koji-outside-exec
+  printf '#!/bin/sh\necho "$@" > "%s/args"\necho "[]"\n' "$TMP" > "$TMP/k/bin/koji-outside-exec"; chmod +x "$TMP/k/bin/koji-outside-exec"
 }
 _dispatch() {   # _dispatch <shell> <script> <leg or family> [n]
-  sed "s/<outside | agy | codex | claude>/$3/; s/<agy | codex | claude>/$3/; s/<single | N>/${4:-}/" "$2" > "$TMP/d.sh"; rm -f "$TMP/args"; RC=0
-  ( export KOJI="$TMP/k" RUN_DIR="$TMP/run" PROJECT_ROOT="$TMP/proj"; cd "$TMP/proj" && "$1" "$TMP/d.sh" ) > "$TMP/out" 2>&1 || RC=$?
+  local n="${4:-cross}" list=calls; [ "$n" != cross ] || list=cross-calls
+  echo "$3 $n" >> "$TMP/run/$list"; rm -f "$TMP/args" "$TMP/run/$3"*.exit; RC=0
+  ( export KOJI="$TMP/k" RUN_DIR="$TMP/run" LEG="$3" N="$n"; cd "$TMP/proj" && "$1" "$2" ) > "$TMP/out" 2>&1 || RC=$?
 }
 
 test_a_group_keeps_the_settings_of_its_leg() {

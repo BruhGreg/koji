@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# koji-leg — one outside call of a skill, from its prompt file to its state. The
+# step scripts and the two triangulate skills send and collect every outside
+# reviewer with it.
+#
+#   koji-leg <X> --expect findings|cross|consult|verdict|prose --root <dir>
+#            [--leg outside|agy|codex|claude | --only agy|codex|claude] [--angle single|N] [--effort <e>]
+#            (--setup <duet-setup> | --settings <file with EFFORT|TIMEOUT>)
+#            [--prompt <file>] [--out <file>] [--collect] [--fresh] [--holder <pid>]
+#
+# <X> is the stem of the call's files: X.prompt, X.provider, X.raw, X.err, X.exit.
+# Without --leg and --only the setup decides who answers.
+#
+# 1. A call that still runs is left alone: one PENDING line, exit 2, nothing
+#    changed. The claim (X.claim) names the process that works on this call. With
+#    --holder that is the caller: it keeps the claim until its result and its
+#    checkpoint are written, and then removes X.claim.
+# 2. --fresh clears the outcome of the attempt before (X.exit, X.failed,
+#    X.unavailable, X.wake.*). Only after step 1, so a running call loses nothing.
+# 3. A recorded exit is used as it is. With none, a finished walk is replayed from
+#    its journal, or else the call is sent. --collect never sends.
+# 4. 78 (refused) and 79 (the caller is broken) are passed on before anything reads
+#    the reply: neither is a state of a reviewer.
+# 5. The state is the one line on stdout; all other text goes to stderr:
+#      findings cross consult  OK MALFORMED EMPTY QUOTA TIMEOUT ERROR; under OK the
+#                              checked array is in --out (default X.json.tmp)
+#      verdict                 OK EMPTY QUOTA TIMEOUT ERROR (koji-codex-classify --prose)
+#      prose                   OK (exit 0 with text) TIMEOUT ERROR
+#    The caller publishes the reply and owns the retry.
+#
+# Exit: 0 a state is printed · 2 still running · 78 · 79
+# Parse the full command before waiting. An in-place edit must not change a running script.
+{
+set -uo pipefail
+
+case "$0" in */*) KB="${0%/*}" ;; *) KB=. ;; esac
+KB="$(cd "$KB" 2>/dev/null && pwd)" || { echo "koji-leg: cannot resolve its own directory — no call made" >&2; exit 79; }
+
+die() { echo "FATAL: koji-leg: $* — no call was made. Do not substitute." >&2; exit 79; }
+
+X="${1:-}"; [ "$#" = 0 ] || shift
+EXPECT=""; ROOT=""; WHO=(); PASS=(); EFFORT=""; SETUP=""; SETTINGS=""; PROMPT=""; OUT=""; COLLECT=0; FRESH=0; HOLDER=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --collect) COLLECT=1; shift; continue ;;
+    --fresh)   FRESH=1; shift; continue ;;
+  esac
+  [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"
+  case "$1" in
+    --expect)     EXPECT="$2" ;;
+    --root)       ROOT="$2" ;;
+    --leg|--only) [ "${#WHO[@]}" = 0 ] || die "give --leg or --only once"; WHO=("$1" "$2") ;;
+    --angle)      PASS=(--angle "$2") ;;
+    --effort)     EFFORT="$2" ;;
+    --setup)      SETUP="$2" ;;
+    --settings)   SETTINGS="$2" ;;
+    --prompt)     PROMPT="$2" ;;
+    --out)        OUT="$2" ;;
+    --holder)     HOLDER="$2" ;;
+    *) die "unknown argument '$1'" ;;
+  esac
+  shift 2
+done
+case "$X" in ''|-*) die "the call's file stem is missing" ;; esac
+case "$X" in */*) DIR="${X%/*}" ;; *) DIR=. ;; esac
+[ -d "$DIR" ] || die "the call's folder '$DIR' does not exist"
+case "$EXPECT" in findings|cross|consult|verdict|prose) ;; *) die "--expect must be findings, cross, consult, verdict or prose" ;; esac
+case "$HOLDER" in *[!0-9]*) die "--holder must be a process id" ;; esac
+PROMPT="${PROMPT:-$X.prompt}"; OUT="${OUT:-$X.json.tmp}"
+
+# 1. One worker at a time. The claim is made under the folder's lock.
+"$KB/koji-run-record" claim "$X" "${HOLDER:-$$}" >&2; RC=$?
+case "$RC" in 0) ;; 2) exit 2 ;; *) die "cannot claim $X" ;; esac
+[ -n "$HOLDER" ] || trap 'rm "$X.claim" 2>/dev/null || :' EXIT
+
+# 2.
+REPLAY=1
+if [ "$FRESH" = 1 ]; then
+  [ ! -e "$X.exit" ] || REPLAY=0   # its journal holds the outcome that is not wanted
+  # The wake mark goes last: a crash between two of these still leaves a promised retry.
+  for OLD in "$X.failed" "$X.unavailable" "$X.exit" "$X".wake.*; do
+    [ ! -e "$OLD" ] || rm "$OLD" || die "cannot clear $OLD"
+  done
+fi
+[ ! -e "$OUT" ] || rm "$OUT" || die "cannot clear $OUT"
+
+# 3.
+abort() { "$KB/koji-dispatch-abort" "$X.exit" 79 "$* — no call was made. Fix it; do not substitute."; exit 79; }
+lost() {
+  echo "FATAL: this call never recorded a status, and it left no finished reply. If its background task is still open, wait for the notification. Only when that task has ended, run the same call again; do not substitute." >&2
+  exit 79
+}
+if [ ! -f "$X.exit" ]; then
+  if [ "$COLLECT" = 1 ]; then   # it records nothing that it cannot know
+    [ -f "$X.provider.dispatch.json" ] && grep -q '[^[:space:]]' "$PROMPT" 2>/dev/null || lost
+  fi
+  # A one-byte file is not empty, so ask for content: a review of nothing says [].
+  grep -q '[^[:space:]]' "$PROMPT" 2>/dev/null || abort "the prompt $PROMPT is missing or empty"
+  if [ -n "$SETUP" ]; then
+    [ -n "$EFFORT" ] || EFFORT=$("$KB/koji-duet-setup" field "$(head -n1 "$SETUP" 2>/dev/null)" 2) || abort "cannot read the run's setup — effort unresolved"
+    case "$EFFORT" in high) TIMEOUT=900 ;; *) TIMEOUT=1800 ;; esac
+    PASS+=(--setup "$SETUP")
+  else
+    TIMEOUT=""
+    [ -z "$SETTINGS" ] || IFS='|' read -r EFFORT TIMEOUT < "$SETTINGS" 2>/dev/null
+    [ -n "$EFFORT" ] && [ -n "$TIMEOUT" ] || abort "cannot read the run's outside-voice settings — effort and timeout unresolved"
+  fi
+  CALL=("$KB/koji-outside-exec" "$TIMEOUT" "$EFFORT" "$ROOT" "$X.provider" --expect "$EXPECT" ${WHO[@]+"${WHO[@]}"} ${PASS[@]+"${PASS[@]}"})
+  RC=80
+  if [ "$REPLAY" = 1 ] && [ -f "$X.provider.dispatch.json" ]; then
+    "${CALL[@]}" --replay < "$PROMPT" > "$X.raw" 2> "$X.err"; RC=$?
+  fi
+  case "$RC" in 80|81)   # nothing to replay
+    [ "$COLLECT" = 0 ] || lost
+    "${CALL[@]}" < "$PROMPT" > "$X.raw" 2> "$X.err"; RC=$? ;;
+  esac
+  echo "$RC" > "$X.exit.tmp" && mv "$X.exit.tmp" "$X.exit" || die "cannot record the exit code $RC in $X.exit"
+fi
+
+# 4.
+RC=$(cat "$X.exit" 2>/dev/null)
+case "$RC" in
+  78) tail -n 5 "$X.err" >&2 2>/dev/null
+      echo "FATAL: dispatch refused (exit 78, reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;
+  79) tail -n 5 "$X.err" >&2 2>/dev/null
+      echo "FATAL: the call was malformed (bad timeout, effort, root, record or prompt) — no call was made. Fix it; do not substitute." >&2; exit 79 ;;
+esac
+sed 's/^/outside voice: /' "$X.provider" >&2 2>/dev/null || echo "outside voice: (no record)" >&2
+
+# 5.
+case "$EXPECT" in
+  verdict) STATE=$("$KB/koji-codex-classify" "$X.raw" "$X.err" "$X.exit" --prose) ;;
+  prose)
+    case "$RC" in
+      0)   STATE=ERROR; ! grep -q '[^[:space:]]' "$X.raw" 2>/dev/null || STATE=OK ;;
+      124) STATE=TIMEOUT ;;
+      *)   STATE=ERROR ;;
+    esac ;;
+  *)
+    STATE=$("$KB/koji-codex-classify" "$X.raw" "$X.err" "$X.exit" --json-out "$OUT")
+    if [ "$STATE" = OK ]; then
+      SHAPE=(); [ "$EXPECT" = findings ] || SHAPE=("--$EXPECT")
+      "$KB/koji-duet-findings-check" ${SHAPE[@]+"${SHAPE[@]}"} "$OUT" >&2 || STATE=MALFORMED
+    fi
+    # Under EMPTY the classifier writes []: that is no review.
+    [ "$STATE" = OK ] || [ ! -e "$OUT" ] || rm "$OUT" || die "cannot remove $OUT" ;;
+esac
+[ -n "$STATE" ] || STATE=ERROR
+echo "$STATE"
+exit 0
+}

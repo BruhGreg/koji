@@ -215,18 +215,11 @@ case "$SKILL" in
     COUNTED=(
       2 'Call the `Agent` tool'
       2 'fresh Agent context, never a fork'
-      # Both outside dispatch sites (2a, the 4b cross leg) route through the
-      # wrapper with a record and a leg; 2d's one collection block, which both
-      # use, carries the terminal-exit guard. Pin the full invocation up to the
-      # record argument's opening quote, not the bare program name: the name also
-      # appears in prose, and the trailing `"` forces the 4th (record) argument
-      # onto the dispatch line.
-      2 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
-      2 '--leg "$LEG"'
+      # Every outside call (2a, the 4b cross leg) goes through koji-leg, by one command.
+      2 'koji-review call "<RUN_DIR>"'
+      1 '"$KB"/koji-leg "$X" --expect "$KIND" --root "$PROJECT_ROOT" --leg "$ASK" --setup "$RUN_DIR/duet-setup"'
       1 'koji-outside-preflight || exit $?'
-      1 'exit 78 ;;'
-      1 'exit 79 ;;'
-      2 'koji-dispatch-abort'
+      1 'exec "$KB"/koji-dispatch-abort'
       # The families come from the helpers, never re-derived: final-legs (Steps 1, 2),
       # fanout at the plan and at an angle's dispatch, every first-pass prompt
       # from koji-angle-prompt, the ring's targets from the synthesizer, and the
@@ -376,9 +369,25 @@ esac
 # apart; `koji-duet-backend provider|b-provider` is the one resolver.
 FORBIDDEN=('koji-codex-exec "' 'koji-codex-preflight' 'read -r B_BACKEND _')
 
+# The code of a skill whose blocks moved into a step script: pinned there, with koji-leg,
+# the one dispatch of its outside calls.
+case "$SKILL" in
+  duet-review) CODE=(koji-review koji-leg) ;;
+  *) CODE=() ;;
+esac
+TEXT=$(cat "$FILE"; for c in ${CODE[@]+"${CODE[@]}"}; do cat "$KOJI_DIR/bin/$c" || echo "missing: $c" >&2; done)
+if [ "${#CODE[@]}" -gt 0 ]; then
+  COUNTED+=(
+    1 '"$KB/koji-outside-exec" "$TIMEOUT" "$EFFORT" "$ROOT" "$X.provider" --expect "$EXPECT"'
+    1 'reason above) — no outside review happened. Stop the run; do not substitute." >&2; exit 78 ;;'
+    1 'no call was made. Fix it; do not substitute." >&2; exit 79 ;;'
+    1 '"$KB/koji-dispatch-abort" "$X.exit" 79'
+  )
+fi
+
 MISSING="$POS_FAIL"
 for m in "${FORBIDDEN[@]}"; do
-  if grep -qF -- "$m" "$FILE"; then
+  if grep -qF -- "$m" <<< "$TEXT"; then
     echo "RETIRED CALL SHAPE PRESENT: $m"
     MISSING=1
   fi
@@ -396,7 +405,7 @@ while [ "$i" -lt "${#COUNTED[@]}" ]; do
   m="${COUNTED[$((i+1))]}"
   # `|| true`: zero hits makes grep exit 1, and under pipefail + set -e that
   # ended the script silently — still a failure, but with no line saying why.
-  have="$( { grep -oF -- "$m" "$FILE" || true; } | wc -l | tr -d ' ')"
+  have="$( { grep -oF -- "$m" <<< "$TEXT" || true; } | wc -l | tr -d ' ')"
   if [ "$have" -lt "$want" ]; then
     echo "MISSING MARKER: '$m' — need >= $want occurrence(s), found $have"
     MISSING=1

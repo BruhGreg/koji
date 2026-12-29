@@ -109,10 +109,10 @@ EOF
     i=0; while [ ! -f "$TMP/paused" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
     mkdir "$r"; echo prepared > "$r/diff.patch"
     if [ "$step" = caller ]; then
-      sed -n '/koji-scratch snap "$RUN_DIR"/p' "$KOJI/duet-review/SKILL.md" > "$TMP/setup.sh"
+      sed -n '/koji-scratch snap "$RUN_DIR"/p' "$(_code_of duet-review)" > "$TMP/setup.sh"
       echo 'echo reviewed > "$RUN_DIR/diff.patch"' >> "$TMP/setup.sh"
       (cd "$TMP/b" && KOJI_STATE_DIR="$TMP/state" TMPDIR="$d" PATH="$TMP/tools:$PATH" \
-        KOJI_SKILLS="$KOJI" RUN_DIR="$r" bash "$TMP/setup.sh") > "$TMP/snap" 2>&1 & other=$!
+        KOJI_SKILLS="$KOJI" KB="$KOJI/bin" RUN_DIR="$r" bash "$TMP/setup.sh") > "$TMP/snap" 2>&1 & other=$!
     else
       CASE_TMPDIR="$d" _in b snap "$r" > "$TMP/snap" 2>&1 & other=$!
     fi
@@ -162,16 +162,16 @@ test_skill_setup_requires_a_verified_folder_but_allows_read_only_state() {
   _projects
   local skill r
   for skill in duet-impl duet-plan duet-review plan-triangulate-review triangulate; do
-    sed -n '/koji-scratch snap "$RUN_DIR"/p' "$KOJI/$skill/SKILL.md" > "$TMP/snap.sh"
+    sed -n '/koji-scratch snap "$RUN_DIR"/p' "$(_code_of "$skill")" > "$TMP/snap.sh"
     echo 'echo prepared > "$RUN_DIR/started-test"' >> "$TMP/snap.sh"
     r="$TMP/tmp/$skill"
     mkdir "$r"
-    (cd "$TMP/a" && KOJI_STATE_DIR="$TMP/a/.koji.yaml" TMPDIR="$TMP/tmp" KOJI_SKILLS="$KOJI" \
+    (cd "$TMP/a" && KOJI_STATE_DIR="$TMP/a/.koji.yaml" TMPDIR="$TMP/tmp" KOJI_SKILLS="$KOJI" KB="$KOJI/bin" \
       RUN_DIR="$r" bash "$TMP/snap.sh") >/dev/null 2>&1
     assert_exit 0 $? "allow $skill with a valid fallback marker"
     [ -s "$r/.koji-unregistered" ] && [ -s "$r/started-test" ] && _ok || _fail "missing fallback for $skill"
     rm "$r/started-test"; echo foreign > "$r/.koji-unregistered"
-    (cd "$TMP/a" && KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/tmp" KOJI_SKILLS="$KOJI" \
+    (cd "$TMP/a" && KOJI_STATE_DIR="$TMP/state" TMPDIR="$TMP/tmp" KOJI_SKILLS="$KOJI" KB="$KOJI/bin" \
       RUN_DIR="$r" bash "$TMP/snap.sh") >/dev/null 2>&1
     assert_exit 1 $? "stop $skill on a foreign marker"
     [ ! -e "$r/started-test" ] && _ok || _fail "$skill wrote into the unverified folder"
