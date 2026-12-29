@@ -30,7 +30,6 @@ case "$1:$#" in
     [ ! -e "$RUN/rule.reply.md" ] || mv "$RUN/rule.reply.md" "$RUN/rule.$N.reply.md" || exit 125   # an old reply is not this rule's
     mkdir "$D" || exit 125
     "$BIN/koji-plan-seed" init "$3" "$D" > /dev/null || exit $?
-    if [ -e "$D/keep" ]; then : > "$RUN/keep" || exit 125; fi   # git does not hold this version: the run dir stays
     {
       cat <<'TEXT'
 You revise a saved implementation plan. Its owner changed one rule after the review rounds ended. Rewrite the plan on that rule. You did not write the plan: read it, and the checkout where a step depends on it.

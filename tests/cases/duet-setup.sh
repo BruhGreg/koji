@@ -36,6 +36,7 @@ test_the_lead_arbiter_can_have_its_own_model() {
   assert_eq 'lead xhigh fable 1800' "$(KOJI_LEAD_FAMILY=claude _ds resolve "$t" arbiter)" "not the reviewers' model"
   assert_eq 'lead xhigh inherit 1800' "$(KOJI_LEAD_FAMILY=gpt _ds resolve "$t" arbiter)" "the effort applies, the model cannot"
   assert_file_contains "only a Claude Code lead can pick the arbiter's model" "$TMP/ds.err"
+  assert_contains "arbiter=lead:fable:xhigh" "$(KOJI_LEAD_FAMILY=claude _ds merge "$t" 'claude|||')" "a lead-only strategy resets an outside arbiter only"
   for v in lead:haiku:high lead:fable lead:fable:low lead::high lead:inherit:high; do
     rc=0; _ds validate "codex|max|max|opus|both|none|arbiter=$v" >/dev/null || rc=$?; assert_exit 1 "$rc" "$v"
   done

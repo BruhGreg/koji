@@ -306,6 +306,7 @@ case "${1:-}" in
     # A lead-only answer must not silently authorize a saved outside arbiter.
     # An explicit arbiter in this overlay still wins over that default.
     case "$F1:,$B7," in
+      claude:*,arbiter=lead*) ;;
       claude:*,arbiter=*) B7=$(_options arbiter=lead "$B7") || exit 1 ;;
     esac
     case "$F7" in
