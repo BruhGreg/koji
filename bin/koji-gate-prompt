@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # koji-gate-prompt — write one /duet-impl gate review prompt from files.
 #
-#   koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross <family>]
+#   koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross <family> | --consult <family>]
 #
 # Reads, from <run_dir>:
 #   gate-<gate_id>-phase.md                  the plan text for the gate (required, not empty)
@@ -25,26 +25,32 @@
 # gate-<gate_id>-attempt-<n>-<family>.cross.prompt. A patch above 300 KB is cut to
 # the files that the findings name (koji-diff-groups select), in ….cross.patch.
 #
+# --consult <family> writes the question about the HIGHs that this family raised: the "## Consult
+# prompt" block, the HIGHs of …-consult-ask-<family>.json with the implementer's planned fix from
+# …-consult-fixes.json under each, known-issues.md and rules.md, into …-consult-<family>.prompt.
+#
 # Exit 0: written; it prints the prompt's size (a warning on stderr when the
 # patch is empty or touches docs only). Exit 1:
 # a missing template block or placeholder, an empty phase file (or targets
 # file), a missing patch, or a write failure; nothing is written. Exit 2: usage.
 set -euo pipefail
 
-USAGE="usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross claude|claude-b|agy|agy-b|codex|codex-b]"
+USAGE="usage: koji-gate-prompt <run_dir> <gate_id> <attempt> <gate_name> [--cross|--consult claude|claude-b|agy|agy-b|codex|codex-b]"
 case "$#:${5:-}:${6:-}" in
   4::) ;;
   6:--cross:claude|6:--cross:claude-b|6:--cross:agy|6:--cross:agy-b|6:--cross:codex|6:--cross:codex-b) ;;
+  6:--consult:claude|6:--consult:claude-b|6:--consult:agy|6:--consult:agy-b|6:--consult:codex|6:--consult:codex-b) ;;
   *) echo "$USAGE" >&2; exit 2 ;;
 esac
 for a in "$1" "$2" "$3" "$4"; do [ -n "$a" ] || { echo "$USAGE" >&2; exit 2; }; done
 BIN="$(cd "$(dirname "$0")" && pwd)"
 TEMPLATE="$BIN/../duet-impl/references/gate-review-prompt.md"
 
-exec "$BIN/koji-py" - "$TEMPLATE" "$1" "$2" "$3" "$4" "${6:-}" "$BIN/koji-diff-groups" <<'PY'
+exec "$BIN/koji-py" - "$TEMPLATE" "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "$BIN/koji-diff-groups" <<'PY'
 import hashlib, json, os, re, subprocess, sys
 
-template, run, gid, n, name, cross, groups = sys.argv[1:8]
+template, run, gid, n, name, kind, family, groups = sys.argv[1:9]
+cross = family if kind == '--cross' else ''
 p = lambda f: os.path.join(run, f)
 def die(msg):
     sys.exit('koji-gate-prompt: ' + msg)
@@ -69,7 +75,7 @@ rules = read(p('rules.md')) if os.path.isfile(p('rules.md')) else ''
 if rules.strip():   # the rules ride right after the known issues, before the note and the diff
     known += '\n\n' + rules.strip('\n')
 evidence = p('gate-%s-attempt-%s.evidence' % (gid, n))
-if os.path.isfile(evidence):
+if os.path.isfile(evidence) and kind != '--consult':
     known += '\n\n' + read(evidence).rstrip('\n')
 # Replay keys include the prompt. Bind both primary and cross reviews to
 # the exact external snapshot even if a reader normalizes the patch text.
@@ -79,6 +85,29 @@ if os.path.isfile(extra):
         known += '\n\nExternal snapshot SHA-256: ' + hashlib.sha256(fh.read()).hexdigest()
 patch_file = p('diff-%s-attempt-%s.patch' % (gid, n))
 
+if kind == '--consult':
+    c = re.search(r'^## Consult prompt\n.*?^```\n(.*?)^```$', t, re.S | re.M)
+    keys = ('gate_name', 'known_issues', 'findings')
+    if not c or any('{%s}' % k not in c.group(1) for k in keys):
+        die('the template has no "## Consult prompt" block with every placeholder')
+    stem = p('gate-%s-attempt-%s-consult-' % (gid, n))
+    try:
+        asked, plans = json.loads(read(stem + 'ask-%s.json' % family)), json.loads(read(stem + 'fixes.json'))
+    except (OSError, ValueError):
+        die('%sfixes.json is missing or no JSON: write {"<fingerprint>": "<planned fix>"} there first' % stem)
+    text, open_ = '', []
+    for f in asked:
+        fp = '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
+        fix = plans.get(fp) if isinstance(plans, dict) else None
+        if not isinstance(fix, str) or not fix.strip():
+            open_.append(fp)
+            continue
+        text += '%s\nPLANNED FIX: %s\n\n' % (json.dumps(dict(f, fingerprint=fp), indent=1, ensure_ascii=False), fix.strip())
+    if open_ or not text:
+        die('%sfixes.json has no planned fix for: %s' % (stem, ', '.join(open_) or '(no finding asked)'))
+    values = {'gate_name': name, 'known_issues': known, 'findings': text.rstrip('\n')}
+    write(stem + family + '.prompt', re.sub(r'\{(%s)\}' % '|'.join(keys), lambda x: values[x.group(1)], c.group(1)))
+    sys.exit(0)
 if cross:   # one cross leg: the findings the ring gave this family to check
     c = re.search(r'^## Cross-review prompt\n.*?^```\n(.*?)^```$', t, re.S | re.M)
     keys = ('gate_name', 'known_issues', 'diff', 'findings')

@@ -68,15 +68,9 @@ _mkrun() {   # _mkrun <name> → a snapped run dir $TMP/t/<name>
 }
 
 _setup_snaps() {
-  python3 -I - "$KOJI/duet-impl/SKILL.md" "$TMP/setup.sh" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index('RUN_DIR=$(mktemp -d "${T%/}/duet-impl-XXXXXX")'); i = s.rindex("\n", 0, i) + 1
-j = s.index("\n", s.index("koji-scratch snap", i)) + 1
-open(sys.argv[2], "w").write(s[i:j].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + 'echo "$RUN_DIR"\n')
-PY
+  { sed -n '/RUN_DIR=$(mktemp -d /,/koji-scratch snap /p' "$(_code_of duet-impl)"; echo 'echo "$RUN_DIR"'; } > "$TMP/setup.sh"
   mkdir -p "$TMP/t"; rm -rf "$TMP/t"/duet-impl-*
-  local out; out=$(_e "$1" "$TMP/setup.sh" 2>&1); local R; R=$(ls -d "$TMP/t"/duet-impl-* | head -n1)
+  local out; out=$(_e KB="$KOJI/bin" "$1" "$TMP/setup.sh" 2>&1); local R; R=$(ls -d "$TMP/t"/duet-impl-* | head -n1)
   [ -s "$R/snapshot" ] && [ -d "$R/work" ]; assert_exit 0 $? "$1: a snapshot and work/: $out"
   assert_contains "koji-scratch: your own files go in" "$out" "$1: snap's line is shown"
 }

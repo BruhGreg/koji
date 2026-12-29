@@ -125,6 +125,18 @@ FINDINGS TO ASSESS (JSON):
 Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "AGREE-HIGH" | "AGREE-MEDIUM" | "AGREE-LOW" | "DISAGREE" | "NEEDS-MORE-CONTEXT", "rationale": "one line"}. No markdown fences.
 ```
 
+## Consult prompt
+
+`koji-gate-prompt --consult <family>` fills this block when a gate has no fix review left. Only the families that a HIGH names are asked about it.
+
+```
+You flagged these high findings on gate '{gate_name}', and the gate has no fix review left. Under each one is the implementer's planned fix. For each finding, either RECONFIRM it with specific code-level guidance the implementer can apply (what the planned fix must not miss), or WITHDRAW it if your finding may have been mistaken given the work as-is. Do not RECONFIRM a finding that is in the KNOWN ISSUES block below, unless the diff makes it worse: WITHDRAW it and name the known issue. Output STRICT JSON only — an array of {"fingerprint": "<file>:<line>:<category>", "verdict": "RECONFIRM" | "WITHDRAW", "guidance": "one line"}. No markdown fences.
+
+{findings}
+
+{known_issues}
+```
+
 ## Fix review
 
 `bin/koji-gate-prompt` appends this section, then the findings to fix, to a fix review's prompt: the attempt after a fix, and the review of the final review's fixes. It must stay the last section of this file.

@@ -42,6 +42,15 @@ _sent() {
 
 _block() {
   if [ "$1" = duet-review ]; then _review_step "$2" "${3:-single}" "${5:-agy}" || return
+  elif [ "$1" = duet-impl ]; then
+    case "$2" in
+      'The attempt number lives on disk') _gate_step "$TMP/fragment.sh" prepare ;;
+      'the merged HIGHs failed the check') _gate_step "$TMP/fragment.sh" merge ;;
+      'gate test/build receipt check failed') _gate_step "$TMP/fragment.sh" decide ;;
+      'ask.setdefault(fam, []).append(f)') _gate_step "$TMP/fragment.sh" consult-ask ;;
+      'Record a terminal lead consultation failure') _gate_step "$TMP/fragment.sh" reply '"$FAM" consult --failed "$CONSULT_FAILURE"' ;;
+      *) _fail "no step for $2"; return ;;
+    esac
   else "$B/koji-py" - "$KOJI/$1/SKILL.md" "$2" "$TMP/fragment.sh" "${3:-single}" "${5:-agy}" <<'PY'
 import sys
 text = open(sys.argv[1], encoding="utf-8").read()

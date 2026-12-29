@@ -72,4 +72,38 @@ _koji_tree() {
 }
 
 # _code_of <skill> — the file that holds the skill's run setup: its step script, or SKILL.md.
-_code_of() { case "$1" in duet-review) echo "$KOJI/bin/koji-review" ;; *) echo "$KOJI/$1/SKILL.md" ;; esac; }
+_code_of() { case "$1" in duet-review) echo "$KOJI/bin/koji-review" ;; duet-impl) echo "$KOJI/bin/koji-gate" ;; *) echo "$KOJI/$1/SKILL.md" ;; esac; }
+
+# _gate_step <out> <step> [args as shell text] — a script that runs one step of koji-gate or
+# koji-final. The test's variables (RUN_DIR PROJECT_ROOT START_SHA PLAN_FILE gate_id gate_name
+# SEGMENT_START_SHA attempt TEST_VERDICT NO_FINAL_REVIEW NO_PROMISE_AUDIT) go into the run folder
+# first, as the steps before this one would leave them. `shown` prints what the last call printed:
+# a call sends and publishes, so a test of its state needs no second command.
+_gate_step() {
+  local out="$1" step="$2"; shift 2
+  cat > "$out" <<'SH'
+root="${PROJECT_ROOT:-$(pwd -P)}"; base="${START_SHA:-${SEGMENT_START_SHA:-$(git -C "$root" rev-parse HEAD 2>/dev/null)}}"
+printf 'root=%s\nbase=%s\nplan=%s\n' "$root" "$base" "${PLAN_FILE:-}" > "$RUN_DIR/scope"
+if [ -n "${gate_id:-}" ]; then
+  printf 'base=%s\nname=%s\n' "${SEGMENT_START_SHA:-$base}" "${gate_name:-$gate_id}" > "$RUN_DIR/gate-$gate_id.segment"; echo "$gate_id" > "$RUN_DIR/gate"
+fi
+if [ -n "${attempt:-}" ]; then
+  [ -d "$RUN_DIR/loop/gate-$gate_id" ] || "$KOJI/bin/koji-loop" start "$RUN_DIR" "gate-$gate_id" gate "$(cat "$RUN_DIR/retries" 2>/dev/null || echo 1)" > /dev/null
+  echo "$attempt" > "$RUN_DIR/loop/gate-$gate_id/round"
+fi
+[ -z "${TEST_VERDICT:-}" ] || dirname "$TEST_VERDICT" > "$RUN_DIR/review-dir"
+[ -z "${NO_FINAL_REVIEW+x}" ] || { rm -f "$RUN_DIR/no-final-review"; [ -z "$NO_FINAL_REVIEW" ] || : > "$RUN_DIR/no-final-review"; }
+[ -z "${NO_PROMISE_AUDIT:-}" ] || : > "$RUN_DIR/no-promise-audit"
+SH
+  case "$step" in
+    shown) echo 'cat "$RUN_DIR/.last-call"' > "$out" ;;
+    call) printf 'rc=0; "$KOJI/bin/koji-gate" call "$RUN_DIR" %s > "$RUN_DIR/.last-call" 2>&1 || rc=$?; cat "$RUN_DIR/.last-call"; exit $rc\n' "$*" >> "$out" ;;
+    consult-call)   # its prompt, as consult-prompts leaves it
+      printf '%s\n' 'X="$RUN_DIR/gate-$gate_id-attempt-$attempt-consult-$FAM"' \
+        '{ printf "%s\n" "$CONSULT_PROMPT"; "$KOJI/bin/koji-run-record" consult-scope "$RUN_DIR" "$gate_id" "$attempt"; } > "$X.prompt" 2>/dev/null' \
+        'rc=0; "$KOJI/bin/koji-gate" call "$RUN_DIR" "$FAM" consult > "$RUN_DIR/.last-call" 2>&1 || rc=$?; cat "$RUN_DIR/.last-call"; exit $rc' >> "$out" ;;
+    left|audit|audit-count|bind|verify|fix-round|open|rulings|record|verify-extra|keep|report|cleanup-list|cleanup)
+      printf '"$KOJI/bin/koji-final" %s "$RUN_DIR" %s\n' "$step" "$*" >> "$out" ;;
+    *) printf '"$KOJI/bin/koji-gate" %s "$RUN_DIR" %s\n' "$step" "$*" >> "$out" ;;
+  esac
+}

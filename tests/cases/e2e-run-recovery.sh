@@ -171,7 +171,7 @@ test_e2e_receipts_verdicts_and_blocking_gate_lifecycle() {
 
   # Blocking marker with regex punctuation (parentheses/brackets) detected cleanly by real cut Step 2b block! (Claude #1 + Codex H6)
   printf '\n<!-- gate: API (v2) blocking -->\n' >> "$PLAN"
-  _cut_block "$KOJI/duet-impl/SKILL.md" "Literal match for explicit" "$TMP/s2b.sh"
+  _gate_step "$TMP/s2b.sh" segment '"$gate_name"'
   RC=0
   ( cd "$REPO" && env KOJI="$KOJI" KOJI_LEAD_FAMILY=claude RUN_DIR="$RUN" PLAN_FILE="$PLAN" \
       START_SHA="$(git -C "$REPO" rev-parse HEAD)" gate_name="API (v2)" bash "$TMP/s2b.sh" ) > "$TMP/s2b.out" 2>&1 || RC=$?
@@ -180,7 +180,7 @@ test_e2e_receipts_verdicts_and_blocking_gate_lifecycle() {
   [ -f "$RUN/gate-${gid_api}.blocking" ] && _ok || _fail "blocking marker with parentheses was missed"
 
   # Step 2d PASS enforces gate-check when receipts exist: failed receipt blocks PASS! (Codex H5 + Claude #4)
-  _cut_block "$KOJI/duet-impl/SKILL.md" "gate test/build receipt check failed" "$TMP/s2d.sh"
+  _gate_step "$TMP/s2d.sh" decide
   "$KOJI/bin/koji-loop" start "$RUN" gate-recchk gate 1 >/dev/null
   ( cd "$REPO" && "$KOJI/bin/koji-tree-snapshot" capture "$RUN/gate-recchk-attempt-0.tree" ) >/dev/null
   printf '[]\n' > "$RUN/findings-recchk-attempt-0.json"
@@ -205,9 +205,9 @@ test_e2e_replay_invariants_through_real_skill_blocks() {
   echo "work" >> "$REPO/src/app.txt"
   local START_SHA; START_SHA="$(git -C "$REPO" rev-parse HEAD)"
 
-  _cut_block "$KOJI/duet-impl/SKILL.md" 'koji-gate-prompt "$RUN_DIR" "$gate_id"' "$TMP/s2c-setup.sh"
-  _cut_block "$KOJI/duet-impl/SKILL.md" '--expect findings --leg "$LEG" --replay' "$TMP/s2c-disp.sh"
-  _cut_block "$KOJI/duet-impl/SKILL.md" 'the dispatch block never recorded a status' "$TMP/s2c-coll.sh"
+  _gate_step "$TMP/s2c-setup.sh" prepare
+  _gate_step "$TMP/s2c-disp.sh" call '"$LEG"'
+  _gate_step "$TMP/s2c-coll.sh" collect '"$LEG"'
 
   # 1. Run Step 2c setup + outside dispatch -> agy stream called once (counter == 1).
   local RC=0

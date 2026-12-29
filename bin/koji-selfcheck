@@ -243,8 +243,6 @@ case "$SKILL" in
       "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
       "Verify the embedded review actually ran its cross-review"
       "caller-side structural backstop"
-      "recorded deferral, not a blocking prompt"
-      "a codex reply that is not a findings array is not a review"
       "Never substitute a fresh-context reviewer of the lead's own family"
       "claude+codex-confirm"
       "A slot file exists only when it holds a validated array"
@@ -262,22 +260,19 @@ case "$SKILL" in
       4 'fresh Agent context, never a fork'
       # The gate's attempt lives on disk; 2d advances it in both re-review arms.
       2 'koji-loop next "$RUN_DIR" "gate-$gate_id"'
-      # Three outside dispatch sites (gate leg, cross leg, consult), each with
-      # both terminal arms at its collection.
-      3 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
+      # Every outside call (gate leg, cross leg, consult) goes through koji-leg, by one command.
+      3 'koji-gate call "$RUN_DIR"'
+      1 '"$KB"/koji-leg "$X" --expect "$EXPECT" --root "$PROJECT_ROOT" "${ASK[@]}" --setup "$RUN_DIR/duet-setup"'
       1 'koji-outside-preflight || exit $?'
-      3 'exit 78 ;;'
-      3 'exit 79 ;;'
-      # Each dispatch site records 79 for an unresolved effort and a missing prompt.
-      6 'koji-dispatch-abort'
+      3 'exec "$KB"/koji-dispatch-abort'
       # The legs come from one table (Step 1 and 2c; the confirm's outside legs),
       # and each runs as given: the pair pins each family, never a breaker skip.
       2 'koji-duet-backend gate-legs "$RUN_DIR/duet-setup"'
       1 'koji-duet-backend outside-legs "$RUN_DIR/duet-setup"'
-      1 '--expect findings --leg "$LEG"'
       # Consult ownership: only a family in a HIGH's agreed_by is asked (pinned),
       # and the HIGH goes only when that set is not empty and all of it withdrew.
-      1 '--expect consult --only "$FAM"'
+      1 'ASK=(--only "$LEG")'
+      1 'recorded deferral, not a blocking prompt'
       1 'koji-run-record consult "$RUN_DIR" "$gate_id" "$attempt" || exit 1'
       # Tree binding: 2c, 3b and the deferred fallback freeze the tree; 2d and
       # 3b-gate compare it.
@@ -373,6 +368,7 @@ FORBIDDEN=('koji-codex-exec "' 'koji-codex-preflight' 'read -r B_BACKEND _')
 # the one dispatch of its outside calls.
 case "$SKILL" in
   duet-review) CODE=(koji-review koji-leg) ;;
+  duet-impl)   CODE=(koji-gate koji-leg) ;;
   *) CODE=() ;;
 esac
 TEXT=$(cat "$FILE"; for c in ${CODE[@]+"${CODE[@]}"}; do cat "$KOJI_DIR/bin/$c" || echo "missing: $c" >&2; done)
