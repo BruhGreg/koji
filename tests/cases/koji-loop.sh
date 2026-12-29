@@ -75,11 +75,11 @@ test_final_has_no_limit() {
 test_split_moves_responses_to_the_ledger() {
   local r="$TMP/s1"; mkdir -p "$r"
   printf '%s\n' '## Responses' '- point 1: accepted, step 3 fixed' '- point 2: rejected, out of scope' '' \
-    '# The plan' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-2-claude.md"
+    '# The plan' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-2-draft.md"
   "$KL" split "$r" 2
-  assert_not_contains "point 1" "$(cat "$r/round-2-claude.md")" "replies leave the plan"
-  assert_contains "# The plan" "$(cat "$r/round-2-claude.md")"
-  assert_contains "VERDICT: AGREE" "$(cat "$r/round-2-claude.md")"
+  assert_not_contains "point 1" "$(cat "$r/round-2-draft.md")" "replies leave the plan"
+  assert_contains "# The plan" "$(cat "$r/round-2-draft.md")"
+  assert_contains "VERDICT: AGREE" "$(cat "$r/round-2-draft.md")"
   assert_contains "### Round 2" "$(cat "$r/ledger.md")"
   assert_contains "point 2: rejected" "$(cat "$r/ledger.md")"
   "$KL" split "$r" 2
@@ -88,13 +88,13 @@ test_split_moves_responses_to_the_ledger() {
 
 test_split_keeps_a_plan_s_own_responses_section() {
   local r="$TMP/s2"; mkdir -p "$r"
-  printf '# API plan\n\n## Responses\n\nThe endpoint returns 200 or 404.\n\n## Steps\n\n1. Add it.\n' > "$r/round-1-claude.md"
+  printf '# API plan\n\n## Responses\n\nThe endpoint returns 200 or 404.\n\n## Steps\n\n1. Add it.\n' > "$r/round-1-draft.md"
   "$KL" split "$r" 1
-  assert_contains "returns 200 or 404" "$(cat "$r/round-1-claude.md")" "a section further down is the plan's"
+  assert_contains "returns 200 or 404" "$(cat "$r/round-1-draft.md")" "a section further down is the plan's"
   assert_eq 0 "$([ -f "$r/ledger.md" ] && echo 1 || echo 0)" "no ledger entry"
-  printf '## Responses\n\nA saved plan'"'"'s own section.\n\n## Steps\n' > "$r/round-1-claude.md"
+  printf '## Responses\n\nA saved plan'"'"'s own section.\n\n## Steps\n' > "$r/round-1-draft.md"
   "$KL" split "$r" 1
-  assert_contains "own section" "$(cat "$r/round-1-claude.md")" "round 1 answers no critique"
+  assert_contains "own section" "$(cat "$r/round-1-draft.md")" "round 1 answers no critique"
 }
 
 test_bad_calls() {
@@ -110,10 +110,10 @@ test_bad_calls() {
 test_split_takes_a_sentence_above_the_section() {
   local r="$TMP/s3"; mkdir -p "$r"
   printf '%s\n' 'I have verified the load-bearing claims.' '' '## Responses' '- point 1: accepted' '' \
-    '# The plan' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-2-claude.md"
+    '# The plan' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-2-draft.md"
   assert_eq "" "$("$KL" split "$r" 2)" "a clean split says nothing"
-  assert_eq "# The plan" "$(head -n1 "$r/round-2-claude.md")" "the plan starts at its title"
-  assert_not_contains "load-bearing" "$(cat "$r/round-2-claude.md")" "the sentence leaves the plan too"
+  assert_eq "# The plan" "$(head -n1 "$r/round-2-draft.md")" "the plan starts at its title"
+  assert_not_contains "load-bearing" "$(cat "$r/round-2-draft.md")" "the sentence leaves the plan too"
   assert_contains "load-bearing" "$(cat "$r/ledger.md")" "and is kept in the ledger"
   assert_contains "point 1: accepted" "$(cat "$r/ledger.md")"
   assert_eq "" "$("$KL" split "$r" 2)" "a second split is silent"
@@ -122,14 +122,14 @@ test_split_takes_a_sentence_above_the_section() {
 
 test_split_leaves_a_section_under_another_heading_and_says_so() {
   local r="$TMP/s4" out; mkdir -p "$r"
-  printf '# The plan\n\n## Responses\n\n- point 1: accepted\n\n## Steps\n\n1. do it\n\nVERDICT: AGREE\n' > "$r/round-2-claude.md"
-  cp "$r/round-2-claude.md" "$r/before"
+  printf '# The plan\n\n## Responses\n\n- point 1: accepted\n\n## Steps\n\n1. do it\n\nVERDICT: AGREE\n' > "$r/round-2-draft.md"
+  cp "$r/round-2-draft.md" "$r/before"
   out=$("$KL" split "$r" 2); assert_exit 0 $?
   assert_contains "no leading '## Responses' section" "$out" "round 2 with no replies is worth a line"
-  cmp -s "$r/before" "$r/round-2-claude.md"; assert_exit 0 $? "the draft is untouched"
+  cmp -s "$r/before" "$r/round-2-draft.md"; assert_exit 0 $? "the draft is untouched"
   assert_eq 0 "$([ -f "$r/ledger.md" ] && echo 1 || echo 0)" "no ledger entry"
   # Repaired by hand, the same round splits: a failed split leaves no marker.
-  printf '## Responses\n\n- point 1: accepted\n\n# The plan\n\n## Steps\n\n1. do it\n\nVERDICT: AGREE\n' > "$r/round-2-claude.md"
+  printf '## Responses\n\n- point 1: accepted\n\n# The plan\n\n## Steps\n\n1. do it\n\nVERDICT: AGREE\n' > "$r/round-2-draft.md"
   assert_eq "" "$("$KL" split "$r" 2)"
   assert_contains "point 1: accepted" "$(cat "$r/ledger.md")"
 }
@@ -207,12 +207,12 @@ test_notes_add_nothing_when_every_voice_agrees() {
 
 test_split_refuses_a_draft_with_no_plan() {
   local r="$TMP/s5" rc out; mkdir -p "$r"
-  printf '## Responses\n\n- point 1: accepted\n\nVERDICT: AGREE\n' > "$r/round-2-claude.md"
-  cp "$r/round-2-claude.md" "$r/before"
+  printf '## Responses\n\n- point 1: accepted\n\nVERDICT: AGREE\n' > "$r/round-2-draft.md"
+  cp "$r/round-2-draft.md" "$r/before"
   rc=0; out=$("$KL" split "$r" 2 2>&1) || rc=$?
   assert_exit 79 "$rc" "a critic must not get a vote with no plan"
   assert_contains "holds no plan after '## Responses'" "$out"
-  cmp -s "$r/before" "$r/round-2-claude.md"; assert_exit 0 $? "the draft is untouched"
+  cmp -s "$r/before" "$r/round-2-draft.md"; assert_exit 0 $? "the draft is untouched"
   [ ! -e "$r/.split-2" ] && [ ! -e "$r/ledger.md" ]; assert_exit 0 $? "no marker, no ledger: a new draft splits"
 }
 
@@ -226,36 +226,36 @@ test_notes_survive_a_stray_byte() {
 test_split_leaves_a_draft_whose_section_is_the_plan_s_own() {
   local r="$TMP/s6" out; mkdir -p "$r"
   # A title underlined with === is the first heading: the plan's own `## Responses` stays.
-  printf '%s\n' 'API plan' '========' 'The contract.' '' '## Responses' '200 and 404.' '' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-3-claude.md"
-  cp "$r/round-3-claude.md" "$r/before"
+  printf '%s\n' 'API plan' '========' 'The contract.' '' '## Responses' '200 and 404.' '' '## Steps' '1. do it' '' 'VERDICT: AGREE' > "$r/round-3-draft.md"
+  cp "$r/round-3-draft.md" "$r/before"
   out=$("$KL" split "$r" 3)
   assert_contains "no leading '## Responses' section" "$out"
-  cmp -s "$r/before" "$r/round-3-claude.md"; assert_exit 0 $? "an underlined title is a heading: the draft is untouched"
+  cmp -s "$r/before" "$r/round-3-draft.md"; assert_exit 0 $? "an underlined title is a heading: the draft is untouched"
   # So does a long opening: that is a plan's own text, not a drafter's sentence.
   { local i; for i in 1 2 3 4 5 6 7 8 9 10 11; do echo "Intro line $i."; done
-    printf '%s\n' '' '## Responses' '200 and 404.' '' '## Steps' '1. do it' '' 'VERDICT: AGREE'; } > "$r/round-4-claude.md"
-  cp "$r/round-4-claude.md" "$r/before"
+    printf '%s\n' '' '## Responses' '200 and 404.' '' '## Steps' '1. do it' '' 'VERDICT: AGREE'; } > "$r/round-4-draft.md"
+  cp "$r/round-4-draft.md" "$r/before"
   out=$("$KL" split "$r" 4)
   assert_contains "no leading '## Responses' section" "$out"
-  cmp -s "$r/before" "$r/round-4-claude.md"; assert_exit 0 $? "eleven lines above the section: untouched"
+  cmp -s "$r/before" "$r/round-4-draft.md"; assert_exit 0 $? "eleven lines above the section: untouched"
   # After the replies, a plan may open with an underlined title, even one that starts with #.
-  printf '%s\n' '## Responses' '- Accepted.' '' '#123 API contract' '====' 'Return 409 on conflict.' '' '## Steps' '1. Deploy.' 'VERDICT: AGREE' > "$r/round-5-claude.md"
+  printf '%s\n' '## Responses' '- Accepted.' '' '#123 API contract' '====' 'Return 409 on conflict.' '' '## Steps' '1. Deploy.' 'VERDICT: AGREE' > "$r/round-5-draft.md"
   assert_eq "" "$("$KL" split "$r" 5)"
-  assert_eq "#123 API contract" "$(head -n1 "$r/round-5-claude.md")" "the title stays with the plan"
-  assert_contains "Return 409 on conflict." "$(cat "$r/round-5-claude.md")"
+  assert_eq "#123 API contract" "$(head -n1 "$r/round-5-draft.md")" "the title stays with the plan"
+  assert_contains "Return 409 on conflict." "$(cat "$r/round-5-draft.md")"
   # A fenced block with a list-item opener under the section does not stop the round.
-  printf '%s\n' '## Responses' '- ```sh' '  make check' '  ```' '' '# Rollout' '1. Deploy.' 'VERDICT: AGREE' > "$r/round-6-claude.md"
+  printf '%s\n' '## Responses' '- ```sh' '  make check' '  ```' '' '# Rollout' '1. Deploy.' 'VERDICT: AGREE' > "$r/round-6-draft.md"
   assert_eq "" "$("$KL" split "$r" 6)"
-  assert_eq "# Rollout" "$(head -n1 "$r/round-6-claude.md")"
+  assert_eq "# Rollout" "$(head -n1 "$r/round-6-draft.md")"
 }
 
 test_split_refuses_a_draft_that_is_only_headings_and_a_vote() {
   local r="$TMP/s7" rc; mkdir -p "$r"
-  printf '%s\n' '## Responses' '- Accepted.' '' '## Verdict' 'VERDICT: AGREE' > "$r/round-2-claude.md"
-  cp "$r/round-2-claude.md" "$r/before"
+  printf '%s\n' '## Responses' '- Accepted.' '' '## Verdict' 'VERDICT: AGREE' > "$r/round-2-draft.md"
+  cp "$r/round-2-draft.md" "$r/before"
   rc=0; "$KL" split "$r" 2 >/dev/null 2>&1 || rc=$?
   assert_exit 79 "$rc" "a heading is not a plan"
-  cmp -s "$r/before" "$r/round-2-claude.md"; assert_exit 0 $? "untouched"
+  cmp -s "$r/before" "$r/round-2-draft.md"; assert_exit 0 $? "untouched"
   [ ! -e "$r/.split-2" ]; assert_exit 0 $? "no marker"
 }
 
@@ -273,10 +273,10 @@ test_split_sizes_and_notes_read_the_lead_cli_file() {
   for lead in "CODEX_THREAD_ID=t1:codex:Codex" "ANTIGRAVITY_CONVERSATION_ID=c1:agy:agy"; do
     cli="${lead#*:}"; name="${cli#*:}"; cli="${cli%%:*}"
     rm -rf "$r"; mkdir -p "$r"
-    printf '%s\n' '## Responses' '- point 1: accepted' '' '# The plan' '## Steps' '1. do it' '' 'VERDICT: PARTIAL: own doubt' > "$r/round-2-$cli.md"
+    printf '%s\n' '## Responses' '- point 1: accepted' '' '# The plan' '## Steps' '1. do it' '' 'VERDICT: PARTIAL: own doubt' > "$r/round-2-draft.md"
     printf '# First\n\nVERDICT: AGREE\n' > "$r/round-1-$cli.md"
-    env "${lead%%:*}" "$KL" split "$r" 2 >/dev/null
-    assert_not_contains "point 1" "$(cat "$r/round-2-$cli.md")" "$cli: the replies leave the lead's file"
+    env "${lead%%:*}" "$KL" split "$r" 2 >/dev/null; cp "$r/round-2-draft.md" "$r/round-2-$cli.md"   # as prepare does
+    assert_not_contains "point 1" "$(cat "$r/round-2-$cli.md")" "$cli: the replies leave the draft"
     assert_file_contains "point 1: accepted" "$r/ledger.md" "$cli: they reach the ledger"
     assert_contains "r2" "$(env "${lead%%:*}" "$KL" sizes "$r")" "$cli: sizes reads the lead's files"
     printf 'Own-family note.\n\nVERDICT: PARTIAL: a\n' > "$r/round-2-$cli-critique.md"

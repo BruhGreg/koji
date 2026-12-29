@@ -25,7 +25,7 @@ Each CLI serves one family as an outside voice (agy = Gemini, codex = GPT, claud
   ```bash
   for CALL in "<effort> <prompt file>" "<effort> <prompt file>"; do   # one for each lead call, never an outside call
     EFFORT="${CALL%% *}"; PROMPT_FILE="${CALL#* }"; OUT="${PROMPT_FILE%.prompt}.out"
-    ( "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 "$EFFORT" "$PROJECT_ROOT" < "$PROMPT_FILE" > "$OUT" 2> "$OUT.err"; echo $? > "$OUT.exit" ) &
+    ( "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 "$EFFORT" "$PROJECT_ROOT" < "$PROMPT_FILE" > "$OUT.$$" 2> "$OUT.err"; RC=$?; mv "$OUT.$$" "$OUT"; echo $RC > "$OUT.exit" ) &   # a file of its own: a job that outlived its shell never writes into a later reply
   done
   wait
   ```

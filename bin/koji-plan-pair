@@ -132,7 +132,7 @@ case "$CMD" in
         # 1. A previous attempt of this round must have finished every launched leg, in
         #    both modes: --second-only must not discard a collected critique while the
         #    main slot it is counted against still runs. A leg that nobody started is no leg.
-        if _runs "$MAIN_SLOT" || _runs "$S2" || { [ "$STATE" = ok ] && _open "$MAIN_SLOT"; }; then
+        if _runs "$MAIN_SLOT" || _runs "$S2"; then
           echo "PENDING — round $ROUND's previous attempt is still running; wait for its notifications"; exit 2
         fi
         if [ "$STATE" = pending ] && ! _open "$S2"; then "$0" collect "$RUN" "$ROUND" > /dev/null || exit $?; STATE=$(head -n1 "$REC"); fi

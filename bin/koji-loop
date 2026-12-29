@@ -31,7 +31,7 @@
 # lockable  exit 0 when the verdict may lock this plan round: AGREE always,
 #           PARTIAL from round 3 (bar, step-back). Else exit 1.
 # split     /duet-plan: move the drafter's "## Responses" section out of
-#           round-<N>-<lead cli>.md into ledger.md (the settled points every later
+#           round-<N>-draft.md into ledger.md (the settled points every later
 #           reviewer reads), so it never reaches the saved plan. Only from round
 #           2 (round 1 answers no critique), and only when it is the draft's
 #           FIRST heading: lines above it (a drafter's opening sentence) go to
@@ -71,7 +71,7 @@ kpy() {   # the first real Python 3, next to this script
 if [ "$CMD" = split ]; then
   [ $# -eq 3 ] || usage
   case "$3" in ''|*[!0-9]*) die "round must be a number: $3" ;; esac
-  F="$RUN/round-$3-$LEAD_CLI.md"
+  F="$RUN/round-$3-draft.md"
   [ "$3" -ge 2 ] && [ -f "$F" ] && [ ! -e "$RUN/.split-$3" ] || exit 0
   kpy - "$F" "$RUN/ledger.md" "$3" "$RUN/.split-$3" <<'PY' || die "cannot split $F"
 import re, sys

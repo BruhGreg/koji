@@ -138,9 +138,11 @@ case "$cmd" in
     run="${2:?Usage: koji-triangulate-persist save <run-dir> new|topic|into <target>}"
     how="${3:-}"; target="${4:-}"
     case "$how:$#" in new:4|topic:4|topic:5|into:4) ;; *) usage; exit 2 ;; esac
+    case "$target" in *\\*) echo "ERROR: '$target' has a backslash: write the path with /. Nothing was written." >&2; exit 1 ;; esac
     [ -s "$run/scope" ] && [ -s "$run/question.txt" ] && round=$(cat "$run/round" 2>/dev/null) || { echo "ERROR: $run is no run of /triangulate — nothing written" >&2; exit 1; }
     grep -q '[^[:space:]]' "$run/synthesis.md" 2>/dev/null || { echo "ERROR: $run/synthesis.md is missing or empty: write the synthesis there first. Nothing was written." >&2; exit 1; }
     plans=$(sed -n 's/^plans=//p' "$run/scope"); research=$(sed -n 's/^research=//p' "$run/scope"); root=$(sed -n 's/^root=//p' "$run/scope")
+    [ -n "$plans" ] && [ -n "$research" ] && [ -n "$root" ] || { echo "ERROR: $run/scope is damaged. Nothing was written." >&2; exit 1; }
     question=$(tr '\n' ' ' < "$run/question.txt" | sed 's/ *$//'); today=$(date +%Y-%m-%d)
     # Everything is read before anything is written: a save never leaves half a section.
     h='###'; [ "$how" != topic ] || h='####'
@@ -153,29 +155,31 @@ case "$cmd" in
       # the real folder decides, so a linked folder does not lead to another file of the repo.
       case "$target" in /*|[A-Za-z]:*) doc="$target" ;; *) doc="$root/$target" ;; esac
       ok=1; case "$doc" in *"/.."*|*"/./"*|*"/.") ok=0 ;; esac
-      [ "$ok" = 1 ] && [ -f "$doc" ] || { echo "ERROR: '$target' is not an existing doc of the plans or research folder. Nothing was written." >&2; exit 1; }
+      [ "$ok" = 1 ] && [ -f "$doc" ] && [ ! -L "$doc" ] || { echo "ERROR: '$target' is not an existing doc of the plans or research folder. Nothing was written." >&2; exit 1; }
       doc="$(cd "$(dirname "$doc")" && pwd -P)/$(basename "$doc")"; ok=0
       for dir in "$plans" "$research"; do
         dir=$(cd "$dir" 2>/dev/null && pwd -P) || continue
         case "$doc" in "$dir"/*) ok=1 ;; esac
       done
       [ "$ok" = 1 ] || { echo "ERROR: '$target' is not under $plans or $research (it is $doc). Nothing was written." >&2; exit 1; }
-      printf '\n\n---\n\n## Triangulated decision: %s — %s\n\n%s\n\n%s\n' "$today" "$question" "$synthesis" "$details" >> "$doc" || { echo "ERROR: could not write $doc" >&2; exit 1; }
-      echo "Folded synthesis into: $doc"; exit 0
+      printf '\n\n---\n\n## Triangulated decision: %s — %s\n\n%s\n\n%s\n' "$today" "$question" "$synthesis" "$details" > "$run/section.tmp" && cp -p "$doc" "$doc.koji-tmp" && cat "$run/section.tmp" >> "$doc.koji-tmp" && mv "$doc.koji-tmp" "$doc" \
+        || { rm "$doc.koji-tmp" 2>/dev/null; echo "ERROR: could not write $doc. It is as it was." >&2; exit 1; }
+      echo "Folded synthesis into: $doc"; : > "$run/saved"; exit 0
     fi
 
     if [ "$how" = topic ]; then
-      case "$target" in ''|*/*|*..*) echo "ERROR: '$target' is no slug of a research file. Nothing was written." >&2; exit 1 ;; esac
+      case "$target" in ''|*/*|.*|*..*) echo "ERROR: '$target' is no slug of a research file. Nothing was written." >&2; exit 1 ;; esac
       doc="$research/${target%.md}.md"
-      if [ -f "$doc" ]; then
+      if [ -f "$doc" ] && [ ! -L "$doc" ]; then
         section=$(mktemp "${TMPDIR:-/tmp}/triangulate-decsec-XXXXXX") || exit 1
         printf '\n### %s — %s\n\n%s\n\n%s\n' "$today" "${5:-$question}" "$synthesis" "$details" > "$section" || exit 1
         rc=0; "$0" decisions-merge "$doc" "$section" || rc=$?
         rm "$section"
         [ "$rc" = 0 ] || { echo "ERROR: $doc was NOT updated (see the message above)" >&2; exit 1; }
-        echo "Research appended: $doc (## Decisions)"; exit 0
+        echo "Research appended: $doc (## Decisions)"; : > "$run/saved"; exit 0
       fi
-      echo "WARN: $doc is gone — the synthesis gets a new file"; target="research/${target%.md}.md"
+      echo "WARN: $doc is gone, or a link — the synthesis gets a new file"; target="research/${target%.md}.md"
+      pos=$("$0" positions "$run" "$round" '###') || exit 1
     fi
 
     case "$target" in
@@ -193,11 +197,11 @@ case "$cmd" in
     esac
     mkdir -p "$dir" || exit 1
     doc="$dir/$slug.md"; n=2
-    while [ -e "$doc" ]; do doc="$dir/$slug-$n.md"; n=$((n + 1)); done
+    while [ -e "$doc" ] || [ -L "$doc" ]; do doc="$dir/$slug-$n.md"; n=$((n + 1)); done
     { "$0" emit-frontmatter "$kind"
       printf '<!-- triangulated decision from /triangulate -->\n\n# %s\n\n## Synthesis\n\n%s\n\n## Voice positions\n\n%s\n' "$question" "$synthesis" "$pos"
-    } > "$doc" || { echo "ERROR: could not write $doc" >&2; exit 1; }
-    echo "Saved synthesis to: $doc"
+    } > "$doc.koji-tmp" && mv "$doc.koji-tmp" "$doc" || { rm "$doc.koji-tmp" 2>/dev/null; echo "ERROR: could not write $doc" >&2; exit 1; }
+    echo "Saved synthesis to: $doc"; : > "$run/saved"
     ;;
 
   slug)

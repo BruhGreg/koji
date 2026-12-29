@@ -16,7 +16,7 @@ _case() {   # _case — a fresh repo with a committed saved plan, and a run dir 
   "$KOJI/bin/koji-loop" start "$TMP/c/run" plan plan; echo consensus > "$TMP/c/run/decision"
   printf 'root=%s\ndocs=%s\n' "$TMP/c/repo" "$TMP/c/docs" > "$TMP/c/run/scope"
 }
-_seed() { "$SEED" init "$TMP/c/repo/plans/cache.md" "$TMP/c/run" >/dev/null; }
+_seed() { "$SEED" init "$TMP/c/repo/plans/cache.md" "$TMP/c/run" >/dev/null && cp "$TMP/c/run/round-1-draft.md" "$TMP/c/run/round-1-claude.md"; }   # as prepare does
 _save() {   # _save → RC, $TMP/c/out
   RC=0
   local f n m=0   # every round up to the last draft has the backend record 2b writes, unless the case withholds them

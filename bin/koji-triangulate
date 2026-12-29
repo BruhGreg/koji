@@ -32,6 +32,7 @@ _position() { echo "$RUN_DIR/round-$ROUND-$1.md"; }
 step_start() {
 local QUESTION; QUESTION=$(cat)   # on stdin: a backtick or `$` in an argument would run in the shell of the lead
 [ -n "${QUESTION//[[:space:]]/}" ] || { echo "ERROR: no question given" >&2; exit 1; }
+case "${ROUNDS:-1}" in *[!0-9]*|0*) echo "ERROR: ROUNDS is '$ROUNDS', and must be a number from 1" >&2; exit 1 ;; esac
 source "$KB/koji-source" koji-detect || exit 1   # PROJECT_ROOT, where every later step runs, and DOCS_PATH
 cd "$PROJECT_ROOT" || exit 1
 LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
@@ -39,7 +40,7 @@ case "${VOICES:-one}" in agy|codex|claude) ;;   # named by the owner: without it
   *) "$KB"/koji-outside-exec --available > /dev/null 2>&1 || NO_CODEX=1 ;; esac
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/triangulate-XXXXXX") || exit 1
 "$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
-printf 'root=%s\nplans=%s\nresearch=%s\n' "$PROJECT_ROOT" "$DOCS_PATH/plans" "$DOCS_PATH/research" > "$RUN_DIR/scope" || exit 1
+printf 'root=%s\nplans=%s\nresearch=%s\n' "$PROJECT_ROOT" "$DOCS_PATH/plans" "$DOCS_PATH/research" > "$RUN_DIR/scope" && _lead_line > "$RUN_DIR/lead" || exit 1
 printf '%s\n' "$QUESTION" > "$RUN_DIR/question.txt" || exit 1
 if [ "${NO_CODEX:-0}" = 1 ]; then echo outside > "$RUN_DIR/legs" && : > "$RUN_DIR/lead-only" || exit 1
 else "$KB"/koji-duet-backend outside-legs --voices "${VOICES:-one}" > "$RUN_DIR/legs" || exit 1; fi
@@ -70,21 +71,22 @@ _open_round() {   # _open_round <n>
   fi
   ROUND=$1
   while IFS= read -r V; do N=$((N + 1)); done < "$RUN_DIR/legs"
-  { echo "$LEAD_CLI"; cat "$RUN_DIR/legs"; } > "$RUN_DIR/voices" || exit 1
+  _mark "$RUN_DIR/voices" "$(echo "$LEAD_CLI"; cat "$RUN_DIR/legs")"
   while IFS= read -r V; do _prompt "$V" "$N" "$PREVIOUS" > "$(_position "$V").prompt" || exit 1; done < "$RUN_DIR/voices"
   if [ -f "$RUN_DIR/lead-only" ]; then
     printf '## Position\n\n(outside voice unavailable — lead-only triangulation; this is degraded mode, the user is the second perspective)\n' > "$(_position outside)" || exit 1
     printf 'none - — skipped (NO_CODEX=1)\n' > "$(_position outside).provider" || exit 1   # the saved headings read it
   fi
   _mark "$RUN_DIR/round" "$ROUND"
-  echo "Round $ROUND: start every call now, in the background, then return control:"
+  if [ "$LEAD_CLI" = claude ]; then echo "Round $ROUND: start every call now, in the background, then return control:"
+  else echo "Round $ROUND: start every call now, in one shell call that waits for all of them, then check:"; fi
   while IFS= read -r V; do _call_line "$V"; done < "$RUN_DIR/voices"
 }
 
 _call_line() {   # _call_line <voice>
   local F; F=$(_position "$1")
   ! _text "$F" || return 0
-  if [ "$1:$LEAD_CLI" = claude:claude ]; then echo "  claude: agent general-purpose, model inherit, prompt $F.prompt; write its reply to $F"
+  if [ "$1:$LEAD_CLI" = claude:claude ]; then echo "  claude: agent general-purpose, prompt $F.prompt; write its reply to $F"
   else echo "  $1: \"$KB/koji-triangulate\" call \"$RUN_DIR\" $1"; fi
 }
 
@@ -103,6 +105,8 @@ _prompt() {   # _prompt <voice> <number of voices> <the last round's positions> 
   printf 'QUESTION: %s\nREPOSITORY: %s\n(repo: %s; branch: %s)\n\n' "$(cat "$RUN_DIR/question.txt")" "$PROJECT_ROOT" "$(basename "$PROJECT_ROOT")" "$(git branch --show-current 2>/dev/null || echo unknown)"
   if [ -n "$STANCE" ]; then
     printf 'Your assigned stance: argue strongly for the "%s" position. Make the strongest case you can; do not hedge.\n' "$STANCE"
+  elif [ -f "$RUN_DIR/lead-only" ]; then
+    echo 'Commit to the answer that you find strongest. Do not hedge. Name the best objection to it and say why it does not win: no other voice will.'
   else
     echo 'Pick the angle from which your answer feels most clear — and commit to it. Do not try to cover every consideration; trust the other voices to bring the angles you skip. Bring your strongest reasoning from one viewpoint, not a balanced survey. Do not hedge.'
   fi
@@ -121,16 +125,15 @@ Output structure (markdown):
 ## Tradeoffs
 <honest acknowledgment of downsides>
 
-## What I would want the other voices to defend
-<one question or angle you would push the other voices on: it opens the next round, if there is one>
-
-Be specific. The user is the synthesizer: give material to weigh.
 TXT
+  if [ -f "$RUN_DIR/lead-only" ]; then printf '## What the user should ask next\n<the one question that could change this answer>\n'
+  else printf '## What I would want the other voices to defend\n<one question or angle you would push the other voices on: it opens the next round, if there is one>\n'; fi
+  printf '\nBe specific. The user is the synthesizer: give material to weigh.\n'
 }
 
 step_call() {   # step_call <voice>
   local STATE="" RC MODEL WHO="outside voice" REPLY
-  grep -qxF -- "$1" "$RUN_DIR/voices" && [ "$1:$LEAD_CLI" != claude:claude ] || { echo "FATAL: round $ROUND has no call '$1' ($(paste -s -d ' ' - < "$RUN_DIR/voices"); under Claude Code the claude voice is an Agent call)" >&2; exit 79; }
+  grep -qxF -- "$1" "$RUN_DIR/voices" && [ "$1:$LEAD_CLI" != claude:claude ] && { [ ! -f "$RUN_DIR/lead-only" ] || [ "$1" = "$LEAD_CLI" ]; } || { echo "FATAL: round $ROUND has no call '$1' ($(paste -s -d ' ' - < "$RUN_DIR/voices"); under Claude Code the claude voice is an Agent call)" >&2; exit 79; }
   X=$(_position "$1")
   ! _text "$X" || { echo "Round $ROUND: the position of $1 is there"; return; }
   _claim
@@ -180,6 +183,8 @@ step_round() {   # step_round [--more]
 }
 
 step_finish() {
+# A save that was asked for and failed: the synthesis stays.
+if [ -s "$RUN_DIR/synthesis.md" ] && [ ! -e "$RUN_DIR/saved" ]; then echo "⚠ the synthesis was not saved: $RUN_DIR/synthesis.md"; : > "$RUN_DIR/keep"; fi
 "$KB"/koji-triangulate-persist voices "$RUN_DIR" || true   # who answered: the records go with the folder
 [ ! -f "$RUN_DIR/keep" ] || echo "Process artifacts kept at: $RUN_DIR"
 : > "$RUN_DIR/koji-done"
@@ -193,7 +198,8 @@ case "$STEP:$#:${2:-}" in
   *) usage ;;
 esac
 _open_run "koji-triangulate $STEP" "$1"; shift
-[ -s "$RUN_DIR/legs" ] && ROUND=$(cat "$RUN_DIR/round") || { echo "ERROR: $RUN_DIR has no round — run state lost; start a new run" >&2; exit 1; }
+[ "$STEP" != finish ] || { step_finish; exit $?; }
+[ -s "$RUN_DIR/legs" ] && [ -s "$RUN_DIR/voices" ] && [ -f "$RUN_DIR/stances" ] && _text "$RUN_DIR/question.txt" && ROUND=$(cat "$RUN_DIR/round") && [ "$ROUND" -ge 1 ] || { echo "ERROR: $RUN_DIR has no round — run state lost; start a new run" >&2; exit 1; }
 "step_$STEP" "$@"
 exit $?
 }

@@ -540,12 +540,13 @@ def refresh(old):
     """Bring old up to date in place. It returns when someone changed what koji would write."""
     listed = load(os.path.join(old, LIST))
     known, had = listed.get("files"), listed.get("extras")   # had: extra files that this finish may not name
-    if not isinstance(known, dict) or not isinstance(had, list) or not set(map(str, had)) <= set(known):
+    if not isinstance(known, dict) or not isinstance(had, list):
         return
     pending = listed.get("pending")   # what a refresh that stopped half way had written
     for at, was in (pending if isinstance(pending, dict) else {}).items():
         if solid(old, at) and digest(os.path.join(old, at)) == was:
             known[at] = was
+    had = [x for x in had if x in known]
     places = {}
     for n in reviews(new):
         same = [m for m in reviews(old) if who(os.path.join(old, m)) == who(os.path.join(new, n)) is not None]
@@ -566,7 +567,7 @@ def refresh(old):
     open(os.path.join(old, AGAIN), "a").close()   # first: from now on prune leaves it alone
     if os.path.lexists(os.path.join(old, WHOLE)):
         os.unlink(os.path.join(old, WHOLE))
-    write(old, LIST, json.dumps({"files": known, "extras": had, "pending": {at: mine[rel] for rel, at in to.items()}}, indent=1))
+    write(old, LIST, json.dumps({"files": known, "extras": had + extras, "pending": {at: mine[rel] for rel, at in to.items()}}, indent=1))
     for rel, at in to.items():
         os.makedirs(os.path.dirname(os.path.join(old, at)), exist_ok=True)
         os.replace(os.path.join(new, rel), os.path.join(old, at))
@@ -619,9 +620,9 @@ REL="${RUNS#"$PROJECT_ROOT"/}/$DEST"
 # kept-dir is the run's licence to delete its run dir: only a complete copy earns it.
 if [ "$FAILED" -gt 0 ]; then
   echo "koji-run-keep: $FAILED file(s) not copied — the run dir stays (partial copy in $REL)" >&2
-elif [ "$RECOVER" = 0 ]; then   # and only while the run is still what was copied: another session may have reopened it
-  "$BIN/koji-run-record" locked "$RUN" sh -c 'for f in run-record.json final-result; do
+elif [ "$RECOVER" = 0 ]; then   # and only while the run is over and still what was copied: another session may have reopened it
+  "$BIN/koji-run-record" locked "$RUN" sh -c '! grep -qs "\"started_at\"" "$1/run-record.json" || ! "$4" is-open "$1" || exit 1; for f in run-record.json final-result; do
     { [ ! -e "$1/$f" ] && [ ! -e "$2/$f" ]; } || cmp -s "$1/$f" "$2/$f" || exit 1
-  done; printf "%s\n" "$3" > "$1/kept-dir"' sh "$RUN" "$RUNS/$DEST" "$REL" || echo "koji-run-keep: the run went on meanwhile — the run dir stays" >&2
+  done; printf "%s\n" "$3" > "$1/kept-dir"' sh "$RUN" "$RUNS/$DEST" "$REL" "$BIN/koji-run-record" || echo "koji-run-keep: the run went on meanwhile — the run dir stays" >&2
 fi
 printf '%s\n' "$REL"

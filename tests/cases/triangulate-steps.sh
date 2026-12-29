@@ -49,7 +49,7 @@ test_start_records_the_voices_the_model_and_the_request() {
   [ ! -e "$TMP/ran1" ] && [ ! -e "$TMP/ran2" ]; assert_exit 0 $? "nothing in the question ran"
   assert_file_contains 'argue strongly for the "convention" position' "$R/round-1-claude.md.prompt"; assert_file_contains 'argue strongly for the "principled" position' "$R/round-1-codex.md.prompt"
   assert_file_contains "Also answering: agy and codex." "$R/round-1-claude.md.prompt"; assert_file_contains "Also answering: Claude and codex." "$R/round-1-agy.md.prompt"; assert_file_contains "Also answering: Claude and agy." "$R/round-1-codex.md.prompt"
-  assert_contains "claude: agent general-purpose, model inherit, prompt $R/round-1-claude.md.prompt; write its reply to $R/round-1-claude.md" "$OUT"
+  assert_contains "claude: agent general-purpose, prompt $R/round-1-claude.md.prompt; write its reply to $R/round-1-claude.md" "$OUT"
   assert_contains "call \"$R\" codex" "$OUT"
 }
 
@@ -78,8 +78,8 @@ test_lead_only_mode_says_what_it_is() {
   local how; for how in flag none; do
     if [ $how = flag ]; then _start NO_CODEX=1 VOICES=both; else : > "$TMP/no-voice"; _start; rm "$TMP/no-voice"; fi
     assert_contains "no triangulation" "$OUT" "$how"; assert_not_contains "call \"$R\"" "$OUT" "$how: no outside call"
-    assert_file_contains "You are asked one question." "$R/round-1-claude.md.prompt"
-    _step call outside; assert_exit 0 "$RC" "$how: its placeholder is there"; assert_eq 0 "$(_calls outside)"
+    assert_file_contains "You are asked one question." "$R/round-1-claude.md.prompt"; assert_file_not_contains "other voices" "$R/round-1-claude.md.prompt"; assert_file_contains "What the user should ask next" "$R/round-1-claude.md.prompt"
+    cp "$R/round-1-outside.md" "$TMP/placeholder"; rm "$R/round-1-outside.md"; _step call outside; assert_exit 79 "$RC" "$how: never an outside call"; assert_eq 0 "$(_calls outside)"; cp "$TMP/placeholder" "$R/round-1-outside.md"
     _step check; assert_contains "claude: no reply yet" "$OUT"; _lead_says 1 mine; _step check; assert_contains "every position is there" "$OUT"; assert_contains "round 1 outside voice: none -" "$OUT"
   done
 }
@@ -124,13 +124,25 @@ test_a_round_puts_every_position_into_the_next_prompts() {
 
 test_another_lead_runs_its_own_voice_as_a_call() {
   export CODEX_THREAD_ID=t1; _start VOICES=both; assert_eq "$(printf 'agy\nclaude')" "$(cat "$R/legs")"
-  assert_contains "call \"$R\" codex" "$OUT"; assert_not_contains "agent general-purpose" "$OUT"; assert_file_contains "Also answering: Codex and claude." "$R/round-1-agy.md.prompt"
+  assert_contains "call \"$R\" codex" "$OUT"; assert_not_contains "agent general-purpose" "$OUT"; assert_not_contains "return control" "$OUT"; assert_file_contains "Also answering: Codex and claude." "$R/round-1-agy.md.prompt"
   _step call codex; assert_contains "codex = OK" "$OUT"; assert_file_contains "lead 1800 inherit $TMP/proj" "$TMP/calls"; assert_file_contains "lead view." "$R/round-1-codex.md"
   _step call claude; _step call agy; _step check; assert_contains "every position is there" "$OUT"; _step round --more; assert_exit 0 "$RC"
   echo BLANK > "$TMP/answer-lead"; _step call codex; assert_contains "codex = EMPTY" "$OUT"; assert_file_contains "the lead's own voice failed to respond" "$R/round-2-codex.md"
   _start; echo REFUSED > "$TMP/answer-lead"; _step call codex; assert_exit 78 "$RC"; [ ! -e "$R/round-1-codex.md" ]; assert_exit 0 $?
   _start; printf '## Position\nkept.\n' > "$R/round-1-codex.md.out"; echo 0 > "$R/round-1-codex.md.out.exit"; _step call codex; assert_eq 0 "$(_calls lead)" "a reply that is there is used"; assert_file_contains "kept." "$R/round-1-codex.md"
   unset CODEX_THREAD_ID
+}
+
+test_a_damaged_run_or_request_stops() {
+  local f; for f in voices stances question.txt; do _start; rm "$R/$f"; _step check; assert_exit 1 "$RC" "$f"; assert_contains "run state lost" "$OUT"; done
+  _start; : > "$R/voices"; _step check; assert_exit 1 "$RC" "no voice is no round"
+  _start; : > "$R/round"; _step check; assert_exit 1 "$RC" "no number"; _step finish; assert_exit 0 "$RC"; [ ! -e "$R" ]; assert_exit 0 $? "a run that never began can be cleared: $OUT"
+  for f in 08 two 0; do _start ROUNDS=$f; assert_exit 1 "$RC" "ROUNDS=$f"; assert_contains "a number from 1" "$OUT"; done
+}
+
+test_a_synthesis_that_was_not_saved_stays() {
+  _start; _step call outside; _lead_says 1 x; echo text > "$R/synthesis.md"; _step finish; assert_contains "the synthesis was not saved" "$OUT"; [ -s "$R/synthesis.md" ]; assert_exit 0 $?
+  _start; _step call outside; _lead_says 1 x; echo text > "$R/synthesis.md"; ( cd "$TMP/proj" && "$TMP/k/bin/koji-triangulate-persist" save "$R" new plans/a.md ) > /dev/null; _step finish; [ ! -e "$R" ]; assert_exit 0 $? "saved: $OUT"
 }
 
 test_finish_names_the_voices_and_keeps_what_was_asked_for() {

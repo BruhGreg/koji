@@ -353,13 +353,13 @@ test_a_second_slot_timeout_marks_only_its_own_directory() {
 }
 
 test_second_only_waits_for_the_main_slot_and_keeps_a_collected_critique() {
-  # A collected critique (ok) is counted against the main slot that ran with it;
-  # while that main slot still runs, --second-only must wait, not start over.
+  # A collected critique (ok) is counted against the main slot that ran with it. Until
+  # that main slot has its result, --second-only keeps the critique: it never starts over.
   _run_dir
   printf 'prompt\n' > "$TMP/run/round-1-critique.md.prompt"   # the main slot is dispatched, not finished
   _second_done 1 0 "$(printf 'Fine.\nVERDICT: AGREE')"; printf 'ok\n' > "$TMP/run/round-1-pair.txt"
   _call begin "$TMP/run" 1 --second-only
-  assert_exit 2 "$RC" "the main slot has no .exit yet"
+  assert_exit 1 "$RC" "nothing to send"
   assert_eq ok "$(_rec 1)" "the collected critique is kept"
   if [ -e "$TMP/run/outside2/round-1.md.raw" ]; then _ok; else _fail "the collected critique was deleted"; fi
 }
@@ -392,4 +392,5 @@ test_begin_never_throws_away_a_critique_that_is_not_counted_yet() {
   _run_dir; mkdir -p "$TMP/run/outside2"; printf 'pending\n' > "$TMP/run/round-1-pair.txt"; _second_done 1 0 "VERDICT: DISAGREE: x" ""
   _call begin "$TMP/run" 1; assert_exit 1 "$RC" "$OUT"; assert_eq ok "$(_rec 1)" "the main call was cut off, the second one was not"
   [ -e "$TMP/run/round-1-critique.md.fresh" ] && [ ! -e "$TMP/run/outside2/round-1.md.fresh" ]; assert_exit 0 $?
+  _call begin "$TMP/run" 1; assert_exit 1 "$RC" "again: nothing runs, so the answer is the same: $OUT"
 }

@@ -46,15 +46,14 @@ Step A. Step B.
 VERDICT: AGREE'
   for sh in bash zsh; do
     command -v "$sh" >/dev/null 2>&1 || continue
-    rm -f "$TMP/run/round-2-codex.md"
+    rm -f "$TMP/run/round-2-draft.md"
     _draft "$sh"
     assert_exit 0 "$RC" "$sh"
-    assert_contains "Step A. Step B." "$(cat "$TMP/run/round-2-codex.md" 2>/dev/null)" "$sh: the file is the reply"
-    assert_eq AGREE "$("$KOJI/bin/koji-duet-verdict" "$TMP/run/round-2-codex.md")" "$sh: the vote reads back"
+    assert_contains "Step A. Step B." "$(cat "$TMP/run/round-2-draft.md" 2>/dev/null)" "$sh: the file is the reply"
+    assert_eq AGREE "$("$KOJI/bin/koji-duet-verdict" "$TMP/run/round-2-draft.md")" "$sh: the vote reads back"
     assert_file_contains "Step B is missing." "$TMP/fake-stdin.txt" "$sh: the critique is inlined"
     assert_file_contains "Step A." "$TMP/fake-stdin.txt" "$sh: the previous plan is inlined"
   done
-  if [ -e "$TMP/run/round-2-claude.md" ]; then _fail "a Codex lead wrote a claude-named file"; else _ok; fi
 }
 
 test_the_drafter_inlines_the_lead_family_critic_of_a_both_round() {
@@ -86,7 +85,7 @@ test_an_empty_drafter_reply_is_refused_and_writes_nothing() {
   _draft bash
   assert_exit 1 "$RC"
   assert_file_contains "drafter returned an empty reply" "$TMP/out"
-  if [ -e "$TMP/run/round-2-codex.md" ]; then _fail "an empty reply was written"; else _ok; fi
+  if [ -e "$TMP/run/round-2-draft.md" ]; then _fail "an empty reply was written"; else _ok; fi
 }
 
 test_the_drafter_block_stops_on_an_unknown_lead_and_a_missing_draft() {
@@ -134,10 +133,10 @@ Step A. Step B.
 VERDICT: AGREE'
   _plan CODEX_THREAD_ID=t1 draft
   assert_exit 0 "$RC" "$OUT"
-  assert_file_contains "Step A. Step B." "$TMP/run/round-2-codex.md"
+  assert_file_contains "Step A. Step B." "$TMP/run/round-2-draft.md"
   assert_contains 'prepare "' "$OUT" "it says what comes next"
   # A draft without a vote is asked for once more, and then the round goes on.
-  rm "$TMP/run/round-2-codex.md"; _fake 'A plan with no vote.'
+  rm "$TMP/run/round-2-draft.md"; _fake 'A plan with no vote.'
   sed -i.bak 's|^cat > .*|cat > /dev/null; echo call >> "'"$TMP"'/calls"|' "$TMP/fake/codex"
   _plan CODEX_THREAD_ID=t1 draft
   assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c call "$TMP/calls")"
@@ -153,7 +152,7 @@ test_the_drafter_prompt_names_every_input_by_path() {
   assert_file_contains "Your previous plan: $TMP/run/round-1-claude.md" "$ask"
   assert_file_contains "outside voice or reviewer: $TMP/run/round-1-critique.md" "$ask"
   assert_file_contains "Claude critic: $TMP/run/round-1-claude-critique.md" "$ask"
-  assert_file_contains "whole output to $TMP/run/round-2-claude.md" "$ask"
+  assert_file_contains "whole output to $TMP/run/round-2-draft.md" "$ask"
   assert_file_not_contains "Step B is missing." "$ask" "paths, never contents"
   assert_file_not_contains "outside voice 2" "$ask"
   echo 'counted agy' > "$TMP/run/round-1-pair.txt"; _plan - draft
@@ -222,7 +221,7 @@ test_start_records_the_run_and_asks_for_the_first_draft() {
   assert_exit 0 "$RC" "$OUT"
   assert_eq 'how "we" cache' "$(cat "$R/topic.txt")"; assert_eq my-plan "$(cat "$R/slug")"; assert_eq "900 20" "$(cat "$R/quota")"
   assert_eq 3 "$("$KOJI/bin/koji-loop" get "$R" plan limit)"
-  assert_contains "DRAFTER, round 1: agent general-purpose, prompt $R/round-1-draft.prompt. It writes $R/round-1-claude.md itself." "$OUT"
+  assert_contains "DRAFTER, round 1: agent general-purpose, prompt $R/round-1-draft.prompt. It writes $R/round-1-draft.md itself." "$OUT"
   assert_file_contains 'TOPIC: how "we" cache' "$R/round-1-draft.prompt"; assert_file_contains "(repo: ${KOJI##*/}; branch: " "$R/round-1-draft.prompt"
   _start CODEX_THREAD_ID=t1 -- 'codex|high|high|inherit|one|auto' topic
   assert_contains "you write the draft yourself" "$OUT" "a Codex lead has no Agent tool"

@@ -44,7 +44,7 @@ test_start_makes_a_run_folder_and_finish_ends_it() {
 
 test_two_agrees_lock_the_finding() {
   _new; _ask; assert_exit 0 "$RC" "$OUT"
-  assert_contains "lead: agent general-purpose, model inherit, prompt $R/finding-1-r1-claude.md.prompt; write its reply to $R/finding-1-r1-claude.md" "$OUT"; assert_contains 'call "'"$R"'" outside' "$OUT"
+  assert_contains "lead: agent general-purpose, prompt $R/finding-1-r1-claude.md.prompt; write its reply to $R/finding-1-r1-claude.md" "$OUT"; assert_contains 'call "'"$R"'" outside' "$OUT"
   local v; for v in claude outside; do assert_file_contains "PROPOSED RESOLUTION: one port for each" "$R/finding-1-r1-$v.md.prompt"; assert_file_contains "VERDICT: DISAGREE" "$R/finding-1-r1-$v.md.prompt"; done
   _step tally; assert_contains "outside: it does not run and has no vote" "$OUT"; assert_contains "lead: no reply yet" "$OUT"; assert_not_contains LOCKED "$OUT"
   _step call outside; assert_contains "outside = OK" "$OUT"; assert_file_contains "--expect verdict" "$TMP/calls"; _step tally; assert_not_contains "outside:" "$OUT"; assert_not_contains LOCKED "$OUT" "one vote never locks"
@@ -85,6 +85,39 @@ test_both_voices_vote_on_one_text() {
   printf 'FINDING: x\nPROPOSED RESOLUTION:\n' > "$R/finding-1-r1.ask"; _step ask; assert_exit 1 "$RC"; assert_contains "PROPOSED RESOLUTION" "$OUT" "no proposition, no vote"
   printf 'FINDING: x\nPROPOSED RESOLUTION: one\n' > "$R/finding-1-r1.ask"; _step ask; assert_exit 0 "$RC"; _step call outside
   printf 'FINDING: x\nPROPOSED RESOLUTION: two\n' > "$R/finding-1-r1.ask"; _step ask; assert_contains "votes on the first text" "$OUT"; assert_file_contains "RESOLUTION: one" "$R/finding-1-r1-claude.md.prompt"; assert_file_not_contains "RESOLUTION: two" "$R/finding-1-r1-claude.md.prompt"
+}
+
+test_no_call_starts_before_both_prompts_are_there() {
+  _new; echo DISAGREE > "$TMP/answer-outside"; _ask; _step call outside; _ours finding-1-r1 AGREE; _step tally; _step again
+  # A late notification: the new round has no prompts yet, so no call can be ordered or made.
+  _step tally; assert_exit 1 "$RC"; assert_contains "run ask" "$OUT"; assert_not_contains "Start it now" "$OUT"; _step call outside; assert_exit 1 "$RC"; assert_eq 1 "$(_calls outside)"
+  # A step that stopped after it froze the text: the text it froze is the one that both voices get.
+  _new; _step open; printf 'FINDING: x\nPROPOSED RESOLUTION: one\n' > "$R/finding-1-r1.ask.sent"; printf 'FINDING: x\nPROPOSED RESOLUTION: two\n' > "$R/finding-1-r1.ask"; _step ask; assert_exit 0 "$RC" "$OUT"
+  local v; for v in claude outside; do assert_file_contains "RESOLUTION: one" "$R/finding-1-r1-$v.md.prompt"; done
+}
+
+test_ask_again_names_only_what_is_out_and_the_next_round_starts_from_the_sent_text() {
+  _new; echo DISAGREE > "$TMP/answer-outside"; _ask; _ours finding-1-r1 DISAGREE; _step ask; assert_not_contains "write its reply to" "$OUT" "the lead has voted"; assert_contains "outside: it does not run" "$OUT"
+  _step call outside; _step tally; assert_contains "Read both votes: $R/finding-1-r1-claude.md and $R/finding-1-r1-outside.md" "$OUT"
+  echo "PROPOSED RESOLUTION: changed later" > "$R/finding-1-r1.ask"; _step again; assert_file_contains "one port for each" "$R/finding-1-r2.ask"
+}
+
+test_the_run_folder_may_have_the_name_of_a_round() {
+  _new; mv "$R" "$TMP/work-r2-x"; R="$TMP/work-r2-x"; echo DISAGREE > "$TMP/answer-outside"; _ask; _step call outside; _ours finding-1-r1 AGREE; _step again; _step ask; assert_exit 0 "$RC" "$OUT"
+  assert_file_contains "our reasons." "$R/finding-1-r2-outside.md.prompt"
+}
+
+test_another_lead_cannot_go_on_with_a_run() {
+  _new; _ask; _step call outside; export CODEX_THREAD_ID=t1; _step call lead; assert_exit 1 "$RC" "$OUT"; assert_contains "began under the lead 'claude claude'" "$OUT"; assert_eq 0 "$(_calls lead)"; unset CODEX_THREAD_ID
+}
+
+test_a_refused_lead_vote_is_not_sent_again() {
+  export CODEX_THREAD_ID=t1; _new; _ask; echo 78 > "$R/finding-1-r1-codex.md.out.exit"; _step call lead; assert_exit 78 "$RC"; assert_eq 0 "$(_calls lead)"
+  # The CLI of a step that was killed still writes: its text never reaches the reply of the next call.
+  _new; _ask; cp "$TMP/k/bin/koji-lead-exec" "$TMP/lead-exec"; printf '#!/bin/sh\ncat > /dev/null; echo "$PPID" > "%s/step"; sleep 1; printf "a long text of the call that was cut off\\n\\nVERDICT: AGREE\\n"\n' "$TMP" > "$TMP/k/bin/koji-lead-exec"
+  ( "$TMP/k/bin/koji-plan-votes" call "$R" lead > /dev/null 2>&1 & ); local i=0; while [ ! -s "$TMP/step" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; kill -9 "$(cat "$TMP/step")"
+  cp "$TMP/lead-exec" "$TMP/k/bin/koji-lead-exec"; echo DISAGREE > "$TMP/answer-lead"; _step call lead; assert_exit 0 "$RC" "$OUT"; sleep 1.2
+  assert_file_not_contains "cut off" "$R/finding-1-r1-codex.md.out"; assert_file_contains "VERDICT: DISAGREE" "$R/finding-1-r1-codex.md.out"; unset CODEX_THREAD_ID
 }
 
 test_under_another_lead_the_two_votes_are_two_files() {

@@ -522,3 +522,33 @@ test_a_run_that_was_reopened_during_the_copy_is_not_marked_as_kept() {
   RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
   assert_exit 0 "$RC"; [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "no licence to delete it"; assert_file_contains "went on meanwhile" "$TMP/err"
 }
+
+test_a_run_that_was_reopened_before_the_copy_is_not_marked_as_kept() {
+  local f; _proj; echo '{"run_id":"r1","started_at":"1","finished_at":"2"}' > "$R/run-record.json"
+  # Its records are copied as they are now, and they are the same afterwards: but the run is open.
+  _shim git 'case " $* " in (*" check-ignore "*) rm -f "'"$R"'/final-result"; echo "{\"run_id\":\"r1\",\"started_at\":\"1\"}" > "'"$R"'/run-record.json" ;; esac; exec "$REAL" "$@"'
+  RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC"; [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "no licence to delete it"; assert_file_contains "went on meanwhile" "$TMP/err"
+  echo '{"run_id":"r1","started_at":"1","finished_at":"2"}' > "$R/run-record.json"; echo PASS > "$R/final-result"; _rk plan; [ -e "$R/kept-dir" ]; assert_exit 0 $? "a finished run gets it"
+}
+
+test_an_extra_file_outlives_a_refresh_that_stopped_before_its_list() {
+  local d; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _rk plan; d="$P/$(cat "$TMP/out")"; echo x > "$TMP/notes.txt"
+  # The refresh has moved every file and stops before it seals the list.
+  sed 's/^    seal(old, known, had + extras)$/    sys.exit(9)/' "$RK" > "$KOJI/bin/koji-run-keep.cut"; grep -q 'sys.exit(9)' "$KOJI/bin/koji-run-keep.cut"; assert_exit 0 $?
+  chmod +x "$KOJI/bin/koji-run-keep.cut"; ( cd "$P" && "$KOJI/bin/koji-run-keep.cut" "$R" plan "$TMP/notes.txt" ) > /dev/null 2>&1; rm "$KOJI/bin/koji-run-keep.cut"
+  assert_eq x "$(cat "$d/notes.txt")"; assert_file_contains pending "$d/.koji-keep-files"
+  _rk plan; assert_eq "$d" "$P/$(cat "$TMP/out")" "$(cat "$TMP/err")"; assert_eq x "$(cat "$d/notes.txt" 2>/dev/null)" "the next finish does not name it"; _rk plan; assert_eq x "$(cat "$d/notes.txt" 2>/dev/null)"
+}
+
+test_a_helper_named_with_either_slash_runs_through_bash_on_windows() {
+  local out; out=$("$KOJI/bin/koji-py" - "$KOJI/bin/koji-run-record" <<'PY'
+import importlib.machinery, importlib.util, ntpath, os, shutil, sys, types
+loader = importlib.machinery.SourceFileLoader("rr", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("rr", loader)); loader.exec_module(m)
+m.os = types.SimpleNamespace(name="nt", path=ntpath); m.shutil = types.SimpleNamespace(which=lambda n: n); m.KOJI_BIN = "C:\\k\\bin"
+for a in ("C:/k/bin/koji-py", "C:\\k\\bin\\koji-py", "c:/K/bin/koji-py", "sh"):
+    print(" ".join(m.helper_argv([a, "x"])))
+PY
+  )
+  assert_eq "$(printf 'bash C:/k/bin/koji-py x\nbash C:/k/bin/koji-py x\nbash c:/K/bin/koji-py x\nsh x')" "$out"
+}

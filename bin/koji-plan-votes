@@ -35,7 +35,7 @@ T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX") || exit 1
 "$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
 [ "${KEEP:-0}" != 1 ] || : > "$RUN_DIR/keep" || exit 1   # finish honors it
 printf 'root=%s\n' "$PROJECT_ROOT" > "$RUN_DIR/scope" && printf '%s|%s\n' "${EFFORT:-xhigh}" "${TIMEOUT:-1800}" > "$RUN_DIR/codex-settings" \
-  && echo 0 > "$RUN_DIR/finding-n" || exit 1
+  && _lead_line > "$RUN_DIR/lead" && echo 0 > "$RUN_DIR/finding-n" || exit 1
 "$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true   # the walk goes on for hours; finish releases it
 echo "RUN_DIR=$RUN_DIR"
 }
@@ -47,10 +47,11 @@ _number() {
 }
 _finding() {   # N, its round R, and the files of both votes
   _number; [ "$N" != 0 ] || { echo "ERROR: no finding was opened for a vote — run open first" >&2; exit 1; }
-  R=1; [ ! -e "$RUN_DIR/finding-$N.round" ] || R=$(cat "$RUN_DIR/finding-$N.round")
-  case "$R" in [1-9]) ;; *) echo "ERROR: $RUN_DIR/finding-$N.round is damaged — run state lost" >&2; exit 1 ;; esac
-  ASK="$RUN_DIR/finding-$N-r$R.ask"; OURS="$RUN_DIR/finding-$N-r$R-$LEAD_CLI.md"; X="$RUN_DIR/finding-$N-r$R-outside.md"
+  F="$RUN_DIR/finding-$N"; R=1; [ ! -e "$F.round" ] || R=$(cat "$F.round")
+  case "$R" in [1-9]) ;; *) echo "ERROR: $F.round is damaged — run state lost" >&2; exit 1 ;; esac
+  ASK="$F-r$R.ask"; OURS="$F-r$R-$LEAD_CLI.md"; X="$F-r$R-outside.md"
 }
+_asked() { [ -s "$OURS.prompt" ] && [ -s "$X.prompt" ] || { echo "ERROR: round $R of finding $N has no calls yet: write $ASK, then run ask. No call was made." >&2; exit 1; }; }
 
 step_open() {
 _number; N=$((N + 1))
@@ -61,29 +62,35 @@ _next ask
 
 step_ask() {
 _finding
-_text "$ASK" || { echo "ERROR: $ASK is missing or empty: write the finding, its options, the proposed resolution and the lens first" >&2; exit 1; }
-# Without one shared proposition two voices can both say AGREE and mean different fixes.
-grep -q '^PROPOSED RESOLUTION: *[^[:space:]]' "$ASK" || { echo "ERROR: $ASK has no line 'PROPOSED RESOLUTION: <the one call to vote on>'" >&2; exit 1; }
-# Both voices vote on one text: once its prompts are there, a later change of it reaches neither.
-if [ ! -s "$X.prompt" ]; then
-  _vote_prompt "$OURS" "$X" > "$OURS.prompt" && _vote_prompt "$X" "$OURS" > "$X.prompt.tmp" && cp "$ASK" "$ASK.sent" && mv "$X.prompt.tmp" "$X.prompt" || exit 1
-elif ! cmp -s "$ASK" "$ASK.sent"; then echo "⚠ $ASK changed after its calls were printed: this round votes on the first text ($ASK.sent). A new text needs the next round."; fi
+if [ -s "$OURS.prompt" ] && [ -s "$X.prompt" ]; then   # again: what is still out
+  cmp -s "$ASK" "$ASK.sent" || echo "⚠ $ASK changed after its calls were printed: this round votes on the first text ($ASK.sent). A new text needs the next round."
+  _open_vote outside; _open_vote lead; _next tally; return
+fi
+if [ ! -s "$ASK.sent" ]; then
+  _text "$ASK" || { echo "ERROR: $ASK is missing or empty: write the finding, its options, the proposed resolution and the lens first" >&2; exit 1; }
+  # Without one shared proposition two voices can both say AGREE and mean different fixes.
+  grep -q '^PROPOSED RESOLUTION: *[^[:space:]]' "$ASK" || { echo "ERROR: $ASK has no line 'PROPOSED RESOLUTION: <the one call to vote on>'" >&2; exit 1; }
+  cp "$ASK" "$ASK.tmp" && mv "$ASK.tmp" "$ASK.sent" || exit 1
+fi
+# Both prompts come from that one copy, and no call can start before both are there.
+_vote_prompt "$F-r$((R - 1))-$LEAD_CLI.md" "$F-r$((R - 1))-outside.md" > "$OURS.prompt.tmp" && _vote_prompt "$F-r$((R - 1))-outside.md" "$F-r$((R - 1))-$LEAD_CLI.md" > "$X.prompt.tmp" \
+  && mv "$OURS.prompt.tmp" "$OURS.prompt" && mv "$X.prompt.tmp" "$X.prompt" || exit 1
 echo "Finding $N, round $R: start both calls now, in the background:"
 _call_line lead; _call_line outside
 }
 
 _call_line() {   # _call_line <lead|outside>
-  if [ "$1:$LEAD_CLI" = lead:claude ]; then echo "  lead: agent general-purpose, model inherit, prompt $OURS.prompt; write its reply to $OURS"
+  if [ "$1:$LEAD_CLI" = lead:claude ]; then echo "  lead: agent general-purpose, prompt $OURS.prompt; write its reply to $OURS"
   else echo "  $1: \"$KB/koji-plan-votes\" call \"$RUN_DIR\" $1"; fi
 }
 
-_vote_prompt() {   # _vote_prompt <this voice's file> <the other's file> — on stdout
-  local MINE THEIRS P=$((R - 1))
-  cat "$ASK" || return 1
+_vote_prompt() {   # _vote_prompt <this voice's last vote> <the other's> — on stdout
+  local P=$((R - 1))
+  cat "$ASK.sent" || return 1
   if [ "$R" -gt 1 ]; then
-    MINE="${1/-r$R-/-r$P-}"; THEIRS="${2/-r$R-/-r$P-}"; _text "$MINE" && _text "$THEIRS" || { echo "ERROR: a vote of round $P is missing" >&2; return 1; }
+    _text "$1" && _text "$2" || { echo "ERROR: a vote of round $P is missing" >&2; return 1; }
     printf '\nThis is round %s. YOUR VOTE IN ROUND %s:\n\n%s\n\nTHE OTHER VOICE'"'"'S VOTE IN ROUND %s:\n\n%s\n\nEither (a) prove your position with a concrete scenario, (b) concede now and say so plainly, or (c) propose a new test that genuinely decides it. Be honest — if the other voice is right, say so.\n' \
-      "$R" "$P" "$(cat "$MINE")" "$P" "$(cat "$THEIRS")"
+      "$R" "$P" "$(cat "$1")" "$P" "$(cat "$2")"
   fi
   cat <<'TXT'
 
@@ -96,7 +103,7 @@ TXT
 
 step_call() {   # step_call <lead|outside>
 local STATE="" RC REPLY
-_finding
+_finding; _asked
 case "$1:$LEAD_CLI" in
   lead:claude) echo "FATAL: this vote is an Agent call that you make yourself. No call was made." >&2; exit 79 ;;
   lead:*) X="$OURS" ;;
@@ -127,23 +134,26 @@ _open_vote() {   # _open_vote <lead|outside> — what its missing vote needs
 
 step_tally() {
 local P=""
-_finding
+_finding; _asked
 _open_vote outside; _open_vote lead
 _text "$X" && _text "$OURS" || exit 0
 [ ! -r "$X.provider" ] || read -r P _ < "$X.provider"
 echo "votes: $LEAD_CLI (lead) and ${P:-none} (outside)"
 if "$KB"/koji-triangulate-review-consensus --names "$LEAD_CLI" "${P:-outside}" "$OURS" "$X"; then
   echo "LOCKED: finding $N, in round $R. Record the resolution, and who conceded on what evidence."
-elif [ "$R" -lt "$CAP" ]; then echo "SPLIT: finding $N, round $R of $CAP."; _next again
-else echo "STILL SPLIT after $CAP rounds: finding $N goes to the owner, with both positions and the crux."; fi
+else
+  echo "Read both votes: $OURS and $X. They voted on $ASK.sent."
+  if [ "$R" -lt "$CAP" ]; then echo "SPLIT: finding $N, round $R of $CAP."; _next again
+  else echo "STILL SPLIT after $CAP rounds: finding $N goes to the owner, with both positions and the crux."; fi
+fi
 }
 
 step_again() {
 _finding
 [ "$R" -lt "$CAP" ] || { echo "ERROR: finding $N had its $CAP rounds: the owner decides it" >&2; exit 1; }
 _text "$X" && _text "$OURS" || { echo "ERROR: round $R of finding $N is not over — run tally" >&2; exit 1; }
-cp "$ASK" "$RUN_DIR/finding-$N-r$((R + 1)).ask" && _mark "$RUN_DIR/finding-$N.round" "$((R + 1))"
-echo "Finding $N, round $((R + 1)): refine the proposed resolution in $RUN_DIR/finding-$N-r$((R + 1)).ask, if the dissent warrants it. Both votes of round $R are added by themselves."
+cp "$ASK.sent" "$F-r$((R + 1)).ask" && _mark "$F.round" "$((R + 1))" || exit 1
+echo "Finding $N, round $((R + 1)): refine the proposed resolution in $F-r$((R + 1)).ask, if the dissent warrants it. Both votes of round $R are added by themselves."
 _next ask
 }
 

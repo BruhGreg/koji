@@ -88,7 +88,8 @@ def sha256_file(path):
 def helper_argv(args):
     # Native Python uses CreateProcess. Git Bash understands forward slashes
     # and runs both shell helpers and koji-py's extensionless shell wrappers.
-    if os.name == "nt" and os.path.dirname(args[0]) == KOJI_BIN:
+    # A shell names a helper as C:/…/bin/x, Python as C:\…\bin\x.
+    if os.name == "nt" and os.path.normcase(os.path.dirname(args[0])) == os.path.normcase(KOJI_BIN):
         # which: CreateProcess would look in System32 first, where `bash` is WSL's.
         return [shutil.which("bash") or "bash"] + [a.replace("\\", "/") if os.path.isabs(a) else a for a in args]
     return args
@@ -163,7 +164,7 @@ def locked_dir(run_dir):
             import fcntl
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
-            yield
+            yield fh
         finally:
             if os.name == "nt":
                 import msvcrt
@@ -1015,7 +1016,8 @@ def cmd_reopen(args):
     with locked_dir(d):   # from the first look: another session may end or reopen the same run
         rec, pin = load_record(d), d / "final-scope.json"
         result = read(d / "final-result") if (d / "final-result").is_file() else ""
-        cut_off = pin.is_file() and "rotating_through" in json.loads(read(pin))   # a reopen that stopped half way
+        # A reopen, or the write of the result, that stopped half way.
+        cut_off = (d / "final-result").exists() and not result.strip() or pin.is_file() and "rotating_through" in json.loads(read(pin))
         ended = not is_open(d, rec, but="final-result")
         if not ended and not result and not cut_off:
             return
@@ -1054,9 +1056,9 @@ def is_open(d, rec, but=None):
 
 
 def cmd_locked(args):
-    """Run a command while this process holds the folder's lock."""
-    with locked_dir(args.dir):
-        rc = subprocess.run(helper_argv(args.command)).returncode
+    """Run a command under the folder's lock. The command holds the lock too: it lives on when only this process is killed."""
+    with locked_dir(args.dir) as fh:
+        rc = subprocess.run(helper_argv(args.command), pass_fds=() if os.name == "nt" else (fh.fileno(),)).returncode
     sys.exit(rc)
 
 

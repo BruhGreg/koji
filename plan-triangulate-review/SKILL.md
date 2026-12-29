@@ -101,7 +101,7 @@ Before any model spend or keep-awake, show a one-time estimate and get one opt-i
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes start
 ```
 
-It prints `RUN_DIR=<folder>` and keeps the machine awake until Step 8. Put `EFFORT`, `TIMEOUT` or `KEEP=1` (keep the run folder) before the command. Every later step takes that folder: **do what it prints.** Exit 78 or 79 of any step stops the run: no cross-model vote is possible, so record no vote, and never put a reviewer of your own family in its place.
+It prints `RUN_DIR=<folder>` and keeps the machine awake until Step 8. Put `EFFORT`, `TIMEOUT` or `KEEP=1` (keep the run folder) before the command. Every later step takes that folder (write it in for `$RUN_DIR`): **do what it prints.** Exit 78 or 79 of any step stops the run: no cross-model vote is possible, so record no vote, and never put a reviewer of your own family in its place.
 
 Keep these running counters in your head for the report + log: **`TRIAGED`** (every finding surfaced, any bucket), **`DEBATED`** (went to a vote), **`STILL_SPLIT`** (hit the round cap), **`UNRESOLVED`** (still-splits you left open at escalation — usually 0, since escalation resolves them).
 
@@ -161,7 +161,7 @@ It makes both prompts from that text (it adds the vote itself: the reasoning, th
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes call "$RUN_DIR" outside
   ```
 
-  Under a Codex or agy lead your own vote is `call "$RUN_DIR" lead`: start both in one shell call and `wait` for them ([agent-leads.md](../references/agent-leads.md)).
+  Under a Codex or agy lead your own vote is `call "$RUN_DIR" lead`: start both in one shell call, `wait` for them there, and go on with `tally` at once ([agent-leads.md](../references/agent-leads.md)).
 
 A vote that timed out, failed or has no `VERDICT:` line is kept as `DISAGREE`: a half-finished "AGREE" can never lock.
 

@@ -108,7 +108,7 @@ test_a_topic_gets_a_dated_section_on_top() {
   assert_eq "$(date +%Y-%m-%d)" "$(sed -n 's/^### \([0-9-]*\) .*/\1/p' "$f" | head -n1)" "the newest first"
   assert_file_contains "### 2020-01-01 — old" "$f"; assert_file_contains "## Open questions" "$f"
   # The file went away meanwhile: the synthesis still gets a home.
-  _save topic gone; assert_exit 0 "$RC" "$OUT"; assert_contains "is gone" "$OUT"; [ -s "$P/docs/research/gone.md" ]; assert_exit 0 $?
+  _save topic gone; assert_exit 0 "$RC" "$OUT"; assert_contains "is gone" "$OUT"; [ -s "$P/docs/research/gone.md" ]; assert_exit 0 $?; assert_file_not_contains "####" "$P/docs/research/gone.md" "the headings of a new file"
 }
 
 test_a_save_that_cannot_be_whole_writes_nothing() {
@@ -117,9 +117,12 @@ test_a_save_that_cannot_be_whole_writes_nothing() {
   local t; for t in "$P/src/a.md" src/a.md docs/plans/../../src/a.md docs/plans/link/a.md docs/plans/none.md docs/plans; do _save into "$t"; _nothing_written "into $t"; done
   for t in plans/a/b.md plans/../x.md plans/.hidden.md /tmp/x.md notes/x.md plans/x plans/.md; do _save new "$t"; _nothing_written "new $t"; done
   for t in "" a/b ../x; do _save topic "$t"; _nothing_written "topic $t"; done
+  ln -s "$P/src/a.md" "$P/docs/plans/file-link.md"; for t in docs/plans/file-link.md 'docs/plans/sub\..\..\src\a.md'; do _save into "$t"; _nothing_written "into $t"; done; _save topic .hidden; _nothing_written "a hidden topic"
+  ln -s "$P/src/created.md" "$P/docs/plans/taken.md"; _save new plans/taken.md; assert_exit 0 "$RC" "$OUT"; [ ! -e "$P/src/created.md" ] && [ -f "$P/docs/plans/taken-2.md" ]; assert_exit 0 $? "never through a link that leads nowhere"; rm "$P/docs/plans/taken-2.md"
   printf ' \n' > "$R/synthesis.md"; _save new plans/x.md; _nothing_written "a blank synthesis"; assert_contains "synthesis.md is missing or empty" "$OUT"
   echo text > "$R/synthesis.md"; rm "$R/round-1-agy.md"
   for t in "new plans/x.md" "topic p" "into docs/plans/p.md"; do _save $t; _nothing_written "$t, a missing position"; done
+  sed '/^research=/d' "$R/scope" > "$TMP/scope"; cp "$TMP/scope" "$R/scope"; _save into docs/plans/p.md; _nothing_written "a damaged scope"
   _save; assert_exit 2 "$RC" "no target"; _save new; assert_exit 2 "$RC"
 }
 

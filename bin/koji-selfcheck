@@ -335,7 +335,7 @@ case "$SKILL" in
       # Unattended asks nothing.
       "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
       # The question goes in on stdin: a backtick or a dollar sign in it never runs.
-      "koji-triangulate start <<'QUESTION'"
+      "koji-triangulate start <<'KOJI_QUESTION'"
     )
     COUNTED=(
       1 'koji-outside-preflight || exit $?'

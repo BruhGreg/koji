@@ -79,15 +79,15 @@ Flags (all optional — most users never need any):
 
 ## Step 1 — Setup
 
-The question goes in as it is, between the two `QUESTION` lines (a backtick or `$` in it stays text). Put the variables of the request before the command: `VOICES`, `AGY_MODEL`, `EFFORT`, `TIMEOUT`, `ROUNDS`, `STANCES`, `NO_CODEX`, `KEEP`, `UNATTENDED`.
+The question goes in as it is, between the two `KOJI_QUESTION` lines (a backtick or `$` in it stays text). Put the variables of the request before the command: `VOICES`, `AGY_MODEL`, `EFFORT`, `TIMEOUT`, `ROUNDS`, `STANCES`, `NO_CODEX`, `KEEP`, `UNATTENDED`.
 
 ```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate start <<'QUESTION'
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate start <<'KOJI_QUESTION'
 <question from the invocation>
-QUESTION
+KOJI_QUESTION
 ```
 
-It prints `RUN_DIR=<folder>`, the voices, and one line for each call of round 1. Every later step takes that folder and does the same: **show its lines to the user, then do what it prints.** Exit 78 or 79 of any step stops the run: no debate happened, so do not synthesize, and never put a reviewer of your own family in the place of an outside voice.
+It prints `RUN_DIR=<folder>`, the voices, and one line for each call of round 1. Every later step takes that folder (write it in for `$RUN_DIR`) and does the same: **show its lines to the user, then do what it prints.** Exit 78 or 79 of any step stops the run: no debate happened, so do not synthesize, and never put a reviewer of your own family in the place of an outside voice.
 
 With no outside voice installed the run goes on in lead-only mode, and `start` says so: that is no triangulation.
 
@@ -102,7 +102,7 @@ Start **every** call that the step printed, each as a background task, before yo
   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate call "$RUN_DIR" <voice>
   ```
 
-  Under a Codex or agy lead, start all of them in one shell call and `wait` for them ([agent-leads.md](../references/agent-leads.md)).
+  Under a Codex or agy lead, start all of them in one shell call, `wait` for them there, and go on with `check` at once: no notification comes ([agent-leads.md](../references/agent-leads.md)).
 
 Then tell the user: *"Round <N>: <the voices> are researching in parallel. I'll come back with the synthesis when all have finished."* Return control. After each notification:
 
@@ -155,7 +155,7 @@ Options (single-select):
 
 ## Step 5 — Persistence (context-anchored)
 
-An unattended run skips this step: the caller decides and saves. After the user picks "Lock the decision" in Step 3, write the synthesis (that paragraph, with what the user changed) to `$RUN_DIR/synthesis.md` with the Write tool. It needs a home. There is exactly one judgment, and you answer it from your own **recent context** — not from a disk scan:
+An unattended run skips this step: the caller decides and saves. After the user picks "Lock the decision" in Step 3, the synthesis (that paragraph, with what the user changed) needs a home. There is exactly one judgment, and you answer it from your own **recent context** — not from a disk scan:
 
 > **Is this triangulation a sub-decision of an existing doc?**
 
@@ -171,7 +171,7 @@ The bar for "anchored" is high — only a doc your recent context **clearly name
 - `--save-as plans/<slug>.md` | `research/<slug>.md` → skip the judgment; save as `new`, with that path.
 - `--update <path>` → skip the judgment; save `into` that path.
 
-Every save goes through one command. It adds every voice's position of the last round, since Step 6 deletes the run folder, and it writes nothing when something is missing:
+Every save goes through one command. First write the synthesis to `$RUN_DIR/synthesis.md` with the Write tool: only now, when it is clear that it is saved. The command adds every voice's position of the last round, since Step 6 deletes the run folder, and it writes nothing when something is missing:
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate-persist save "$RUN_DIR" <new|topic|into> <target>

@@ -71,6 +71,20 @@ test_an_interrupted_reopen_goes_on() {
   printf '{"scope":{},"rotating_through":1}' > "$R/final-scope.json"
   _do "$RR" reopen "$R"; assert_exit 0 "$RC" "$OUT"; [ ! -e "$R/loop/final" ] && [ ! -e "$R/final-open-1.json" ] && [ -e "$R/verdict-history/replaced-a/final-result" ]; assert_exit 0 $?
   assert_eq "[None, 1]" "$(_get '[r.get("finished_at"), len(r["earlier_ends"])]')"
+  # The result itself was cut off while it was written: the run is not open, and reopen says how to go on.
+  _ended half; rm "$R/koji-done" "$R/kept-dir" "$V/koji-done"; : > "$R/final-result"
+  "$KOJI/bin/koji-py" -c 'import json,sys; p=sys.argv[1]; r=json.load(open(p)); r.pop("finished_at"); r.pop("final_result",None); json.dump(r,open(p,"w"))' "$R/run-record.json"
+  _do "$RR" is-open "$R"; assert_exit 1 "$RC"; _do "$RR" reopen "$R"; assert_exit 0 "$RC" "$OUT"; _do "$RR" is-open "$R"; assert_exit 0 "$RC" "$OUT"
+}
+
+test_the_command_under_a_lock_keeps_it_when_its_parent_is_killed() {
+  local pid i=0; mkdir -p "$TMP/lk"; rm -f "$TMP/lk"/*
+  "$RR" locked "$TMP/lk" sh -c 'echo $PPID > "$1/parent.tmp"; mv "$1/parent.tmp" "$1/parent"; while [ ! -e "$1/go" ]; do sleep 0.1; done; echo first >> "$1/order"' sh "$TMP/lk" > /dev/null 2>&1 &
+  while [ ! -e "$TMP/lk/parent" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -9 "$(cat "$TMP/lk/parent")"
+  "$RR" locked "$TMP/lk" sh -c 'echo second >> "$1/order"' sh "$TMP/lk" & pid=$!
+  sleep 1; [ ! -e "$TMP/lk/order" ]; assert_exit 0 $? "the second command waits for the first one"
+  : > "$TMP/lk/go"; wait "$pid"; assert_eq "first second" "$(tr '\n' ' ' < "$TMP/lk/order" | sed 's/ $//')"
 }
 
 test_a_closed_gate_name_is_not_used_again() {
@@ -120,9 +134,10 @@ test_a_registry_that_cannot_be_written_opens_nothing() {
 test_marks_of_a_cleanup_never_stay_on_a_run_that_goes_on() {
   _ended marks; rm "$R/koji-done" "$V/koji-done"
   _do "$KF" cleanup-list "$R"; [ -e "$R/koji-done" ]; assert_exit 0 $? "a kept run is marked"
-  # Another session reopens it while the marks are written: a pipe holds the second one back.
+  # Another session reopens it while the marks are written: a pipe holds the second one back. The reopen waits.
   rm "$R/koji-done" "$V/koji-done" 2>/dev/null; mkfifo "$V/koji-done"
-  ( "$KF" cleanup-list "$R" > /dev/null 2>&1 ) & sleep 1; rm "$R/kept-dir"; "$(command -v cat)" "$V/koji-done" > /dev/null; wait
+  ( "$KF" cleanup-list "$R" > /dev/null 2>&1 ) & sleep 1; ( "$RR" reopen "$R" > /dev/null 2>&1 ) & sleep 1
+  [ -e "$R/koji-done" ]; assert_exit 0 $? "it waits for the marks"; "$(command -v cat)" "$V/koji-done" > /dev/null; wait
   [ ! -e "$R/koji-done" ] && [ ! -e "$V/koji-done" ]; assert_exit 0 $? "reopened between the marks"
 }
 

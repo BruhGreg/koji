@@ -7,7 +7,7 @@
 # Why: the call is read-only and may read only the repository, so it can neither
 # read the run dir by path nor write the round file. This script inlines the
 # previous draft, the previous round's critiques and any step-back proposal
-# into the prompt, and writes the reply to round-N-<lead cli>.md itself. The
+# into the prompt, and writes the reply to round-N-draft.md itself. The
 # topic comes from <run_dir>/topic.txt. Keep the prompt in step with the DRAFTER
 # template in duet-plan/references/prompt-templates.md.
 # Exit: 0 round file written; 1 failed, nothing written; 2 bad usage;
@@ -29,7 +29,7 @@ case "$ROUND" in ''|*[!0-9]*) echo "koji-plan-draft: round must be a number: $RO
 TOPIC=$(cat "$RUN_DIR/topic.txt")
 LEAD_CLI=$("$KOJI_BIN/koji-lead" cli) || exit 1
 P=$((ROUND - 1))
-OUT_FILE="$RUN_DIR/round-$ROUND-$LEAD_CLI.md"
+OUT_FILE="$RUN_DIR/round-$ROUND-draft.md"
 PREV="$RUN_DIR/round-$P-$LEAD_CLI.md"
 [ -s "$PREV" ] || { echo "FATAL: the previous draft is missing or empty ($PREV)" >&2; exit 1; }
 LEAD_NAME=$("$KOJI_BIN/koji-lead" name) || exit 1
@@ -75,16 +75,16 @@ Reply with your whole output, in this order:
 3. The VERDICT line as the very last line: exactly one of 'VERDICT: AGREE', 'VERDICT: PARTIAL: <reason>', or 'VERDICT: DISAGREE: <reason>'.
 Reply with nothing else." > "$PROMPT_TXT" || exit 1
 EFFORT=$("$KOJI_BIN/koji-duet-setup" field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || { echo "FATAL: cannot read the run's duet setup" >&2; exit 79; }
-DE=0
-"$KOJI_BIN/koji-lead-exec" 1800 "$EFFORT" "$PROJECT_ROOT" < "$PROMPT_TXT" > "$OUT_FILE.raw" 2> "$OUT_FILE.err" || DE=$?
+DE=0; RAW="$OUT_FILE.raw.$$"   # a call that outlives this script never writes into a later draft
+"$KOJI_BIN/koji-lead-exec" 1800 "$EFFORT" "$PROJECT_ROOT" < "$PROMPT_TXT" > "$RAW" 2> "$OUT_FILE.err" || DE=$?
 case "$DE" in
   0) ;;
   78|79) echo "FATAL: the drafter call exited $DE (see $OUT_FILE.err) — stop the run" >&2; exit "$DE" ;;
   *) echo "FATAL: the drafter call failed (exit $DE, see $OUT_FILE.err) — the drafter wrote no file" >&2; exit 1 ;;
 esac
 # An empty reply is refused, never written over a round file.
-grep -q '[^[:space:]]' "$OUT_FILE.raw" 2>/dev/null || { echo "FATAL: the drafter returned an empty reply — the drafter wrote no file" >&2; exit 1; }
-cp "$OUT_FILE.raw" "$OUT_FILE" || exit 1
+grep -q '[^[:space:]]' "$RAW" 2>/dev/null || { echo "FATAL: the drafter returned an empty reply — the drafter wrote no file" >&2; exit 1; }
+mv "$RAW" "$OUT_FILE" || exit 1
 echo "Round $ROUND draft saved: $OUT_FILE ($("$KOJI_BIN/koji-duet-verdict" "$OUT_FILE"))"
 exit $?
 }

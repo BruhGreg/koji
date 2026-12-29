@@ -512,10 +512,8 @@ step_cleanup_list() {
 LEFT=$("$KB"/koji-slices left "$RUN_DIR") || LEFT="(koji-slices cannot tell)"
 [ -z "$LEFT" ] || { : > "$RUN_DIR/keep"; printf '⚠ Built ahead and not landed, so the run folder stays:\n%s\n' "$LEFT"; }
 DIRS=("$RUN_DIR"); while IFS= read -r D; do [ ! -d "$D" ] || DIRS+=("$D"); done < <(_review_dirs)
-if [ -f "$RUN_DIR/kept-dir" ] && [ ! -e "$RUN_DIR/keep" ]; then
-  for D in "${DIRS[@]}"; do : > "$D/koji-done"; done
-  [ -f "$RUN_DIR/kept-dir" ] || for D in "${DIRS[@]}"; do rm "$D/koji-done"; done   # reopened meanwhile
-fi
+# Under the run's lock: another session may reopen it at this moment.
+"$KB"/koji-run-record locked "$RUN_DIR" sh -c '[ ! -f "$1/kept-dir" ] || [ -e "$1/keep" ] || for D in "$@"; do : > "$D/koji-done"; done' sh "${DIRS[@]}" || exit 1
 "$KB"/koji-scratch finish --list "${DIRS[@]}" || true
 echo "A build path that you made and the list lacks: koji-scratch mark \"$RUN_DIR\" <path>. Then: cleanup"
 }
