@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # koji-kickoff-lessons — lessons.md for /kick-off, in at most 24,576 bytes.
 #
-# The ten newest lessons (the file is newest first) in full, while they fit in two
-# thirds of the bytes. Then one line for every other lesson: its line number and the
-# start of its text. The lead opens the ones that matter. Adds the exact size to the
+# The ten newest lessons (the file is newest first) in full, then one line for every
+# other lesson: its line number and the start of its text. When that does not fit, the
+# full lessons take at most two thirds of the bytes, and the last lines are left out.
+# The lead opens the ones that matter. Adds the exact size to the
 # session's tally. The kick-off preamble has already created SESSION_DIR.
 set -euo pipefail
 
@@ -52,15 +53,20 @@ size = lambda text: len(text.encode("utf-8"))
 def short(n, first):
     text = "- line %d: %s" % (n, first)
     return (text[:157] + "..." if len(text) > 160 else text) + "\n"
-full, rows, used = [], [], 0
-for i, (n, body) in enumerate(entries):
-    text = "\n".join(body).rstrip("\n") + "\n\n"
-    if i < 10 and used + size(text) <= cap * 2 // 3:
-        full.append(text)
-        used += size(text)
-    else:
-        rows.append(short(n, body[0]))
+texts = ["\n".join(body).rstrip("\n") + "\n\n" for n, body in entries]
 note = "> %d lessons in full, %d as one line%s. Open the lines that matter for this session.\n"
+def pick(limit):   # the ten newest that fit in limit, and a row for each other lesson
+    full, rows, used = [], [], 0
+    for i, (n, body) in enumerate(entries):
+        if i < 10 and used + size(texts[i]) <= limit:
+            full.append(texts[i])
+            used += size(texts[i])
+        else:
+            rows.append(short(n, body[0]))
+    return full, rows, used
+full, rows, used = pick(cap)
+if len(full) < min(10, len(entries)) or (rows and used + size("".join(rows)) + size(note % (len(full), len(rows), "")) > cap):
+    full, rows, used = pick(cap * 2 // 3)
 room, kept = cap - used - size(note % (len(entries), len(entries), ", %d older ones left out" % len(entries))), 0
 for row in rows:
     if size(row) > room:

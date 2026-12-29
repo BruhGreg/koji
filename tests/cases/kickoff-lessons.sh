@@ -95,3 +95,13 @@ PY
   [ ! -s "$PAYLOAD" ] && _ok || _fail 'buffer failure emitted lessons'
   assert_eq 'lessons 0' "$(tail -1 "$TALLY")"
 }
+
+test_4_ten_long_lessons_stay_in_full_when_the_rest_fits() {
+  python3 -I -c 'import sys
+rows = ["2026-01-01 — [t] lesson %d %s\n\n" % (i, "x"*(1795 if i <= 10 else 20)) for i in range(1, 16)]
+sys.stdout.buffer.write("".join(rows).encode())' > "$LESSONS"
+  rm -f "$TMP/buffers"; mkdir -p "$TMP/buffers"   # test_3 leaves a file there
+  _deliver bash
+  assert_file_contains '> 10 lessons in full, 5 as one line. Open' "$PAYLOAD"
+  assert_file_contains 'Record each one as `lesson:<line>` with its bytes' "$KOJI/kick-off/SKILL.md"
+}
