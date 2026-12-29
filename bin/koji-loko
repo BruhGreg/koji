@@ -10,7 +10,7 @@
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)" || exit 1
 case "$#:${1:-}" in 1:facts|1:total) ;; *) echo "usage: koji-loko facts | total" >&2; exit 2 ;; esac
-eval "$("$BIN/koji-detect")" || exit 1
+source "$BIN/koji-source" koji-detect || exit 1
 export PROJECT_ROOT DOCS_PATH PLANS_DIR RESEARCH_DIR
 DS="$BIN/koji-doc-status"; PR="$BIN/koji-plans-research"
 

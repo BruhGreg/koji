@@ -93,3 +93,11 @@ test_a_plan_is_listed_once_whatever_docs_dir_looks_like() {
   assert_eq 1 "$(grep -c 'plans/open\.md' "$TMP/out")" "$(cat "$TMP/out")"
   assert_contains "active plan" "$(_row notes/plans/next.md)"
 }
+
+test_a_failed_project_detection_stops() {
+  _project; rm -rf "$TMP/nodetect"; mkdir -p "$TMP/nodetect"; cp -R "$KOJI/bin" "$TMP/nodetect/"
+  printf '#!/usr/bin/env bash\n"%s"\nexit 3\n' "$KOJI/bin/koji-detect" > "$TMP/nodetect/bin/koji-detect"   # output, then a failure
+  RC=0; ( cd "$P" && "$TMP/nodetect/bin/koji-loko" total ) > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 1 "$RC" "$(cat "$TMP/out")"
+  assert_file_not_contains "Total:" "$TMP/out"
+}
