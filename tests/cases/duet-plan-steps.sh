@@ -144,7 +144,7 @@ VERDICT: AGREE'
   mv "$TMP/run/round-2-draft.md" "$TMP/first-draft"; mv "$TMP/calls" "$TMP/calls.before"
   sed -i.bak 's|echo call >> .*|echo call >> "'"$TMP"'/calls"; [ "$(wc -l < "'"$TMP"'/calls")" -lt 2 ] \|\| exit 1|' "$TMP/fake/codex"
   _plan CODEX_THREAD_ID=t1 draft
-  assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c call "$TMP/calls")"; assert_contains 'prepare "' "$OUT"; assert_file_contains "A plan with no vote." "$TMP/run/round-2-draft.md"
+  assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c call "$TMP/calls")"; assert_contains 'prepare "' "$OUT"; assert_contains "the first draft stays" "$OUT"; assert_file_contains "A plan with no vote." "$TMP/run/round-2-draft.md"
 }
 
 test_the_drafter_prompt_names_every_input_by_path() {

@@ -792,8 +792,11 @@ test_there_is_no_report_while_a_cross_review_is_owed() {
   cmp -s "$TMP/verdict.before" "$TMP/run/verdict.json"; assert_exit 0 $?
 }
 
-# _ended [prelim|final] — the verdict that the run record holds; none: the synthesis was cut off.
-_ended() { local e=""; [ -z "${1:-}" ] || e=$(printf '{"file":"verdict.json","stage":"%s"}' "$1"); printf '{"verdicts":[%s]}' "$e" > "$TMP/run/run-record.json"; }
+# _ended [prelim|final] — the run record holds the verdict as it is now; none: the synthesis was cut off.
+_ended() {
+  local e=""; [ -z "${1:-}" ] || { cp "$TMP/run/verdict.json" "$TMP/run/recorded.json"; e=$(printf '{"file":"verdict.json","stage":"%s","history_file":"recorded.json"}' "$1"); }
+  printf '{"verdicts":[%s]}' "$e" > "$TMP/run/run-record.json"
+}
 
 test_a_recorded_verdict_ends_the_pass() {
   local v s r="$TMP/run"
@@ -811,7 +814,9 @@ test_a_recorded_verdict_ends_the_pass() {
     _rs check "$r"; assert_file_contains "DONE: claude/single" "$TMP/out"
   done
   # The cross pass: open until its verdict is recorded, and the first pass stays closed.
-  printf '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true}' > "$r/verdict.json"; cp "$r/verdict.json" "$TMP/v"; _ended prelim
+  printf '{"verdict":"PASS","cross_review_required":true,"cross_review_done":false}' > "$r/verdict.json"; _ended prelim
+  # The final synthesis has written its verdict, and was cut off before the record.
+  printf '{"verdict":"PASS","cross_review_required":false,"cross_review_done":true}' > "$r/verdict.json"; cp "$r/verdict.json" "$TMP/v"
   echo 'claude cross' > "$r/cross-calls"; echo '[]' > "$r/claude.cross.json.tmp"
   _rs synth "$r"; assert_exit 0 "$RC"; cmp -s "$TMP/v" "$r/verdict.json"; assert_exit 0 $?; assert_file_contains "4b and 4c" "$TMP/out"
   _rs reply "$r" claude cross; assert_exit 0 "$RC"; [ -e "$r/claude.cross.json" ]; assert_exit 0 $? "$(cat "$TMP/out")"

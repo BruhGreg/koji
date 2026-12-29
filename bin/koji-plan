@@ -115,7 +115,8 @@ if [ "$LEAD_CLI" != claude ] && [ "$ROUND" -gt 1 ]; then
   # A koji-lead-exec call reads only the repository: koji-plan-draft puts every input in its prompt and writes the file.
   for TRY in 1 2; do
     RC=0; "$KB"/koji-plan-draft "$RUN_DIR" "$ROUND" "$PROJECT_ROOT" || RC=$?
-    [ "$RC" = 0 ] || [ "$TRY$RC" = 21 ] || exit "$RC"   # the second try, for a vote, failed: the first draft stays
+    [ "$TRY$RC" != 21 ] || echo "⚠ only the second call failed, the one that asked for the missing vote: the first draft stays, and the round goes on with it"
+    [ "$RC" = 0 ] || [ "$TRY$RC" = 21 ] || exit "$RC"
     [ "$(_verdict "$NEW")" = UNKNOWN ] || break
   done
   : > "$RUN_DIR/round-$ROUND.asked" || exit 1   # a draft with no vote was asked for twice
