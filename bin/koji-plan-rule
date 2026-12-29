@@ -12,8 +12,9 @@
 #       since ask, and a reply that lost a blocking gate mark. --gates-checked: the lead
 #       has checked that each such step really went away
 #
-# save exits like koji-plan-seed writeback: 3 when the plan was edited in between (the
-# result goes beside it), 2 for a reply that cannot be used, 125 when the write failed.
+# save exits 1 for a reply that cannot be used, 2 for a bad call or a changed rule, and
+# like koji-plan-seed writeback: 3 when the plan was edited in between (the result goes
+# beside it), 125 when the write failed.
 # Parse the full command before waiting. An in-place edit must not change a running script.
 {
 set -uo pipefail
