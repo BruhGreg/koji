@@ -509,6 +509,8 @@ The round before the last ended without a lock. Run the pair barrier first in pa
 2. **"One more round (the last)"** → 2d-1 first when `koji-loop get "$RUN_DIR" plan mode` prints `step-back`, then 2d.
 3. **"Lock, then the arbiter (<who>) rules on the open points"** → as under Deadlock.
 
+The body also says: *"To change a rule, write it as your own answer: the plan is locked, rewritten on that rule, and the arbiter rules."* → **A changed rule**, below.
+
 ### Deadlock at round limit
 
 When ROUND exceeds ROUND_LIMIT without consensus — or the reviewer is unavailable (lock-gate quota cap reached, or a Claude-leg reviewer returned no VERDICT twice) — run this block first:
@@ -533,6 +535,7 @@ Options:
   1. "Lock the drafter's last plan as-is (override the reviewer)"
   2. "Lock, then the arbiter (<who>) rules on the open points"   ← offered only when 2d-0 printed LIMIT
   3. "Abort and discard"
+     (when 2d-0 printed LIMIT, the body also says how to change a rule, as at the checkpoint)
   4. "Wait and retry the outside-voice lock gate"   ← offered only when the deadlock came from the lock gate:
      resets LOCK_WAITS=0 and re-dispatches the lock gate's codex leg (same $PROMPT_TXT); back-off resumes
      "One more round"                                  ← offered only when 2d-0 printed LIMIT: any other route
@@ -542,6 +545,8 @@ Options:
 **"One more round"** → `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop grant "$RUN_DIR" plan`, read `ROUND` and the mode with `koji-loop get "$RUN_DIR" plan round` and `… mode`, then go on as Checkpoint option 2: 2d-1 first when the mode is `step-back`, then 2d.
 
 **"Lock, then the arbiter rules"** → Step 3 as for "Lock now", then the [arbiter](references/judge.md) on the path it saved, then Step 4. `<who>` is what `koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" arbiter` prints; the owner may name another CLI, model or effort. The same file resolves the open notes of any saved plan. Step 3 records unresolved notes as a dated erratum on unattended runs.
+
+**A changed rule** (the owner's own answer says what must hold from now on) → Step 3 as for "Lock now", then "The owner changed a rule" in [judge.md](references/judge.md) on the path it saved, then the arbiter, then Step 4. An answer that only asks for one more round is not a rule.
 
 **Options 1 and 2 lock, through Step 3**, which finds the last real draft itself: `ROUND` is already past the limit here. **Option 3** writes nothing; on a seeded run, say that the saved plan is untouched.
 

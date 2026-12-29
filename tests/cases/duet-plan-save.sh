@@ -327,3 +327,47 @@ test_the_arbiter_comes_from_the_saved_plan_and_keeps_its_own_model() {
     _arb 'not a tuple'; assert_exit 1 "$RC" "no arbiter is guessed"
   done
 }
+
+test_the_arbiter_stops_the_run_when_its_call_is_refused() {
+  local d="$TMP/arb2" rc out; mkdir -p "$d/koji/bin" "$d/run"
+  ln -s "$KOJI/bin/koji-duet-setup" "$KOJI/bin/koji-lead" "$KOJI/bin/koji-py" "$d/koji/bin/"
+  awk '/^```bash$/{f=1;next} /^```$/{f=0} f' "$KOJI/duet-plan/references/judge.md" > "$d/block"
+  printf -- '---\nduet-setup: codex|xhigh|max|opus|codex|none|arbiter=agy\n---\n\n# Plan\n' > "$d/plan.md"
+  for rc in 78 79; do
+    printf '#!/bin/sh\nexit %s\n' "$rc" > "$d/koji/bin/koji-outside-exec"; chmod +x "$d/koji/bin/koji-outside-exec"
+    RC=0; out=$(env KOJI_SKILLS="$d/koji" KOJI_STATE_DIR="$d/state" PLAN="$d/plan.md" RUN_DIR="$d/run" PROJECT_ROOT="$d" bash "$d/block" 2>&1) || RC=$?
+    assert_exit "$rc" "$RC" "$out"; assert_not_contains "Arbiter unavailable" "$out"
+  done
+}
+
+_rule() { RC=0; out=$("$KOJI/bin/koji-plan-rule" "$@" 2>&1) || RC=$?; }
+
+test_a_changed_rule_rewrites_the_saved_plan_with_an_erratum() {
+  local d="$TMP/rule" out p; rm -rf "$d"; mkdir -p "$d/run"; p="$d/plan.md"
+  printf -- '---\nstatus: pending\nowner: me\nduet-setup: codex|max|max|opus|both|none\nduet-note: revised from a saved plan\nduet-rounds: 2\n---\n\n# Plan\n\n1. Old step\n<!-- gate: one -->\n\n## Open notes\n\n- reviewer: a gap\n\n### Open critique: reviewer\n\n> ## Open notes\n> more\n' > "$p"
+  cp "$p" "$d/first"
+  _rule ask "$d/run" "$p"; assert_exit 2 "$RC" "no rule"; assert_contains "owner's words" "$out"
+  printf 'Never touch the <!-- gate: x --> table.\nUse files.\n' > "$d/run/owner-rule.md"
+  _rule ask "$d/run" "$p"; assert_exit 0 "$RC" "$out"
+  assert_file_contains "Use files." "$d/run/rule.prompt"; assert_file_contains "1. Old step" "$d/run/rule.prompt"; assert_file_contains "a gap" "$d/run/rule.prompt"
+  assert_file_contains "Write exactly this to $d/run/rule.reply.md" "$d/run/rule.prompt"
+  _rule save "$d/run"; assert_exit 1 "$RC"; assert_contains "no reply" "$out"
+  # Every reply that would lose something stops, and the plan stays as it was.
+  printf '# Plan\n\n1. New\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "no points"
+  printf '\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "no plan"
+  printf '# Plan\n---POINTS---\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "nothing on the points"
+  printf '# Plan\n\n## Open notes\n\n- x\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC" "the notes twice"
+  cmp -s "$d/first" "$p"; assert_exit 0 $? "the plan is untouched"
+  printf '# Plan\n\n1. New step\n<!-- gate: one -->\n\nVERDICT: AGREE\n\n---POINTS---\n- reviewer, a gap: solved by the rule, <!-- gate: y --> goes\n' > "$d/run/rule.reply.md"
+  _rule save "$d/run"; assert_exit 0 "$RC" "$out"
+  assert_file_contains "1. New step" "$p"; assert_file_not_contains "Old step" "$p"; assert_file_not_contains "VERDICT" "$p"
+  assert_file_contains "## Erratum — $(date +%Y-%m-%d), the owner's rule" "$p"; assert_file_contains "> Use files." "$p"
+  assert_eq 1 "$(grep -c '<!--' "$p")" "only the plan's own gate is live"
+  assert_file_contains "- reviewer: a gap" "$p"; assert_file_contains "> more" "$p"
+  assert_file_contains "owner: me" "$p"; assert_file_contains "duet-note: revised from a saved plan; rewritten on the owner's rule" "$p"
+  assert_eq 1 "$(grep -c '^duet-setup: codex|max|max|opus|both|none$' "$p")"; assert_file_contains "duet-rounds: 2" "$p"
+  # A second rule: the first attempt's reply never counts for it. An edit in between is never overwritten.
+  _rule ask "$d/run" "$p"; assert_exit 0 "$RC" "$out"; [ ! -e "$d/run/rule.reply.md" ] && [ -e "$d/run/rule.1.reply.md" ] && _ok || _fail "the old reply stayed"
+  echo "by hand" >> "$p"; cp "$p" "$d/edited"; printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  _rule save "$d/run"; assert_exit 3 "$RC"; cmp -s "$d/edited" "$p"; assert_exit 0 $? "untouched"; [ -s "$d/plan.duet.md" ] && _ok || _fail "no result beside it"
+}
