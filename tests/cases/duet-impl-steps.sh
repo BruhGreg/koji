@@ -100,6 +100,9 @@ _end_finishes() {
   _mkrun b1; _mkrun b2; echo "$TMP/t/b2" > "$TMP/t/b1/review-dirs"
   _e RUN_DIR="$TMP/t/b1" "$1" "$TMP/e1.sh" > /dev/null 2>&1; _e RUN_DIR="$TMP/t/b1" "$1" "$TMP/e2.sh" > /dev/null 2>&1
   [ -d "$TMP/t/b1" ] && [ -d "$TMP/t/b2" ]; assert_exit 0 $? "$1: no kept-dir: both stay"
+  # a review folder that is gone was not kept: the run stays, and the end goes on
+  _mkrun d1; echo "$TMP/t/gone" > "$TMP/t/d1/review-dirs"
+  out=$(_e RUN_DIR="$TMP/t/d1" "$1" "$TMP/e1.sh" 2>&1); _e RUN_DIR="$TMP/t/d1" "$1" "$TMP/e2.sh" > /dev/null 2>&1; [ -d "$TMP/t/d1" ]; assert_exit 0 $? "$1: $out"
   # a keep file survives finish
   _mkrun c1; : > "$TMP/t/c1/kept-dir"; : > "$TMP/t/c1/keep"
   _e RUN_DIR="$TMP/t/c1" "$1" "$TMP/e1.sh" > /dev/null 2>&1; _e RUN_DIR="$TMP/t/c1" "$1" "$TMP/e2.sh" > /dev/null 2>&1

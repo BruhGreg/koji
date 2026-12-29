@@ -18,16 +18,18 @@
 # to the checkout, and writes it to <run_dir>/kept-dir plus .koji-keep-complete
 # inside the destination only when EVERY copy succeeds.
 #
-# A run can finish twice. Its new copy is made whole first; then it takes the place of the
-# folder that holds the same run_id, when that is still exactly what koji wrote there
-# (.koji-keep-files: each file and its digest). A folder with another file in it, or a changed
-# one, stays as it is, and the copy gets a folder of its own. The new folder also takes over the
-# reviews and the extra files that this finish was not given, and .koji-keep-refreshed marks it.
+# A run can finish twice. Its folder (the one with the same run_id) is then brought up to date
+# in place: new files are added, and koji's own files, which nobody changed since
+# (.koji-keep-files: each file and its digest), follow the run. A review keeps its place, and a
+# new one gets the next number. Nothing else in the folder is touched, and .koji-keep-refreshed
+# marks it. When someone changed a file that koji would write, the folder stays as it is and the
+# copy gets one of its own.
 #
 # `prune` (list-only by default; `--apply` deletes eligible dirs) inspects
 # $DOCS_PATH/runs/* and treats a kept run as eligible ONLY when:
 #   - .koji-keep-complete and run-record.json exist, and the run outcome is PASS;
 #   - it was never refreshed: these proofs describe one finish, not two;
+#   - it holds only what koji wrote there (when it has a .koji-keep-files);
 #   - the default integration branch's copy of the plan passes
 #     `koji-plans-research --check-complete`;
 #   - the default branch proves THIS run landed (its plan copy cites this kept
@@ -89,6 +91,29 @@ if [ "${1:-}" = prune ]; then
   _human() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k/1048576; else if (k >= 1024) printf "%.1f MB", k/1024; else printf "%d KB", k }'; }
   _dev() { (stat -c %d "$1" 2>/dev/null || stat -f %d "$1" 2>/dev/null) || true; }
   _ino() { (ls -di -- "$1" 2>/dev/null | awk '{ print $1 }') || true; }
+
+  _touched() {   # there is a list of koji's files, and the folder holds something else too
+    [ -e "$1/.koji-keep-files" ] || [ -L "$1/.koji-keep-files" ] || return 1
+    ! "$BIN/koji-py" -I -X utf8 - "$1" <<'PY'
+import hashlib, json, os, sys
+d, found = sys.argv[1], {}
+OWN = (".koji-keep-files", ".koji-keep-complete")
+try:
+    for p, dirs, names in os.walk(d, onerror=lambda e: sys.exit(1)):
+        for n in dirs + names:
+            f = os.path.join(p, n)
+            rel = os.path.relpath(f, d).replace(os.sep, "/")
+            if os.path.islink(f) or (n in names and not os.path.isfile(f)):
+                sys.exit(1)
+            if n in names and n != ".DS_Store" and rel not in OWN:   # Finder adds the first
+                with open(f, "rb") as fh:
+                    found[rel] = hashlib.sha256(fh.read()).hexdigest()
+    with open(os.path.join(d, OWN[0]), encoding="utf-8") as fh:
+        sys.exit(json.load(fh)["files"] != found)
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+PY
+  }
 
   ELIG_N=0; ELIG_KB=0; RET_N=0; RET_KB=0; SKIP_N=0; MAN_N=0; MAN_KB=0
   TMP_PLAN="$(mktemp "${TMPDIR:-/tmp}/koji-prune-plan.XXXXXX")"
@@ -213,6 +238,9 @@ PY
       LANDED=1
     fi
     [ "$LANDED" = 1 ] || continue
+    if _touched "$D"; then   # the owner's files, or an edited record: not koji's to delete
+      MAN_N=$((MAN_N + 1)); MAN_KB=$((MAN_KB + $(_size_kb "$D"))); continue
+    fi
 
     KB="$(_size_kb "$D")"
     ELIG_N=$((ELIG_N + 1))
@@ -232,11 +260,11 @@ PY
       if [ "$(_dev "$D")" != "$DV1" ] || [ "$(_ino "$D")" != "$IN1" ]; then
         SKIP_N=$((SKIP_N + 1)); continue
       fi
-      # Take the folder off its name first. A second finish of the run may have replaced it
-      # since the check above: that is seen here, and the folder goes back.
+      # Take the folder off its name first. A second finish of the run, or the owner, may have
+      # written to it since the checks above: that is seen here, and the folder goes back.
       GONE="$RUNS/.retired-$$-$(basename "$D")"
       if [ -e "$GONE" ] || ! mv "$D" "$GONE" 2>/dev/null; then SKIP_N=$((SKIP_N + 1)); continue; fi
-      if [ -e "$GONE/.koji-keep-refreshed" ] || [ ! -f "$GONE/.koji-keep-complete" ]; then
+      if [ -e "$GONE/.koji-keep-refreshed" ] || [ ! -f "$GONE/.koji-keep-complete" ] || _touched "$GONE"; then
         # Back only to a free name: mv into a folder that is there again would nest it.
         if [ -e "$D" ] || [ -L "$D" ] || ! mv "$GONE" "$D" 2>/dev/null; then echo "koji-run-keep: kept in $GONE" >&2; fi
         SKIP_N=$((SKIP_N + 1)); continue
@@ -330,7 +358,7 @@ for P in "$BASE" "$DEST"; do
   git -C "$PROJECT_ROOT" check-ignore -q -- "$P/final-result" 2>/dev/null \
     || skip "git does not ignore $P (edit $RUNS/.gitignore)"
 done
-mkdir "$DEST" || skip "cannot create $DEST"
+mkdir "$DEST" && : > "$DEST/.koji-keep-files" || skip "cannot create $DEST"
 NAMED=(deferred-findings.md final-fixes.md final-result promise-audit.json promise-audit.orig.json
        arbiter-note.md known-issues.md rules.md duet-setup duet-setup.final exclude-families
        run-record.json applied.json run-notes.md walk)
@@ -340,7 +368,9 @@ keep_into() {   # keep_into <src-file> <dest-dir>: regular non-symlink file copi
   local src="$1" dst="$2"
   [ -f "$src" ] && [ ! -L "$src" ] || return 0
   mkdir -p "$dst" 2>/dev/null || { FAILED=$((FAILED + 1)); echo "koji-run-keep: could not create $dst" >&2; return 0; }
-  if cp "$src" "$dst/$(basename "$src")"; then COUNT=$((COUNT + 1)); else FAILED=$((FAILED + 1)); echo "koji-run-keep: could not copy $src" >&2; fi
+  if cp "$src" "$dst/$(basename "$src")"; then COUNT=$((COUNT + 1)); return 0; fi
+  rm -f "$dst/$(basename "$src")"   # half a file is no record
+  FAILED=$((FAILED + 1)); echo "koji-run-keep: could not copy $src" >&2
 }
 keep() { keep_into "$1" "$DEST"; }
 keep_consults() {
@@ -427,59 +457,63 @@ done
 
 if [ "${#EXTRAS[@]}" -gt 0 ]; then
   for f in "${EXTRAS[@]}"; do   # an extra file was asked for by name: a missing one is a failed copy
-    case "${f##*/}" in .koji-keep*) echo "koji-run-keep: ${f##*/} is a name of koji's own" >&2; FAILED=$((FAILED + 1)); continue ;; esac
+    case "$(printf '%s' "${f##*/}" | tr '[:upper:]' '[:lower:]')" in .koji-keep*) echo "koji-run-keep: ${f##*/} is a name of koji's own" >&2; FAILED=$((FAILED + 1)); continue ;; esac
     [ -f "$f" ] && [ ! -L "$f" ] || { echo "koji-run-keep: extra file not found: $f" >&2; FAILED=$((FAILED + 1)); continue; }
     keep "$f"
   done
 fi
 
-if [ "$COUNT" = 0 ] && [ "$FAILED" = 0 ]; then rmdir "$DEST" 2>/dev/null || true; exit 0; fi
-[ "$FAILED" -gt 0 ] || date -u +%Y-%m-%dT%H:%M:%SZ > "$DEST/.koji-keep-complete" || FAILED=1
-DEST=$("$BIN/koji-py" -I -X utf8 - "$RUN" "$PROJECT_ROOT" "$DEST" "$BASE" ${EXTRAS[@]+"${EXTRAS[@]}"} <<'PY'
-import hashlib, json, os, re, shutil, subprocess, sys
-run, root, new, base = sys.argv[1:5]
-runs, extras = os.path.dirname(new), [os.path.basename(x) for x in sys.argv[5:]]
+if [ "$COUNT" = 0 ] && [ "$FAILED" = 0 ]; then rm -f "$DEST/.koji-keep-files"; rmdir "$DEST" 2>/dev/null || true; exit 0; fi
+DEST=$("$BIN/koji-py" -I -X utf8 - "$RUN" "$PROJECT_ROOT" "$DEST" "$BASE" "$FAILED" ${EXTRAS[@]+"${EXTRAS[@]}"} <<'PY'
+import datetime, hashlib, json, os, re, shutil, subprocess, sys
+run, root, new, base, failed = sys.argv[1:6]
+runs, extras = os.path.dirname(new), [os.path.basename(x) for x in sys.argv[6:]]
 LIST, WHOLE, AGAIN = ".koji-keep-files", ".koji-keep-complete", ".koji-keep-refreshed"
 
-def run_id(d):
-    f = os.path.join(d, "run-record.json")
+def plain(f):
+    return os.path.isfile(f) and not os.path.islink(f)
+
+def digest(f):
+    if not plain(f):   # a pipe would wait for a writer
+        return None
+    with open(f, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+def load(f):
     try:
         with open(f, encoding="utf-8") as fh:
-            v = json.load(fh).get("run_id")
-        return v if isinstance(v, str) and v and not os.path.islink(f) else None
-    except (OSError, ValueError, AttributeError):
-        return None
+            v = json.load(fh) if plain(f) else None
+    except (OSError, ValueError):
+        v = None
+    return v if isinstance(v, dict) else {}
 
-def files(d):
-    """Every file below d and its digest. A link stops it: nothing here may lead elsewhere."""
-    found = {}
-    for p, dirs, names in os.walk(d):
-        for n in dirs + names:
-            f = os.path.join(p, n)
-            rel = os.path.relpath(f, d).replace(os.sep, "/")
-            if os.path.islink(f):
-                raise ValueError(rel)
-            if n in names and n != ".DS_Store" and rel not in (LIST, WHOLE, AGAIN):   # Finder adds the first
-                with open(f, "rb") as fh:
-                    found[rel] = hashlib.sha256(fh.read()).hexdigest()
-    return found
+def run_id(d):
+    v = load(os.path.join(d, "run-record.json")).get("run_id")
+    return v if isinstance(v, str) and v else None
 
-def git(*args):
-    return subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+def who(d):
+    return run_id(d) or digest(os.path.join(d, "verdict.json"))
 
-def place(names):
-    """Move the copy to the first free name."""
-    for name in names:
-        try:
-            os.mkdir(name)
-        except FileExistsError:
-            continue
-        for n in os.listdir(new):
-            os.rename(os.path.join(new, n), os.path.join(name, n))
-        os.rmdir(new)
-        print(name)
-        return
-    sys.exit("no free name under %s" % runs)
+def reviews(d):
+    return sorted((n for n in os.listdir(d) if re.fullmatch(r"review(-\d+)?", n)), key=lambda n: (len(n), n))
+
+def ignored(d):
+    return subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", os.path.join(d, "final-result")],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+def write(d, name, text):
+    tmp = os.path.join(d, name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, os.path.join(d, name))
+
+def end(d, files, extras):
+    """The list, then the mark that the copy is whole."""
+    write(d, LIST, json.dumps({"files": files, "extras": sorted(set(extras) & set(files))}, indent=1))
+    if failed == "0":
+        write(d, WHOLE, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ\n"))
+    print(d.replace(os.sep, "/"))
+    sys.exit(0)
 
 def earlier():
     """The folder of this run's last finish. A hidden one is on its way out."""
@@ -487,59 +521,79 @@ def earlier():
     for n in sorted(os.listdir(runs), reverse=True) if want else ():
         d = os.path.join(runs, n)
         if not n.startswith(".") and "-duet-impl-" in n and "\n" not in n and not os.path.islink(d) and run_id(d) == want:
-            ignored = git("check-ignore", "-q", "--", os.path.join(d, "final-result")).returncode == 0
-            return d if ignored and not git("ls-files", "--", d).stdout else None
+            tracked = subprocess.run(["git", "-C", root, "ls-files", "--", d], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            return d if ignored(d) and not tracked.stdout else None
 
-def take_over(old):
-    """True when the copy may replace old, whose reviews and extra files it then holds too."""
-    try:
-        with open(os.path.join(old, LIST), encoding="utf-8") as fh:
-            listed = json.load(fh)
-        if files(old) != listed["files"]:
-            return False
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-    for x in listed.get("extras", []):
-        if not os.path.exists(os.path.join(new, x)):
-            shutil.copyfile(os.path.join(old, x), os.path.join(new, x))
-            extras.append(x)
-    given = set(run_id(os.path.join(new, n)) for n in os.listdir(new) if n.startswith("review"))
-    for n in sorted(os.listdir(old), key=lambda n: (n == "review", n)):   # a number stays where it can
-        if re.fullmatch(r"review(-\d+)?", n) and run_id(os.path.join(old, n)) not in given:
-            to, k = n, 0
-            while os.path.exists(os.path.join(new, to)):
-                k += 1
-                to = "review-%d" % k
-            shutil.copytree(os.path.join(old, n), os.path.join(new, to))
-    open(os.path.join(new, AGAIN), "w").close()
-    return True
+def refresh(old):
+    """Bring old up to date in place. It returns when someone changed what koji would write."""
+    listed = load(os.path.join(old, LIST))
+    known, had = listed.get("files"), listed.get("extras")   # had: extra files that this finish may not name
+    if not isinstance(known, dict) or not isinstance(had, list) or not set(map(str, had)) <= set(known):
+        return
+    places = {}
+    for n in reviews(new):
+        same = [m for m in reviews(old) if who(os.path.join(old, m)) == who(os.path.join(new, n)) is not None]
+        k = 1
+        while not same and (os.path.lexists(os.path.join(old, "review-%d" % k)) or "review-%d" % k in places.values()):
+            k += 1
+        places[n] = same[0] if same else "review" if not reviews(old) and n == "review" else "review-%d" % k
+    to = {}
+    for rel in mine:
+        top, sep, rest = rel.partition("/")
+        to[rel] = places.get(top, top) + sep + rest
+    for rel, at in to.items():
+        p = old
+        for part in at.split("/")[:-1]:
+            p = os.path.join(p, part)
+            if os.path.lexists(p) and (os.path.islink(p) or not os.path.isdir(p)):
+                return
+        f = os.path.join(old, at)
+        if os.path.lexists(f) and digest(f) not in (known.get(at), mine[rel]) or os.path.lexists(f) and not plain(f):
+            return
+    open(os.path.join(old, AGAIN), "a").close()   # first: from now on prune leaves it alone
+    if os.path.lexists(os.path.join(old, WHOLE)):
+        os.unlink(os.path.join(old, WHOLE))
+    for rel, at in to.items():
+        os.makedirs(os.path.dirname(os.path.join(old, at)), exist_ok=True)
+        os.replace(os.path.join(new, rel), os.path.join(old, at))
+        known[at] = mine[rel]
+    if places:   # the verdict beside the records is that of the last review
+        had = [x for x in had if x != "verdict.json"]
+    for at in list(known):   # the run has it no more: moved to its history. Not after a failed copy.
+        top = at.split("/")[0]
+        given = top in places.values() or not re.fullmatch(r"review(-\d+)?", top)
+        if failed == "0" and at not in to.values() and at not in had and given:
+            if digest(os.path.join(old, at)) == known.pop(at):
+                os.unlink(os.path.join(old, at))
+    shutil.rmtree(new, ignore_errors=True)
+    end(old, known, had + extras)
 
-def write_list():
-    names = sorted(set(x for x in extras if os.path.exists(os.path.join(new, x))))
-    with open(os.path.join(new, LIST), "w", encoding="utf-8") as fh:
-        json.dump({"files": files(new), "extras": names}, fh, indent=1)
-
-names = [base] + ["%s-%d" % (base, k) for k in range(2, 1000)]
-old = earlier() if os.path.exists(os.path.join(new, WHOLE)) else None
+if not plain(os.path.join(new, LIST)):
+    sys.exit("koji-run-keep: %s was removed during the copy" % new)
+mine = {}
+for p, _, names in os.walk(new):
+    for n in names:
+        rel = os.path.relpath(os.path.join(p, n), new).replace(os.sep, "/")
+        if rel != LIST:
+            mine[rel] = digest(os.path.join(p, n))
+old = earlier()
 if old:
-    # Off its name first, so that no one writes to it between the comparison and the end.
-    aside = os.path.join(runs, ".old-%d-%s" % (os.getpid(), os.path.basename(old)))
-    os.rename(old, aside)
-    done = False
+    refresh(old)
+    print("koji-run-keep: %s stays as it is: someone changed a record in it. This finish gets a folder of its own"
+          % os.path.basename(old), file=sys.stderr)
+for name in [base] + ["%s-%d" % (base, k) for k in range(2, 1000)]:
+    if os.path.lexists(name):
+        continue
+    if not ignored(name):
+        sys.exit("koji-run-keep: git does not ignore %s" % name)
     try:
-        if take_over(aside):
-            write_list()
-            place([old] + names)
-            done = True
-    finally:
-        if not done:
-            os.rename(aside, old)
-    if done:
-        shutil.rmtree(aside, ignore_errors=True)
-        sys.exit(0)
-    print("koji-run-keep: %s stays as it is: koji did not write all of it. This finish gets a folder of its own" % os.path.basename(old), file=sys.stderr)
-write_list()
-place(names)
+        os.rename(new, name)   # in one step: there is never half a folder under this name
+    except OSError:
+        if os.path.lexists(name):   # taken since
+            continue
+        raise
+    end(name, mine, extras)
+sys.exit("koji-run-keep: no free name under %s" % runs)
 PY
 ) || skip "cannot finish the copy in $RUNS/.new-$$"
 REL="${DEST#"$PROJECT_ROOT"/}"

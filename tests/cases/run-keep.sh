@@ -49,39 +49,74 @@ test_a_taken_name_gets_a_number_and_the_slug_is_cleaned() {
   [ -f "$P/.koji/runs/$d-my-plan-x/final-result" ] && _ok || _fail "the first folder is untouched"
 }
 
-test_the_second_finish_of_a_run_replaces_its_folder() {
+test_the_second_finish_of_a_run_brings_its_folder_up_to_date() {
   _proj; mkdir -p "$R/verdict-history/replaced-1"; _review "$TMP/rv" v1 1; echo old > "$TMP/rv/codex.provider"
   echo '{"run_id":"r1","plan":"p","final_result":"PASS"}' > "$R/run-record.json"; echo '{"run_id":"r2"}' > "$TMP/other"
-  _rk plan --review-dir "$TMP/rv"; local rel d; rel="$(cat "$TMP/out")"; d="$P/$rel"
+  _rk plan --review-dir "$TMP/rv"; local rel d ino; rel="$(cat "$TMP/out")"; d="$P/$rel"; ino=$(ls -di "$d" | awk '{print $1}')
   [ -n "$rel" ] && [ ! -e "$d/.koji-keep-refreshed" ] && _ok || _fail "one finish is no refresh"
-  : > "$d/.DS_Store"; rm "$R/final-lows-1.txt" "$TMP/rv/codex.provider"; echo 'record second' > "$R/final-result"
+  : > "$d/.DS_Store"; echo mine > "$d/my-note.md"; rm "$R/final-lows-1.txt" "$TMP/rv/codex.provider"; echo 'record second' > "$R/final-result"
   mv "$R/final-fixes.md" "$R/verdict-history/replaced-1/"; _review "$TMP/rv2" v2 2
   _rk another-slug --review-dir "$TMP/rv" --review-dir "$TMP/rv2"
   assert_eq "$rel" "$(cat "$TMP/out")" "found by the run, not by the name"; assert_eq "$rel" "$(cat "$R/kept-dir")"
-  assert_file_contains "record second" "$d/final-result"; assert_file_contains '"n":"2"' "$d/review/verdict.json"
-  assert_file_contains '"n":"1"' "$d/review-1/verdict.json" "the first review of the run is kept too"
+  assert_eq "$ino" "$(ls -di "$d" | awk '{print $1}')" "the same folder, never moved"; assert_eq mine "$(cat "$d/my-note.md")" "the owner's file stays"
+  assert_file_contains "record second" "$d/final-result"; assert_file_contains '"n":"1"' "$d/review/verdict.json" "a review keeps its place"
+  assert_file_contains '"n":"2"' "$d/review-1/verdict.json" "a new one gets the next number"
   [ -e "$d/.koji-keep-refreshed" ] && [ -e "$d/.koji-keep-complete" ] && _ok || _fail "the marks"
-  [ ! -e "$d/final-lows-1.txt" ] && [ ! -e "$d/final-fixes.md" ] && [ ! -e "$d/review-1/codex.provider" ] && _ok || _fail "an old record of the run stayed"
+  [ ! -e "$d/final-lows-1.txt" ] && [ ! -e "$d/final-fixes.md" ] && [ ! -e "$d/review/codex.provider" ] && _ok || _fail "an old record of the run stayed"
   assert_file_contains "record final-fixes.md" "$d/verdict-history/replaced-1/final-fixes.md"
   ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>&1; [ -d "$d" ] && _ok || _fail "prune took a refreshed run"
-  # A copy that fails is no licence to delete the run, and it leaves the last whole copy alone.
-  _rk plan "$TMP/missing"; [ -e "$d/.koji-keep-complete" ] && [ ! -e "$P/$rel-2/.koji-keep-complete" ] && [ ! -e "$R/kept-dir" ] && _ok || _fail "a partial copy"
-  assert_eq "$rel-2" "$(cat "$TMP/out")"; assert_eq "" "$(ls -A "$P/.koji/runs" | grep '^\.[no]')" "no work folder is left"
+  # A copy that fails is no licence to delete the run. It loses nothing, and the next one makes the folder whole.
+  echo 'record third' > "$R/rules.md"; rm "$R/walk"; _rk plan "$TMP/missing"; assert_eq "$rel" "$(cat "$TMP/out")"
+  [ ! -e "$d/.koji-keep-complete" ] && [ ! -e "$R/kept-dir" ] && [ -e "$d/walk" ] && _ok || _fail "a partial copy"
+  _rk plan; [ -e "$d/.koji-keep-complete" ] && [ -e "$R/kept-dir" ] && [ ! -e "$d/walk" ] && _ok || _fail "whole again"; assert_file_contains "record third" "$d/rules.md"
+  assert_eq "" "$(ls -A "$P/.koji/runs" | grep '^\.[no]')" "no work folder is left"
   # Another run, or no run_id: a folder of its own.
-  cp "$TMP/other" "$R/run-record.json"; _rk plan; assert_eq "$rel-3" "$(cat "$TMP/out")"
-  echo '{"run_id":""}' > "$R/run-record.json"; _rk plan; assert_eq "$rel-4" "$(cat "$TMP/out")"
-  _rk plan; assert_eq "$rel-5" "$(cat "$TMP/out")" "an empty id matches nothing"
+  cp "$TMP/other" "$R/run-record.json"; _rk plan; assert_eq "$rel-2" "$(cat "$TMP/out")"
+  echo '{"run_id":""}' > "$R/run-record.json"; _rk plan; assert_eq "$rel-3" "$(cat "$TMP/out")"
+  _rk plan; assert_eq "$rel-4" "$(cat "$TMP/out")" "an empty id matches nothing"
 }
 
-test_a_folder_that_koji_did_not_write_alone_stays_as_it_is() {
-  local rel d what; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _review "$TMP/ra" a A
-  for what in 'echo mine > "$d/my-note.md"' 'echo mine >> "$d/final-result"' 'echo mine > "$d/review/rules.md"' 'rm "$d/rules.md"' \
-              'rm "$d/.koji-keep-files"' 'echo "[]" > "$d/.koji-keep-files"' 'ln -s "$TMP/ra" "$d/work"' 'echo mine > "$d/"$'"'"'a\nb'"'"; do
+test_a_record_that_someone_changed_is_never_written_over() {
+  local rel d what; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _review "$TMP/ra" a A; echo n > "$R/work.md"; mkdir "$R/work"; echo n > "$R/work/n.md"
+  for what in 'echo mine >> "$d/final-result"' 'echo mine > "$d/review/verdict.json"' 'rm "$d/rules.md"; ln -s "$TMP/ra/verdict.json" "$d/rules.md"' \
+              'rm "$d/rules.md"; mkfifo "$d/rules.md"' 'rm -r "$d/work"; ln -s "$TMP/ra" "$d/work"' 'rm -r "$d/work"; echo mine > "$d/work"' \
+              'rm "$d/.koji-keep-files"' 'echo "[]" > "$d/.koji-keep-files"' 'sed -i.b "s/\"extras\"/\"x\"/" "$d/.koji-keep-files"; rm "$d/.koji-keep-files.b"'; do
     rm -rf "$P/.koji/runs"; _rk plan --review-dir "$TMP/ra"; rel="$(cat "$TMP/out")"; d="$P/$rel"
-    eval "$what"; cp -R "$d" "$TMP/before"; _rk plan --review-dir "$TMP/ra"
+    echo "record $what" > "$R/rules.md"
+    eval "$what"; find "$d" -type p | grep -q . && rm -rf "$TMP/before" || cp -R "$d" "$TMP/before"; _rk plan --review-dir "$TMP/ra"
     assert_exit 0 "$RC" "$what: $(cat "$TMP/err")"; assert_eq "$rel-2" "$(cat "$TMP/out")" "$what"; assert_file_contains "stays as it is" "$TMP/err"
-    diff -r "$TMP/before" "$d" > "$TMP/diff"; assert_exit 0 $? "$what: $(cat "$TMP/diff")"; rm -rf "$TMP/before"
+    [ ! -d "$TMP/before" ] || { diff -r "$TMP/before" "$d" > "$TMP/diff"; assert_exit 0 $? "$what: $(cat "$TMP/diff")"; rm -rf "$TMP/before"; }
   done
+  assert_file_contains '"n":"A"' "$TMP/ra/verdict.json" "nothing went through a link"
+}
+
+test_a_file_the_copy_does_not_write_stops_nothing() {
+  local rel d what; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _review "$TMP/ra" a A
+  for what in 'echo mine > "$d/my-note.md"' 'echo mine > "$d/review/rules.md"' 'ln -s "$TMP/ra" "$d/other"' 'mkfifo "$d/notes"' 'echo mine > "$d/"$'"'"'a\nb'"'"; do
+    rm -rf "$P/.koji/runs"; _rk plan --review-dir "$TMP/ra"; rel="$(cat "$TMP/out")"; d="$P/$rel"
+    eval "$what"; ( cd "$d" && find . | sort ) > "$TMP/before"; echo "record $what" > "$R/rules.md"; _rk plan --review-dir "$TMP/ra"
+    assert_eq "$rel" "$(cat "$TMP/out")" "$what: $(cat "$TMP/err")"; assert_file_contains "record $what" "$d/rules.md"
+    assert_eq "./.koji-keep-refreshed" "$( ( cd "$d" && find . | sort ) | comm -13 "$TMP/before" -)" "$what: nothing is gone"
+    assert_eq "" "$( ( cd "$d" && find . | sort ) | comm -23 "$TMP/before" -)" "$what"
+  done
+}
+
+test_the_copy_folder_that_vanished_is_no_whole_copy() {
+  _proj; _shim cp '"$REAL" "$@" || exit 1
+[ -e "'"$TMP"'/once" ] || { : > "'"$TMP"'/once"; for d in "'"$P"'"/.koji/runs/.new-*; do mv "$d" "'"$TMP"'/gone"; done; }'
+  RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC"; assert_file_contains "was removed during the copy" "$TMP/err"; assert_eq "" "$(cat "$TMP/out")"; [ ! -e "$R/kept-dir" ] && _ok || _fail "a licence without a copy"
+}
+
+test_a_name_that_git_does_not_ignore_is_not_used() {
+  _proj; _rk plan; local rel; rel="$(cat "$TMP/out")"; printf '*\n!*-2\n!*-2/**\n' > "$P/.koji/runs/.gitignore"
+  _rk plan; assert_eq "" "$(cat "$TMP/out")"; assert_file_contains "does not ignore" "$TMP/err"; [ ! -e "$P/$rel-2" ] && [ ! -e "$R/kept-dir" ] && _ok || _fail "records that git sees"
+}
+
+test_reviews_without_a_run_id_are_told_apart_by_their_verdict() {
+  _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; mkdir "$TMP/ra" "$TMP/rb"; echo '{"n":"A"}' > "$TMP/ra/verdict.json"; echo '{"n":"B"}' > "$TMP/rb/verdict.json"
+  _rk plan --review-dir "$TMP/ra"; local d; d="$P/$(cat "$TMP/out")"; _rk plan --review-dir "$TMP/rb"; _rk plan --review-dir "$TMP/ra" --review-dir "$TMP/rb"
+  assert_file_contains '"A"' "$d/review/verdict.json"; assert_file_contains '"B"' "$d/review-1/verdict.json"; assert_eq 2 "$(ls -d "$d"/review* | wc -l | tr -d ' ')"
 }
 
 test_a_repo_that_is_not_a_koji_project_gets_nothing() {
@@ -393,19 +428,22 @@ _review() {   # _review <dir> <run_id> [verdict]
 test_a_refresh_keeps_the_reviews_and_extras_it_is_not_given() {
   _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; echo x > "$TMP/notes.txt"
   _review "$TMP/ra" a A; _review "$TMP/rb" b B; _review "$TMP/rc" c
-  _rk plan --review-dir "$TMP/ra" "$TMP/notes.txt"; local d; d="$P/$(cat "$TMP/out")"
-  _rk plan --review-dir "$TMP/rb"; _rk plan --review-dir "$TMP/rb"
-  assert_file_contains '"n":"B"' "$d/review/verdict.json"; assert_eq x "$(cat "$d/notes.txt")" "an extra file, twice over"
-  assert_file_contains '"n":"A"' "$d/review-1/verdict.json" "the review that was not given stays"
-  _rk plan --review-dir "$TMP/rc" --review-dir "$TMP/rb"
-  assert_file_contains '"n":"B"' "$d/review/verdict.json" "the last one given is review/"
-  assert_file_contains '"run_id":"c"' "$d/review-1/run-record.json"; assert_file_contains '"n":"A"' "$d/review-2/verdict.json"
-  [ ! -e "$d/review-1/verdict.json" ] && _ok || _fail "a review inherited the verdict of another"
-  _rk plan; assert_file_contains '"n":"B"' "$d/review/verdict.json" "none given: every one keeps its place"; assert_file_contains '"n":"A"' "$d/review-2/verdict.json"
-  _rk plan --review-dir "$TMP/ra"
-  assert_file_contains '"n":"A"' "$d/review/verdict.json" "a kept review given again is review/"
-  assert_file_contains '"n":"B"' "$d/review-2/verdict.json"; assert_eq 3 "$(ls -d "$d"/review* | wc -l | tr -d ' ')" "no second copy"
-  echo y > "$TMP/.koji-keep-files"; _rk plan "$TMP/.koji-keep-files"; assert_file_contains "a name of koji's own" "$TMP/err"; [ ! -e "$R/kept-dir" ]; assert_exit 0 $?
+  _rk plan --review-dir "$TMP/ra" --review-dir "$TMP/rb" "$TMP/notes.txt"; local d; d="$P/$(cat "$TMP/out")"
+  assert_file_contains '"n":"B"' "$d/review/verdict.json" "of several, the last one is review/"; assert_file_contains '"n":"A"' "$d/review-1/verdict.json"
+  _rk plan --review-dir "$TMP/rc"; _rk plan --review-dir "$TMP/rc"; _rk plan; _rk plan --review-dir "$TMP/rc" --review-dir "$TMP/ra"
+  assert_eq x "$(cat "$d/notes.txt")" "an extra file, some finishes later"
+  assert_file_contains '"n":"B"' "$d/review/verdict.json" "every one keeps its place"; assert_file_contains '"n":"A"' "$d/review-1/verdict.json"
+  assert_file_contains '"run_id":"c"' "$d/review-2/run-record.json"; [ ! -e "$d/review-2/verdict.json" ] && _ok || _fail "a review inherited the verdict of another"
+  assert_eq 3 "$(ls -d "$d"/review* | wc -l | tr -d ' ')" "no second copy"
+  for f in .koji-keep-files .KOJI-Keep-Complete; do
+    echo y > "$TMP/$f"; _rk plan "$TMP/$f"; assert_file_contains "a name of koji's own" "$TMP/err"; [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "$f"
+  done
+}
+
+test_the_verdict_beside_the_records_is_the_last_review_s() {
+  _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _review "$TMP/ra" a A; _review "$TMP/rb" b
+  _rk plan --review-dir "$TMP/ra" "$TMP/ra/verdict.json"; local d; d="$P/$(cat "$TMP/out")"; _rk plan; [ -e "$d/verdict.json" ] && _ok || _fail "no new review: it stays"
+  _rk plan --review-dir "$TMP/ra" --review-dir "$TMP/rb"; [ ! -e "$d/verdict.json" ] && [ -e "$d/review/verdict.json" ] && _ok || _fail "the last review has no verdict"
 }
 
 test_a_folder_that_prune_renamed_is_never_refreshed() {
@@ -433,4 +471,21 @@ case "$2" in (*.retired-*) : > "$2/.koji-keep-refreshed"; mkdir "$1" ;; esac'
   ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" prune --apply ) > "$TMP/out" 2>&1
   assert_eq "" "$(ls -A "$d")" "nothing moved into the new folder"
   assert_file_contains "kept in" "$TMP/out"
+}
+
+test_prune_takes_no_file_that_koji_did_not_write() {
+  local d what; _proj; ( cd "$P" && git branch -M main )
+  echo '{"run_id":"r1","plan":".koji/plans/x.md","final_result":"PASS"}' > "$R/run-record.json"
+  _rk x; d="$P/$(cat "$TMP/out")"; mkdir -p "$P/.koji/plans"
+  printf -- '---\nstatus: completed\n---\n# Done\n\nKept: %s\n' "$(basename "$d")" > "$P/.koji/plans/x.md"
+  ( cd "$P" && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm plan )
+  for what in 'echo mine > "$d/my-note.md"' 'echo mine >> "$d/rules.md"' 'mkfifo "$d/my-note.md"'; do
+    cp "$d/rules.md" "$TMP/rules"; eval "$what"
+    ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>&1; [ -d "$d" ] && _ok || _fail "$what: deleted"; assert_file_contains "1 to clean by hand" "$TMP/out"
+    cp "$TMP/rules" "$d/rules.md"; rm -f "$d/my-note.md"
+  done
+  # The owner writes while prune is at work: it goes back under its name.
+  _shim mv 'case "$2" in (*.retired-*) echo mine > "$1/my-note.md" ;; esac; exec "$REAL" "$@"'
+  ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" prune --apply ) > "$TMP/out" 2>&1; assert_file_contains mine "$d/my-note.md"
+  rm "$d/my-note.md"; : > "$d/.DS_Store"; ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>&1; [ ! -d "$d" ] && _ok || _fail "koji's own copy goes: $(cat "$TMP/out")"
 }

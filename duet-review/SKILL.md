@@ -121,7 +121,7 @@ After **every** call is launched, tell the user what runs, that you come back wi
 **An outside call** has published itself. Read the last line of its output:
 - `OK` → done. `RETRY` → run the same command again in the background: it asks for the array once more.
 - `QUOTA`, `TIMEOUT`, `ERROR`, `MALFORMED` → that call failed. **An outside-voice quota is not zero findings**, and neither is an empty reply, a timeout or a missing CLI.
-- Exit 2 → the call still runs: wait for its notification. Exit 78 or 79 → stop the run; do not substitute.
+- Exit 2 → no result yet: do what it prints. Exit 78 or 79 → stop the run; do not substitute.
 
 **A lead call**, on its Agent notification (or the end of the `koji-lead-exec` job): find the JSON array in the result, Write it to `$X.json.tmp` (no array: write nothing), then run
 

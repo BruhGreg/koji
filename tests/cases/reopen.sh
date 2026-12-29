@@ -80,6 +80,6 @@ test_a_closed_gate_name_is_not_used_again() {
 
 test_an_audit_that_gave_no_answer_does_not_show_the_earlier_one() {
   _ended audit; echo '[{"promise":"p","plan_location":"1","evidence_in_diff":"a.txt:1"}]' > "$R/promise-audit.json"; echo "Promise audit: 1" > "$R/promise-audit.line"
-  _do "$KF" bind "$R"; _do "$KF" audit "$R"; assert_exit 0 "$RC" "$OUT"; [ ! -e "$R/promise-audit.json" ]; assert_exit 0 $?
+  _do "$KF" bind "$R"; _do "$KF" audit "$R"; assert_exit 0 "$RC" "$OUT"; [ ! -e "$R/promise-audit.json" ] && [ -s "$R/verdict-history/promise-audit-1.json" ]; assert_exit 0 $? "it is history"
   _do "$KF" audit-count "$R"; assert_contains INCOMPLETE "$OUT"; assert_file_not_contains "Promise audit: 1" "$R/promise-audit.line" "a timeout is no clean audit"
 }

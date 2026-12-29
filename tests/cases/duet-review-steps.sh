@@ -167,7 +167,7 @@ _step1() {   # _step1 [VAR=value ...] — a repo with two commits on main plus a
 _parent() {   # the run folder of a /duet-impl run, as koji-gate start leaves it → T_PARENT
   T_PARENT="$TMP/parent"; rm -rf "$T_PARENT"; mkdir -p "$T_PARENT" "$TMP/proj"
   echo '600 3' > "$T_PARENT/quota"; echo 'codex|high|high|inherit|one|none' > "$T_PARENT/duet-setup"
-  printf 'PROJECT RULES:\n- from the parent\n' > "$T_PARENT/rules.md"
+  printf 'PROJECT RULES:\n- from the parent\n' > "$T_PARENT/rules.md"; echo "tree head" > "$T_PARENT/final.tree"   # bind wrote it
 }
 
 test_step_1_saves_the_setup_unless_it_is_for_this_run_only() {
@@ -259,6 +259,19 @@ test_a_final_review_takes_everything_from_its_parent() {
   f="$RUN_DIR"; rm "$p/rules.md" "$p/known-issues.md"; T_PARENT="$p" _step1
   assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -f "$RUN_DIR/rules.md" ] && [ ! -s "$RUN_DIR/rules.md" ] && _ok || _fail "an unreadable parent file leaves an empty rules.md"
   assert_eq "$RUN_DIR" "$(cat "$p/review-dir")" "the last one"; assert_eq "$f $RUN_DIR" "$(paste -sd' ' "$p/review-dirs")" "every one"
+}
+
+test_a_final_review_starts_only_on_a_run_that_is_at_it() {
+  local p f; _parent; p="$T_PARENT"
+  for f in kept-dir koji-done; do
+    : > "$p/$f"; T_PARENT="$p" _step1; assert_exit 1 "$RC" "$f"; assert_file_contains "not at its final review" "$TMP/out"; rm "$p/$f"
+  done
+  mv "$p/final.tree" "$TMP/ft"; T_PARENT="$p" _step1; assert_exit 1 "$RC"; mv "$TMP/ft" "$p/final.tree"
+  # What bind has checked may be lost since: the review never falls back to other reviewers.
+  printf '{"run_id":"x","setup":{"tuple":"%s","final_tuple":"codex|high|high|inherit|agy|none"},"excluded_families":["claude"]}' "$(cat "$p/duet-setup")" > "$p/run-record.json"
+  T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "final review setup changed" "$TMP/out"
+  echo 'codex|high|high|inherit|agy|none' > "$p/duet-setup.final"; T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "must name the authors of earlier parts: claude" "$TMP/out"
+  [ ! -e "$p/review-dir" ]; assert_exit 0 $? "none of them is the run's review"
 }
 
 test_a_final_review_stops_for_another_lead_or_checkout() {

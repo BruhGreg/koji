@@ -34,7 +34,7 @@ _verdict_json() {   # the final review's verdict.json: VERDICT_JSON
   VERDICT_JSON="$(cat "$RUN_DIR/review-dir" 2>/dev/null)/verdict.json"
   [ -f "$VERDICT_JSON" ] || { echo "ERROR: the final review has no verdict ($VERDICT_JSON). Repeat Step 3b." >&2; exit 1; }
 }
-_review_dirs() { local D; while IFS= read -r D; do [ ! -d "$D" ] || printf '%s\n' "$D"; done < <(cat "$RUN_DIR/review-dirs" 2>/dev/null); }
+_review_dirs() { grep . "$RUN_DIR/review-dirs" 2>/dev/null; }   # also one that is gone: then nothing is removed
 
 step_left() {
 LEFT=$("$KB"/koji-slices left "$RUN_DIR") || exit 1
@@ -47,8 +47,12 @@ if [ -e "$RUN_DIR/no-promise-audit" ] || [ -e "$RUN_DIR/no-final-review" ]; then
   echo "Skipping promise audit: go to bind"
 else
   : > "$RUN_DIR/promise-audit.ran"   # the later steps test this file
-  # The answer of an earlier audit is no answer to this one. Its counts are in the record.
-  for F in json line status; do rm "$RUN_DIR/promise-audit.$F" 2>/dev/null || :; done
+  # The answer of an earlier audit is no answer to this one.
+  if [ -e "$RUN_DIR/promise-audit.json" ]; then
+    N=1; while [ -e "$RUN_DIR/verdict-history/promise-audit-$N.json" ]; do N=$((N + 1)); done
+    mkdir -p "$RUN_DIR/verdict-history" && mv "$RUN_DIR/promise-audit.json" "$RUN_DIR/verdict-history/promise-audit-$N.json" || exit 1
+  fi
+  for F in line status; do rm "$RUN_DIR/promise-audit.$F" 2>/dev/null || :; done
   # Capture audit.tree FIRST, then generate final-diff.patch and final-diff.numstat from that
   # exact frozen tree object so the diff, numstat, and audit-stale check describe identical bytes.
   AUDIT_TREE=$("$KB"/koji-tree-snapshot capture "$RUN_DIR/audit.tree") \
@@ -506,14 +510,14 @@ step_cleanup_list() {
 # The run dir goes only when koji-run-keep copied every record (kept-dir); else it stays, named in the line.
 LEFT=$("$KB"/koji-slices left "$RUN_DIR") || LEFT="(koji-slices cannot tell)"
 [ -z "$LEFT" ] || { : > "$RUN_DIR/keep"; printf '⚠ Built ahead and not landed, so the run folder stays:\n%s\n' "$LEFT"; }
-DIRS=("$RUN_DIR"); while IFS= read -r D; do DIRS+=("$D"); done < <(_review_dirs)
+DIRS=("$RUN_DIR"); while IFS= read -r D; do [ ! -d "$D" ] || DIRS+=("$D"); done < <(_review_dirs)
 if [ -f "$RUN_DIR/kept-dir" ] && [ ! -e "$RUN_DIR/keep" ]; then for D in "${DIRS[@]}"; do : > "$D/koji-done"; done; fi
 "$KB"/koji-scratch finish --list "${DIRS[@]}" || true
 echo "A build path that you made and the list lacks: koji-scratch mark \"$RUN_DIR\" <path>. Then: cleanup"
 }
 
 step_cleanup() {
-DIRS=("$RUN_DIR"); while IFS= read -r D; do DIRS+=("$D"); done < <(_review_dirs)
+DIRS=("$RUN_DIR"); while IFS= read -r D; do [ ! -d "$D" ] || DIRS+=("$D"); done < <(_review_dirs)
 "$KB"/koji-scratch finish "${DIRS[@]}" || true
 }
 

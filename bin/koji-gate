@@ -88,8 +88,10 @@ _blocking() {   # _blocking <why, for the lead> <why, for the result>
   if [ -f "$RUN_DIR/unattended" ]; then
     printf 'BLOCKED (gate %s: %s)\n' "$gate_name" "$2" > "$RUN_DIR/final-result"
     echo "Unattended blocking gate stopped — skip Step 3 and finish via Steps 4 & 6."
-  else
-    echo "Attended blocking gate: ask once — (1) Fix now & re-review (\"$KB/koji-loop\" grant \"$RUN_DIR\" gate-$gate_id, once), (2) Override & defer, or (3) Stop BLOCKED."
+  elif [ -s "$V" ]; then
+    echo "Attended blocking gate: ask once — (1) Review again (\"$KB/koji-loop\" grant \"$RUN_DIR\" gate-$gate_id once, then \"$KB/koji-gate\" decide \"$RUN_DIR\"), (2) Override & defer, or (3) Stop BLOCKED."
+  else   # there is nothing to decide on
+    echo "Attended blocking gate: ask once — (1) Review again (correct the cause, then \"$KB/koji-gate\" prepare \"$RUN_DIR\"), (2) Override & defer, or (3) Stop BLOCKED."
   fi
   exit 0
 }
@@ -459,7 +461,7 @@ step_reply() {
   if [ -z "$KIND" ]; then
     if [ "$STATE" = OK ]; then mv "$ARRAY" "$S-$LEG.json" || exit 1
     else
-      rm "$ARRAY" 2>/dev/null || :
+      [ ! -e "$ARRAY" ] || mv "$ARRAY" "$X.malformed" || exit 1
       if [ "$STATE" != MALFORMED ]; then _mark "$X.unavailable" "$STATE"; STATE="$STATE — unavailable"
       elif [ -e "$X.retried" ]; then _mark "$X.unavailable" MALFORMED; STATE="malformed twice — unavailable"
       else _retry; STATE="MALFORMED — make the same call once more, with this line added to its prompt: Your last response was not a JSON array of the requested shape — re-output ONLY the array, \`[]\` if none."; fi

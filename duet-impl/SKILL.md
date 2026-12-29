@@ -138,7 +138,7 @@ Each step prints its result and what comes next. Do that; the text here says wha
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate prepare "$RUN_DIR"
 ```
 
-It runs the checks that `gate_checks:` in `.koji.yaml` lists. For a check of your own instead, put `GATE_CHECK_CMD="<cmd>" GATE_CHECK_NAME="<name>"` in front, on the same line. `NO review is dispatched` → the tree cannot be frozen: defer as printed (2d).
+It runs the checks that `gate_checks:` in `.koji.yaml` lists. For a check of your own instead, put `GATE_CHECK_CMD="<cmd>" GATE_CHECK_NAME="<name>" GATE_REVIEW_COMMAND="<cmd as the reviewers may read it>"` in front, on the same line. `NO review is dispatched` → the tree cannot be frozen: defer as printed (2d).
 
 **2. Run the other required checks**, now that the tree is frozen. Never credit results from before the freeze. Right after each one, record it:
 
@@ -160,7 +160,7 @@ Add `--expected-tests --tests <n>` when tests ran, and `--target`, `--skips` and
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate call "$RUN_DIR" "$LEG"
 ```
 
-On its notification, read its last line: `OK` or `unavailable` → done; `run this call once more` → the same command again. Exit 2 → it still runs: wait. **Exit 78 or 79 → stop the run; do not substitute.** `koji-gate collect` (the same arguments) publishes a call that ended before it could do so itself; it never sends.
+On its notification, read its last line: `OK` or `unavailable` → done; `run this call once more` → the same command again. Exit 2 → no result yet: do what it prints. **Exit 78 or 79 → stop the run; do not substitute.** `koji-gate collect` (the same arguments) publishes a call that ended before it could do so itself; it never sends.
 
 **A lead call** (`$LEAD_CLI`, `$LEAD_CLI-b`, or a substitute): **Call the `Agent` tool** — a literal tool call; do not narrate a reviewer and write the findings yourself. It runs in a **fresh Agent context, never a fork**: a fork inherits the implementer's view, the blind spot that a gate review exists to catch.
 
@@ -231,7 +231,7 @@ It drops a HIGH only when every family that was asked withdrew it. What stands i
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate defer "$RUN_DIR" "<the printed reason>"
 ```
 
-**A blocking gate** is never deferred by itself. Attended: ask once with `AskUserQuestion`: (1) fix and review again: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-loop grant "$RUN_DIR" "gate-<id>"` once, then `decide` again **before you edit** (it hands the findings to the next attempt); (2) override: `defer`; (3) stop: write `BLOCKED (gate <name>: <why>)` to `$RUN_DIR/final-result`, skip Step 3 and end with Steps 4 and 6. Unattended, the step has written that file: go to Steps 4 and 6.
+**A blocking gate** is never deferred by itself. Attended: ask once with `AskUserQuestion`: (1) fix and review again: the printed commands, **before you edit** (they hand the findings to the next attempt); (2) override: `defer`; (3) stop: write `BLOCKED (gate <name>: <why>)` to `$RUN_DIR/final-result`, skip Step 3 and end with Steps 4 and 6. Unattended, the step has written that file: go to Steps 4 and 6.
 
 ## Step 3 — Final review phase (promise audit + /duet-review)
 
@@ -359,7 +359,7 @@ On a re-run, replace the earlier `/duet-impl` annotation (of this walk only). `/
 
 Runs at the end of every run, **only when `$DOCS_PATH/CODEBASE_CONVENTIONS.md` exists**; else skip it silently. Most `codebase-fit` findings are one-offs. Only a rule that the next session would otherwise derive again earns an entry.
 
-1. Collect the `codebase-fit` findings: the gates' `findings-*.json` in `$RUN_DIR`, and those in the final review's `verdict.json` (its folder is the text of `$RUN_DIR/review-dir`).
+1. Collect the `codebase-fit` findings: the gates' `findings-*.json` in `$RUN_DIR`, and, when a final review ran, those in its `verdict.json` (its folder is the text of `$RUN_DIR/review-dir`).
 2. Keep one only if it is reusable beyond this diff and **not already** in `CODEBASE_CONVENTIONS.md` or in a doc under its `sources:`. None left: skip silently.
 3. Give each a **home**: a doc under `sources:` (e.g. a naming rule that fits `CONTRIBUTING.md`) → a **suggestion**, because koji never edits a source doc; else a **hub entry** under one of the three sections. Ask once with `AskUserQuestion`: each proposal with its home, the one-line rule and the `file:line` it cites. The user may accept all, some or none. In an unattended run (`$RUN_DIR/unattended`), do not ask: print the proposals and add nothing.
 4. Append the accepted hub entries. If one cites an exemplar file that is not in the doc's `covers:`, add the file there **in the same edit**: `covers:` always equals the set of cited files. Print each accepted suggestion as one line for the user to apply.

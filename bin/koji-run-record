@@ -1249,6 +1249,9 @@ def check_setup(d, rec, final):
     hint = ". To set it: koji-run-record %s <run_dir> <tuple> --reason <text>" % cmd
     require((read(path) if path.exists() else None) == recorded,   # a lost duet-setup.final would hand the final review to the gates' reviewers
             "%s changed (recorded: %s)%s" % (what, recorded or "none", hint if rec.get("skill") == "duet-impl" else ""))
+    path = d / "exclude-families"   # without it an earlier author could review its own work
+    lost = set(rec.get("excluded_families") or []) - set(read(path).split() if path.is_file() else [])
+    require(not lost, "%s must name the authors of earlier parts: %s. Write one family per line" % (path, ", ".join(sorted(lost))))
 
 
 def open_gate(d):

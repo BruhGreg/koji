@@ -338,7 +338,7 @@ test_final_unattended_fix_rulings_of_round_two_are_not_applied() {
   printf '[%s]' "$H3_FIX" > "$TMP/run/arbiter-2.json"
   _run "$TMP/3c-3.sh"
   assert_file_contains "take option 3, then record as-is" "$TMP/out" "two rounds are the limit"
-  assert_file_not_contains "CHOICE=apply" "$TMP/out" "a HIGH: applying it cannot help"
+  assert_file_not_contains "record apply" "$TMP/out" "a HIGH: applying it cannot help"
   CHOICE=apply _run "$TMP/3c-4.sh"
   assert_eq "REJECT (1 applied fix(es) not reviewed) (unattended: no question asked)" "$(cat "$TMP/run/final-result")" "a HIGH fix no one reviewed never passes, whatever CHOICE says"
   assert_file_contains '`d.txt:4:bug` [high] applied, not reviewed' "$TMP/run/final-fixes.md" "but the record says what was done"
@@ -347,7 +347,7 @@ test_final_unattended_fix_rulings_of_round_two_are_not_applied() {
 test_final_unattended_applied_mediums_are_recorded_as_applied() {
   local m='{"severity":"medium","file":"d.txt","line":4,"category":"perf","description":"m4"}'
   _unattended_round_one "[$H3]" "[$H3_FIX,$M1_OK]"
-  assert_file_not_contains "CHOICE=apply" "$TMP/out" "round 1: one more reviewed round comes first"
+  assert_file_not_contains "record apply" "$TMP/out" "round 1: one more reviewed round comes first"
   "$KL" next "$TMP/run" final >/dev/null
   _run "$TMP/3c-1.sh"
   _reviewed 2; printf '[%s]' "$m" > "$TMP/run/findings-final-fixes-2-attempt-0.json"

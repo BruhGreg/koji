@@ -71,6 +71,8 @@ HEAD_SHA=""
 if [ "${1:-}" = --parent ]; then
   [ "$#" = 2 ] && [ -s "$2/scope" ] && [ -s "$2/quota" ] || { echo "ERROR: '${2:-}' is no run folder of /duet-impl" >&2; exit 1; }
   PARENT=$(cd "$2" && pwd) || exit 1
+  # bind removes both and freezes the tree: a run that has ended keeps and removes the reviews it knows.
+  [ -s "$PARENT/final.tree" ] && [ ! -e "$PARENT/kept-dir" ] && [ ! -e "$PARENT/koji-done" ] || { echo "ERROR: that run is not at its final review — run \"$KB/koji-final\" bind \"$PARENT\" first" >&2; exit 1; }
 fi
 # koji-detect only: it sets PROJECT_ROOT, and every later step runs there too.
 source "$KB/koji-source" koji-detect || exit 1
@@ -96,6 +98,7 @@ if [ -n "$PARENT" ]; then
   [ "$PROJECT_ROOT" -ef "$(sed -n 's/^root=//p' "$PARENT/scope")" ] || { echo "ERROR: that run works in another checkout: $(sed -n 's/^root=//p' "$PARENT/scope")" >&2; exit 1; }
   WORKTREE=1; SINCE=$(sed -n 's/^base=//p' "$PARENT/scope"); BASE=""; STAGED=""; RUN_FANOUT=""; NO_AUTO_APPLY=1; SETUP_SOURCE=embedded
   read -r QUOTA_BACKOFF QUOTA_MAX_WAITS < "$PARENT/quota"
+  "$KB"/koji-run-record final-setup "$PARENT" --check > /dev/null || exit 1   # a lost file would hand this review to the gates' reviewers
   F="$PARENT/duet-setup.final"; [ -f "$F" ] || F="$PARENT/duet-setup"
   set -- "$(head -n1 "$F")"
   for F in known-issues.md exclude-families; do   # what every gate read
