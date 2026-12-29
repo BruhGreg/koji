@@ -57,6 +57,7 @@ test_an_outside_round_locks_loops_and_waits() {
   _step check; assert_contains "start it now" "$OUT" "nothing was sent yet"; assert_not_contains "verdicts" "$OUT"
   _send main; assert_exit 0 "$RC" "$OUT"; assert_contains "Round 1, main: OK" "$OUT"
   _step check; assert_contains "CONSENSUS REACHED at round 1" "$OUT"; assert_contains 'save "' "$OUT"
+  assert_contains "Round 1 verdicts: drafter=AGREE reviewer=AGREE (reviewer: codex)" "$OUT" "a critic that this run does not have casts no vote on the screen"
   _step check; assert_contains "CONSENSUS REACHED at round 1" "$OUT" "asked again: the same answer"; assert_eq 1 "$(_calls main)"
   _new codex; _step prepare; _ans main "DISAGREE: step 2 drops data"; _send main; _step check
   assert_contains "No consensus at round 1." "$OUT"; assert_contains 'advance "' "$OUT"
@@ -325,6 +326,7 @@ test_the_second_outside_critic_joins_the_round() {
     _new codex pair; _step prepare; assert_contains "main: start" "$OUT"; assert_contains "second: start" "$OUT"
     _ans main $a; _ans second $b; _send main; _step check; assert_contains "second: start" "$OUT" "$a:$b: one is still out"
     _send second; _step check; assert_contains "$next" "$OUT" "$a:$b"; assert_eq 1 "$(_calls second)"
+    case "$a:$b" in QUOTA:*) assert_not_contains "verdicts" "$OUT" ;; *:AGREE|*:DISAGREE) assert_contains "second-outside=$b" "$OUT" ;; *) assert_not_contains "second-outside=" "$OUT" ;; esac
   done <<'T'
 AGREE AGREE CONSENSUS
 AGREE DISAGREE No

@@ -143,6 +143,8 @@ case "$cmd" in
     grep -q '[^[:space:]]' "$run/synthesis.md" 2>/dev/null || { echo "ERROR: $run/synthesis.md is missing or empty: write the synthesis there first. Nothing was written." >&2; exit 1; }
     plans=$(sed -n 's/^plans=//p' "$run/scope"); research=$(sed -n 's/^research=//p' "$run/scope"); root=$(sed -n 's/^root=//p' "$run/scope")
     [ -n "$plans" ] && [ -n "$research" ] && [ -n "$root" ] || { echo "ERROR: $run/scope is damaged. Nothing was written." >&2; exit 1; }
+    lead="$("$(dirname "$0")/koji-lead" cli) $("$(dirname "$0")/koji-lead" family)"
+    [ ! -s "$run/lead" ] || [ "$lead" = "$(cat "$run/lead")" ] || { echo "ERROR: this run began under the lead '$(cat "$run/lead")', and this is '$lead': its positions would get the wrong names. Nothing was written." >&2; exit 1; }
     question=$(tr '\n' ' ' < "$run/question.txt" | sed 's/ *$//'); today=$(date +%Y-%m-%d)
     # Everything is read before anything is written: a save never leaves half a section.
     h='###'; [ "$how" != topic ] || h='####'
@@ -162,8 +164,9 @@ case "$cmd" in
         case "$doc" in "$dir"/*) ok=1 ;; esac
       done
       [ "$ok" = 1 ] || { echo "ERROR: '$target' is not under $plans or $research (it is $doc). Nothing was written." >&2; exit 1; }
-      printf '\n\n---\n\n## Triangulated decision: %s — %s\n\n%s\n\n%s\n' "$today" "$question" "$synthesis" "$details" > "$run/section.tmp" && cp -p "$doc" "$doc.koji-tmp" && cat "$run/section.tmp" >> "$doc.koji-tmp" && mv "$doc.koji-tmp" "$doc" \
-        || { rm "$doc.koji-tmp" 2>/dev/null; echo "ERROR: could not write $doc. It is as it was." >&2; exit 1; }
+      printf '\n\n---\n\n## Triangulated decision: %s — %s\n\n%s\n\n%s\n' "$today" "$question" "$synthesis" "$details" > "$run/section.tmp" || exit 1
+      # Appended in place, never through a copy: an edit that someone makes at this moment stays.
+      cat "$run/section.tmp" >> "$doc" || { echo "ERROR: could not write $doc. Look at its end: a part of the section may be there." >&2; exit 1; }
       echo "Folded synthesis into: $doc"; : > "$run/saved"; exit 0
     fi
 
@@ -200,7 +203,9 @@ case "$cmd" in
     while [ -e "$doc" ] || [ -L "$doc" ]; do doc="$dir/$slug-$n.md"; n=$((n + 1)); done
     { "$0" emit-frontmatter "$kind"
       printf '<!-- triangulated decision from /triangulate -->\n\n# %s\n\n## Synthesis\n\n%s\n\n## Voice positions\n\n%s\n' "$question" "$synthesis" "$pos"
-    } > "$doc.koji-tmp" && mv "$doc.koji-tmp" "$doc" || { rm "$doc.koji-tmp" 2>/dev/null; echo "ERROR: could not write $doc" >&2; exit 1; }
+    } > "$run/doc.tmp" || exit 1
+    ( set -C; : > "$doc" ) 2>/dev/null || { echo "ERROR: could not create $doc. Nothing was written." >&2; exit 1; }   # -C: never over a file that appeared meanwhile
+    cat "$run/doc.tmp" > "$doc" || { rm "$doc"; echo "ERROR: could not write $doc" >&2; exit 1; }
     echo "Saved synthesis to: $doc"; : > "$run/saved"
     ;;
 

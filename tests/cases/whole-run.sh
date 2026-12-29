@@ -68,14 +68,14 @@ test_a_whole_duet_impl_run() {
   # A bug that only the outside voice sees: the lead's family checks it and agrees, and the gate asks for a fix.
   printf 'def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a + b\n' > "$P/calc.py"
   _finding correctness 6 "mul adds" "return a * b" > "$TMP/outside-findings.1"; echo '[]' > "$TMP/outside-findings"; echo '[]' > "$TMP/lead-first"; _agree calc.py:6:correctness > "$TMP/lead-cross"
-  _gate prepare; assert_exit 0 "$RC" "$OUT"; _obey; _gate merge; assert_contains "one cross leg per family, in parallel: claude" "$OUT"; _obey
+  _gate prepare; assert_exit 0 "$RC" "$OUT"; _gate refresh; assert_exit 0 "$RC" "$OUT"; _obey; _gate merge; assert_contains "one cross leg per family, in parallel: claude" "$OUT"; _obey
   _gate merge; assert_contains "1 high (1 consensus, 0 contested)" "$OUT"; _gate decide; assert_contains "attempting fix (retry 1/1)" "$OUT"
   sed '6s/a + b/a * b/' "$P/calc.py" > "$TMP/fixed"; cp "$TMP/fixed" "$P/calc.py"
-  _gate prepare; _obey; _gate merge; _gate decide; assert_contains "Gate math: PASS" "$OUT"
+  _gate prepare; _obey; _gate merge; _gate decide; assert_contains "Gate math: PASS" "$OUT"; assert_contains "Next: segment" "$OUT"
 
   # The last segment has a bug that only the lead's reviewer sees, in the final review.
   _gate segment neg; assert_exit 0 "$RC" "$OUT"; printf '\n\ndef neg(a):\n    return a\n' >> "$P/calc.py"
-  _final left; assert_exit 0 "$RC" "$OUT"; _final audit; assert_exit 0 "$RC" "$OUT"; [ -s "$R/promise-audit.prompt" ]; assert_exit 0 $?
+  _final left; assert_contains "next: audit" "$OUT"; _final audit; assert_exit 0 "$RC" "$OUT"; [ -s "$R/promise-audit.prompt" ]; assert_exit 0 $?
   echo '[{"promise":"Add neg","evidence":"calc.py:10","confidence":"high","plan_location":"Step 2"}]' > "$R/promise-audit.json"; _final audit-count; assert_contains "1 promises checked" "$OUT"
   _final bind; assert_contains "parent run: $R" "$OUT"; _final verify; assert_ne 0 "$RC" "no review yet"
   _embedded; _finding correctness 10 "neg returns its input" "return -a" > "$TMP/lead-first"; _agree calc.py:10:correctness > "$TMP/outside-cross"
@@ -84,7 +84,7 @@ test_a_whole_duet_impl_run() {
   _review cross; assert_exit 0 "$RC" "$OUT"; _obey_review cross-calls cross; _review check cross; assert_contains DONE "$OUT"
   _review final; assert_contains REJECT "$OUT"; _review apply-check; assert_contains "APPLY: skip" "$OUT" "an embedded review only reports"; _review report; assert_exit 0 "$RC" "$OUT"
 
-  _final verify; assert_exit 0 "$RC" "$OUT"; _final fix-round; assert_contains "fix 1 finding(s)" "$OUT"; assert_file_contains "neg returns its input" "$R/gate-final-fixes-1-attempt-0.prior.json"
+  _final verify; assert_contains "next: fix-round" "$OUT"; _final fix-round; assert_contains "fix 1 finding(s)" "$OUT"; assert_file_contains "neg returns its input" "$R/gate-final-fixes-1-attempt-0.prior.json"
   sed '10s/return a$/return -a/' "$P/calc.py" > "$TMP/fixed"; cp "$TMP/fixed" "$P/calc.py"; assert_file_contains "return -a" "$P/calc.py"
   echo '[]' > "$TMP/lead-first"; _gate prepare; assert_exit 0 "$RC" "$OUT"; _obey; _gate merge; _gate decide; assert_contains PASS "$OUT"
   _final open; assert_exit 0 "$RC" "$OUT"; _final record as-is; assert_exit 0 "$RC" "$OUT"; assert_contains PASS "$(cat "$R/final-result")"
@@ -94,7 +94,7 @@ test_a_whole_duet_impl_run() {
   # More work: the same run goes on. The old final review does not count for it.
   _gate segment sub; assert_exit 0 "$RC" "$OUT"; printf '\n\ndef sub(a, b):\n    return a - b\n' >> "$P/calc.py"
   _final left; _final bind; assert_exit 0 "$RC" "$OUT"; _final verify; assert_ne 0 "$RC" "the review of the first end read another tree: $OUT"
-  _embedded; _obey_review calls first; _review synth; assert_contains PASS "$OUT"; _review report; _final verify; assert_exit 0 "$RC" "$OUT"
+  _embedded; _obey_review calls first; _review synth; assert_contains PASS "$OUT"; _review cross; assert_contains "No cross-review is owed" "$OUT"; _review report; _final verify; assert_exit 0 "$RC" "$OUT"
   _final fix-round; _final open; _final record as-is; assert_contains "the final review verdict stands" "$OUT"; [ ! -e "$R/final-result" ]; assert_exit 0 $? "that of the first end is history"
   _final keep; assert_eq "$K" "$P/$(cat "$R/kept-dir")" "one kept folder for one run"
   _final report; _final cleanup-list; assert_exit 0 "$RC" "$OUT"; _final cleanup; assert_exit 0 "$RC" "$OUT"; [ ! -e "$R" ] && [ ! -e "$V" ]; assert_exit 0 $? "$OUT"

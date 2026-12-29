@@ -16,7 +16,8 @@
 #
 # The run folder keeps what a step learns: scope (root, docs), topic.txt, duet-setup. koji-loop
 # keeps the round, its mode and the limit. Files of a round N:
-#   round-N-<lead cli>.md      the draft
+#   round-N-draft.md           the draft, as the drafter writes it
+#   round-N-<lead cli>.md      its copy, frozen by prepare: the critics, the votes and save read this one
 #   round-N-backend.txt        who reviews it: codex (the outside voice), claude (the lead's own family) or
 #                              both; then what became of it: codex-quota-substituted, codex-error-substituted,
 #                              both:codex-unavailable, both:claude-unavailable, both:unavailable, …+lock-gate
@@ -26,8 +27,7 @@
 #                              beside an outside one
 # A call writes only its own result. check, in the foreground, waits until every call of the round
 # has one, and then writes the record first and the critique that decides second: a step that stops
-# between the two is finished by the next check. The draft that the critics read is frozen in
-# round-N-<lead cli>.md.reviewed. `decision` says why the run may be saved: consensus, checkpoint, or
+# between the two is finished by the next check. `decision` says why the run may be saved: consensus, checkpoint, or
 # the way into a deadlock (limit, gate, reviewer). The next round's prepare removes it.
 #
 # Variables of start: ROUNDS SLUG SEED_PLAN KEEP UNATTENDED SETUP_RUN_ONLY QUOTA_BACKOFF QUOTA_MAX_WAITS.
@@ -54,6 +54,7 @@ TOPIC="${2:-}"               # a seeded run without a goal of its own: the plan'
 source "$KB/koji-source" koji-detect || exit 1   # PROJECT_ROOT, where every later step runs, and DOCS_PATH
 cd "$PROJECT_ROOT" || exit 1
 [ -n "$TOPIC$SEED_PLAN" ] || { echo "ERROR: no topic — ask the owner for it once" >&2; exit 1; }
+LEAD_LINE=$(_lead_line) || exit 1
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/duet-plan-XXXXXX") || exit 1
 "$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
 [ "${KEEP:-0}" != 1 ] || : > "$RUN_DIR/keep" || exit 1   # finish honors it
@@ -84,7 +85,7 @@ if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then "$KB"/koji-plan-pair setup "$RU
 # koji-loop owns the round, the bar (round 3), the step back (round 4), the checkpoint and the limit.
 "$KB"/koji-loop start "$RUN_DIR" plan plan "${ROUNDS:-5}" || exit 1
 printf '%s %s\n' "${QUOTA_BACKOFF:-900}" "${QUOTA_MAX_WAITS:-20}" > "$RUN_DIR/quota" || exit 1   # only the lock gate waits for quota
-printf 'root=%s\ndocs=%s\n' "$PROJECT_ROOT" "$DOCS_PATH" > "$RUN_DIR/scope" && _lead_line > "$RUN_DIR/lead" || exit 1
+printf 'by=koji-plan\nroot=%s\ndocs=%s\n' "$PROJECT_ROOT" "$DOCS_PATH" > "$RUN_DIR/scope" && echo "$LEAD_LINE" > "$RUN_DIR/lead" || exit 1
 "$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true   # for this run only; finish releases it
 
 echo "Topic: $TOPIC"
@@ -395,7 +396,10 @@ _settle
 LEAD_V=$(_verdict "$DRAFT"); CRITIQUE_V=$(_verdict "$SLOT"); B=$(head -n1 "$REC")
 CRITIC2_V=AGREE; [ "$B" != both ] || CRITIC2_V=$(_verdict "$(_own)")   # only on a round of both families
 cmp -s "$NEW" "$DRAFT" || echo "⚠ $NEW changed after the review began. The critics read $DRAFT, and that one counts."
-echo "Round $ROUND verdicts: drafter=$LEAD_V reviewer=$CRITIQUE_V second-critic=$CRITIC2_V outside-2=$CRITIC3_V (reviewer: $B)"
+local MORE=""   # only a critic that answered is named: the AGREE of an absent one is no vote
+[ "$B" != both ] || MORE=" $LEAD_CLI-critic=$CRITIC2_V"
+case "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" in ok|counted*) MORE="$MORE second-outside=$CRITIC3_V" ;; esac
+echo "Round $ROUND verdicts: drafter=$LEAD_V reviewer=$CRITIQUE_V$MORE (reviewer: $B)"
 # The bar (koji-loop): AGREE locks; from round 3 a critic's PARTIAL is a note, saved under
 # `## Open notes`, and no block. The drafter must AGREE.
 LOCKABLE=1; [ "$LEAD_V" = AGREE ] || LOCKABLE=0

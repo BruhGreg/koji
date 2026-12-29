@@ -38,9 +38,10 @@ cd "$PROJECT_ROOT" || exit 1
 LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
 case "${VOICES:-one}" in agy|codex|claude) ;;   # named by the owner: without it the run stops below
   *) "$KB"/koji-outside-exec --available > /dev/null 2>&1 || NO_CODEX=1 ;; esac
+LEAD_LINE=$(_lead_line) || exit 1
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/triangulate-XXXXXX") || exit 1
 "$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
-printf 'root=%s\nplans=%s\nresearch=%s\n' "$PROJECT_ROOT" "$DOCS_PATH/plans" "$DOCS_PATH/research" > "$RUN_DIR/scope" && _lead_line > "$RUN_DIR/lead" || exit 1
+printf 'by=koji-triangulate\nroot=%s\nplans=%s\nresearch=%s\n' "$PROJECT_ROOT" "$DOCS_PATH/plans" "$DOCS_PATH/research" > "$RUN_DIR/scope" && echo "$LEAD_LINE" > "$RUN_DIR/lead" || exit 1
 printf '%s\n' "$QUESTION" > "$RUN_DIR/question.txt" || exit 1
 if [ "${NO_CODEX:-0}" = 1 ]; then echo outside > "$RUN_DIR/legs" && : > "$RUN_DIR/lead-only" || exit 1
 else "$KB"/koji-duet-backend outside-legs --voices "${VOICES:-one}" > "$RUN_DIR/legs" || exit 1; fi

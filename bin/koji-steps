@@ -10,11 +10,20 @@ _open_run() {   # _open_run <script and step> <run folder>
   [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ] || { echo "FATAL: $1: the run folder '$RUN_DIR' does not exist" >&2; exit 79; }
   case "$RUN_DIR" in /*|[A-Za-z]:*) ;; *) RUN_DIR="$PWD/$RUN_DIR" ;; esac
   [ -s "$RUN_DIR/scope" ] || { echo "ERROR: $RUN_DIR/scope is missing — run state lost; start a new run" >&2; exit 1; }
+  local BY L; BY=$(_scope by); L="${1%% *}"; [ "$L" != koji-final ] || L=koji-gate   # a run of /duet-impl has two scripts
+  [ "${BY:-$L}" = "$L" ] || { echo "ERROR: $RUN_DIR is a run of $BY, not of $L. Nothing was done." >&2; exit 1; }
   PROJECT_ROOT=$(_scope root); cd "$PROJECT_ROOT" || exit 1
   LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
-  [ ! -s "$RUN_DIR/lead" ] || _lead_line | cmp -s - "$RUN_DIR/lead" || { echo "ERROR: this run began under the lead '$(cat "$RUN_DIR/lead")', and this is '$(_lead_line)': two voices could be one family. Go on under that lead (agy: declare its model again), or start a new run." >&2; exit 1; }
+  [ -s "$RUN_DIR/lead" ] || return 0
+  L=$(_lead_line) || exit 1
+  [ "$L" = "$(cat "$RUN_DIR/lead")" ] || { echo "ERROR: this run began under the lead '$(cat "$RUN_DIR/lead")', and this is '$L': two voices could be one family. Go on under that lead (agy: declare its model again), or start a new run." >&2; exit 1; }
 }
-_lead_line() { echo "$("$KB"/koji-lead cli) $("$KB"/koji-lead family)"; }   # start writes it to RUN_DIR/lead where no other lead can go on
+_lead_line() {   # start writes it to RUN_DIR/lead where no other lead can go on
+  local C F
+  C=$("$KB"/koji-lead cli) && F=$("$KB"/koji-lead family) || return 1
+  [ "$F" != unknown ] || { echo "ERROR: koji cannot tell which model leads here. In agy, declare it: \"$KB/koji-lead\" set gemini (or claude, gpt)." >&2; return 1; }
+  echo "$C $F"
+}
 _mark() { printf '%s\n' "$2" > "$1.tmp" && mv "$1.tmp" "$1" || exit 1; }   # _mark <file> <text>
 _is_lead() { [ "$1" = "$LEAD_CLI" ] || [ "$1" = "$LEAD_CLI-b" ]; }
 

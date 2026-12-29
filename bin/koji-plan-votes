@@ -31,11 +31,12 @@ _next() { echo "Then: \"$KB/koji-plan-votes\" $1 \"$RUN_DIR\""; }
 step_start() {
 [ "$#" = 0 ] || usage
 source "$KB/koji-source" koji-detect || exit 1
+LEAD_LINE=$(_lead_line) || exit 1
 T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX") || exit 1
 "$KB"/koji-scratch snap "$RUN_DIR" --allow-unregistered || exit 1   # prints one line: show it to the lead
 [ "${KEEP:-0}" != 1 ] || : > "$RUN_DIR/keep" || exit 1   # finish honors it
-printf 'root=%s\n' "$PROJECT_ROOT" > "$RUN_DIR/scope" && printf '%s|%s\n' "${EFFORT:-xhigh}" "${TIMEOUT:-1800}" > "$RUN_DIR/codex-settings" \
-  && _lead_line > "$RUN_DIR/lead" && echo 0 > "$RUN_DIR/finding-n" || exit 1
+printf 'by=koji-plan-votes\nroot=%s\n' "$PROJECT_ROOT" > "$RUN_DIR/scope" && printf '%s|%s\n' "${EFFORT:-xhigh}" "${TIMEOUT:-1800}" > "$RUN_DIR/codex-settings" \
+  && echo "$LEAD_LINE" > "$RUN_DIR/lead" && echo 0 > "$RUN_DIR/finding-n" || exit 1
 "$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true   # the walk goes on for hours; finish releases it
 echo "RUN_DIR=$RUN_DIR"
 }
@@ -62,8 +63,8 @@ _next ask
 
 step_ask() {
 _finding
+[ ! -s "$ASK.sent" ] || cmp -s "$ASK" "$ASK.sent" || echo "⚠ $ASK changed after its text was frozen: this round votes on the first text ($ASK.sent). A new text needs the next round."
 if [ -s "$OURS.prompt" ] && [ -s "$X.prompt" ]; then   # again: what is still out
-  cmp -s "$ASK" "$ASK.sent" || echo "⚠ $ASK changed after its calls were printed: this round votes on the first text ($ASK.sent). A new text needs the next round."
   _open_vote outside; _open_vote lead; _next tally; return
 fi
 if [ ! -s "$ASK.sent" ]; then
@@ -140,7 +141,8 @@ _text "$X" && _text "$OURS" || exit 0
 [ ! -r "$X.provider" ] || read -r P _ < "$X.provider"
 echo "votes: $LEAD_CLI (lead) and ${P:-none} (outside)"
 if "$KB"/koji-triangulate-review-consensus --names "$LEAD_CLI" "${P:-outside}" "$OURS" "$X"; then
-  echo "LOCKED: finding $N, in round $R. Record the resolution, and who conceded on what evidence."
+  echo "LOCKED: finding $N, in round $R. Record the resolution, as both voted on it, and who conceded on what evidence:"
+  sed -n '/^PROPOSED RESOLUTION:/,/^[[:space:]]*$/p' "$ASK.sent"
 else
   echo "Read both votes: $OURS and $X. They voted on $ASK.sent."
   if [ "$R" -lt "$CAP" ]; then echo "SPLIT: finding $N, round $R of $CAP."; _next again

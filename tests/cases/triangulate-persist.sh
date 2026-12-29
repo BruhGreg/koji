@@ -100,6 +100,15 @@ test_a_save_adds_to_a_doc_and_changes_nothing_else_in_it() {
   _save into "$P/docs/research/../plans/p.md"; assert_exit 1 "$RC" "dots, also when they lead back"
 }
 
+test_a_save_uses_no_file_beside_the_doc_and_keeps_the_lead_of_the_run() {
+  local f; _kept agy codex; echo "# Plan" > "$P/docs/plans/p.md"; for f in p new; do echo mine > "$P/docs/plans/$f.md.koji-tmp"; done
+  f=$(ls -i "$P/docs/plans/p.md"); _save into docs/plans/p.md; assert_exit 0 "$RC" "$OUT"; assert_eq "$f" "$(ls -i "$P/docs/plans/p.md")" "the same file: an edit of the owner at this moment stays"
+  _save new plans/new.md; assert_exit 0 "$RC" "$OUT"; for f in p new; do assert_eq mine "$(cat "$P/docs/plans/$f.md.koji-tmp")"; done
+  ( cd "$P" && : > ref ); assert_eq "$(ls -l "$P/ref" | cut -c1-10)" "$(ls -l "$P/docs/plans/new.md" | cut -c1-10)" "the usual rights"; rm "$P/ref"
+  echo "claude claude" > "$R/lead"; _save into docs/plans/p.md; assert_exit 0 "$RC" "$OUT"
+  f=$(cksum < "$P/docs/plans/p.md"); echo "codex gpt" > "$R/lead"; _save into docs/plans/p.md; assert_exit 1 "$RC"; assert_contains "began under the lead 'codex gpt'" "$OUT"; assert_eq "$f" "$(cksum < "$P/docs/plans/p.md")"
+}
+
 test_a_topic_gets_a_dated_section_on_top() {
   _kept agy codex; printf '# Topic\n\n## Decisions\n\n### 2020-01-01 — old\n\n## Open questions\n' > "$P/docs/research/topic.md"
   _save topic topic "a short headline"; assert_exit 0 "$RC" "$OUT"

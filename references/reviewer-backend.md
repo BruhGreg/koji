@@ -6,7 +6,7 @@ Shared by `/duet-plan`, `/duet-impl`, `/duet-review` (and, for the outside-voice
 
 ## The step scripts
 
-The bash of the five skills lives in step scripts. The lead runs one step at a time, shows its lines and does what it prints: a step says which calls to start, whether something still runs, and what comes next. The judgment stays with the lead and the text of the skill. Every step reads the run folder, so no value has to survive between two shells, and the same step can run again: a call that has a result is not sent twice.
+The bash of the five skills lives in step scripts. The lead runs one step at a time, shows its lines and does what it prints: a step says which calls to start, whether something still runs, and what comes next. The judgment stays with the lead and the text of the skill. Every step reads the run folder, so no value has to survive between two shells, and a step that was cut off can run again. A `call` that has a result does not send it again; a step that writes the prompts anew (`prepare`, `refresh`) asks for new replies.
 
 | Script | Steps for |
 |---|---|
@@ -125,7 +125,7 @@ Three CLIs fill the outside-voice role at the same level: **agy** (Google Antigr
 
 **Order.** `koji-config get outside_order`, default `agy,codex,claude`, read at every dispatch (no state crosses a fresh shell) and printed by `koji-outside-preflight` at every run start. An order phrase ("codex first") sets it — `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set outside_order codex,agy`. The reply says so in one line: the order is a global preference, so it also holds for later runs until it is changed. A one-provider phrase ("use codex", "agy only") or a pair phrase ("agy and codex", "both outside voices") sets `VOICES`, not the order. A stray word is ignored with a warning and the valid providers are kept (`codex,gemini` → `codex`; the preflight's own `codex → agy` → `codex agy`); only a value with no valid provider falls back to the default. Phrases that set strategy or effort ("with both reviewers", "outside at max") still map onto the duet tuple; field 2 is the default effort for outside providers.
 
-**One dispatch.** `bin/koji-leg` makes every outside call, with the same line; only `X` (the stem of the call's files), the kind and the prompt differ:
+**One dispatch.** `bin/koji-leg` makes every outside call of the step scripts, with the same line (the arbiters, `bin/koji-arbiter` and `duet-plan/references/judge.md`, use it themselves); only `X` (the stem of the call's files), the kind and the prompt differ:
 
 ```bash
 "$KB/koji-outside-exec" "$TIMEOUT" "$EFFORT" "$ROOT" "$X.provider" --expect <kind> < "$X.prompt" > "$X.raw" 2> "$X.err"

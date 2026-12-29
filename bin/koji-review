@@ -197,7 +197,7 @@ fi
 DIFF_LINES=$(wc -l < "$DIFF_FILE" | tr -d ' ')
 RECORD_BASE="${BASE:-HEAD}"
 [ "$STAGED" = "1" ] && RECORD_BASE="HEAD"
-printf 'root=%s\nbase=%s\nhead=%s\n' "$PROJECT_ROOT" "$BASE" "$HEAD_SHA" > "$RUN_DIR/scope" || exit 1   # the later steps read it
+printf 'by=koji-review\nroot=%s\nbase=%s\nhead=%s\n' "$PROJECT_ROOT" "$BASE" "$HEAD_SHA" > "$RUN_DIR/scope" || exit 1   # the later steps read it
 "$KB"/koji-run-record start "$RUN_DIR" --skill duet-review --base "$RECORD_BASE" --setup "$RUN_DIR/duet-setup" --setup-source "$SETUP_SOURCE" --review-state "$REVIEW_STATE" ${PARENT:+--parent "$PARENT"} || exit 1
 echo "Diff: $DIFF_LINES lines, $((($(wc -c < "$DIFF_FILE") + 999) / 1000)) KB → $DIFF_FILE"
 
@@ -458,6 +458,7 @@ echo "First-pass verdict: $VERDICT  (cross_review_required=$CROSS_REQUIRED)"
 }
 
 step_cross() {
+( _verdict_stands > /dev/null ) && { echo "No cross-review is owed — next: apply-check"; exit 0; }
 [ -s "$RUN_DIR/diff.patch" ] || { echo "ERROR: $RUN_DIR/diff.patch is missing or empty — not building a cross-review of nothing"; exit 1; }
 TUPLE=$(head -n1 "$RUN_DIR/duet-setup")
 AGENT=$("$KB"/koji-duet-setup field "$TUPLE" 3) || exit 1

@@ -217,7 +217,7 @@ NO_FINAL_REVIEW="${NO_FINAL_REVIEW:-}"      # skip end-of-run /duet-review (Step
 [ "$NO_FINAL_REVIEW" != 1 ] || : > "$RUN_DIR/no-final-review" || exit 1
 [ "${NO_PROMISE_AUDIT:-}" != 1 ] || : > "$RUN_DIR/no-promise-audit" || exit 1
 printf '%s %s\n' "${QUOTA_BACKOFF:-900}" "${QUOTA_MAX_WAITS:-20}" > "$RUN_DIR/quota" || exit 1
-printf 'root=%s\nbase=%s\nplan=%s\n' "$PROJECT_ROOT" "$START_SHA" "$PLAN_FILE" > "$RUN_DIR/scope" || exit 1
+printf 'by=koji-gate\nroot=%s\nbase=%s\nplan=%s\n' "$PROJECT_ROOT" "$START_SHA" "$PLAN_FILE" > "$RUN_DIR/scope" || exit 1
 ARBITER=$("$KDS" resolve "$TUPLE" arbiter) || exit 1   # CLI effort model seconds; the lead has no deadline
 case "$ARBITER" in "lead "*) ARBITER="${ARBITER% *}" ;; *) ARBITER="${ARBITER}s" ;; esac
 echo "Start SHA: $START_SHA | Run dir: $RUN_DIR | Retries/gate: $RETRIES | Duet setup: $("$KDS" summary "$RUN_DIR/duet-setup")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended") | Arbiter: $ARBITER | Gate legs: $(printf '%s\n' "$LEGS" | tr '\n' ' ')| Plan gate markers: $(grep -c '<!-- gate:' "$PLAN_FILE")"
@@ -651,7 +651,8 @@ PY
       read -r TREE _ < "$TREE_REC"
       PREV_GATE_SHA=$(git -C "$PROJECT_ROOT" commit-tree "$TREE" -p "$SEGMENT_START_SHA" -m "duet-impl: gate $gate_name snapshot")
       printf '%s\n' "$PREV_GATE_SHA" > "$RUN_DIR/gate-${gate_id}-snapshot.txt"   # durable: the next gate's SEGMENT_START_SHA
-      exit 0   # → the next segment
+      case "$gate_id" in final-fixes-*) echo "Next: \"$KB/koji-final\" open \"$RUN_DIR\"" ;; *) echo "Next: segment, for the next part of the plan" ;; esac
+      exit 0
     elif "$KB"/koji-loop next "$RUN_DIR" "gate-$gate_id" >/dev/null; then
       # Spend one attempt on a re-review of the same kind: a fix review keeps its
       # base and its earlier findings.

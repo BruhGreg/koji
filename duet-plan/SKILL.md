@@ -81,7 +81,7 @@ Who critiques, at what effort, on which model is decided **at the start of this 
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan start "<EFFECTIVE tuple>" "<topic>"
 ```
 
-Put the variables of the request before the command: `ROUNDS`, `SLUG`, `KEEP=1`, `SEED_PLAN`, `UNATTENDED=1`, `SETUP_RUN_ONLY=1` (the owner said "this run only" or "do not save"). A seeded run without a goal of its own takes an empty topic: the plan's heading fills it. The step checks and saves the setup, keeps the machine awake until Step 5, and prints `RUN_DIR=<folder>` and what comes next. Every later step takes that folder and does the same: **show its lines to the user, then do what it prints.** Exit 78 or 79 of any step stops the run; never substitute a reviewer for it.
+Put the variables of the request before the command: `ROUNDS`, `SLUG`, `KEEP=1`, `SEED_PLAN`, `UNATTENDED=1`, `SETUP_RUN_ONLY=1` (the owner said "this run only" or "do not save"). A seeded run without a goal of its own takes an empty topic: the plan's heading fills it. The step checks and saves the setup, keeps the machine awake until Step 5, and prints `RUN_DIR=<folder>` and what comes next. Every later step takes that folder (write it in for `$RUN_DIR`) and does the same: **show its lines to the user, then do what it prints.** Exit 78 or 79 of any step stops the run; never substitute a reviewer for it.
 
 ## Step 2 — Dialogue loop (every call in the background)
 

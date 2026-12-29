@@ -48,7 +48,7 @@ test_two_agrees_lock_the_finding() {
   local v; for v in claude outside; do assert_file_contains "PROPOSED RESOLUTION: one port for each" "$R/finding-1-r1-$v.md.prompt"; assert_file_contains "VERDICT: DISAGREE" "$R/finding-1-r1-$v.md.prompt"; done
   _step tally; assert_contains "outside: it does not run and has no vote" "$OUT"; assert_contains "lead: no reply yet" "$OUT"; assert_not_contains LOCKED "$OUT"
   _step call outside; assert_contains "outside = OK" "$OUT"; assert_file_contains "--expect verdict" "$TMP/calls"; _step tally; assert_not_contains "outside:" "$OUT"; assert_not_contains LOCKED "$OUT" "one vote never locks"
-  _ours finding-1-r1 AGREE; _step tally; assert_exit 0 "$RC"; assert_contains "votes: claude (lead) and agy (outside)" "$OUT"; assert_contains "consensus: both AGREE" "$OUT"; assert_contains "LOCKED: finding 1, in round 1" "$OUT"
+  _ours finding-1-r1 AGREE; _step tally; assert_exit 0 "$RC"; assert_contains "votes: claude (lead) and agy (outside)" "$OUT"; assert_contains "consensus: both AGREE" "$OUT"; assert_contains "LOCKED: finding 1, in round 1" "$OUT"; assert_contains "PROPOSED RESOLUTION: one port for each" "$OUT" "what both voted on"
   _step call outside; assert_eq 1 "$(_calls outside)" "again: no second call"; _step call lead; assert_exit 79 "$RC" "an Agent call"
   _ask "a second one"; assert_eq 2 "$(cat "$R/finding-n")"; assert_file_contains "VERDICT: AGREE" "$R/finding-1-r1-claude.md" "vote 1 is untouched"; [ -s "$R/finding-2-r1-outside.md.prompt" ]; assert_exit 0 $?
   echo "codex xhigh — ok" > "$R/finding-2-r1-outside.md.provider"
@@ -92,7 +92,7 @@ test_no_call_starts_before_both_prompts_are_there() {
   # A late notification: the new round has no prompts yet, so no call can be ordered or made.
   _step tally; assert_exit 1 "$RC"; assert_contains "run ask" "$OUT"; assert_not_contains "Start it now" "$OUT"; _step call outside; assert_exit 1 "$RC"; assert_eq 1 "$(_calls outside)"
   # A step that stopped after it froze the text: the text it froze is the one that both voices get.
-  _new; _step open; printf 'FINDING: x\nPROPOSED RESOLUTION: one\n' > "$R/finding-1-r1.ask.sent"; printf 'FINDING: x\nPROPOSED RESOLUTION: two\n' > "$R/finding-1-r1.ask"; _step ask; assert_exit 0 "$RC" "$OUT"
+  _new; _step open; printf 'FINDING: x\nPROPOSED RESOLUTION: one\n' > "$R/finding-1-r1.ask.sent"; printf 'FINDING: x\nPROPOSED RESOLUTION: two\n' > "$R/finding-1-r1.ask"; _step ask; assert_exit 0 "$RC" "$OUT"; assert_contains "votes on the first text" "$OUT"
   local v; for v in claude outside; do assert_file_contains "RESOLUTION: one" "$R/finding-1-r1-$v.md.prompt"; done
 }
 
@@ -123,6 +123,7 @@ test_a_refused_lead_vote_is_not_sent_again() {
 test_under_another_lead_the_two_votes_are_two_files() {
   local lead marker; for lead in codex agy; do
     marker=CODEX_THREAD_ID=t1; [ $lead = codex ] || marker=ANTIGRAVITY_CONVERSATION_ID=c1; export "${marker?}"
+    [ $lead = codex ] || KOJI_STATE_DIR="$TMP/state" "$KOJI/bin/koji-lead" set gemini 2>/dev/null
     _new; _ask; assert_contains 'call "'"$R"'" lead' "$OUT" "$lead"; assert_not_contains "agent general-purpose" "$OUT"
     _step call lead; assert_contains "lead = OK" "$OUT"; _step tally; assert_not_contains LOCKED "$OUT" "$lead: one vote"; _step call outside; _step tally; assert_contains "votes: $lead (lead) and agy (outside)" "$OUT"; assert_contains LOCKED "$OUT" "$lead"
     [ -f "$R/finding-1-r1-$lead.md" ] && [ -f "$R/finding-1-r1-outside.md" ]; assert_exit 0 $? "$lead: two files"

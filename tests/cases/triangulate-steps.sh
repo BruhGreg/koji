@@ -149,3 +149,16 @@ test_finish_names_the_voices_and_keeps_what_was_asked_for() {
   _start; _step call outside; _lead_says 1 x; _step finish; assert_contains "round 1 outside voice: codex xhigh" "$OUT"; assert_contains "koji cleanup:" "$OUT"; [ ! -e "$R" ]; assert_exit 0 $? "$OUT"
   local v; for v in KEEP=1 UNATTENDED=1; do _start $v; _step finish; assert_contains "Process artifacts kept at: $R" "$OUT" "$v"; [ -f "$R/koji-done" ]; assert_exit 0 $? "$v"; done
 }
+
+test_a_run_of_another_skill_is_left_alone() {
+  local s; _start; printf 'by=koji-gate\nroot=%s\nbase=x\nplan=p.md\n' "$TMP/proj" > "$R/scope"
+  for s in finish check; do _step $s; assert_exit 1 "$RC" "$s"; assert_contains "is a run of koji-gate, not of koji-triangulate" "$OUT"; done
+  [ -d "$R" ] && [ ! -e "$R/koji-done" ]; assert_exit 0 $? "nothing is marked or removed"
+  for s in koji-plan koji-plan-votes; do RC=0; OUT=$("$TMP/k/bin/$s" finish "$R" 2>&1) || RC=$?; assert_exit 1 "$RC" "$s finish: $OUT"; done
+  RC=0; OUT=$("$TMP/k/bin/koji-final" cleanup "$R" 2>&1) || RC=$?; assert_not_contains "is a run of" "$OUT" "the two scripts of /duet-impl share a run"
+}
+
+test_a_lead_that_koji_cannot_place_starts_nothing() {
+  export ANTIGRAVITY_CONVERSATION_ID=c-none; _start; unset ANTIGRAVITY_CONVERSATION_ID
+  assert_exit 1 "$RC" "$OUT"; assert_contains "koji-lead\" set gemini" "$OUT"; assert_eq "" "$R" "no run folder that no one could go on with"; assert_eq "" "$(ls "$TMP/t")"
+}

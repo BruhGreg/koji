@@ -535,8 +535,8 @@ test_a_run_that_was_reopened_before_the_copy_is_not_marked_as_kept() {
 test_an_extra_file_outlives_a_refresh_that_stopped_before_its_list() {
   local d; _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _rk plan; d="$P/$(cat "$TMP/out")"; echo x > "$TMP/notes.txt"
   # The refresh has moved every file and stops before it seals the list.
-  sed 's/^    seal(old, known, had + extras)$/    sys.exit(9)/' "$RK" > "$KOJI/bin/koji-run-keep.cut"; grep -q 'sys.exit(9)' "$KOJI/bin/koji-run-keep.cut"; assert_exit 0 $?
-  chmod +x "$KOJI/bin/koji-run-keep.cut"; ( cd "$P" && "$KOJI/bin/koji-run-keep.cut" "$R" plan "$TMP/notes.txt" ) > /dev/null 2>&1; rm "$KOJI/bin/koji-run-keep.cut"
+  _koji_tree "$TMP/k" koji-run-keep; sed 's/^    seal(old, known, had + extras)$/    sys.exit(9)/' "$RK" > "$TMP/k/bin/koji-run-keep"; grep -q 'sys.exit(9)' "$TMP/k/bin/koji-run-keep"; assert_exit 0 $?
+  chmod +x "$TMP/k/bin/koji-run-keep"; ( cd "$P" && "$TMP/k/bin/koji-run-keep" "$R" plan "$TMP/notes.txt" ) > /dev/null 2>&1
   assert_eq x "$(cat "$d/notes.txt")"; assert_file_contains pending "$d/.koji-keep-files"
   _rk plan; assert_eq "$d" "$P/$(cat "$TMP/out")" "$(cat "$TMP/err")"; assert_eq x "$(cat "$d/notes.txt" 2>/dev/null)" "the next finish does not name it"; _rk plan; assert_eq x "$(cat "$d/notes.txt" 2>/dev/null)"
 }

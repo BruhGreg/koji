@@ -40,6 +40,7 @@ step_left() {
 LEFT=$("$KB"/koji-slices left "$RUN_DIR") || exit 1
 [ -z "$LEFT" ] || { printf 'STOP: built ahead and not landed (references/parallel-slices.md):\n%s\n' "$LEFT"; exit 1; }
 git add -A || exit 1   # one staging point; /wrap commits the staged tree later
+if [ -e "$RUN_DIR/no-final-review" ]; then echo "Everything is staged — next: Step 4, no final review in this run"; else echo "Everything is staged — next: audit"; fi
 }
 
 step_audit() {
@@ -180,6 +181,7 @@ print('GATE-OPEN' if (req and not done) else 'OK')
       exit 1
     fi
   fi
+  echo "The final review has ended, on the tree that bind froze — next: fix-round"
 fi
 }
 

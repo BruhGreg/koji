@@ -16,3 +16,22 @@ test_agent_leads_doc_waits_in_the_same_call() {
   assert_file_contains 'Bash `run_in_background`' "$KOJI/references/agent-leads.md"
   assert_file_contains '~/.agents/skills' "$KOJI/references/agent-leads.md"
 }
+
+# The block that a Codex or agy lead runs for its own reviewers, as the document has it.
+test_the_lead_s_own_calls_publish_only_after_the_wait() {
+  local block="$TMP/block" pid; mkdir -p "$TMP/k/bin"
+  cat > "$TMP/k/bin/koji-lead-exec" <<SH
+#!/usr/bin/env bash
+P=\$(cat); while [ -e "$TMP/hold-\$P" ]; do sleep 0.1; done; echo "reply to \$P"; [ "\$P" != bad ]
+SH
+  chmod +x "$TMP/k/bin/koji-lead-exec"
+  sed -n '/^  OUTS=()$/,/^  ```$/p' "$KOJI/references/agent-leads.md" | sed '$d; s/^  //' | sed "s|in \"<effort> <prompt file>\" \"<effort> <prompt file>\"; do|in \"high $TMP/a.prompt\" \"high $TMP/b.prompt\"; do|" > "$block"
+  assert_file_contains "$TMP/b.prompt" "$block"; printf a > "$TMP/a.prompt"; printf bad > "$TMP/b.prompt"
+  KOJI_SKILLS="$TMP/k" PROJECT_ROOT="$TMP" bash "$block"
+  assert_eq "reply to a/0/reply to bad/1" "$(cat "$TMP/a.out")/$(cat "$TMP/a.out.exit")/$(cat "$TMP/b.out")/$(cat "$TMP/b.out.exit")"
+  # The waiting shell is killed: its jobs end later, and their replies replace nothing.
+  : > "$TMP/hold-a"; ( KOJI_SKILLS="$TMP/k" PROJECT_ROOT="$TMP" exec bash "$block" ) & pid=$!
+  while [ -e "$TMP/a.out.exit" ]; do sleep 0.1; done; sleep 0.3; kill -9 $pid; wait $pid 2>/dev/null
+  echo later > "$TMP/a.out"; echo 79 > "$TMP/a.out.exit"; rm "$TMP/hold-a"; while [ ! -e "$TMP/a.out.exit.$pid" ]; do sleep 0.1; done
+  assert_eq "later 79" "$(cat "$TMP/a.out") $(cat "$TMP/a.out.exit")"
+}
