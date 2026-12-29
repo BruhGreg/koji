@@ -56,13 +56,15 @@ test_the_second_finish_of_a_run_refreshes_its_folder() {
   _rk plan --review-dir "$TMP/rv"; local rel d; rel="$(cat "$TMP/out")"; d="$P/$rel"
   [ -n "$rel" ] && [ ! -e "$d/.koji-keep-refreshed" ] && _ok || _fail "one finish is no refresh"
   echo mine > "$d/my-note.md"; rm "$R/final-lows-1.txt" "$TMP/rv/codex.provider"; echo 'record second' > "$R/final-result"
-  mv "$R/final-fixes.md" "$R/verdict-history/replaced-1/"; echo '{"verdict":"PASS","n":2}' > "$TMP/rv/verdict.json"
-  _rk another-slug --review-dir "$TMP/rv"
+  mv "$R/final-fixes.md" "$R/verdict-history/replaced-1/"; mkdir -p "$TMP/rv2/verdict-history"; echo '{"verdict":"PASS","n":2}' > "$TMP/rv2/verdict.json"
+  _rk another-slug --review-dir "$TMP/rv" --review-dir "$TMP/rv2"
   assert_eq "$rel" "$(cat "$TMP/out")" "found by the run, not by the name"; assert_eq "$rel" "$(cat "$R/kept-dir")"
   assert_file_contains "record second" "$d/final-result"; assert_file_contains '"n":2' "$d/review/verdict.json"
+  assert_file_contains '"n":1' "$d/review-1/verdict.json" "the first review of the run is kept too"
   [ -e "$d/.koji-keep-refreshed" ] && [ -e "$d/.koji-keep-complete" ] && [ -e "$d/my-note.md" ] && _ok || _fail "marks, and the owner's own file"
   [ ! -e "$d/final-lows-1.txt" ] && [ ! -e "$d/final-fixes.md" ] && [ ! -e "$d/review/codex.provider" ] && _ok || _fail "an old record of the run stayed"
   assert_file_contains "record final-fixes.md" "$d/verdict-history/replaced-1/final-fixes.md"
+  ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>&1; [ -d "$d" ] && _ok || _fail "prune took a refreshed run"
   # A copy that fails leaves the folder without its complete mark, and no licence to delete the run.
   _rk plan "$TMP/missing"; [ ! -e "$d/.koji-keep-complete" ] && [ ! -e "$R/kept-dir" ] && _ok || _fail "a partial refresh"
   # Another run, no run_id, or a link inside the folder: a folder of its own.

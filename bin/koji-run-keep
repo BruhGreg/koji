@@ -2,7 +2,7 @@
 # koji-run-keep — keep a /duet-impl run's small records where the plan can link to them,
 # and safely list or retire completed+merged kept runs.
 #
-#   koji-run-keep <run_dir> <plan-slug> [--review-dir <dir>] [extra file ...]
+#   koji-run-keep <run_dir> <plan-slug> [--review-dir <dir>]... [extra file ...]
 #   koji-run-keep prune [--apply]
 #
 # Copies the run's record files (deferred-findings.md, final-fixes.md,
@@ -11,7 +11,8 @@
 # run-record.json, applied.json, run-notes.md, walk, final-open-*.json,
 # arbiter-*.json, final-lows-*.txt, gate-*-verdict.json, gate-*-backend.txt,
 # gate-*-receipts.json, work-*.md, verdict-history/*, work/*.md), the embedded
-# review dir's records into review/ (when --review-dir is given), and any extra
+# review dir's records into review/ (when --review-dir is given; of several, the last one,
+# and the earlier ones into review-1/, review-2/, ...), and any extra
 # files given into $DOCS_PATH/runs/<YYYY-MM-DD>-duet-impl-<slug>/ (a taken name
 # gets -2, -3, ...; the slug is cut to [a-z0-9-]). Prints that folder, relative
 # to the checkout, and writes it to <run_dir>/kept-dir plus .koji-keep-complete
@@ -227,7 +228,15 @@ PY
       if [ "$(_dev "$D")" != "$DV1" ] || [ "$(_ino "$D")" != "$IN1" ]; then
         SKIP_N=$((SKIP_N + 1)); continue
       fi
-      if rm -rf -- "$D" 2>/dev/null && [ ! -e "$D" ]; then
+      # Take the folder off its name first: a refresh that starts now finds nothing to write to.
+      # One that marked the folder before the move is seen here, and the folder goes back.
+      GONE="$RUNS/.retired-$$-$(basename "$D")"
+      if [ -e "$GONE" ] || ! mv "$D" "$GONE" 2>/dev/null; then SKIP_N=$((SKIP_N + 1)); continue; fi
+      if [ -e "$GONE/.koji-keep-refreshed" ] || [ ! -f "$GONE/.koji-keep-complete" ]; then
+        mv "$GONE" "$D" 2>/dev/null || echo "koji-run-keep: kept in $GONE" >&2
+        SKIP_N=$((SKIP_N + 1)); continue
+      fi
+      if rm -rf -- "$GONE" 2>/dev/null && [ ! -e "$GONE" ]; then
         RET_N=$((RET_N + 1)); RET_KB=$((RET_KB + KB))
       else
         SKIP_N=$((SKIP_N + 1))
@@ -253,18 +262,18 @@ PY
 fi
 
 # ---- copy mode ---------------------------------------------------------------
-USAGE="usage: koji-run-keep <run_dir> <plan-slug> [--review-dir <dir>] [extra file ...]"
+USAGE="usage: koji-run-keep <run_dir> <plan-slug> [--review-dir <dir>]... [extra file ...]"
 [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
 RUN="$1"; SLUG_IN="$2"; shift 2
 [ -d "$RUN" ] || { echo "$USAGE" >&2; echo "koji-run-keep: no such run dir: $RUN" >&2; exit 2; }
 
-REVIEW_DIR=""
+REVIEW_DIRS=()
 EXTRAS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --review-dir)
       [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
-      REVIEW_DIR="$2"; shift 2 ;;
+      REVIEW_DIRS+=("$2"); shift 2 ;;
     *)
       EXTRAS+=("$1"); shift ;;
   esac
@@ -347,7 +356,7 @@ if [ -n "$OLD" ] && git -C "$PROJECT_ROOT" check-ignore -q -- "$RUNS/$OLD/final-
   DEST="$RUNS/$OLD"
   { : > "$DEST/.koji-keep-refreshed" && rm -f "$DEST/.koji-keep-complete"; } || skip "cannot refresh $DEST"
   for f in "${NAMED[@]}" verdict.json; do rm -f "$DEST/$f" || skip "cannot refresh $DEST"; done
-  for f in "$DEST"/final-open-*.json "$DEST"/arbiter-*.json "$DEST"/final-lows-*.txt "$DEST"/gate-*-verdict.json \
+  for f in "$DEST"/review/verdict-history/* "$DEST"/final-open-*.json "$DEST"/arbiter-*.json "$DEST"/final-lows-*.txt "$DEST"/gate-*-verdict.json \
            "$DEST"/gate-*-backend.txt "$DEST"/gate-*-receipts.json "$DEST"/gate-*-consult-*.json "$DEST"/gate-*-consult-*.failed \
            "$DEST"/review/*.json "$DEST"/review/*.provider "$DEST"/review/duet-setup "$DEST"/review/exclude-families \
            "$DEST"/review/known-issues.md "$DEST"/review/rules.md; do
@@ -424,26 +433,32 @@ if [ -d "$RUN/work" ] && [ ! -L "$RUN/work" ]; then
 fi
 
 # Preserve embedded /duet-review records under review/ under the same complete-copy licence.
-if [ -n "$REVIEW_DIR" ]; then
-  if [ ! -d "$REVIEW_DIR" ] || [ -L "$REVIEW_DIR" ]; then
-    echo "koji-run-keep: review dir not found or symlink: $REVIEW_DIR" >&2
-    FAILED=$((FAILED + 1))
-  else
-    for f in verdict.json applied.json run-record.json duet-setup exclude-families known-issues.md rules.md; do
-      keep_into "$REVIEW_DIR/$f" "$DEST/review"
-    done
-    for g in "$REVIEW_DIR"/*.provider "$REVIEW_DIR"/*.meta.json; do
-      [ -e "$g" ] || continue
-      keep_into "$g" "$DEST/review"
-    done
-    if [ -d "$REVIEW_DIR/verdict-history" ] && [ ! -L "$REVIEW_DIR/verdict-history" ]; then
-      for g in "$REVIEW_DIR"/verdict-history/*; do
-        [ -e "$g" ] || continue
-        keep_into "$g" "$DEST/review/verdict-history"
-      done
-    fi
+keep_review() {   # keep_review <review dir> <dest dir>
+  local f g
+  if [ ! -d "$1" ] || [ -L "$1" ]; then
+    echo "koji-run-keep: review dir not found or symlink: $1" >&2
+    FAILED=$((FAILED + 1)); return 0
   fi
-fi
+  for f in verdict.json applied.json run-record.json duet-setup exclude-families known-issues.md rules.md; do
+    keep_into "$1/$f" "$2"
+  done
+  for g in "$1"/*.provider "$1"/*.meta.json; do
+    [ -e "$g" ] || continue
+    keep_into "$g" "$2"
+  done
+  if [ -d "$1/verdict-history" ] && [ ! -L "$1/verdict-history" ]; then
+    for g in "$1"/verdict-history/*; do
+      [ -e "$g" ] || continue
+      keep_into "$g" "$2/verdict-history"
+    done
+  fi
+}
+N=0
+while [ "$N" -lt "${#REVIEW_DIRS[@]}" ]; do
+  if [ $((N + 1)) = "${#REVIEW_DIRS[@]}" ]; then keep_review "${REVIEW_DIRS[$N]}" "$DEST/review"
+  else keep_review "${REVIEW_DIRS[$N]}" "$DEST/review-$((N + 1))"; fi
+  N=$((N + 1))
+done
 
 if [ "${#EXTRAS[@]}" -gt 0 ]; then
   for f in "${EXTRAS[@]}"; do   # an extra file was asked for by name: a missing one is a failed copy
