@@ -266,7 +266,7 @@ fixrev = p('findings-%s-attempt-0.json')
 if unreviewed:
     items.append({'severity': 'high', 'file': 'final fixes %d' % n, 'line': 0, 'category': 'unreviewed',
                   'description': 'The fixes are not verified: %s. They are listed in %s.' % (unreviewed, p('gate-%s-attempt-0.prior.json'))})
-if os.path.exists(fixrev):   # the review of the fixes: its HIGHs past the consult (a gate from before 0.13.0: its mediums too)
+if os.path.exists(fixrev):   # the review of the fixes: its HIGHs past the consult
     items += hm(fixrev)
 if os.path.exists(p('gate-%s-attempt-0-verdict.json')):   # its mediums; never its HIGHs, which the consult may have withdrawn
     items += json.load(open(p('gate-%s-attempt-0-verdict.json'))).get('medium', [])

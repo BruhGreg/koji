@@ -159,6 +159,13 @@ test_e2e_receipts_verdicts_and_blocking_gate_lifecycle() {
   assert_file_contains "preserved existing BLOCKED status" "$TMP/s3c.out"
   assert_eq "BLOCKED (gate core)" "$(cat "$RUN/final-result")" "Step 3c never overwrites BLOCKED"
 
+  # A blocked run takes no more work. (The rest of this case is about other runs.)
+  _gate_step "$TMP/s2b.sh" segment '"$gate_name"'
+  RC=0
+  ( cd "$REPO" && env KOJI="$KOJI" KOJI_LEAD_FAMILY=claude RUN_DIR="$RUN" gate_name=more bash "$TMP/s2b.sh" ) > "$TMP/s2b.out" 2>&1 || RC=$?
+  assert_exit 1 "$RC"; assert_file_contains "the run ended as BLOCKED" "$TMP/s2b.out"
+  rm "$RUN/final-result"
+
   # Blocking marker with regex punctuation (parentheses/brackets) detected cleanly by real cut Step 2b block! (Claude #1 + Codex H6)
   printf '\n<!-- gate: API (v2) blocking -->\n' >> "$PLAN"
   _gate_step "$TMP/s2b.sh" segment '"$gate_name"'

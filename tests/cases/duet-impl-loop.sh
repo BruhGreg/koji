@@ -47,6 +47,12 @@ _run() {   # _run <script> [VAR=value ...] — the block's inputs, as an agent r
     cd "$P" && bash "$script" ) > "$TMP/out" 2>&1 || RC=$?
 }
 
+# What merge writes beside the findings of an attempt: the verdict, here with their mediums.
+_merged() {   # _merged <gate id> [attempt]
+  python3 -c 'import json,sys; json.dump({"verdict":"PASS","reviewers":["codex"],"yield":{},"low":[],"medium":[f for f in json.load(open(sys.argv[1])) if f["severity"]=="medium"]}, open(sys.argv[2],"w"))' \
+    "$TMP/run/findings-$1-attempt-${2:-0}.json" "$TMP/run/gate-$1-attempt-${2:-0}-verdict.json"
+}
+
 test_gate_retry_writes_the_fix_review_inputs() {
   _repo; _cut "### 2d. Decide PASS / FIX / DEFER" 1 "$TMP/2d.sh"
   printf 'line two\n' >> "$P/a.txt"
@@ -54,6 +60,7 @@ test_gate_retry_writes_the_fix_review_inputs() {
   "$KL" start "$TMP/run" gate-g1 gate 1
   printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"
   printf '[{"severity":"high","file":"a.txt","line":2,"category":"bug","description":"line two is wrong"},{"severity":"medium","file":"a.txt","line":1,"category":"perf","description":"not fixed"},{"severity":"medium","file":"a.txt","line":1,"category":"style","description":"a comment with history"}]' > "$TMP/run/findings-g1-attempt-0.json"
+  _run "$TMP/2d.sh"; assert_exit 1 "$RC"; assert_file_contains "has no merged review" "$TMP/out" "a list with no verdict is not a review"; _merged g1
   _run "$TMP/2d.sh"
   assert_file_contains "attempting fix (retry 1/1)" "$TMP/out"
   assert_file_contains "gate-g1-attempt-1.prior.json" "$TMP/out" "the echo names the list to fix"
@@ -65,6 +72,7 @@ test_gate_retry_writes_the_fix_review_inputs() {
   # attempt 1 still finds a HIGH: the budget is spent
   printf 'codex\n' > "$TMP/run/gate-g1-attempt-1-backend.txt"
   cp "$TMP/run/findings-g1-attempt-0.json" "$TMP/run/findings-g1-attempt-1.json"
+  _merged g1 1
   _run "$TMP/2d.sh"
   assert_file_contains "retry budget exhausted, consulting" "$TMP/out"
 }
@@ -208,7 +216,7 @@ test_a_gate_and_the_arbiter_stop_on_an_edited_setup() {
   _run "$TMP/2c.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_file_contains "legs = claude | setup: Claude reviews, outside voice confirms" "$TMP/out"
   # The lead found nothing. With the edited strategy the gate would pass with no outside confirm.
-  echo '[]' > "$TMP/run/findings-g1-attempt-0-claude.json"; echo '[]' > "$TMP/run/findings-g1-attempt-0.json"
+  echo '[]' > "$TMP/run/findings-g1-attempt-0-claude.json"; echo '[]' > "$TMP/run/findings-g1-attempt-0.json"; _merged g1
   cp "$TMP/run/duet-setup" "$TMP/setup"; printf 'codex|high|high|inherit|one|auto\n' > "$TMP/run/duet-setup"
   _run "$TMP/2d.sh"; assert_exit 1 "$RC"; assert_file_contains "setup changed (recorded: claude-then-codex|" "$TMP/out"; assert_file_not_contains "PASS" "$TMP/out"
   _run "$TMP/2c.sh"; assert_exit 1 "$RC"; assert_file_contains "setup changed" "$TMP/out"
@@ -478,7 +486,7 @@ test_a_gate_passes_only_with_the_checks_it_froze() {
   _run "$TMP/2c.sh" GATE_CHECK_CMD=true GATE_CHECK_NAME=unit
   assert_eq unit "$(cat "$TMP/run/gate-g1-attempt-0.checks")"
   assert_file_contains "receipts clean (1 check(s) passed" "$TMP/out"
-  printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"
+  printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"; _merged g1
   mv "$TMP/run/gate-g1-receipts.json" "$TMP/kept"
   _run "$TMP/2d.sh"
   assert_file_contains "receipt check failed" "$TMP/out" "no result of a frozen check: no pass"
@@ -658,6 +666,7 @@ test_fix_list_reads_the_verdict_and_the_claude_archive() {
   printf '[{"severity":"high","file":"a.txt","line":1,"category":"bug","description":"h1"},{"severity":"medium","file":"a.txt","line":3,"category":"style","description":"codex saw it"}]' > "$TMP/run/findings-g1-attempt-0.json"
   printf '[{"severity":"medium","file":"a.txt","line":3,"category":"style","description":"claude saw it"},{"severity":"medium","file":"a.txt","line":5,"category":"style","description":"only claude"}]' \
     > "$TMP/run/findings-g1-attempt-0-claude.json"
+  _merged g1
   _run "$TMP/2d.sh"
   assert_eq 3 "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$TMP/run/gate-g1-attempt-1.prior.json")" "h1, a.txt:3 once, a.txt:5"
   assert_file_contains "only claude" "$TMP/run/gate-g1-attempt-1.prior.json"
@@ -1000,17 +1009,6 @@ PY
   assert_file_contains "next: decide" "$TMP/out" "the second pass finds every cross leg"
 }
 
-test_the_merge_sends_an_attempt_from_0_12_to_a_fresh_2c() {
-  _repo; _cut "$C2" 6 "$TMP/merge.sh"
-  printf 'codex|high|high|inherit|one|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
-  printf 'codex\n' > "$(_g backend.txt)"; printf '[%s]' "$(_f high 1 bug)" > "$TMP/run/findings-g1-attempt-0.json"
-  _run "$TMP/merge.sh" attempt=0
-  assert_file_contains "an attempt from before 0.13.0 — start a fresh attempt with prepare" "$TMP/out" "0.12 wrote \$FINDINGS and no verdict"
-  printf 'both:claude-only\n' > "$(_g backend.txt)"
-  _run "$TMP/merge.sh" attempt=0
-  assert_file_contains "a record from before 0.13.0 — start a fresh attempt with prepare" "$TMP/out"
-}
-
 test_one_unavailable_leg_leaves_the_verdict_to_the_others() {
   _repo; _cut "$C2" 6 "$TMP/merge.sh"
   "$KL" start "$TMP/run" gate-g1 gate 1
@@ -1211,9 +1209,6 @@ test_the_consult_asks_each_family_in_agreed_by() {
   _repo; _fk; _cut "$D2" 3 "$TMP/ask.sh"; _cut "$D2" 4 "$TMP/consult.sh"; _cut "$D2" 5 "$TMP/kcollect.sh"
   "$KL" start "$TMP/run" gate-g1 gate 0
   printf '[%s,%s,%s]' "$(_f high 1 bug agy,codex)" "$(_f high 2 race claude)" "$(_f high 3 leak)" > "$TMP/run/findings-g1-attempt-0.json"
-  _run "$TMP/ask.sh" attempt=0
-  assert_file_contains "no family to ask" "$TMP/out" "no 0.13 verdict (an attempt from 0.12, roles not families): the HIGHs stand"
-  printf '{"yield": {}}' > "$TMP/run/gate-g1-attempt-0-verdict.json"
   _run "$TMP/ask.sh" attempt=0
   assert_file_contains "consult: claude (lead) 1 HIGH(s), agy 1 HIGH(s), codex 1 HIGH(s)" "$TMP/out"
   assert_file_contains "bug at 1" "$(_g consult-ask-agy.json)"; assert_file_not_contains "race at 2" "$(_g consult-ask-agy.json)"
@@ -1459,7 +1454,7 @@ test_external_text_moves_with_a_fix_and_cannot_change_before_pass() {
   assert_file_contains "smoke-test" "$r/prompt-g1-attempt-0.txt"
   assert_file_not_contains "private-label" "$r/prompt-g1-attempt-0.txt"
   assert_file_contains "+first" "$r/prompt-g1-attempt-0.txt"
-  printf '[%s]' "$(_f high 1 bug)" > "$r/findings-g1-attempt-0.json"
+  printf '[%s]' "$(_f high 1 bug)" > "$r/findings-g1-attempt-0.json"; _merged g1
   _run "$TMP/2d.sh"
   assert_file_contains "attempting fix" "$TMP/out"
   printf 'fixed\n' > "$file"
@@ -1468,7 +1463,7 @@ test_external_text_moves_with_a_fix_and_cannot_change_before_pass() {
   assert_file_contains "-first" "$r/diff-g1-attempt-1.patch"
   assert_file_not_contains "-before" "$r/diff-g1-attempt-1.patch"
   assert_file_contains "+fixed" "$r/diff-g1-attempt-1.patch"
-  printf '[]\n' > "$r/findings-g1-attempt-1.json"
+  printf '[]\n' > "$r/findings-g1-attempt-1.json"; _merged g1 1
   printf 'concurrent\n' > "$file"
   _run "$TMP/2d.sh"
   assert_file_contains "extra files changed" "$TMP/out"
@@ -1484,7 +1479,7 @@ test_granted_consult_retry_uses_the_normal_fix_handoff() {
   echo '{"example":"old text"}' > "$g.extra"
   _after g1
   assert_file_contains 'once, then decide again before you edit' "$TMP/out"
-  "$KL" grant "$r" gate-g1 >/dev/null
+  "$KL" grant "$r" gate-g1 >/dev/null; _merged g1
   _run "$TMP/2d.sh"
   assert_file_contains 'attempting fix' "$TMP/out"
   assert_eq "$(cat "$g.extra")" "$(cat "$r/gate-g1-attempt-1.extra-base")" 'same reviewed external base'
@@ -1551,7 +1546,7 @@ test_gate_checks_of_the_config_get_one_receipt_each() {
   assert_file_contains "receipt g1 attempt 0 [false || exit 4]: failed (exit 4)" "$TMP/out"
   assert_eq 3 "$(grep -c '"listed": true' "$TMP/run/gate-g1-receipts.json")" "each is marked as a check of the list"
   assert_file_contains "receipt g1 attempt 0 [cat; cat <&3; echo ran >> ../ran]: passed" "$TMP/out"
-  printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"
+  printf 'codex\n' > "$TMP/run/gate-g1-attempt-0-backend.txt"; printf '[]' > "$TMP/run/findings-g1-attempt-0.json"; _merged g1
   _run "$TMP/2d.sh"
   assert_file_contains "receipt check failed" "$TMP/out" "a later pass does not hide the earlier failure"
   # The fix changes documentation only, but the segment still holds a.txt.
@@ -1724,7 +1719,7 @@ test_a_final_fix_round_stops_before_the_review_when_a_file_outside_the_project_c
   [ ! -e "$r/final-result" ] && [ ! -e "$r/keep" ]; assert_exit 0 $? "the lead can still undo it"
   echo reviewed > "$FILE"; _fx 2c; assert_exit 0 "$RC" "after the undo: $(cat "$TMP/out")"; [ -s "$r/prompt-final-fixes-1-attempt-0.txt" ]; assert_exit 0 $?
   # The review runs now. A change under it stops 2d, whatever the reviewers say.
-  echo '[]' > "$r/findings-final-fixes-1-attempt-0.json"; echo "a reviewer" > "$FILE"
+  echo '[]' > "$r/findings-final-fixes-1-attempt-0.json"; _merged final-fixes-1; echo "a reviewer" > "$FILE"
   _fx 2d; assert_exit 1 "$RC"; assert_file_contains "is not as the final review read it" "$TMP/out"; assert_file_not_contains "PASS" "$TMP/out"
   echo reviewed > "$FILE"; _fx 2d; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "PASS" "$TMP/out"
   # After it (a consult, the owner's time to decide): no arbiter is paid for, and no result is recorded.

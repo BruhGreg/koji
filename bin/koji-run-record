@@ -38,8 +38,8 @@ Subcommands:
                          Exit 2 and the PENDING line: another one does
   receipt <run_dir> <gate_id> --attempt <n> --tree <tree_file> --cmd <cmd> --exit <rc>
         [--check <name>] [--expected-tests] [--tests <n>] [--skips <n>]
-        [--required-skip <name>...] [--target <t>] [--selector <s>]
-        [--tool-ver <v>] [--bundle <path>] [--review-command <sanitized>] [--fix-id <id> --finding <fingerprint> ...]
+        [--required-skip <name>...] [--target <t>]
+        [--review-command <sanitized>] [--fix-id <id> --finding <fingerprint> ...]
   gate-check <run_dir> <gate_id> --attempt <n> --tree <tree_file> [--require <name>...]
   verdict <run_dir> <verdict_json> [--diff <patch>] [--tree <tree_file>]
         [--gate <id>] [--attempt <n>] [--stage <prelim|final|confirm>]
@@ -632,9 +632,6 @@ def cmd_receipt(args):
         "skips": args.skips,
         "required_skips": req_skips,
         "target": args.target,
-        "selector": args.selector,
-        "tool_version": args.tool_ver,
-        "result_bundle": args.bundle,
         "status": status,
         "reason": reason,
         "recorded_at": now_utc(),
@@ -1886,10 +1883,7 @@ def main():
     pr.add_argument("--skips", type=int)
     pr.add_argument("--required-skip", action="append")
     pr.add_argument("--target")
-    pr.add_argument("--selector")
     pr.add_argument("--listed", action="store_true", help="gate_checks in .koji.yaml asked for it")
-    pr.add_argument("--tool-ver")
-    pr.add_argument("--bundle")
     pr.add_argument("--review-command", help="command safe to share with reviewers")
     pr.add_argument("--fix-id")
     pr.add_argument("--finding", action="append")

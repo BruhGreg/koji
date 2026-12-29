@@ -298,8 +298,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
       \( -name "gate-${gate_id}-attempt-${attempt}-*" ! -name "*.provider.dispatch.json" ! -name "*.provider.[0-9]*.*" \) \
       -o -name "findings-${gate_id}-attempt-${attempt}-*" \
       -o -name "findings-${gate_id}-attempt-${attempt}.json" \
-      -o -name "codex-${gate_id}-attempt-${attempt}.*" \
-    \) -delete   # the last: 0.12's records
+    \) -delete
     # The tree this attempt reviews, frozen as a git tree object: koji-tree-snapshot
     # stages everything, untracked files included, into a TEMPORARY copy of the
     # index (yours is untouched), writes it as a tree, and the diff is built FROM
@@ -478,16 +477,12 @@ step_reply() {
 step_merge() {
 RECORD=$(head -n1 "$REC" 2>/dev/null); [ -n "$RECORD" ] || { echo "ERROR: $REC is missing or empty: this attempt has no legs — run prepare" >&2; exit 1; }
 case "$RECORD" in
-  both|both:*) echo "Gate $gate_name: a record from before 0.13.0 — start a fresh attempt with prepare"; exit 0 ;;
   claude+codex-confirm) LEGS=$(sed 1d "$REC")   # the confirm merges the outside slots only
     [ -n "$LEGS" ] || { echo "Gate $gate_name: the confirm is armed but not dispatched — run prepare"; exit 0; } ;;
   claude+codex-unavailable|codex-*-substituted)   # the lead decides; the outside legs that failed stay named
     LEGS=$(for L in outside agy codex claude; do [ "$L" = "$LEAD_CLI" ] || [ ! -f "$G-$L.unavailable" ] || echo "$L"; done; echo "$LEAD_CLI") ;;
   *) LEGS=$(cat "$REC") ;;
 esac
-if [ -f "$S.json" ] && [ ! -f "$V" ]; then   # 0.12 wrote $FINDINGS with no verdict; a 0.13 merge writes $V first
-  echo "Gate $gate_name: an attempt from before 0.13.0 — start a fresh attempt with prepare"; exit 0
-fi
 [ ! -f "$G-cross.legs" ] || _none_refused cross < "$G-cross.legs"
 if _out <<< "$LEGS"; then exit 0; fi
 ARGS=(); N=0; WHY=""
@@ -568,15 +563,15 @@ A_SLOT="$S-$LEAD_CLI.json"   # the lead's slot: its archive under a confirm
 RECORD=$(cat "$REC")
 "$KB"/koji-run-record gate-setup "$RUN_DIR" --check || exit 1
 STRATEGY=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 1) || exit 1
-# HIGHs come from $FINDINGS; mediums from $V, plus the lead's archive under a confirm
-# (a gate with no $V, from before 0.13.0, holds both in $FINDINGS). Mediums never
-# block; Step 6 reports them. $G-fix.json is what a fix round fixes: the HIGHs and
+[ -s "$V" ] && [ -s "$FINDINGS" ] || { echo "ERROR: gate $gate_name attempt $((attempt+1)) has no merged review — run merge first" >&2; exit 1; }
+# HIGHs come from $FINDINGS; mediums from $V, plus the lead's archive under a confirm.
+# Mediums never block; Step 6 reports them. $G-fix.json is what a fix round fixes: the HIGHs and
 # the style MEDIUMs, once each.
 COUNTS=$("$KB"/koji-py - "$FINDINGS" "$V" "$A_SLOT" "$RECORD" "$G-fix.json" <<'PY'
 import json, os, sys
 findings, v, a_slot, record, out = sys.argv[1:6]
 items = json.load(open(findings))
-med = json.load(open(v)).get('medium', []) if os.path.isfile(v) and os.path.getsize(v) else items
+med = json.load(open(v)).get('medium', [])
 if record.startswith('claude+codex-') and os.path.isfile(a_slot):
     med = med + json.load(open(a_slot))
 high = [f for f in items if f.get('severity') == 'high']
@@ -592,9 +587,7 @@ print(len(high), n_med)
 PY
 ) || exit 1
 HIGH_COUNT=${COUNTS% *}; MED_COUNT=${COUNTS#* }
-if [ -f "$V" ]; then
-  "$KB"/koji-run-record verdict "$RUN_DIR" "$V" --diff "$DIFF_FILE" --tree "$TREE_REC" --gate "$gate_id" --attempt "$attempt" >/dev/null || true
-fi
+"$KB"/koji-run-record verdict "$RUN_DIR" "$V" --diff "$DIFF_FILE" --tree "$TREE_REC" --gate "$gate_id" --attempt "$attempt" >/dev/null || true
 
 if [ "$HIGH_COUNT" = "0" ]; then
   if [ "$STRATEGY" = "claude-then-codex" ] && [ "$RECORD" = "$LEAD_CLI" ]; then
@@ -741,23 +734,19 @@ step_defer() {
 }
 
 step_consult_ask() {
-"$KB"/koji-py - "$S.json" "$G-consult-ask-" "$V" "$LEAD_CLI" "$G-consult-fixes.json" <<'PY' || exit 1
+"$KB"/koji-py - "$S.json" "$G-consult-ask-" "$LEAD_CLI" "$G-consult-fixes.json" <<'PY' || exit 1
 import json, sys
 ask = {}
-try:   # a verdict from before 0.13.0 names roles ("codex" = slot B, maybe agy), not families: ask no one
-    families = 'yield' in json.load(open(sys.argv[3]))
-except (OSError, ValueError):
-    families = False
-for f in json.load(open(sys.argv[1])) if families else []:
+for f in json.load(open(sys.argv[1])):
     for fam in (f.get('agreed_by') or []) if f.get('severity') == 'high' else []:
         ask.setdefault(fam, []).append(f)   # a HIGH that names no family is asked of no one: it stands
-lead = sys.argv[4]
+lead = sys.argv[3]
 fams = [f for f in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b') if f in ask]
 for fam in fams:
     json.dump(ask[fam], open(sys.argv[2] + fam + '.json', 'w'))
 print('consult: ' + (', '.join('%s%s %d HIGH(s)' % (f, ' (lead)' if f in (lead, lead + '-b') else '', len(ask[f])) for f in fams) or 'no family to ask — next: after-consult'))
 if fams:
-    print('Write your planned fix for each HIGH to %s: {"<fingerprint>": "<planned fix>", ...}. Then run consult-prompts. The fingerprints:' % sys.argv[5])
+    print('Write your planned fix for each HIGH to %s: {"<fingerprint>": "<planned fix>", ...}. Then run consult-prompts. The fingerprints:' % sys.argv[4])
     for fp in dict.fromkeys('%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category')) for fam in fams for f in ask[fam]):
         print('  ' + fp)
 PY

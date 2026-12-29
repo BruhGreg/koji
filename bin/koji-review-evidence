@@ -39,7 +39,7 @@ def checks(path, attempt, frozen, external):
                     or row.get("head_sha") != frozen[1] or row.get("external_sha256") != external):
                 continue
             # The lead supplies a shareable command. Never forward arbitrary shell arguments.
-            info = {key: row[key] for key in ("review_command", "target", "selector", "status", "exit",
+            info = {key: row[key] for key in ("review_command", "target", "status", "exit",
                                              "tests", "skips", "required_skips") if row.get(key) is not None}
             result.append(json.dumps(info, ensure_ascii=False))
         return result
