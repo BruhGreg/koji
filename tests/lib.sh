@@ -98,10 +98,19 @@ SH
   case "$step" in
     shown) echo 'cat "$RUN_DIR/.last-call"' > "$out" ;;
     call) printf 'rc=0; "$KOJI/bin/koji-gate" call "$RUN_DIR" %s > "$RUN_DIR/.last-call" 2>&1 || rc=$?; cat "$RUN_DIR/.last-call"; exit $rc\n' "$*" >> "$out" ;;
-    consult-call)   # its prompt, as consult-prompts leaves it
-      printf '%s\n' 'X="$RUN_DIR/gate-$gate_id-attempt-$attempt-consult-$FAM"' \
-        '{ printf "%s\n" "$CONSULT_PROMPT"; "$KOJI/bin/koji-run-record" consult-scope "$RUN_DIR" "$gate_id" "$attempt"; } > "$X.prompt" 2>/dev/null' \
-        'rc=0; "$KOJI/bin/koji-gate" call "$RUN_DIR" "$FAM" consult > "$RUN_DIR/.last-call" 2>&1 || rc=$?; cat "$RUN_DIR/.last-call"; exit $rc' >> "$out" ;;
+    consult-call)   # its prompt comes from consult-prompts, on asks and planned fixes that are there or made up here
+      cat >> "$out" <<'SH'
+G="$RUN_DIR/gate-$gate_id-attempt-$attempt"
+[ -s "$G-consult-ask-$FAM.json" ] || echo '[{"severity":"high","file":"a.txt","line":1,"category":"bug","description":"a HIGH"}]' > "$G-consult-ask-$FAM.json"
+python3 -I - "$G" <<'PY'
+import glob, json, sys
+fixes = {'%s:%s:%s' % (f['file'], f['line'], f['category']): 'the planned fix' for p in glob.glob(sys.argv[1] + '-consult-ask-*.json') for f in json.load(open(p))}
+json.dump(fixes, open(sys.argv[1] + '-consult-fixes.json', 'w'))
+PY
+"$KOJI/bin/koji-gate" consult-prompts "$RUN_DIR" > "$RUN_DIR/.consult-prompts" 2>&1 || cat "$RUN_DIR/.consult-prompts" >&2
+rc=0; "$KOJI/bin/koji-gate" call "$RUN_DIR" "$FAM" consult > "$RUN_DIR/.last-call" 2>&1 || rc=$?; cat "$RUN_DIR/.last-call"; exit $rc
+SH
+      ;;
     left|audit|audit-count|bind|verify|fix-round|open|rulings|record|verify-extra|keep|report|cleanup-list|cleanup)
       printf '"$KOJI/bin/koji-final" %s "$RUN_DIR" %s\n' "$step" "$*" >> "$out" ;;
     *) printf '"$KOJI/bin/koji-gate" %s "$RUN_DIR" %s\n' "$step" "$*" >> "$out" ;;

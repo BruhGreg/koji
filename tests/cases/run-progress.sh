@@ -117,6 +117,9 @@ test_interrupted_gate_handoff() {
   echo 1 > "$R/loop/gate-core/round"
   _status resume 1 'gate advanced'
   echo 0 > "$R/loop/gate-core/round"
+  local at; [ ! -e "$R/gate" ] || at=$(cat "$R/gate"); echo ui > "$R/gate"
+  _status resume 1 'the run has moved to another gate'
+  if [ -n "${at:-}" ]; then echo "$at" > "$R/gate"; else rm "$R/gate"; fi
   CODEX_THREAD_ID=switched _status resume 1 'different or unknown lead'
   _block duet-impl 'ask.setdefault(fam, []).append(f)'
   _status resume 0 'Consult round' 'core-attempt-0-consult-claude (check job)'

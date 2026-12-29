@@ -46,6 +46,12 @@ test_1_the_ten_newest_in_full_then_one_line_each() {
   done
 }
 
+test_1b_a_last_row_that_fits_is_shown() {
+  python3 -I -c 'import sys
+sys.stdout.write("".join("2026-01-01 %s\n\n" % ("x" * 2433) for i in range(10)) + "2026-01-01 last\n")' > "$LESSONS"
+  _deliver bash; assert_file_contains "2026-01-01 last" "$PAYLOAD"; assert_file_contains "> 10 lessons in full, 1 as one line. Open" "$PAYLOAD" "room for the short note only"
+}
+
 test_2_the_bytes_hold_for_every_size() {
   local n size
   for size in 40 900 2500 9000 60000; do

@@ -261,7 +261,7 @@ test_e2e_replay_invariants_through_real_skill_blocks() {
       KOJI="$KOJI" KOJI_LEAD_FAMILY=claude PROJECT_ROOT="$REPO" RUN_DIR="$RUN" \
       gate_id=core gate_name=core attempt=0 LEG=outside \
       bash "$TMP/s2c-coll.sh" ) > "$TMP/out" 2>&1 || RC=$?
-  assert_exit 79 "$RC" "collection fails closed (79) when walk_done=false"
+  assert_exit 2 "$RC" "collection says there is nothing to collect when walk_done=false"
   [ ! -e "$X.exit" ] && _ok || _fail "collection must NEVER write 80/81 into .exit"
 
   RC=0

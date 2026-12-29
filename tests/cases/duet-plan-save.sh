@@ -404,6 +404,19 @@ test_a_rewrite_that_loses_a_blocking_gate_stops_until_the_lead_checked() {
   _rule save "$d/run" --gates-checked; assert_exit 0 "$RC" "$out"
 }
 
+test_a_heading_in_a_fenced_example_is_no_history() {
+  local d="$TMP/fence" out ex='```md\n## Erratum — 2026-01-01\n```\n'; rm -rf "$d"; mkdir -p "$d/run"; echo 'Use files.' > "$d/run/owner-rule.md"
+  printf -- '---\nduet-setup: codex|max|max|opus|both|none\n---\n\n# Plan\n\n'"$ex"'\n<!-- gate: late blocking -->\n\n## Open notes\n\n- reviewer: a gap\n' > "$d/plan.md"
+  _rule ask "$d/run" "$d/plan.md"; assert_exit 0 "$RC" "$out"
+  printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"; _rule save "$d/run"; assert_exit 1 "$RC"; assert_contains late "$out" "the gate after the example is a live one"
+  printf '# Plan\n\n'"$ex"'\n<!-- gate: late blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_eq 2 "$(grep -c '^```' "$d/plan.md")" "the example once"; assert_file_contains "a gap" "$d/plan.md"
+  # A fence that nobody closed hides no history.
+  printf -- '---\nduet-setup: codex|max|max|opus|both|none\n---\n\n# Plan\n\n```\nx\n\n## Open notes\n\n- reviewer: a gap\n' > "$d/plan.md"
+  _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_file_contains "a gap" "$d/plan.md"
+}
+
 test_a_rule_that_changed_after_ask_is_refused() {
   local d="$TMP/changed" out; _rule_plan "$d"
   printf '# Plan\n\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"

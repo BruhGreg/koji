@@ -67,7 +67,9 @@ def pick(limit):   # the ten newest that fit in limit, and a row for each other 
 full, rows, used = pick(cap)
 if len(full) < min(10, len(entries)) or (rows and used + size("".join(rows)) + size(note % (len(full), len(rows), "")) > cap):
     full, rows, used = pick(cap * 2 // 3)
-room, kept = cap - used - size(note % (len(entries), len(entries), ", %d older ones left out" % len(entries))), 0
+room, kept = cap - used - size(note % (len(entries), len(entries), "")), 0
+if size("".join(rows)) > room:   # then the longer note needs its place too
+    room -= size(", %d older ones left out" % len(entries))
 for row in rows:
     if size(row) > room:
         break

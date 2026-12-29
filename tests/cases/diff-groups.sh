@@ -140,11 +140,13 @@ test_select_finds_a_file_outside_the_project_by_its_relative_path() {
   local top; top="$(cd "$TMP" && pwd -P)/outer"; rm -rf "$top"; mkdir -p "$top/repo/sub"
   ( cd "$top/repo" && git init -q )
   { _sec a 301; printf 'diff --extra %s/thing\nnew file\n--- /dev/null\n+++ %s/thing\n@@ -0,0 +1 @@\n+x\n' "$top" "$top"; } | _diff
-  printf '[{"file":"../thing"}]' > "$R/targets.json"
+  local f; for f in ../thing b/../thing; do
+  printf '[{"file":"%s"}]' "$f" > "$R/targets.json"
   RC=0; ( cd "$top/repo/sub" && "$DG" select "$R/diff.patch" "$R/targets.json" "$R/cut.patch" ) > "$TMP/out" 2>&1 || RC=$?
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
-  assert_file_contains "diff --extra $top/thing" "$R/cut.patch"
-  assert_file_not_contains "not changed by this diff" "$TMP/out"
+  assert_file_contains "diff --extra $top/thing" "$R/cut.patch" "$f"
+  assert_file_not_contains "not changed by this diff" "$TMP/out" "$f"
+  done
 }
 
 test_select_names_the_omitted_files_without_sending_the_checker_to_the_checkout() {

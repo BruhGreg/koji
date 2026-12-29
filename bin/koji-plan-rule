@@ -90,14 +90,27 @@ if not body.strip():
 if not points:
     stop("the reply does not say what became of the open points")
 # The sections that reviews append to a plan. The first one starts the history.
-HISTORY = r"(?m)^## (?:Open notes[ \t]*$|Arbiter ruling — |Erratum — )"
-if re.search(HISTORY, body):
+def history(text):   # where it starts, or None; a heading in a fenced example is none
+    at, fence, inside = 0, None, None
+    for line in text.splitlines(True):
+        mark = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if mark and not fence:
+            fence, inside = mark.group(1), None
+        elif mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
+            fence = None
+        elif re.match(r"## (?:Open notes[ \t]*$|Arbiter ruling — |Erratum — )", line.rstrip("\r\n")):
+            if not fence:
+                return at
+            inside = at if inside is None else inside
+        at += len(line)
+    return inside if fence else None   # a fence that nobody closed hides nothing
+if history(body) is not None:
     stop("the reply repeats a section of the review history")
 if body.lstrip().startswith("---\n"):
     stop("the reply starts with front matter")
 old = read(os.path.join(d, "seed-body.md"))
-first = re.search(HISTORY, old)
-cut = first.start() if first else len(old)
+first = history(old)
+cut = len(old) if first is None else first
 def blocking(text):   # the marks that /duet-impl never skips
     return set(re.findall(r"<!--\s*gate:\s*((?:(?!-->).)*?)\s+blocking\s*-->", text))
 lost = sorted(blocking(old[:cut]) - blocking(body))
@@ -108,7 +121,7 @@ if lost and not checked:
 rule = "\n".join(("> " + l).rstrip() for l in quiet(read(os.path.join(d, "owner-rule.md"))).strip().split("\n"))
 out = "\n%s\n\n## Erratum — %s, the owner's rule\n\nThe owner decided this after the review rounds. The steps above follow it.\n\n%s\n\nWhat became of the open points:\n\n%s\n" % (
     body.strip("\n"), datetime.date.today(), rule, quiet(points))
-if first:
+if first is not None:
     out += "\n" + old[cut:]
 with open(os.path.join(d, "body.md"), "w", encoding="utf-8", newline="") as fh:
     fh.write(out)

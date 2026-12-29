@@ -196,8 +196,9 @@ def select(patch, targets, out):
 
     def resolve(name):   # as the diff spells it; a reviewer may add ./ or git's a/ and b/
         short = re.sub(r"^(\./)+", "", name)
-        found = next((n for n in (name, short, re.sub(r"^[ab]/", "", short)) if n in known), None)
-        return found or (outside.get(os.path.realpath(os.path.join(root, name))) if outside else None)
+        names = (name, short, re.sub(r"^[ab]/", "", short))
+        found = next((n for n in names if n in known), None)
+        return found or next((outside[p] for p in (os.path.realpath(os.path.join(root, n)) for n in names) if p in outside), None)
 
     wanted = {resolve(name) for name in named}
     kept = [(names, s) for names, s in rows if wanted & set(names)]

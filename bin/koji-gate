@@ -53,14 +53,16 @@ _stem() {   # _stem <leg> <kind> — X, the stem of that call's files
   case "$2" in cross) X="$G-$1.cross" ;; consult) X="$G-consult-$1" ;; '') X="$G-$1" ;; *) usage ;; esac
 }
 
+_none_refused() { local LEG; while IFS= read -r LEG; do [ -z "$LEG" ] || { _stem "$LEG" "$1"; _refused "the $LEG ${1:+$1 }leg"; }; done; }
+
 # What is still out: a refused call stops the step, before any reply is read. For each other call
 # with no result it prints what to do. Exit 0: something is out.
 _out() {   # _out [cross|consult], the legs on stdin
-  local KIND="${1:-}" LEG FAM NAME CMD OUT=1
+  local KIND="${1:-}" LEG FAM NAME CMD LEGS OUT=1
+  LEGS=$(cat); _none_refused "$KIND" <<< "$LEGS"
   while IFS= read -r LEG; do
     [ -n "$LEG" ] || continue
     _stem "$LEG" "$KIND"; NAME="the $LEG ${KIND:+$KIND }leg"; CMD="\"$RUN_DIR\" $LEG${KIND:+ $KIND}"
-    _refused "$NAME"
     if [ ! -e "$X.claim" ]; then   # with one, its worker still publishes, or died before the end of that
       case "$KIND" in
         '') FAM=$LEG; [ "$LEG" != outside ] || FAM=$("$KB/koji-duet-backend" provider "$X.provider")
@@ -70,11 +72,12 @@ _out() {   # _out [cross|consult], the legs on stdin
     fi
     OUT=0
     if _is_lead "$LEG"; then
-      if [ -e "$X.out.exit" ]; then echo "Gate $gate_name: $NAME has ended and its reply is not published — do that now: koji-gate reply $CMD"
+      if [ -e "$X.out.exit" ]; then echo "Gate $gate_name: $NAME has ended and its reply is not published — do that now: \"$KB/koji-gate\" reply $CMD"
+      elif [ -z "$KIND" ] && [ ! -s "$X.prompt" ]; then echo "Gate $gate_name: $NAME was never started — run \"$KB/koji-gate\" refresh \"$RUN_DIR\", which lists it"
       else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi
-    elif _idle; then echo "Gate $gate_name: $NAME has no result yet, and nothing works on it — run it again now: koji-gate call $CMD"
+    elif _idle; then echo "Gate $gate_name: $NAME has no result yet, and nothing works on it — run it again now: \"$KB/koji-gate\" call $CMD"
     else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi
-  done
+  done <<< "$LEGS"
   return $OUT
 }
 
@@ -100,6 +103,9 @@ _prompt() {
 
 _asked() { local F; for F in claude claude-b agy agy-b codex codex-b; do [ ! -f "$G-consult-ask-$F.json" ] || echo "$F"; done; }
 
+# The attempt's record: its legs, or a token and its legs. Never half a record: merge reads it.
+_record() { printf '%s\n' "$@" > "$REC.tmp" && mv "$REC.tmp" "$REC" || exit 1; }
+
 # How to run each call of a step. A call of the lead's own family is an Agent call under Claude
 # Code and a koji-lead-exec call under another lead (references/agent-leads.md). Its reviewer has
 # no read-only sandbox, only the clause at the end of its prompt: record the tree, reply compares it.
@@ -117,11 +123,11 @@ _calls() {   # _calls [cross|consult]
   else WHO="agent koji-reviewer-$WHO, model $MODEL"; fi
   while IFS= read -r LEG; do
     _stem "$LEG" "$KIND"
-    if ! _is_lead "$LEG"; then echo "  $LEG: koji-gate call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; fi
+    if ! _is_lead "$LEG"; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; fi
     TO="$X.json.tmp"; [ -n "$KIND" ] || { TO="$S-$LEG.json.tmp"; cp "$PROMPT_TXT" "$X.prompt" || exit 1; }
     grep -qF "$(_clause | head -n1)" "$X.prompt" || { echo; _clause; } >> "$X.prompt" || exit 1
     "$KB"/koji-tree-fingerprint > "$X.fp"
-    echo "  $LEG: $WHO, prompt $X.prompt; its array goes to $TO, then koji-gate reply \"$RUN_DIR\" $LEG${KIND:+ $KIND}"
+    echo "  $LEG: $WHO, prompt $X.prompt; its array goes to $TO, then \"$KB/koji-gate\" reply \"$RUN_DIR\" $LEG${KIND:+ $KIND}"
   done < "$G.legs"
 }
 _clause() { awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;s=1;next} f&&s{exit}' "$KB/../references/reviewer-backend.md"; }
@@ -249,8 +255,8 @@ else
   PREV=$(tail -n1 "$RUN_DIR/gates" 2>/dev/null)
   SEGMENT_START_SHA=$(cat "$RUN_DIR/gate-$PREV-snapshot.txt" 2>/dev/null); SEGMENT_START_SHA="${SEGMENT_START_SHA:-$START_SHA}"
   _write_gate "$gate_id" "$gate_name" "$SEGMENT_START_SHA"
-  echo "$gate_id" >> "$RUN_DIR/gates" || exit 1
 fi
+grep -qxF -- "$gate_id" "$RUN_DIR/gates" 2>/dev/null || echo "$gate_id" >> "$RUN_DIR/gates" || exit 1   # in walk order
 printf '%s\n' "$gate_id" > "$RUN_DIR/gate" || exit 1
 # Awake for the walk: each run holds its own, and Step 6 ends it.
 "$KB"/koji-keepawake status "$RUN_DIR/keepawake" > /dev/null 2>&1 || "$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true
@@ -281,7 +287,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
       rm "$G-$F".cross.{exit,json,failed} "$G-consult-ask-$F.json" "$G-consult-$F.json" "$G-consult-$F.failed" "$G-consult-$F.exit" 2>/dev/null || :
     done
     for F in outside agy codex claude; do [ "$F" = "$LEAD_CLI" ] || rm "$S-$F.json" "$G-$F.unavailable" "$G-$F.exit" 2>/dev/null || :; done   # .retried stays: a replay needs the same prompt
-    printf 'claude+codex-confirm\n%s\n' "$LEGS" > "$REC" ;;   # the token, then the legs the merge reads
+    _record claude+codex-confirm "$LEGS" ;;   # the token, then the legs the merge reads
   *)
     # A fresh attempt: clear all derived slots, verdicts, legs, .unavailable and .retried so
     # merge can never revive stale findings; keep only walk-level replay journals/raw attempts.
@@ -344,7 +350,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     _prompt
     # The run's setup file is authoritative; a missing file is lost run state (exit 3), never "codex".
     LEGS=$("$KB"/koji-duet-backend gate-legs "$RUN_DIR/duet-setup") || exit 1
-    printf '%s\n' "$LEGS" > "$REC" ;;
+    _record "$LEGS" ;;
 esac
 echo "Gate $gate_name attempt $((attempt+1)): legs = $(printf '%s\n' "$LEGS" | tr '\n' ' ')| setup: $("$KB"/koji-duet-setup summary "$RUN_DIR/duet-setup")"
 [ "$(head -n1 "$REC")" = claude+codex-confirm ] || echo "Next: the checks that the plan names and that did not run here, then refresh. Then every call, in parallel:"
@@ -410,6 +416,7 @@ _outside() {
   esac
 }
 _cross_result() {   # _cross_result <leg> <state> — X.json.tmp holds a checked array under OK
+  rm "$X.failed" "$X.json" 2>/dev/null || :
   if [ "$2" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; echo "Gate $gate_name attempt $((attempt+1)): $1 cross leg = OK"
   else
     rm "$X.json.tmp" 2>/dev/null || :; _mark "$X.failed" "$2"
@@ -448,7 +455,7 @@ step_reply() {
       rm "$ARRAY" 2>/dev/null || :
       if [ "$STATE" != MALFORMED ]; then _mark "$X.unavailable" "$STATE"; STATE="$STATE — unavailable"
       elif [ -e "$X.retried" ]; then _mark "$X.unavailable" MALFORMED; STATE="malformed twice — unavailable"
-      else : > "$X.retried"; STATE="MALFORMED — make the same call once more, with this line added to its prompt: Your last response was not a JSON array of the requested shape — re-output ONLY the array, \`[]\` if none."; fi
+      else _retry; STATE="MALFORMED — make the same call once more, with this line added to its prompt: Your last response was not a JSON array of the requested shape — re-output ONLY the array, \`[]\` if none."; fi
     fi
   fi
   [ "$("$KB"/koji-tree-fingerprint)" = "$(cat "$X.fp" 2>/dev/null)" ] \
@@ -461,7 +468,7 @@ step_reply() {
 }
 
 step_merge() {
-RECORD=$(head -n1 "$REC") || exit 1
+RECORD=$(head -n1 "$REC" 2>/dev/null); [ -n "$RECORD" ] || { echo "ERROR: $REC is missing or empty: this attempt has no legs — run prepare" >&2; exit 1; }
 case "$RECORD" in
   both|both:*) echo "Gate $gate_name: a record from before 0.13.0 — start a fresh attempt with prepare"; exit 0 ;;
   claude+codex-confirm) LEGS=$(sed 1d "$REC")   # the confirm merges the outside slots only
@@ -473,6 +480,7 @@ esac
 if [ -f "$S.json" ] && [ ! -f "$V" ]; then   # 0.12 wrote $FINDINGS with no verdict; a 0.13 merge writes $V first
   echo "Gate $gate_name: an attempt from before 0.13.0 — start a fresh attempt with prepare"; exit 0
 fi
+[ ! -f "$G-cross.legs" ] || _none_refused cross < "$G-cross.legs"
 if _out <<< "$LEGS"; then exit 0; fi
 ARGS=(); N=0; WHY=""
 while IFS= read -r LEG; do
@@ -483,10 +491,10 @@ done <<< "$LEGS"
 if [ "$N" = 0 ]; then   # no slot at all
   if [ "$RECORD" = claude+codex-confirm ]; then   # the lead confirming itself is nothing: pass on the lead's archive, re-validated
     "$KB/koji-duet-findings-check" "$S-$LEAD_CLI.json" || { echo "ERROR: the lead's archive is missing or invalid — run state lost" >&2; exit 1; }
-    printf 'claude+codex-unavailable\n' > "$REC"; ARGS+=(--slot "$LEAD_CLI=$S-$LEAD_CLI.json")
+    _record claude+codex-unavailable; ARGS+=(--slot "$LEAD_CLI=$S-$LEAD_CLI.json")
     echo "⚠ outside voice unavailable at the confirm step ($WHY ) — gate $gate_name passes on the lead's verdict alone"
   elif ! grep -qx "$LEAD_CLI" <<< "$LEGS"; then   # no lead leg yet: a fresh-context reviewer of the lead's family reviews the gate, once
-    case "$WHY" in *QUOTA*) Q=quota ;; *) Q=error ;; esac; printf 'codex-%s-substituted\n' "$Q" > "$REC"
+    case "$WHY" in *QUOTA*) Q=quota ;; *) Q=error ;; esac; _record "codex-$Q-substituted"
     echo "⚠ outside voice unavailable ($WHY ) — gate $gate_name is reviewed by a fresh-context reviewer of your own family, on the same prompt, then merge again:"; _calls; exit 0
   else   # a substitute that failed too is never substituted again
     _blocking "no family answered ($WHY)" "reviewer unavailable —$WHY"
@@ -595,7 +603,7 @@ import json, sys   # no HIGH stands here: every HIGH in the archive was withdraw
 json.dump([f for f in json.load(open(sys.argv[1])) if f.get('severity') != 'high'], open(sys.argv[1] + '.tmp', 'w'))
 PY
     rm "$FINDINGS" 2>/dev/null || :; [ ! -f "$V" ] || mv -f "$V" "$G-$LEAD_CLI-verdict.json" || exit 1
-    printf 'claude+codex-confirm\n' > "$REC"
+    _record claude+codex-confirm
     echo "Gate $gate_name: the lead found no HIGH — the outside voice confirms on the same snapshot before the gate passes"
     echo "Next: prepare, for this same attempt: it selects the outside legs."
   else
@@ -675,10 +683,9 @@ def load(path):
         return json.load(open(path, encoding='utf-8'))
     except (OSError, ValueError):
         return None
-items = load(high)
-if items is None:   # no merged review of this attempt: the HIGHs that it was to verify
-    items = load(g + '.prior.json') or []
-items = [f for f in items if f.get('severity') == 'high']
+highs = lambda path: [f for f in load(path) or [] if f.get('severity') == 'high']
+# None in this attempt, and still no PASS: the HIGHs that its review was to verify stay open.
+items = highs(high) or highs(g + '.prior.json')
 fp = lambda f: '%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category'))
 said = {}
 for fam in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b'):
@@ -686,19 +693,22 @@ for fam in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b'):
         if r.get('verdict') == 'RECONFIRM' and str(r.get('guidance') or '').strip():
             said.setdefault(r.get('fingerprint'), []).append(r['guidance'])
 path = os.path.join(run, 'deferred-findings.md')
-new = not os.path.exists(path)
-with open(path, 'a', encoding='utf-8') as out:
-    if new:
-        out.write('# Deferred findings — /duet-impl run\nPlan: %s   Run dir: %s   Start SHA: %s\n'
-                  'The loop never blocks: it defers and goes on. The code stays in the cumulative diff,\n'
-                  'and the /duet-review at the end of the run reads it again.\n' % (plan, run, start))
-    out.write('\n---\n## Gate: %s\n- Why deferred: %s\n- Findings (%d):\n' % (name, why, len(items)))
-    for f in items:
-        out.write('  - `%s:%s` [%s] %s\n' % (f.get('file'), f.get('line'), f.get('category'), f.get('description')))
-        fix = (f.get('suggested_fix') or {}).get('details')
-        out.write('    fix: %s\n' % fix if fix else '')
-        for text in said.get(fp(f), []):
-            out.write('    consult: %s\n' % text)
+text = '\n---\n## Gate: %s\n- Why deferred: %s\n- Findings (%d):\n' % (name, why, len(items))
+for f in items:
+    text += '  - `%s:%s` [%s] %s\n' % (f.get('file'), f.get('line'), f.get('category'), f.get('description'))
+    fix = (f.get('suggested_fix') or {}).get('details')
+    text += '    fix: %s\n' % fix if fix else ''
+    text += ''.join('    consult: %s\n' % x for x in said.get(fp(f), []))
+try:
+    old = open(path, encoding='utf-8').read()
+except FileNotFoundError:
+    old = ('# Deferred findings — /duet-impl run\nPlan: %s   Run dir: %s   Start SHA: %s\n'
+           'The loop never blocks: it defers and goes on. The code stays in the cumulative diff,\n'
+           'and the /duet-review at the end of the run reads it again.\n' % (plan, run, start))
+if text not in old:   # a step that ran again after an interruption says it once
+    with open(path + '.tmp', 'w', encoding='utf-8') as out:
+        out.write(old + text)
+    os.replace(path + '.tmp', path)
 print('Deferred at gate %s: %d HIGH, in %s' % (name, len(items), path))
 PY
 }

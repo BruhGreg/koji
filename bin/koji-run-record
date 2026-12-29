@@ -1315,6 +1315,7 @@ def gate_inputs(d, cp):
     loop = d / "loop" / ("gate-" + gate)
     require(read(loop / "kind") == "gate" and read(loop / "round") == str(attempt)
             and not (d / ("gate-%s-snapshot.txt" % gate)).exists(), "gate advanced")
+    require(not (d / "gate").exists() or read(d / "gate") == gate, "the run has moved to another gate")
     suffix = "%s-attempt-%d" % (gate, attempt)
     g = "gate-" + suffix
     v = json.loads(read(d / (g + "-verdict.json")))
@@ -1372,7 +1373,7 @@ def evidence(d, rec, cp):
         gate = "gate-" + cp["gate"]
         if any(x.get("gate_id") == cp["gate"] for x in rec.get("receipts", [])):
             require((d / (gate + "-receipts.json")).is_file(), "missing gate receipts")
-        optional = [gate + ".blocking", gate + ".segment", gate + "-receipts.json", "unattended",
+        optional = ["gate", gate + ".blocking", gate + ".segment", gate + "-receipts.json", "unattended",
                     gate + "-extra-paths"]
         optional += ["gate-%s-attempt-%d%s" % (cp["gate"], cp["attempt"], x) for x in (".extra", ".checks", ".idle")]
     else:

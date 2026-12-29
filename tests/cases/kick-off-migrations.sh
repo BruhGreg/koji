@@ -80,6 +80,14 @@ file: $R_REAL/CLAUDE.md" "$out" "a block without the pointer is reported"
   out=$(_m); assert_eq "" "$out" "the pointer is present"
 }
 
+test_a_config_that_cannot_be_read_asks_nothing() {
+  [ "$(id -u)" != 0 ] || return 0   # root reads everything
+  local d="$TMP/unreadable" out rc; mkdir -p "$d"; echo 'a: 1' > "$d/config.yaml"; chmod 000 "$d/config.yaml"
+  out=$(KOJI_STATE_DIR="$d" "$KOJI/bin/koji-config" get a 2>&1); rc=$?; chmod 600 "$d/config.yaml"
+  assert_exit 1 "$rc"; assert_contains "cannot read" "$out"; assert_eq 1 "$(KOJI_STATE_DIR="$d" "$KOJI/bin/koji-config" get a)"
+  out=$(KOJI_STATE_DIR="$d" "$KOJI/bin/koji-config" get b); assert_exit 0 $? "an absent key is no error"; assert_eq "" "$out"
+}
+
 test_a_skipped_or_declined_0f_does_not_come_back_as_0g() {
   local out
   _repo; printf "$OLD_BLOCK" > "$R/CLAUDE.md"

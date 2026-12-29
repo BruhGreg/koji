@@ -42,6 +42,7 @@ _stem() {   # _stem <leg> <label> — X, the stem of that call's files
 }
 _refused_calls() {   # of both lists: a late reply to the first pass counts in the cross-review too
   local LEG N
+  [ -s "$RUN_DIR/calls" ] || { echo "ERROR: $RUN_DIR/calls is missing or empty — run state lost" >&2; exit 1; }
   while IFS=' ' read -r LEG N; do _stem "$LEG" "$N"; _refused "$LEG $N"; done < <(cat "$RUN_DIR/calls" "$RUN_DIR/cross-calls" 2>/dev/null)
 }
 # The verdict stands: it is readable, and no cross-review is owed.
@@ -335,7 +336,7 @@ step_reply() {
   if [ -n "$STATE" ]; then :
   elif "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$X.json.tmp"; then STATE=OK
   elif [ ! -e "$X.retried" ]; then
-    rm "$X.json.tmp" 2>/dev/null || :; : > "$X.retried"
+    rm "$X.json.tmp" 2>/dev/null || :; _retry
     echo "$LEG $N: RETRY — make the same call once more, with this line added to its prompt: Your last response was not a JSON array of the requested shape — re-output ONLY the array, [] if none."; exit 0
   else STATE=MALFORMED; fi
   if [ "$STATE" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; RESULT="$X.json"

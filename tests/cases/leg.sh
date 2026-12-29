@@ -85,7 +85,7 @@ test_an_empty_prompt_is_never_sent() {
   _fk; printf '\n' > "$X.prompt"; _leg --expect findings --setup "$R/duet-setup"
   assert_eq "79 0 79" "$RC $(_calls) $(cat "$X.exit")"
   _fk; printf '\n' > "$X.prompt"; echo '{}' > "$X.provider.dispatch.json"; _leg --expect findings --setup "$R/duet-setup" --collect
-  assert_eq "79 0" "$RC $(_calls)"; [ ! -e "$X.exit" ]; assert_exit 0 $? "a collect records nothing"
+  assert_eq "2 0" "$RC $(_calls)"; [ ! -e "$X.exit" ]; assert_exit 0 $? "a collect records nothing"
   # An answer that is there needs no prompt.
   _fk; echo 0 > "$X.exit"; cp "$TMP/one" "$X.raw"; : > "$X.err"; rm "$X.prompt"
   _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK" "$RC $OUT"
@@ -111,11 +111,11 @@ test_replay_before_a_new_call() {
 
 test_collect_never_sends() {
   _fk; echo "0 $TMP/one" > "$R/plan"
-  _leg --expect findings --setup "$R/duet-setup" --collect; assert_eq "79 0" "$RC $(_calls)"
+  _leg --expect findings --setup "$R/duet-setup" --collect; assert_eq "2 0" "$RC $(_calls)" "no broken call: it may still run, or be sent again"
   assert_file_contains "If its background task is still open, wait for the notification" "$TMP/err"
   [ ! -e "$X.exit" ]; assert_exit 0 $? "nothing recorded: the call may still be sent"
   echo '{}' > "$X.provider.dispatch.json"
-  _leg --expect findings --setup "$R/duet-setup" --collect; assert_eq "79 1" "$RC $(_calls)" "a journal without a finished walk"
+  _leg --expect findings --setup "$R/duet-setup" --collect; assert_eq "2 1" "$RC $(_calls)" "a journal without a finished walk"
   [ ! -e "$X.exit" ]; assert_exit 0 $?
   echo "0 $TMP/one" > "$R/replay"
   _leg --expect findings --setup "$R/duet-setup" --collect; assert_eq "0 OK 0" "$RC $OUT $(cat "$X.exit")"

@@ -849,13 +849,53 @@ test_a_refused_or_lost_gate_call_is_named_before_any_merge() {
   printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
   printf 'claude\nagy\ncodex\n' > "$(_g backend.txt)"; printf '[]' > "$(_s codex.json)"
   _run "$TMP/merge.sh" attempt=0; assert_exit 0 "$RC"
-  assert_file_contains 'the agy leg has no result yet, and nothing works on it — run it again now: koji-gate call' "$TMP/out"
+  assert_file_contains "the agy leg has no result yet, and nothing works on it — run it again now: \"$KOJI/bin/koji-gate\" call" "$TMP/out"
+  assert_file_contains "the claude leg was never started — run \"$KOJI/bin/koji-gate\" refresh" "$TMP/out"
+  echo x > "$(_g claude.prompt)"; _run "$TMP/merge.sh" attempt=0
   assert_file_contains 'the claude leg has no result yet — wait for its notification' "$TMP/out" "only the harness knows an Agent call"
   printf '[]' > "$(_s claude.json)"; printf '[]' > "$(_s agy.json)"
   local rc; for rc in 78 79; do   # a shell that starts several calls and waits for them returns 0 all the same
     echo "$rc" > "$(_g agy.exit)"; _run "$TMP/merge.sh" attempt=0; assert_exit "$rc" "$RC"; assert_file_contains "do not substitute" "$TMP/out"
     [ ! -e "$(_g verdict.json)" ]; assert_exit 0 $? "no verdict"
   done
+  rm "$(_s claude.json)"; _run "$TMP/merge.sh" attempt=0; assert_exit 79 "$RC"; assert_file_not_contains "claude leg" "$TMP/out" "a refusal is said before anything to do"
+  rm "$(_g agy.exit)"; echo agy > "$(_g cross.legs)"; echo 78 > "$(_g agy.cross.exit)"; _run "$TMP/merge.sh" attempt=0; assert_exit 78 "$RC" "of a cross leg too"
+}
+
+test_an_empty_record_reviews_nothing() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"; "$KL" start "$TMP/run" gate-g1 gate 1; : > "$(_g backend.txt)"
+  _run "$TMP/merge.sh" attempt=0; assert_exit 1 "$RC"; assert_file_contains "this attempt has no legs" "$TMP/out"; assert_eq "" "$(cat "$(_g backend.txt)")" "no substitute for a voice that nobody asked"
+}
+
+test_a_retry_of_the_lead_records_an_exit_of_its_own() {
+  _repo; _gate_step "$TMP/reply.sh" reply codex; "$KL" start "$TMP/run" gate-g1 gate 1
+  echo x > "$(_g codex.prompt)"; echo '{}' > "$(_s codex.json.tmp)"; echo 0 > "$(_g codex.out.exit)"
+  _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0; assert_file_contains "make the same call once more" "$TMP/out"
+  echo '[]' > "$(_s codex.json.tmp)"; _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0
+  assert_exit 1 "$RC"; assert_file_contains "has recorded no exit code" "$TMP/out"; [ ! -e "$(_s codex.json)" ]; assert_exit 0 $? "the exit of the first call does not count"
+  echo 0 > "$(_g codex.out.exit)"; _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0; [ -e "$(_s codex.json)" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+}
+
+test_a_failed_cross_leg_takes_its_earlier_answer_back() {
+  _repo; _gate_step "$TMP/ok.sh" reply claude cross; _gate_step "$TMP/bad.sh" reply claude cross --failed TIMEOUT; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"AGREE-LOW","rationale":"no"}]' | tee "$TMP/x" > "$(_g claude.cross.json.tmp)"
+  _run "$TMP/ok.sh" attempt=0; [ -e "$(_g claude.cross.json)" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+  _run "$TMP/bad.sh" attempt=0; [ ! -e "$(_g claude.cross.json)" ] && [ -e "$(_g claude.cross.failed)" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+  cp "$TMP/x" "$(_g claude.cross.json.tmp)"; _run "$TMP/ok.sh" attempt=0; [ -e "$(_g claude.cross.json)" ] && [ ! -e "$(_g claude.cross.failed)" ]; assert_exit 0 $? "and the other way round"
+}
+
+test_an_interrupted_segment_still_joins_the_list_of_gates() {
+  local r="$TMP/run" id; _repo; _gate_step "$TMP/seg.sh" segment B; : > "$P/plan.md"
+  _run "$TMP/seg.sh" PLAN_FILE="$P/plan.md" gate_id=; assert_exit 0 "$RC" "$(cat "$TMP/out")"; id=$(cat "$r/gate"); rm "$r/gates"
+  _run "$TMP/seg.sh" PLAN_FILE="$P/plan.md" gate_id=; assert_eq "$id" "$(cat "$r/gates")" "the next gate finds its snapshot by this list"
+  _run "$TMP/seg.sh" PLAN_FILE="$P/plan.md" gate_id=; assert_eq "$id" "$(cat "$r/gates")" "once"
+}
+
+test_a_deferral_names_the_highs_that_its_review_was_to_verify_and_says_it_once() {
+  local d="$TMP/run/deferred-findings.md"; _repo; _gate_step "$TMP/defer.sh" defer '"tree changed during review"'; "$KL" start "$TMP/run" gate-g1 gate 1
+  echo '[]' > "$TMP/run/findings-g1-attempt-0.json"; printf '[%s]' "$(_f high 1 bug)" > "$(_g prior.json | sed 's/-prior/.prior/')"
+  _run "$TMP/defer.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"; assert_file_contains "Findings (1)" "$d" "a clean review of another tree verified nothing"
+  _run "$TMP/defer.sh" attempt=0; assert_eq 1 "$(grep -c '^## Gate' "$d")" "again after an interruption"
 }
 
 test_a_failed_cross_leg_checked_nothing() {
@@ -950,7 +990,9 @@ test_no_family_answered_substitutes_once_then_defers() {
   "$KL" start "$TMP/run" gate-g1 gate 1
   printf 'agy\ncodex\n' > "$(_g backend.txt)"
   printf 'QUOTA\n' > "$(_g agy.unavailable)"; printf 'ERROR\n' > "$(_g codex.unavailable)"
-  _run "$TMP/merge.sh" attempt=0
+  _run "$TMP/merge.sh" attempt=0; assert_exit 1 "$RC" "no prompt: the substitute was not started"
+  _run "$TMP/merge.sh" attempt=0; assert_file_contains "the claude leg was never started" "$TMP/out" "a merge that was cut off here names it"
+  printf 'agy\ncodex\n' > "$(_g backend.txt)"; echo x > "$TMP/run/prompt-g1-attempt-0.txt"; _run "$TMP/merge.sh" attempt=0; assert_exit 0 "$RC"
   assert_file_contains "reviewed by a fresh-context reviewer of your own family" "$TMP/out"
   assert_eq codex-quota-substituted "$(cat "$(_g backend.txt)")"
   _run "$TMP/merge.sh" attempt=0
@@ -1045,7 +1087,7 @@ test_a_codex_lead_substitutes_its_own_family_once() {
   local L=CODEX_THREAD_ID=t1
   _repo; _cut "$C2" 6 "$TMP/merge.sh"
   "$KL" start "$TMP/run" gate-g1 gate 1
-  printf 'outside\n' > "$(_g backend.txt)"; printf 'QUOTA\n' > "$(_g outside.unavailable)"
+  printf 'outside\n' > "$(_g backend.txt)"; printf 'QUOTA\n' > "$(_g outside.unavailable)"; echo x > "$TMP/run/prompt-g1-attempt-0.txt"
   _run "$TMP/merge.sh" "$L" attempt=0
   assert_file_contains "reviewed by a fresh-context reviewer of your own family" "$TMP/out"
   _run "$TMP/merge.sh" "$L" attempt=0
@@ -1062,7 +1104,7 @@ test_consult_replay_checks_external_files_on_the_same_attempt() {
   mkdir -p "$TMP/consult-fake/home"
   cp "$KOJI/tests/fixtures/fake-agy" "$TMP/consult-fake/agy"
   chmod +x "$TMP/consult-fake/agy"
-  local -a call=("$TMP/consult.sh" attempt=0 FAM=agy CONSULT_PROMPT="Reconsider this fix."
+  local -a call=("$TMP/consult.sh" attempt=0 FAM=agy
     "PATH=$TMP/consult-fake:$(_clean_sys_path)" "HOME=$TMP/consult-fake/home"
     "FAKE_AGY_DIR=$TMP/consult-fake" FAKE_AGY_MODE=success)
   printf '%s\n' "$external" > "$r/gate-g1-extra-paths"
@@ -1094,10 +1136,10 @@ test_the_consult_never_names_the_lead_as_an_outside_voice() {
   _run "$TMP/ask.sh" "$L" attempt=0
   assert_file_contains "codex (lead) 1 HIGH(s)" "$TMP/out" "the lead's family is marked"
   rm -f "$TMP/oe.args"
-  _run "$TMP/consult.sh" "$L" KOJI="$TMP/fk" attempt=0 FAM=codex CONSULT_PROMPT="Reconsider these."
+  _run "$TMP/consult.sh" "$L" KOJI="$TMP/fk" attempt=0 FAM=codex
   assert_exit 79 "$RC" "the lead is asked by a lead call, never koji-outside-exec"
   [ ! -e "$TMP/oe.args" ]; assert_exit 0 $? "nothing was dispatched"
-  _run "$TMP/consult.sh" "$L" KOJI="$TMP/fk" attempt=0 FAM=agy CONSULT_PROMPT="Reconsider these."
+  _run "$TMP/consult.sh" "$L" KOJI="$TMP/fk" attempt=0 FAM=agy
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_file_contains "--only agy" "$TMP/oe.args"
 }
@@ -1138,10 +1180,10 @@ test_the_consult_asks_each_family_in_agreed_by() {
   assert_file_contains "race at 2" "$(_g consult-ask-claude.json)"
   assert_eq "" "$(grep -l 'leak at 3' "$TMP/run"/gate-g1-attempt-0-consult-ask-*.json)" "a HIGH with no family is asked of no one"
   printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":"x"}]' > "$TMP/oe.reply"
-  _run "$TMP/consult.sh" KOJI="$TMP/fk" attempt=0 FAM=codex CONSULT_PROMPT="Reconsider these."
+  _run "$TMP/consult.sh" KOJI="$TMP/fk" attempt=0 FAM=codex
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
   assert_file_contains "--expect consult --only codex" "$TMP/oe.args" "pinned to the family asked"
-  assert_file_contains "Reconsider these." "$(_g consult-codex.prompt)"
+  assert_file_contains "the planned fix" "$(_g consult-codex.prompt)"
   _run "$TMP/kcollect.sh" KOJI="$TMP/fk" attempt=0 FAM=codex
   assert_file_contains "WITHDRAW" "$(_g consult-codex.json)" "the reply is filed per family"
   printf '[%s]' "$(_f high 3 leak)" > "$TMP/run/findings-g1-attempt-0.json"

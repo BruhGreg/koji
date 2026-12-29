@@ -23,6 +23,7 @@ case "${1:-}" in
     # Anchor to ^ to skip comments (`# KEY:`) and nested keys (`  KEY:`).
     # Safe to interpolate $KEY into a regex because the validator above
     # restricts it to [a-zA-Z0-9_]+ — no regex metachars possible.
+    [ ! -e "$CONFIG_FILE" ] || [ -r "$CONFIG_FILE" ] || { echo "Error: cannot read $CONFIG_FILE" >&2; exit 1; }
     grep -E "^${KEY}:" "$CONFIG_FILE" 2>/dev/null | tail -1 | sed 's/^[^:]*:[[:space:]]*//' | sed 's/[[:space:]]*$//' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/" | sed 's/\\"/"/g' || true
     ;;
   set)

@@ -88,8 +88,8 @@ fi
 # 3.
 abort() { "$KB/koji-dispatch-abort" "$X.exit" 79 "$* — no call was made. Fix it; do not substitute."; exit 79; }
 lost() {
-  echo "FATAL: this call never recorded a status, and it left no finished reply. If its background task is still open, wait for the notification. Only when that task has ended, run the same call again; do not substitute." >&2
-  exit 79
+  echo "PENDING — this call has no result to collect. If its background task is still open, wait for the notification. When that task has ended, run the call itself again; do not substitute." >&2
+  exit 2
 }
 if [ ! -f "$X.exit" ]; then
   if [ "$COLLECT" = 1 ]; then   # it records nothing that it cannot know

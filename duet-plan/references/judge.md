@@ -46,7 +46,7 @@ When the owner answers a checkpoint or the round limit with a changed rule: on t
 3. A fresh drafter gets `$RUN_DIR/rule.prompt`: a new background `Agent`, never a fork, `general-purpose` like the drafter of round 1. It writes `$RUN_DIR/rule.reply.md` itself. A Codex or agy lead runs this block instead. Exit 78 or 79 stops the run:
 
    ```bash
-   EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || exit 79
+   EFFORT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$(sed -n 's/^duet-setup: //p' "$PLAN" | head -n 1)" 3) || exit 79
    "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead-exec 1800 "$EFFORT" "$PROJECT_ROOT" < "$RUN_DIR/rule.prompt" > "$RUN_DIR/rule.raw" || exit $?
    mv "$RUN_DIR/rule.raw" "$RUN_DIR/rule.reply.md"
    ```

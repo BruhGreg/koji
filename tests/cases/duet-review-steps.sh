@@ -59,7 +59,7 @@ test_step_3_refuses_claudes_raw_angles() {
 }
 
 test_4c_waits_for_every_cross_leg() {
-  _setup; _cut "### 4c. Collect, then re-synthesize" 1 "$TMP/c4.sh"
+  _setup; _cut "### 4c. Collect, then re-synthesize" 1 "$TMP/c4.sh"; echo 'claude single' > "$TMP/run/calls"
   printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/claude.json"
   printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/agy.json"
   printf '[]' > "$TMP/run/codex.json"
@@ -84,7 +84,7 @@ test_4c_waits_for_every_cross_leg() {
 test_4c_waits_out_a_cross_quota_back_off() {
   # A quota on a cross leg is not final while the step check still has a
   # back-off to give it: 4c waits. Once the waits are spent, its targets stay solo.
-  _setup; _cut "### 4c. Collect, then re-synthesize" 1 "$TMP/c4.sh"
+  _setup; _cut "### 4c. Collect, then re-synthesize" 1 "$TMP/c4.sh"; echo 'claude single' > "$TMP/run/calls"
   printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/claude.json"
   printf '[]' > "$TMP/run/codex.json"
   printf -- '--slot\nclaude=%s\n--slot\ncodex=%s\n' "$TMP/run/claude.json" "$TMP/run/codex.json" > "$TMP/run/slots"
@@ -547,7 +547,7 @@ test_the_step_check_and_the_cross_legs_follow_the_lead() {
   _runl bash "$TMP/sc.sh"
   assert_file_contains "BACKOFF 1/2" "$TMP/out" "codex is the lead, so outside = the other leg"
   # 4a: the lead's own checker gets the diff inline and the CLI-lead line
-  _setup; printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
+  _setup; echo 'codex single' > "$TMP/run/calls"; printf 'diff --git a/a.txt b/a.txt\n+x\n' > "$TMP/run/diff.patch"
   printf '[%s]' "$(_f medium 1 bug)" > "$TMP/run/codex-cross-targets.json"; printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/agy-cross-targets.json"
   _runl bash "$TMP/c4a.sh"
   assert_exit 0 "$RC" "$(cat "$TMP/out")"
@@ -746,6 +746,7 @@ test_there_is_no_report_while_a_cross_review_is_owed() {
   printf 'claude\nagy\n' > "$TMP/run/legs"; : > "$TMP/run/unread.outside"; echo '[]' > "$TMP/run/claude.json"; echo '[]' > "$TMP/run/agy.json"
   _st() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
   _st report "$TMP/run"; assert_exit 1 "$RC" "no verdict"; assert_file_contains "Go back to Step 3" "$TMP/out"
+  mv "$TMP/run/calls" "$TMP/calls"; _st synth "$TMP/run"; assert_exit 1 "$RC"; assert_file_contains "run state lost" "$TMP/out" "no list of calls: no one knows which of them was refused"; mv "$TMP/calls" "$TMP/run/calls"
   echo '{"verdict":"PASS-PRELIMINARY","cross_review_required":true,"cross_review_done":false,"reviewers":["claude","agy"]}' > "$TMP/run/verdict.json"
   _st report "$TMP/run"; assert_exit 1 "$RC"; assert_file_contains "Go back to Step 4" "$TMP/out"
   _st apply-check "$TMP/run"; assert_exit 1 "$RC"; assert_file_contains "Go back to Step 4" "$TMP/out"
