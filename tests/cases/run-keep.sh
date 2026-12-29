@@ -49,6 +49,30 @@ test_a_taken_name_gets_a_number_and_the_slug_is_cleaned() {
   [ -f "$P/.koji/runs/$d-my-plan-x/final-result" ] && _ok || _fail "the first folder is untouched"
 }
 
+test_the_second_finish_of_a_run_refreshes_its_folder() {
+  _proj; mkdir -p "$TMP/rv" "$R/verdict-history/replaced-1"
+  echo '{"verdict":"PASS","n":1}' > "$TMP/rv/verdict.json"; echo old > "$TMP/rv/codex.provider"
+  echo '{"run_id":"r1","plan":"p","final_result":"PASS"}' > "$R/run-record.json"; echo '{"run_id":"r2"}' > "$TMP/other"
+  _rk plan --review-dir "$TMP/rv"; local rel d; rel="$(cat "$TMP/out")"; d="$P/$rel"
+  [ -n "$rel" ] && [ ! -e "$d/.koji-keep-refreshed" ] && _ok || _fail "one finish is no refresh"
+  echo mine > "$d/my-note.md"; rm "$R/final-lows-1.txt" "$TMP/rv/codex.provider"; echo 'record second' > "$R/final-result"
+  mv "$R/final-fixes.md" "$R/verdict-history/replaced-1/"; echo '{"verdict":"PASS","n":2}' > "$TMP/rv/verdict.json"
+  _rk another-slug --review-dir "$TMP/rv"
+  assert_eq "$rel" "$(cat "$TMP/out")" "found by the run, not by the name"; assert_eq "$rel" "$(cat "$R/kept-dir")"
+  assert_file_contains "record second" "$d/final-result"; assert_file_contains '"n":2' "$d/review/verdict.json"
+  [ -e "$d/.koji-keep-refreshed" ] && [ -e "$d/.koji-keep-complete" ] && [ -e "$d/my-note.md" ] && _ok || _fail "marks, and the owner's own file"
+  [ ! -e "$d/final-lows-1.txt" ] && [ ! -e "$d/final-fixes.md" ] && [ ! -e "$d/review/codex.provider" ] && _ok || _fail "an old record of the run stayed"
+  assert_file_contains "record final-fixes.md" "$d/verdict-history/replaced-1/final-fixes.md"
+  # A copy that fails leaves the folder without its complete mark, and no licence to delete the run.
+  _rk plan "$TMP/missing"; [ ! -e "$d/.koji-keep-complete" ] && [ ! -e "$R/kept-dir" ] && _ok || _fail "a partial refresh"
+  # Another run, no run_id, or a link inside the folder: a folder of its own.
+  cp "$TMP/other" "$R/run-record.json"; _rk plan; assert_eq "$rel-2" "$(cat "$TMP/out")"
+  echo '{"run_id":""}' > "$R/run-record.json"; _rk plan; assert_eq "$rel-3" "$(cat "$TMP/out")"
+  _rk plan; assert_eq "$rel-4" "$(cat "$TMP/out")" "an empty id matches nothing"
+  echo '{"run_id":"r1"}' > "$R/run-record.json"; ln -s "$TMP/rv" "$d/work"
+  _rk plan; assert_eq "$rel-5" "$(cat "$TMP/out")"; [ ! -e "$TMP/rv/final-result" ] && _ok || _fail "followed a link"
+}
+
 test_a_repo_that_is_not_a_koji_project_gets_nothing() {
   _proj; rm -f "$P/.koji.yaml"; mkdir -p "$P/docs"
   _rk plan
@@ -192,6 +216,11 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
   # 4. Completed on main, basename cited (squash-merge proof!) -> ELIGIBLE
   printf -- '---\nstatus: completed\npending-checks: [qa-smoke]\ncheck-qa-smoke: "PASS 2026-12-16"\n---\n# Cited\n\nKept: .koji/runs/2026-12-16-duet-impl-cited\n' > "$P/.koji/plans/cited.md"
 
+  # 4b. The same proof, but the run finished twice -> never auto-removed
+  mkdir -p "$P/.koji/runs/2026-12-17-duet-impl-refreshed"; touch "$P/.koji/runs/2026-12-17-duet-impl-refreshed/.koji-keep-"{complete,refreshed}
+  printf '{"plan":".koji/plans/cited.md","final_result":"PASS"}\n' > "$P/.koji/runs/2026-12-17-duet-impl-refreshed/run-record.json"
+  printf 'Kept: .koji/runs/2026-12-17-duet-impl-refreshed\n' >> "$P/.koji/plans/cited.md"
+
   # 5. Completed on main, final_tree matches main on touched_paths -> ELIGIBLE
   printf 'v2\n' > "$P/src/app.txt"
   printf -- '---\nstatus: completed\n---\n# TreeMatch\n' > "$P/.koji/plans/treematch.md"
@@ -228,7 +257,7 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
   RC=0; ( cd "$P" && "$RK" prune ) > "$TMP/out" 2>"$TMP/err" || RC=$?
   assert_exit 0 "$RC" "$(cat "$TMP/err")"
   assert_file_contains "3 completed+merged run(s) ready to retire" "$TMP/out"
-  assert_file_contains "1 pre-0.17 manual" "$TMP/out"
+  assert_file_contains "2 to clean by hand" "$TMP/out"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-cited" ] && _ok || _fail "list-only prune deleted cited"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-treematch" ] && _ok || _fail "list-only prune deleted treematch"
 
@@ -237,10 +266,11 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
   assert_exit 0 "$RC" "$(cat "$TMP/err")"
   assert_file_contains "retired 2" "$TMP/out"
   assert_file_contains "1 skipped (safety check)" "$TMP/out"
-  assert_file_contains "1 pre-0.17 manual" "$TMP/out"
+  assert_file_contains "2 to clean by hand" "$TMP/out"
   [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-cited" ] && _ok || _fail "cited was not retired"
   [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-treematch" ] && _ok || _fail "treematch was not retired"
   [ -d "$P/.koji/runs/2026-01-01-duet-impl-legacy" ] && _ok || _fail "pre-0.17 legacy was deleted"
+  [ -d "$P/.koji/runs/2026-12-17-duet-impl-refreshed" ] && _ok || _fail "a refreshed run was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-unmerged" ] && _ok || _fail "unmerged run was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-opencheck" ] && _ok || _fail "open pending-check run was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-treematch-old" ] && _ok || _fail "ambiguous older re-run was deleted"

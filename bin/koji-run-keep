@@ -15,16 +15,19 @@
 # files given into $DOCS_PATH/runs/<YYYY-MM-DD>-duet-impl-<slug>/ (a taken name
 # gets -2, -3, ...; the slug is cut to [a-z0-9-]). Prints that folder, relative
 # to the checkout, and writes it to <run_dir>/kept-dir plus .koji-keep-complete
-# inside the destination only when EVERY copy succeeds.
+# inside the destination only when EVERY copy succeeds. A run that already has a
+# folder there (the same run_id in run-record.json) gets that one refreshed: koji's
+# own records are replaced, any other file stays, and .koji-keep-refreshed marks it.
 #
 # `prune` (list-only by default; `--apply` deletes eligible dirs) inspects
 # $DOCS_PATH/runs/* and treats a kept run as eligible ONLY when:
 #   - .koji-keep-complete and run-record.json exist, and the run outcome is PASS;
+#   - it was never refreshed: these proofs describe one finish, not two;
 #   - the default integration branch's copy of the plan passes
 #     `koji-plans-research --check-complete`;
 #   - the default branch proves THIS run landed (its plan copy cites this kept
 #     dir's basename, or its tree matches final_tree across recorded touched_paths).
-# Pre-0.17 runs (no run-record.json / .koji-keep-complete) are never auto-deleted.
+# Refreshed runs and pre-0.17 runs (no run-record.json / .koji-keep-complete) are never auto-deleted.
 # Exit 2: usage.
 set -euo pipefail
 
@@ -94,7 +97,7 @@ if [ "${1:-}" = prune ]; then
     D_REAL="$(cd "$D" 2>/dev/null && pwd -P)" || continue
     case "$D_REAL/" in "$RUNS_REAL/"*) ;; *) continue ;; esac
 
-    if [ ! -f "$D/.koji-keep-complete" ] || [ ! -f "$D/run-record.json" ]; then
+    if [ -e "$D/.koji-keep-refreshed" ] || [ ! -f "$D/.koji-keep-complete" ] || [ ! -f "$D/run-record.json" ]; then
       MAN_N=$((MAN_N + 1))
       MAN_KB=$((MAN_KB + $(_size_kb "$D")))
       continue
@@ -214,7 +217,7 @@ PY
       # Per-directory pre-delete safety checks right before rm -rf.
       DV1="$(_dev "$D")"; IN1="$(_ino "$D")"
       if [ -z "$DV1" ] || [ -z "$IN1" ] \
-         || [ -L "$D" ] \
+         || [ -L "$D" ] || [ -e "$D/.koji-keep-refreshed" ] || [ ! -f "$D/.koji-keep-complete" ] \
          || ! git -C "$PROJECT_ROOT" check-ignore -q -- "$D" 2>/dev/null \
          || [ -n "$(git -C "$PROJECT_ROOT" ls-files -- "$D" 2>/dev/null | head -n 1)" ]; then
         SKIP_N=$((SKIP_N + 1)); continue
@@ -235,15 +238,15 @@ PY
   if [ "$APPLY" = 1 ]; then
     OUT="koji kept-runs: retired $RET_N ($(_human "$RET_KB"))"
     [ "$SKIP_N" -gt 0 ] && OUT="$OUT · $SKIP_N skipped (safety check)"
-    [ "$MAN_N" -gt 0 ] && OUT="$OUT · $MAN_N pre-0.17 manual ($(_human "$MAN_KB"))"
+    [ "$MAN_N" -gt 0 ] && OUT="$OUT · $MAN_N to clean by hand ($(_human "$MAN_KB"))"
     echo "$OUT"
   else
     if [ "$ELIG_N" -gt 0 ]; then
       OUT="koji kept-runs: $ELIG_N completed+merged run(s) ready to retire ($(_human "$ELIG_KB")) — run 'koji-run-keep prune --apply'"
-      [ "$MAN_N" -gt 0 ] && OUT="$OUT · $MAN_N pre-0.17 manual ($(_human "$MAN_KB"))"
+      [ "$MAN_N" -gt 0 ] && OUT="$OUT · $MAN_N to clean by hand ($(_human "$MAN_KB"))"
       echo "$OUT"
     elif [ "$MAN_N" -gt 0 ]; then
-      echo "koji kept-runs: $MAN_N pre-0.17 kept run(s) ($(_human "$MAN_KB")) in ${RUNS#"$PROJECT_ROOT/"} (manual cleanup)"
+      echo "koji kept-runs: $MAN_N kept run(s) ($(_human "$MAN_KB")) in ${RUNS#"$PROJECT_ROOT/"} to clean by hand"
     fi
   fi
   exit 0
@@ -311,11 +314,52 @@ DEST="$BASE"; N=1
 # Before any copy: git must ignore the destination, or a record could be committed by accident.
 git -C "$PROJECT_ROOT" check-ignore -q -- "$DEST/final-result" 2>/dev/null \
   || skip "git does not ignore $DEST (edit $RUNS/.gitignore)"
-until mkdir "$DEST" 2>/dev/null; do
-  N=$((N + 1)); DEST="$BASE-$N"
-  [ "$N" -lt 1000 ] || skip "no free name under $RUNS"
-done
-[ ! -L "$DEST" ] || skip "$DEST is a symlink"
+NAMED=(deferred-findings.md final-fixes.md final-result promise-audit.json promise-audit.orig.json
+       arbiter-note.md known-issues.md rules.md duet-setup duet-setup.final exclude-families
+       run-record.json applied.json run-notes.md walk)
+OLD=$("$BIN/koji-py" - "$RUN" "$RUNS" <<'PY'
+import json, os, sys
+run, runs = sys.argv[1:3]
+def run_id(d):
+    f = os.path.join(d, "run-record.json")
+    try:
+        if os.path.islink(f):
+            return None
+        with open(f, encoding="utf-8") as fh:
+            v = json.load(fh).get("run_id")
+        return v if isinstance(v, str) and v else None
+    except (OSError, ValueError, AttributeError):
+        return None
+def real(d):   # nothing in it leads elsewhere
+    return not os.path.islink(d) and not any(
+        os.path.islink(os.path.join(p, n)) for p, dirs, files in os.walk(d) for n in dirs + files)
+want = run_id(run)
+for n in sorted(os.listdir(runs), reverse=True) if want else ():
+    d = os.path.join(runs, n)
+    if "-duet-impl-" in n and "\n" not in n and os.path.isdir(d) and real(d) and run_id(d) == want:
+        print(n)
+        break
+PY
+) || OLD=""
+if [ -n "$OLD" ] && git -C "$PROJECT_ROOT" check-ignore -q -- "$RUNS/$OLD/final-result" 2>/dev/null \
+   && [ -z "$(git -C "$PROJECT_ROOT" ls-files -- "$RUNS/$OLD" 2>/dev/null | head -n 1)" ]; then
+  # The second finish of this run. Mark it first: from here on, prune never takes this folder.
+  DEST="$RUNS/$OLD"
+  { : > "$DEST/.koji-keep-refreshed" && rm -f "$DEST/.koji-keep-complete"; } || skip "cannot refresh $DEST"
+  for f in "${NAMED[@]}" verdict.json; do rm -f "$DEST/$f" || skip "cannot refresh $DEST"; done
+  for f in "$DEST"/final-open-*.json "$DEST"/arbiter-*.json "$DEST"/final-lows-*.txt "$DEST"/gate-*-verdict.json \
+           "$DEST"/gate-*-backend.txt "$DEST"/gate-*-receipts.json "$DEST"/gate-*-consult-*.json "$DEST"/gate-*-consult-*.failed \
+           "$DEST"/review/*.json "$DEST"/review/*.provider "$DEST"/review/duet-setup "$DEST"/review/exclude-families \
+           "$DEST"/review/known-issues.md "$DEST"/review/rules.md; do
+    [ ! -f "$f" ] || rm -f "$f" || skip "cannot refresh $DEST"
+  done
+else
+  until mkdir "$DEST" 2>/dev/null; do
+    N=$((N + 1)); DEST="$BASE-$N"
+    [ "$N" -lt 1000 ] || skip "no free name under $RUNS"
+  done
+  [ ! -L "$DEST" ] || skip "$DEST is a symlink"
+fi
 
 COUNT=0; FAILED=0
 keep_into() {   # keep_into <src-file> <dest-dir>: regular non-symlink file copied by basename
@@ -337,9 +381,7 @@ keep_consults() {
 }
 keep_consults "$RUN" "$DEST"
 
-for f in deferred-findings.md final-fixes.md final-result promise-audit.json promise-audit.orig.json \
-         arbiter-note.md known-issues.md rules.md duet-setup duet-setup.final exclude-families \
-         run-record.json applied.json run-notes.md walk; do
+for f in "${NAMED[@]}"; do
   keep "$RUN/$f"
 done
 for g in "$RUN"/final-open-*.json "$RUN"/arbiter-*.json "$RUN"/final-lows-*.txt \
