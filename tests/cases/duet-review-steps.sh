@@ -285,7 +285,7 @@ test_a_final_review_stops_for_another_lead_or_checkout() {
   echo '{"lead": {"cli": "codex", "family": "gpt"}}' > "$p/run-record.json"
   T_PARENT="$p" _step1; assert_exit 1 "$RC"; assert_file_contains "the run started with the lead codex (gpt)" "$TMP/out"; assert_file_not_contains Traceback "$TMP/out"; [ ! -e "$p/review-dir" ]; assert_exit 0 $?
   RC=0; ( mkdir -p "$TMP/other"; cd "$TMP/proj" && "$KOJI/bin/koji-run-record" start "$TMP/other" --skill duet-review --parent "$p" ) > "$TMP/out" 2>&1 || RC=$?
-  assert_exit 1 "$RC"; assert_file_contains "the run started with the lead codex (gpt)" "$TMP/out"; assert_file_not_contains Traceback "$TMP/out"
+  assert_exit 2 "$RC" "koji-run-record says 2 for every error"; assert_file_contains "the run started with the lead codex (gpt)" "$TMP/out"; assert_file_not_contains Traceback "$TMP/out"
   rm "$p/run-record.json"; T_PARENT="$p" _step1; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   printf 'root=%s\nbase=main\n' "$TMP" > "$p/scope"; RC=0
   ( export TMPDIR="$TMP" KOJI_STATE_DIR="$TMP/state"; cd "$TMP/proj" && "$KOJI/bin/koji-review" start --parent "$p" ) > "$TMP/out" 2>&1 || RC=$?
