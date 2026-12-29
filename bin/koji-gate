@@ -54,6 +54,31 @@ _stem() {   # _stem <leg> <kind> — X, the stem of that call's files
   case "$2" in cross) X="$G-$1.cross" ;; consult) X="$G-consult-$1" ;; '') X="$G-$1" ;; *) usage ;; esac
 }
 
+# What is still out: a refused call stops the step, before any reply is read. For each other call
+# with no result it prints what to do. Exit 0: something is out.
+_out() {   # _out [cross|consult], the legs on stdin
+  local KIND="${1:-}" LEG FAM NAME CMD OUT=1
+  while IFS= read -r LEG; do
+    [ -n "$LEG" ] || continue
+    _stem "$LEG" "$KIND"; NAME="the $LEG ${KIND:+$KIND }leg"; CMD="\"$RUN_DIR\" $LEG${KIND:+ $KIND}"
+    _refused "$NAME"
+    if [ ! -e "$X.claim" ]; then   # with one, its worker still publishes, or died before the end of that
+      case "$KIND" in
+        '') FAM=$LEG; [ "$LEG" != outside ] || FAM=$("$KB/koji-duet-backend" provider "$X.provider")
+            [ ! -f "$S-$FAM.json" ] && [ ! -f "$X.unavailable" ] || continue ;;
+        *) [ ! -f "$X.json" ] && [ ! -f "$X.failed" ] || continue ;;
+      esac
+    fi
+    OUT=0
+    if _is_lead "$LEG"; then
+      if [ -e "$X.out.exit" ]; then echo "Gate $gate_name: $NAME has ended and its reply is not published — do that now: koji-gate reply $CMD"
+      else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi
+    elif _idle; then echo "Gate $gate_name: $NAME has no result yet, and nothing works on it — run it again now: koji-gate call $CMD"
+    else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi
+  done
+  return $OUT
+}
+
 # A gate that the plan marks as blocking never goes on without a decision. Returns when it is no such gate.
 _blocking() {   # _blocking <why, for the lead> <why, for the result>
   [ -f "$RUN_DIR/gate-$gate_id.blocking" ] || return 0
@@ -74,6 +99,8 @@ _prompt() {
   "$KB"/koji-gate-prompt "$RUN_DIR" "$gate_id" "$attempt" "$gate_name" || exit 1   # it stops on an empty plan text
 }
 
+_asked() { local F; for F in claude claude-b agy agy-b codex codex-b; do [ ! -f "$G-consult-ask-$F.json" ] || echo "$F"; done; }
+
 # How to run each call of a step. A call of the lead's own family is an Agent call under Claude
 # Code and a koji-lead-exec call under another lead (references/agent-leads.md). Its reviewer has
 # no read-only sandbox, only the clause at the end of its prompt: record the tree, reply compares it.
@@ -81,7 +108,7 @@ _calls() {   # _calls [cross|consult]
   local KIND="${1:-}" LEG F WHO MODEL TO
   case "$KIND" in
     cross) cat "$G-cross.legs" ;;
-    consult) for F in claude claude-b agy agy-b codex codex-b; do [ ! -f "$G-consult-ask-$F.json" ] || echo "$F"; done ;;
+    consult) _asked ;;
     *) case "$(head -n1 "$REC")" in claude+codex-confirm) sed 1d "$REC" ;; codex-*-substituted) echo "$LEAD_CLI" ;; *) cat "$REC" ;; esac ;;
   esac > "$G.legs" || exit 1
   WHO=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || exit 1
@@ -252,9 +279,9 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
     # Clear the OUTSIDE slots only: the lead's archive ($S-$LEAD_CLI.json, and $G-$LEAD_CLI.*) stays, whatever its name.
     rm "$S.json" "$G-verdict.json" "$G-cross.legs" 2>/dev/null || :
     for F in claude claude-b agy agy-b codex codex-b; do
-      rm "$G-consult-ask-$F.json" "$G-consult-$F.json" "$G-consult-$F.failed" "$G-consult-$F.exit" 2>/dev/null || :
+      rm "$G-$F".cross.{exit,json,failed} "$G-consult-ask-$F.json" "$G-consult-$F.json" "$G-consult-$F.failed" "$G-consult-$F.exit" 2>/dev/null || :
     done
-    for F in outside agy codex claude; do [ "$F" = "$LEAD_CLI" ] || rm "$S-$F.json" "$G-$F.unavailable" "$G-$F.exit" "$G-$F.cross.exit" 2>/dev/null || :; done   # .retried stays: a replay needs the same prompt
+    for F in outside agy codex claude; do [ "$F" = "$LEAD_CLI" ] || rm "$S-$F.json" "$G-$F.unavailable" "$G-$F.exit" 2>/dev/null || :; done   # .retried stays: a replay needs the same prompt
     printf 'claude+codex-confirm\n%s\n' "$LEGS" > "$REC" ;;   # the token, then the legs the merge reads
   *)
     # A fresh attempt: clear all derived slots, verdicts, legs, .unavailable and .retried so
@@ -384,9 +411,11 @@ _outside() {
   esac
 }
 _cross_result() {   # _cross_result <leg> <state> — X.json.tmp holds a checked array under OK
-  if [ "$2" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1
-  else rm "$X.json.tmp" 2>/dev/null || :; echo '[]' > "$X.json"; echo "⚠ $1 cross leg $2 at gate $gate_name — that side is [] (its solo findings stay solo)"; return; fi
-  echo "Gate $gate_name attempt $((attempt+1)): $1 cross leg = OK"
+  if [ "$2" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; echo "Gate $gate_name attempt $((attempt+1)): $1 cross leg = OK"
+  else
+    rm "$X.json.tmp" 2>/dev/null || :; _mark "$X.failed" "$2"
+    echo "⚠ $1 cross leg $2 at gate $gate_name — it checked nothing: the solo findings that it was asked about stay solo"
+  fi
 }
 _consult_result() {
   local RESULT="$X.json"
@@ -445,12 +474,12 @@ esac
 if [ -f "$S.json" ] && [ ! -f "$V" ]; then   # 0.12 wrote $FINDINGS with no verdict; a 0.13 merge writes $V first
   echo "Gate $gate_name: an attempt from before 0.13.0 — start a fresh attempt with prepare"; exit 0
 fi
+if _out <<< "$LEGS"; then exit 0; fi
 ARGS=(); N=0; WHY=""
 while IFS= read -r LEG; do
   FAM=$LEG; [ "$LEG" = outside ] && FAM=$("$KB/koji-duet-backend" provider "$G-outside.provider")
   if [ -f "$S-$FAM.json" ]; then ARGS+=(--slot "$FAM=$S-$FAM.json"); N=$((N+1))
-  elif [ -f "$G-$LEG.unavailable" ]; then ARGS+=(--unavailable "$LEG"); WHY="$WHY $LEG: $(cat "$G-$LEG.unavailable")"
-  else echo "Gate $gate_name: the $LEG leg has no result yet — wait for its notification"; exit 0; fi
+  else ARGS+=(--unavailable "$LEG"); WHY="$WHY $LEG: $(cat "$G-$LEG.unavailable")"; fi
 done <<< "$LEGS"
 if [ "$N" = 0 ]; then   # no slot at all
   if [ "$RECORD" = claude+codex-confirm ]; then   # the lead confirming itself is nothing: pass on the lead's archive, re-validated
@@ -466,14 +495,15 @@ if [ "$N" = 0 ]; then   # no slot at all
   fi
 fi
 if [ -f "$G-cross.legs" ]; then   # the second pass: apply each cross leg, named by who answered it
+  if _out cross < "$G-cross.legs"; then exit 0; fi
   while IFS= read -r FAM; do
-    [ -f "$G-$FAM.cross.json" ] || { echo "Gate $gate_name: the $FAM cross leg has no result yet — wait for its notification"; exit 0; }
+    [ -f "$G-$FAM.cross.json" ] || continue   # a failed leg adds nothing
     P=$FAM; case "$FAM" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) P=$("$KB/koji-duet-backend" provider "$G-$FAM.cross.provider") ;; esac
     [ "$P" = none ] || ARGS+=(--cross "$P=$G-$FAM.cross.json")
   done < "$G-cross.legs"
   ARGS+=(--cross-review-done)
 else
-  rm "$G"-{claude,claude-b,agy,agy-b,codex,codex-b}.cross.json 2>/dev/null || :; ARGS+=(--targets "$G-")
+  rm "$G"-{claude,claude-b,agy,agy-b,codex,codex-b}.cross.{json,failed} 2>/dev/null || :; ARGS+=(--targets "$G-")
 fi
 RC=0; "$KB/koji-duet-synthesize" "${ARGS[@]}" --base "$SEGMENT_START_SHA" --out "$V" || RC=$?
 case "$RC" in 0|1|2) ;; *)
@@ -732,6 +762,7 @@ step_consult_prompts() {
 
 step_after_consult() {
 FINDINGS="$S.json"
+if _out consult < <(_asked); then exit 0; fi   # an answer that is still to come is no answer "reconfirm"
 # A HIGH is withdrawn only when its agreed_by is not empty and EVERY family in it
 # withdrew it. A family with no reply reconfirms (fail closed); a HIGH that names
 # no family is withdrawn by nobody (all() of nothing would be True).

@@ -848,6 +848,43 @@ test_the_pair_merges_and_cross_reviews_once() {
   assert_file_contains '"agreed_by": ["agy", "codex"]' "$TMP/run/findings-g1-attempt-0.json" "agreed_by rides along for the consult"
 }
 
+test_a_refused_or_lost_gate_call_is_named_before_any_merge() {
+  _repo; _cut "$C2" 6 "$TMP/merge.sh"
+  printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'claude\nagy\ncodex\n' > "$(_g backend.txt)"; printf '[]' > "$(_s codex.json)"
+  _run "$TMP/merge.sh" attempt=0; assert_exit 0 "$RC"
+  assert_file_contains 'the agy leg has no result yet, and nothing works on it — run it again now: koji-gate call' "$TMP/out"
+  assert_file_contains 'the claude leg has no result yet — wait for its notification' "$TMP/out" "only the harness knows an Agent call"
+  printf '[]' > "$(_s claude.json)"; printf '[]' > "$(_s agy.json)"
+  local rc; for rc in 78 79; do   # a shell that starts several calls and waits for them returns 0 all the same
+    echo "$rc" > "$(_g agy.exit)"; _run "$TMP/merge.sh" attempt=0; assert_exit "$rc" "$RC"; assert_file_contains "do not substitute" "$TMP/out"
+    [ ! -e "$(_g verdict.json)" ]; assert_exit 0 $? "no verdict"
+  done
+}
+
+test_a_failed_cross_leg_checked_nothing() {
+  _repo; _fk; _cut "$C2" 6 "$TMP/merge.sh"; _gate_step "$TMP/cross.sh" call '"$LEG" cross'
+  printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1
+  printf 'diff --git a/a.txt b/a.txt\n+line two\n' > "$TMP/run/diff-g1-attempt-0.patch"
+  printf 'agy\ncodex\n' > "$(_g backend.txt)"; printf '[%s]' "$(_f high 1 bug)" > "$(_s agy.json)"; printf '[]' > "$(_s codex.json)"
+  _run "$TMP/merge.sh" attempt=0; assert_eq codex "$(cat "$(_g cross.legs)")"
+  printf 'No list.\n' > "$TMP/oe.reply"; _run "$TMP/cross.sh" KOJI="$TMP/fk" attempt=0 LEG=codex
+  assert_eq EMPTY "$(cat "$(_g codex.cross.failed)")" "$(cat "$TMP/out")"; [ ! -e "$(_g codex.cross.json)" ]; assert_exit 0 $? "a failed check is not an empty one"
+  _run "$TMP/merge.sh" attempt=0; assert_file_contains "1 high (0 consensus, 1 contested)" "$TMP/out"
+}
+
+test_after_consult_waits_for_every_family_asked() {
+  _repo; _cut "$D2" 2 "$TMP/after.sh"; "$KL" start "$TMP/run" gate-g1 gate 0
+  printf '[%s]' "$(_f high 1 bug agy,claude)" > "$TMP/run/findings-g1-attempt-0.json"
+  cp "$TMP/run/findings-g1-attempt-0.json" "$(_g consult-ask-agy.json)"; cp "$TMP/run/findings-g1-attempt-0.json" "$(_g consult-ask-claude.json)"
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-claude.json)"
+  _run "$TMP/after.sh" attempt=0
+  assert_file_contains "the agy consult leg has no result yet" "$TMP/out"; assert_file_not_contains "deferred" "$TMP/out"
+  [ ! -e "$TMP/run/deferred-findings.md" ]; assert_exit 0 $? "nothing is decided yet"
+  echo TIMEOUT > "$(_g consult-agy.failed)"; _run "$TMP/after.sh" attempt=0
+  assert_file_contains "recording 1 unresolved high finding(s)" "$TMP/out" "a family that failed does not withdraw"
+}
+
 test_a_failed_cross_prompt_is_written_again_on_the_next_merge() {
   _repo; _cut "$C2" 6 "$TMP/merge.sh"
   printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; "$KL" start "$TMP/run" gate-g1 gate 1

@@ -27,7 +27,7 @@ _review_step() {   # _review_step <a text of the step> <label> <leg> — the ste
     'First-pass verdict:') step='synth "$RUN_DIR"' ;;
     'cross-calls.tmp') step='cross "$RUN_DIR"' ;;
     'Post-cross-review verdict:') step='final "$RUN_DIR"' ;;
-    'BACKOFF $((WAITS+1))') step='check "$RUN_DIR" "$(echo "${CALLS:-}" | sed "s/.*cross-calls$/cross/")"' ;;
+    'BACKOFF $((WAITS+1))') step='check "$RUN_DIR" "$(echo "${CALLS:-}" | sed "s/.*cross-calls$/cross/; s/.*calls$//")"' ;;
     'A MISSING status file') step="collect \"\$RUN_DIR\" $3 $2" ;;
     'the review prompt could not be built'|'cross-review prompt missing (run 4a)') step="call \"\$RUN_DIR\" $3 $2" ;;
     *) _fail "no step for $1"; return 1 ;;
@@ -352,7 +352,7 @@ SH
     assert_file_contains ': OK' "$TMP/report"
     _status resume 0 "agy$suffix validated" "retrying codex$suffix" '(due)'
     CALLS="$R/$phase" _block duet-review 'BACKOFF $((WAITS+1))' "$n" "$shell"
-    assert_file_contains 'WAIT:' "$TMP/report" 'the second call still has a promised retry'
+    assert_file_contains "LOST: codex/$n" "$TMP/report" 'its wait (0 seconds) is over and no retry runs'
     if [ "$phase" = cross-calls ]; then
       _block duet-review 'Post-cross-review verdict:'
       assert_file_contains 'WAIT:' "$TMP/report" 'the cross barrier cannot consume the old QUOTA'
