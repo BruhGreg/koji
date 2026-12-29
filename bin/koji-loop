@@ -5,6 +5,7 @@
 #   koji-loop start  <run-dir> <name> gate|plan|final [limit]
 #   koji-loop get    <run-dir> <name> round|mode|limit
 #   koji-loop next   <run-dir> <name>
+#   koji-loop entered <run-dir> <name>
 #   koji-loop grant  <run-dir> <name>
 #   koji-loop lockable <run-dir> <name> <verdict>
 #   koji-loop split  <run-dir> <round>
@@ -23,6 +24,7 @@
 #          checkpoint (round limit-1 ended, limit ≥ 4: ask the owner once), 1 =
 #          the limit round ended. An unattended run (<run-dir>/unattended) has
 #          no checkpoint: next says so on stderr and returns 0.
+#          entered gives the exit of that next again, and changes nothing.
 #   final  the fix rounds after /duet-impl's final review. round from 1, mode
 #          fix, no limit: a round past the first only runs when the owner picks it.
 # start is idempotent: an existing loop is kept as it is.
@@ -49,7 +51,7 @@
 set -uo pipefail
 
 die() { echo "koji-loop: $*" >&2; exit 79; }
-usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] | get <run-dir> <name> round|mode|limit | next <run-dir> <name> | grant <run-dir> <name> | lockable <run-dir> <name> <verdict> | split <run-dir> <round> | sizes <run-dir> | notes <run-dir> <round> <body-file>"; }
+usage() { die "usage: koji-loop start <run-dir> <name> gate|plan|final [limit] | get <run-dir> <name> round|mode|limit | next <run-dir> <name> | entered <run-dir> <name> | grant <run-dir> <name> | lockable <run-dir> <name> <verdict> | split <run-dir> <round> | sizes <run-dir> | notes <run-dir> <round> <body-file>"; }
 
 [ $# -ge 2 ] || usage
 CMD="$1"; RUN="$2"
@@ -185,6 +187,15 @@ case "$NAME" in ''|*/*|.*) die "bad loop name: $NAME" ;; esac
 D="$RUN/loop/$NAME"
 val() { tr -d '[:space:]' < "$D/$1" 2>/dev/null; }
 put() { printf '%s\n' "$2" > "$D/$1" || die "cannot write $D/$1"; }
+_entered() {   # _entered <round> — a plan loop: how that round was entered
+  local L; L=$(val limit)
+  [ "$1" -le "$L" ] || exit 1
+  if [ "$L" -ge 4 ] && [ "$1" -eq "$L" ]; then
+    [ -f "$RUN/unattended" ] || exit 2
+    echo "koji-loop: unattended run: the checkpoint is not asked; round $1 is the last" >&2
+  fi
+  exit 0
+}
 need() { [ -f "$D/kind" ] || { echo "koji-loop: no loop '$NAME' in $RUN — start it first" >&2; exit 3; }; }
 
 case "$CMD" in
@@ -209,6 +220,12 @@ case "$CMD" in
     need; val "$4"; echo
     ;;
 
+  entered)
+    [ $# -eq 3 ] || usage
+    need
+    [ "$(val kind)" = plan ] || die "entered is for a plan loop"
+    _entered "$(val round)" ;;
+
   next)
     [ $# -eq 3 ] || usage
     need
@@ -220,13 +237,7 @@ case "$CMD" in
       plan)
         N=$((R + 1)); put round "$N"
         if [ "$N" = 4 ]; then put mode step-back; elif [ "$N" -ge 3 ]; then put mode bar; fi
-        echo "$N"
-        [ "$R" -ge "$L" ] && exit 1
-        if [ "$L" -ge 4 ] && [ "$R" -eq $((L - 1)) ]; then
-          [ -f "$RUN/unattended" ] || exit 2
-          echo "koji-loop: unattended run: the checkpoint is not asked; round $N is the last" >&2
-        fi
-        exit 0 ;;
+        echo "$N"; _entered "$N" ;;
       final)
         put round $((R + 1)); echo $((R + 1)) ;;
     esac

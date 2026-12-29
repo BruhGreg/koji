@@ -387,3 +387,9 @@ test_a_saved_order_with_no_voice_for_the_lead_still_pairs() {
   assert_eq claude "$(cat "$TMP/run/outside-pair")" "second critic: claude"
   assert_contains "main walk (agy,claude) + claude" "$OUT" "the main slot walks agy first"
 }
+
+test_begin_never_throws_away_a_critique_that_is_not_counted_yet() {
+  _run_dir; mkdir -p "$TMP/run/outside2"; printf 'pending\n' > "$TMP/run/round-1-pair.txt"; _second_done 1 0 "VERDICT: DISAGREE: x" ""
+  _call begin "$TMP/run" 1; assert_exit 1 "$RC" "$OUT"; assert_eq ok "$(_rec 1)" "the main call was cut off, the second one was not"
+  [ -e "$TMP/run/round-1-critique.md.fresh" ] && [ ! -e "$TMP/run/outside2/round-1.md.fresh" ]; assert_exit 0 $?
+}

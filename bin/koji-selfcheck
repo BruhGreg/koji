@@ -292,7 +292,6 @@ case "$SKILL" in
       'koji-plan reply "$RUN_DIR"'
       'koji-plan check "$RUN_DIR"'
       'koji-plan advance "$RUN_DIR"'
-      'koji-plan advance "$RUN_DIR" --more'
       'koji-plan save "$RUN_DIR"'
       'koji-plan finish "$RUN_DIR"'
       # An unattended run asks nothing.
@@ -316,7 +315,8 @@ case "$SKILL" in
       1 'koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE"'
       # No critic is handed a missing draft, and the critique that decides is written after the record.
       2 "not dispatching a critique of nothing"
-      1 '_put "$C.md" "$(_own)"; _arm; rm "$SLOT" || exit 1'
+      1 '_put "$C.md" "$(_own)"; _arm; rm "$SLOT" 2>/dev/null; _mark "$REC" "$B+lock-gate"'
+      1 '_text "$RUN_DIR/decision" ||'
       1 '"$KB"/koji-leg "$X" --expect verdict'
       # Pair mode comes from the saved setup (VOICES=both): when it stays off, the run's tuple says
       # one voice, so no label claims the pair. A named provider is checked before the first draft.

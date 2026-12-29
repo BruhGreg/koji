@@ -13,7 +13,7 @@ _case() {   # _case — a fresh repo with a committed saved plan, and a run dir 
   printf 'codex\n' > "$TMP/c/run/round-1-backend.txt"
   printf 'agy xhigh — ok (gemini-4-neon)\n' > "$TMP/c/run/round-1-critique.md.provider"
   printf 'cache plan\n' > "$TMP/c/run/topic.txt"
-  "$KOJI/bin/koji-loop" start "$TMP/c/run" plan plan
+  "$KOJI/bin/koji-loop" start "$TMP/c/run" plan plan; echo consensus > "$TMP/c/run/decision"
   printf 'root=%s\ndocs=%s\n' "$TMP/c/repo" "$TMP/c/docs" > "$TMP/c/run/scope"
 }
 _seed() { "$SEED" init "$TMP/c/repo/plans/cache.md" "$TMP/c/run" >/dev/null; }

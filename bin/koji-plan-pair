@@ -145,7 +145,7 @@ case "$CMD" in
         # 2. Normal mode authorizes a main dispatch: its old completion no longer counts.
         [ "$MODE" = "--second-only" ] || : > "$MAIN_SLOT.fresh" || die "cannot write $MAIN_SLOT.fresh"
         # 3. A counted critique of this draft is final.
-        case "$STATE" in counted*) echo "$STATE — kept for this draft"; exit 1 ;; esac
+        case "$STATE" in counted*|ok) echo "$STATE — kept for this draft"; exit 1 ;; esac   # ok: verdict counts it when the main slot has its result
         # 4. The breaker: the main walk's markers, and the second slot's own.
         #    One retry per provider and run, in a later round only (no pair record
         #    yet). Once it is used, a mark in either directory holds for both, in

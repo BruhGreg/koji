@@ -241,5 +241,5 @@ test_a_seeded_start_goes_straight_to_the_critics() {
 
 test_the_deadlock_offers_one_more_round_only_at_the_limit() {
   assert_file_contains '← offered only for `limit`: any other route did not advance the round' "$SKILL"
-  assert_file_contains 'koji-plan advance "$RUN_DIR" --more' "$SKILL"
+  assert_file_contains '**"One more round"** (`advance --more`)' "$SKILL"
 }

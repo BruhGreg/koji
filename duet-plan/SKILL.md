@@ -155,7 +155,7 @@ It prints the round and its draft (2a), `CHECKPOINT` or `DEADLOCK`. The drafter 
 The round before the last ended without a lock: ask once with `AskUserQuestion`: *"Round <R-1> ended without a lock. Lock now, or run round <R>, the last?"*, with R the round that `advance` printed. The body: each voice's last verdict with its reason, the `Plan size:` line, and the step back's ROOT and SIMPLER lines when a `round-*-stepback.md` exists. Options:
 
 1. **"Lock now: the open points go under ## Open notes"** → Step 3, which saves the last draft and its round's open points.
-2. **"One more round (the last)"** → `koji-plan draft "$RUN_DIR"`, then as 2a.
+2. **"One more round (the last)"** → the command that `CHECKPOINT` printed for it, then as 2a.
 3. **"Lock, then the arbiter (<who>) rules on the open points"** → as under Deadlock.
 
 The body also says: *"To change a rule, write it as your own answer: the plan is locked, rewritten on that rule, and the arbiter rules."* → **A changed rule**, below.
@@ -178,7 +178,7 @@ Options:
      and the new draft would overwrite this one
 ```
 
-**"One more round"** → `koji-plan advance "$RUN_DIR" --more`, then as 2a. **"Wait and retry"** → `koji-plan retry "$RUN_DIR"`, then as 2b.
+`DEADLOCK` printed the command of each option: **"One more round"** (`advance --more`), then as 2a; **"Wait and retry"** (`retry`), then as 2b.
 
 **"Lock, then the arbiter rules"** → Step 3 as for "Lock now", then the [arbiter](references/judge.md) on the path it saved, then Step 4. `<who>` is what `koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" arbiter` prints; the owner may name another CLI, model or effort. The same file resolves the open notes of any saved plan. Step 3 records unresolved notes as a dated erratum on unattended runs.
 
@@ -247,7 +247,7 @@ Every step says what is wrong and what comes next. These need more than its line
 
 | Symptom | Meaning | Do |
 |---|---|---|
-| `DEADLOCK (gate)` | The outside voice's quota did not come back at the lock gate | Option 4 (`koji-plan retry "$RUN_DIR"`) starts the waits anew, with the same plan |
+| `DEADLOCK (gate)` | The outside voice's quota did not come back at the lock gate | Option 4 starts the waits anew, with the same plan |
 | Exit 124 in round after round | The prompt got too long, or the effort is too high for the deadline | A lower round limit, or `high` in the duet setup |
 | `r3=claude+lock-gate`, `r2=both:outside-unavailable`, `r2=outside-quota-substituted` in the plan | Who really reviewed that round | Expected: the record says what happened |
 | `(+codex skipped — …)` in the plan | The second outside critic failed, or timed out earlier in the run | Expected. After a first timeout a later round tries it once more |
