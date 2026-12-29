@@ -375,3 +375,47 @@ test_blocked_external_run_holds_private_baselines_for_recovery() {
   _rk blocked
   assert_file_contains 'owner choice' "$R/keep"
 }
+
+_review() {   # _review <dir> <run_id> [verdict]
+  mkdir -p "$1"; printf '{"run_id":"%s"}\n' "$2" > "$1/run-record.json"
+  [ -z "${3:-}" ] || printf '{"verdict":"PASS","n":"%s"}\n' "$3" > "$1/verdict.json"
+}
+
+test_a_refresh_keeps_the_reviews_it_is_not_given_and_inherits_no_verdict() {
+  _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"
+  _review "$TMP/ra" a A; _review "$TMP/rb" b B; _review "$TMP/rc" c
+  _rk plan --review-dir "$TMP/ra"; local d; d="$P/$(cat "$TMP/out")"
+  _rk plan --review-dir "$TMP/rb"
+  assert_file_contains '"n":"B"' "$d/review/verdict.json"
+  assert_file_contains '"n":"A"' "$d/review-1/verdict.json" "the review that was not given stays"
+  _rk plan --review-dir "$TMP/rc" --review-dir "$TMP/rb"
+  assert_file_contains '"n":"B"' "$d/review/verdict.json" "the last one given is review/"
+  assert_file_contains '"n":"A"' "$d/review-1/verdict.json"
+  assert_file_contains '"run_id":"c"' "$d/review-3/run-record.json"
+  [ ! -e "$d/review-3/verdict.json" ] && _ok || _fail "a review inherited the verdict of another"
+  _rk plan --review-dir "$TMP/ra"
+  assert_file_contains '"n":"A"' "$d/review/verdict.json" "a kept review given again is review/"
+  assert_file_contains '"n":"B"' "$d/review-2/verdict.json" "review/ took the next free number"
+  [ ! -e "$d/review-1" ] && _ok || _fail "A moved to review/, so no second copy"
+}
+
+test_a_refresh_removes_only_what_koji_copied() {
+  _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; _review "$TMP/ra" a A
+  _rk plan --review-dir "$TMP/ra"; local d; d="$P/$(cat "$TMP/out")"
+  echo mine > "$d/review/owner.json"; echo mine > "$d/gate-mine-verdict.json"; echo mine > "$d/arbiter-mine.json"
+  rm "$TMP/ra/verdict.json"; _rk plan --review-dir "$TMP/ra"
+  [ -f "$d/review/owner.json" ] && [ -f "$d/gate-mine-verdict.json" ] && [ -f "$d/arbiter-mine.json" ] && _ok || _fail "removed a file of a person"
+  [ ! -e "$d/review/verdict.json" ] && _ok || _fail "an old record of the review stayed"
+  # A folder from before the manifest: the known record names only.
+  rm "$d/.koji-keep-files" "$R/final-lows-1.txt"; _rk plan --review-dir "$TMP/ra"
+  [ -f "$d/review/owner.json" ] && [ -f "$d/gate-mine-verdict.json" ] && [ -f "$d/arbiter-mine.json" ] && _ok || _fail "no manifest: removed a file of a person"
+  [ ! -e "$d/final-lows-1.txt" ] && _ok || _fail "no manifest: an old record stayed"
+}
+
+test_a_folder_that_prune_renamed_is_never_refreshed() {
+  _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"
+  _rk plan; local rel; rel="$(cat "$TMP/out")"
+  mv "$P/$rel" "$P/.koji/runs/.retired-1-$(basename "$rel")"
+  _rk plan
+  assert_eq "$rel" "$(cat "$TMP/out")" "a new folder, not the retired one"
+}
