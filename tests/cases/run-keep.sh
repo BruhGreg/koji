@@ -419,3 +419,31 @@ test_a_folder_that_prune_renamed_is_never_refreshed() {
   _rk plan
   assert_eq "$rel" "$(cat "$TMP/out")" "a new folder, not the retired one"
 }
+
+_shim() {   # _shim <tool> <script body> — a tool on PATH that acts once around the real one
+  mkdir -p "$TMP/shim"; rm -f "$TMP/shim/"*
+  printf '#!/bin/sh\nREAL=%s\n%s\n' "$(command -v "$1")" "$2" > "$TMP/shim/$1"; chmod +x "$TMP/shim/$1"
+}
+
+test_prune_never_nests_a_folder_it_puts_back() {
+  _proj; ( cd "$P" && git branch -M main && mkdir -p .koji/plans \
+    && printf -- '---\nstatus: completed\n---\n# Done\n\nKept: 2026-01-01-duet-impl-x\n' > .koji/plans/x.md && git add -A \
+    && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm plan )
+  local d="$P/.koji/runs/2026-01-01-duet-impl-x"; mkdir -p "$d"; printf '*\n' > "$P/.koji/runs/.gitignore"
+  : > "$d/.koji-keep-complete"; printf '{"plan":".koji/plans/x.md","final_result":"PASS"}\n' > "$d/run-record.json"
+  # A refresh marks the folder as prune moves it, and the name is taken again.
+  _shim mv '"$REAL" "$@" || exit 1
+case "$2" in (*.retired-*) : > "$2/.koji-keep-refreshed"; mkdir "$1" ;; esac'
+  ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" prune --apply ) > "$TMP/out" 2>&1
+  assert_eq "" "$(ls -A "$d")" "nothing moved into the new folder"
+  assert_file_contains "kept in" "$TMP/out"
+}
+
+test_a_refresh_never_makes_a_kept_folder_that_is_gone() {
+  _proj; echo '{"run_id":"r1"}' > "$R/run-record.json"; mkdir -p "$R/work"; echo n > "$R/work/n.md"
+  _rk plan; local d; d="$P/$(cat "$TMP/out")"
+  _shim cp '"$REAL" "$@"; rc=$?; [ -e "$0.done" ] || { : > "$0.done"; mv "$(dirname "$2")" "$(dirname "$2").moved"; }; exit $rc'
+  RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/err")"
+  [ ! -e "$d" ] && [ ! -e "$R/kept-dir" ] && _ok || _fail "the folder came back"
+}

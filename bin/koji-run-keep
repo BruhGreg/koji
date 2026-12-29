@@ -236,7 +236,8 @@ PY
       GONE="$RUNS/.retired-$$-$(basename "$D")"
       if [ -e "$GONE" ] || ! mv "$D" "$GONE" 2>/dev/null; then SKIP_N=$((SKIP_N + 1)); continue; fi
       if [ -e "$GONE/.koji-keep-refreshed" ] || [ ! -f "$GONE/.koji-keep-complete" ]; then
-        mv "$GONE" "$D" 2>/dev/null || echo "koji-run-keep: kept in $GONE" >&2
+        # Back only to a free name: mv into a folder that is there again would nest it.
+        if [ -e "$D" ] || [ -L "$D" ] || ! mv "$GONE" "$D" 2>/dev/null; then echo "koji-run-keep: kept in $GONE" >&2; fi
         SKIP_N=$((SKIP_N + 1)); continue
       fi
       if rm -rf -- "$GONE" 2>/dev/null && [ ! -e "$GONE" ]; then
@@ -483,7 +484,8 @@ COUNT=0; FAILED=0
 keep_into() {   # keep_into <src-file> <dest-dir>: regular non-symlink file copied by basename
   local src="$1" dst="$2"
   [ -f "$src" ] && [ ! -L "$src" ] || return 0
-  mkdir -p "$dst" 2>/dev/null || { FAILED=$((FAILED + 1)); echo "koji-run-keep: could not create $dst" >&2; return 0; }
+  # Only folders below the kept folder are made here: a folder that is gone (prune) stays gone.
+  { [ -d "$DEST" ] && mkdir -p "$dst" 2>/dev/null; } || { FAILED=$((FAILED + 1)); echo "koji-run-keep: could not create $dst" >&2; return 0; }
   local to; to="$dst/$(basename "$src")"
   if cp "$src" "$to" && printf '%s\n' "${to#"$DEST"/}" >> "$DEST/.koji-keep-files"; then COUNT=$((COUNT + 1)); else FAILED=$((FAILED + 1)); echo "koji-run-keep: could not copy $src" >&2; fi
 }
