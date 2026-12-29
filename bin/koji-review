@@ -359,9 +359,10 @@ step_reply() {
   echo "$LEG $N: $STATE"
 }
 
-# A final verdict ends the first pass: a late notification or a resumed run repeats nothing of it.
+# A final verdict (its cross-review is done, or none is owed) ends the first pass: a late
+# notification or a resumed run repeats nothing of it.
 _final() {
-  "$KB"/koji-py -c "import json, sys; sys.exit(json.load(open(sys.argv[1]))['cross_review_done'] is not True)" "$RUN_DIR/verdict.json" 2>/dev/null || return 1
+  "$KB"/koji-py -c "import json, sys; v = json.load(open(sys.argv[1])); sys.exit(v['cross_review_required'] is not False and v['cross_review_done'] is not True)" "$RUN_DIR/verdict.json" 2>/dev/null || return 1
   echo "Nothing to do: this review has its final verdict. Go on after Step 4, and repeat no step that you did."
 }
 

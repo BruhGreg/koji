@@ -108,6 +108,8 @@ else
     cat "$RUN_DIR/external.patch" >> "$RUN_DIR/final-diff.patch" || exit 1
     echo "External patch: $RUN_DIR/external.patch"
   fi
+  # A check may read the index (git diff --cached): it holds the frozen files too, those of a final fix included.
+  git -C "$PROJECT_ROOT" add -A || { echo "ERROR: git add -A failed (its reason is above): correct it, then bind again" >&2; exit 1; }
   # The last segment has no gate: what .koji.yaml's gate_checks lists for the whole diff runs here. Step 3c fixes a failure.
   ( "$KB"/koji-gate-checks "$START_SHA" "$TREE" --extra "$G" 0 ) > "$G-attempt-0.checks" || exit 1
   while IFS= read -r CHK <&3; do

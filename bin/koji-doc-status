@@ -636,7 +636,9 @@ case "${1:-}" in
     ;;
   --scan-tagged)
     cd "$PROJECT_ROOT"
-    DOCS=$(git grep -l -E '^[[:space:]]*covers[[:space:]]*:' -- '*.md' 2>/dev/null | sort -u || true)
+    RC=0; DOCS=$(git grep -l -E '^[[:space:]]*covers[[:space:]]*:' -- '*.md' 2>/dev/null) || RC=$?
+    [ "$RC" -le 1 ] || { echo "koji-doc-status: git grep failed (exit $RC): the tagged documents are not known" >&2; exit 1; }   # 1: no match
+    DOCS=$(printf '%s\n' "$DOCS" | sort -u)
     if [ -n "$DOCS" ]; then
       while IFS= read -r rel; do
         [ -n "$rel" ] || continue

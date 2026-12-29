@@ -458,7 +458,11 @@ _consult_result() {
   "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: consult result not checkpointed" >&2
 }
 
-_unmerge() { rm "$V" "$S.json" "$G-cross.legs" 2>/dev/null || :; }   # a call has another result than the one that was merged
+_unmerge() {   # a call has another result than the one that was merged: the consult about those findings is void too
+  local F
+  rm "$V" "$S.json" "$G-cross.legs" 2>/dev/null || :
+  for F in claude claude-b agy agy-b codex codex-b; do rm "$G-consult-ask-$F.json" "$G-consult-$F".{json,failed,prompt} 2>/dev/null || :; done
+}
 
 # The lead's own call: the array that the lead found in the reply. Never koji-codex-classify
 # here: its quota scan would read a review of rate-limiting code as QUOTA.
@@ -786,7 +790,11 @@ step_consult_prompts() {
   local FAM
   "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null || exit 1
   for FAM in claude claude-b agy agy-b codex codex-b; do
-    [ ! -f "$G-consult-ask-$FAM.json" ] || "$KB"/koji-gate-prompt "$RUN_DIR" "$gate_id" "$attempt" "$gate_name" --consult "$FAM" || exit 1
+    [ -f "$G-consult-ask-$FAM.json" ] || continue
+    _stem "$FAM" consult; [ ! -e "$X.prompt" ] || mv "$X.prompt" "$X.prompt.old" || exit 1
+    "$KB"/koji-gate-prompt "$RUN_DIR" "$gate_id" "$attempt" "$gate_name" --consult "$FAM" || exit 1
+    # Another finding or another planned fix: the answer to the earlier question no longer counts.
+    cmp -s "$X.prompt.old" "$X.prompt" || _forget "the $FAM consult leg" || { rm "$X.prompt"; exit 0; }
   done
   echo "Every consult call, in parallel, then after-consult:"
   _calls consult

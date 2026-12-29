@@ -1014,6 +1014,9 @@ test_a_check_that_reads_the_index_sees_the_frozen_files() {
   _repo; _cut "$C2" 1 "$TMP/2c.sh"; printf 'blank at the end \n' > "$P/new.txt"
   _run "$TMP/2c.sh" "GATE_CHECK_CMD=git diff --cached --check" GATE_CHECK_NAME=blanks
   assert_file_contains "[blanks]: failed" "$TMP/out"; assert_file_contains "new.txt" "$TMP/out"
+  # The last freeze too: a final fix may not be staged yet.
+  _repo; printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; printf 'gate_checks:\n  - "* => git diff --cached --check"\n' > "$P/.koji.yaml"; printf 'blank at the end \n' > "$P/new.txt"
+  _gate_step "$TMP/bind.sh" bind; _run "$TMP/bind.sh"; assert_file_contains "new.txt:1" "$TMP/out"; assert_file_contains "[git diff --cached --check]: failed" "$TMP/out"
 }
 
 test_a_failed_cross_prompt_is_written_again_on_the_next_merge() {
@@ -1039,6 +1042,21 @@ test_an_answer_about_other_findings_never_counts_after_a_new_merge() {
   assert_file_contains "cross leg per family" "$TMP/out"; [ ! -e "$(_g codex.cross.exit)" ] && [ ! -e "$(_g codex.cross.json)" ]; assert_exit 0 $? "the checker is asked about the HIGH"
   assert_file_contains high "$(_g codex.cross.prompt)"
   rm "$(_g cross.legs)"; echo 78 > "$(_g codex.cross.exit)"; _run "$TMP/merge.sh" attempt=0; assert_exit 78 "$RC" "a refusal is never cleared this way"
+}
+
+test_an_answer_about_other_findings_never_withdraws_the_new_ones() {
+  _repo; "$KL" start "$TMP/run" gate-g1 gate 0; printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; printf 'claude\nagy\n' > "$(_g backend.txt)"
+  _gate_step "$TMP/ask.sh" consult-ask; _gate_step "$TMP/prompts.sh" consult-prompts; _gate_step "$TMP/ok.sh" reply claude; _gate_step "$TMP/after.sh" after-consult
+  printf 'diff --git a/a.txt b/a.txt\n+line two\n' > "$TMP/run/diff-g1-attempt-0.patch"
+  printf '[%s]' "$(_f high 1 bug agy)" > "$TMP/run/findings-g1-attempt-0.json"; echo '{}' > "$(_g verdict.json)"
+  _run "$TMP/ask.sh" attempt=0; echo '{"a.txt:1:bug": "guard it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-agy.json)"; echo 0 > "$(_g consult-agy.exit)"
+  _run "$TMP/prompts.sh" attempt=0; [ -e "$(_g consult-agy.json)" ]; assert_exit 0 $? "the same question keeps its answer"
+  echo '{"a.txt:1:bug": "delete it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; [ ! -e "$(_g consult-agy.json)" ] && [ ! -e "$(_g consult-agy.exit)" ]; assert_exit 0 $? "another planned fix is another question"
+  # The first pass gets another result: the consult about it is void.
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-agy.json)"
+  printf '[%s]' "$(_f high 1 bug)" > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  [ ! -e "$(_g consult-ask-agy.json)" ] && [ ! -e "$(_g consult-agy.json)" ] && [ ! -e "$(_g consult-agy.prompt)" ]; assert_exit 0 $?
 }
 
 test_a_reply_step_that_runs_twice_changes_nothing() {

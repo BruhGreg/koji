@@ -45,8 +45,8 @@ _next() { echo "Next: \"$KB/koji-plan\" $1 \"$RUN_DIR\"${2:+ $2}"; }
 _option() { echo "  $1: \"$KB/koji-plan\" $2 \"$RUN_DIR\"${3:+ $3}"; }
 _text() { grep -q '[^[:space:]]' "$1" 2>/dev/null; }   # a file of blanks is no text
 _verdict() { "$KB"/koji-duet-verdict "$1"; }
-# The lead critic's vote is its last line. An earlier VERDICT line may be a quote, with an objection after it.
-_vote() { grep -vE '^[[:space:]]*(```|~~~)?[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | _verdict /dev/stdin; }
+# The lead critic's vote is its last line. An earlier VERDICT line, or one behind `>`, may be a quote of the draft.
+_vote() { grep -vE '^[[:space:]]*(```|~~~)?[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | grep -v '^[[:space:]]*>' | _verdict /dev/stdin; }
 
 step_start() {
 case "$#" in 1|2) ;; *) usage ;; esac

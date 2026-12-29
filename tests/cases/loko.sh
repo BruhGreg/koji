@@ -90,6 +90,11 @@ test_a_scan_that_fails_gives_no_facts() {
   done
 }
 
+test_a_failed_git_grep_is_no_empty_list() {
+  _project; mkdir -p "$TMP/shim"; printf '#!/bin/sh\ncase " $* " in *" grep "*) exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$TMP/shim/git"; chmod +x "$TMP/shim/git"
+  ( PATH="$TMP/shim:$PATH"; _loko facts; exit "$RC" ); assert_exit 1 $? "$(cat "$TMP/out")"; assert_file_contains "leave the list as it is" "$TMP/out"
+}
+
 test_a_size_that_is_not_known_is_said() {
   _project; rm -rf "$TMP/size"; mkdir -p "$TMP/size"; cp -R "$KOJI/bin" "$TMP/size/"
   printf '#!/usr/bin/env bash\ncase "$*" in "--loko-bytes notes/temp.md") exit 1 ;; esac\nexec "%s" "$@"\n' "$KOJI/bin/koji-doc-status" > "$TMP/size/bin/koji-doc-status"

@@ -415,7 +415,7 @@ test_lead_off_runs_the_final_review_without_the_lead() {
     _in "$sh" "$TMP/s3.sh"; assert_file_contains "First-pass verdict: CONTESTED" "$TMP/out" "$sh: no one else checks this HIGH"
     : > "$TMP/run/cross-calls"; _in "$sh" "$TMP/s6.sh"; assert_file_contains "Families: agy | unavailable: codex" "$TMP/out" "$sh: $(cat "$TMP/out")"
     # Both answer: each checks the other's findings, and the lead is in neither step.
-    rm "$TMP/run/codex.failed" "$TMP/run/cross-calls"; printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/codex.json"
+    rm "$TMP/run/codex.failed" "$TMP/run/cross-calls" "$TMP/run/verdict.json"; printf '[%s]' "$(_f medium 2 race)" > "$TMP/run/codex.json"
     _in "$sh" "$TMP/sc.sh"; assert_file_contains "DONE: agy/single codex/single" "$TMP/out"
     _in "$sh" "$TMP/s3.sh"; assert_file_contains "(cross_review_required=true)" "$TMP/out"
     _in "$sh" "$TMP/c4a.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
@@ -468,7 +468,7 @@ test_lead_off_waits_for_each_file_group() {
     assert_file_contains "re-run: codex/2" "$TMP/out"
     rm "$TMP/run"/*.wake.*; echo 2 > "$TMP/run/calls.waits"; _in "$sh" "$TMP/sc.sh"; assert_file_contains "DONE:" "$TMP/out" "$sh: the cap"
     _in "$sh" "$TMP/s3.sh"; assert_file_contains "First-pass verdict: PASS" "$TMP/out" "$sh: $(cat "$TMP/out")"
-    rm "$TMP/run/agy-angle-2.json"; echo ERROR > "$TMP/run/agy-angle-2.failed"; _in "$sh" "$TMP/s3.sh"; assert_file_contains "First-pass verdict: REJECT" "$TMP/out" "$sh: no one read group 2"
+    rm "$TMP/run/agy-angle-2.json" "$TMP/run/verdict.json"; echo ERROR > "$TMP/run/agy-angle-2.failed"; _in "$sh" "$TMP/s3.sh"; assert_file_contains "First-pass verdict: REJECT" "$TMP/out" "$sh: no one read group 2"
   done
 }
 
@@ -789,6 +789,13 @@ test_there_is_no_report_while_a_cross_review_is_owed() {
   # A late notification of the first pass: the final verdict stays as it is.
   cp "$TMP/run/verdict.json" "$TMP/verdict.before"; local s; for s in check synth; do _st $s "$TMP/run"; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out" "$s"; assert_file_not_contains DONE "$TMP/out"; done
   cmp -s "$TMP/verdict.before" "$TMP/run/verdict.json"; assert_exit 0 $?
+}
+
+test_a_verdict_that_needed_no_cross_review_is_final_too() {
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf '{"verdict":"PASS","cross_review_required":false,"cross_review_done":false}' > "$TMP/run/verdict.json"; cp "$TMP/run/verdict.json" "$TMP/v"
+  printf 'claude single\n' > "$TMP/run/calls"; printf '[%s]' "$(_f high 1 late)" > "$TMP/run/claude.json"; local s
+  for s in check synth; do RC=0; "$KOJI/bin/koji-review" $s "$TMP/run" > "$TMP/out" 2>&1 || RC=$?; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out" "$s"; done
+  cmp -s "$TMP/v" "$TMP/run/verdict.json"; assert_exit 0 $? "a late reply replaces nothing"
 }
 
 test_a_setup_that_is_gone_stops_the_review() {
