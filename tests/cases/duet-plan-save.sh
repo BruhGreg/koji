@@ -371,3 +371,50 @@ test_a_changed_rule_rewrites_the_saved_plan_with_an_erratum() {
   echo "by hand" >> "$p"; cp "$p" "$d/edited"; printf '# Plan\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
   _rule save "$d/run"; assert_exit 3 "$RC"; cmp -s "$d/edited" "$p"; assert_exit 0 $? "untouched"; [ -s "$d/plan.duet.md" ] && _ok || _fail "no result beside it"
 }
+
+_rule_plan() {   # _rule_plan <dir> — a saved plan with a blocking gate and a review history
+  rm -rf "$1"; mkdir -p "$1/run"
+  printf -- '---\nduet-setup: codex|max|max|opus|both|none\n---\n\n# Plan\n\n1. Schema\n<!-- gate: schema blocking -->\n\n## Open notes\n\n- reviewer: first gap\n\n## Arbiter ruling — 2026-01-01, after round 2\n\n| one |\n\n## Open notes\n\n- reviewer: second gap\n' > "$1/plan.md"
+  cp "$1/plan.md" "$1/first"; echo 'Use files.' > "$1/run/owner-rule.md"
+  _rule ask "$1/run" "$1/plan.md"; assert_exit 0 "$RC" "$out"
+}
+
+test_a_rewrite_keeps_the_whole_review_history() {
+  local d="$TMP/hist" out; _rule_plan "$d"
+  printf '# Plan\n\n1. Files\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  _rule save "$d/run"; assert_exit 0 "$RC" "$out"
+  assert_file_contains "first gap" "$d/plan.md"; assert_file_contains "| one |" "$d/plan.md"; assert_file_contains "second gap" "$d/plan.md"
+  assert_file_contains "through its last section" "$d/run/rule.prompt"
+  # A second rule: the first erratum is history too.
+  echo 'Use one table.' > "$d/run/owner-rule.md"; _rule ask "$d/run" "$d/plan.md"; assert_exit 0 "$RC" "$out"
+  printf '# Plan\n\n1. Table\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  _rule save "$d/run"; assert_exit 0 "$RC" "$out"
+  assert_file_contains "> Use files." "$d/plan.md"; assert_file_contains "> Use one table." "$d/plan.md"; assert_file_contains "first gap" "$d/plan.md"
+}
+
+test_a_rewrite_that_loses_a_blocking_gate_stops_until_the_lead_checked() {
+  local d="$TMP/gates" out; _rule_plan "$d"
+  assert_file_contains 'keeps its `<!-- gate: NAME blocking -->` marker' "$d/run/rule.prompt"
+  local mark
+  for mark in '' '<!-- gate: schema -->'; do
+    printf '# Plan\n\n1. Schema\n%s\n---POINTS---\n- none\n' "$mark" > "$d/run/rule.reply.md"
+    _rule save "$d/run"; assert_exit 1 "$RC" "[$mark]"; assert_contains "schema" "$out"
+  done
+  cmp -s "$d/first" "$d/plan.md"; assert_exit 0 $? "nothing written"
+  _rule save "$d/run" --gates-checked; assert_exit 0 "$RC" "$out"
+}
+
+test_a_rule_that_changed_after_ask_is_refused() {
+  local d="$TMP/changed" out; _rule_plan "$d"
+  printf '# Plan\n\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$d/run/rule.reply.md"
+  echo 'Another rule.' > "$d/run/owner-rule.md"
+  _rule save "$d/run"; assert_exit 2 "$RC" "$out"; assert_contains "changed since ask" "$out"
+  cmp -s "$d/first" "$d/plan.md"; assert_exit 0 $? "nothing written"
+}
+
+test_a_claude_lead_without_markers_tells_the_drafter_to_write_the_reply() {
+  local d="$TMP/ssh" out; rm -rf "$d"; mkdir -p "$d/run"; printf '# Plan\n' > "$d/plan.md"; echo rule > "$d/run/owner-rule.md"
+  RC=0; out=$(env -u CODEX_THREAD_ID -u CODEX_SANDBOX -u ANTIGRAVITY_CONVERSATION_ID -u ANTIGRAVITY_TRAJECTORY_ID \
+    KOJI_LEAD_FAMILY=claude "$KOJI/bin/koji-plan-rule" ask "$d/run" "$d/plan.md" 2>&1) || RC=$?
+  assert_exit 0 "$RC" "$out"; assert_file_contains "Write exactly this to $d/run/rule.reply.md" "$d/run/rule.prompt"
+}

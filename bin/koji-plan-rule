@@ -3,12 +3,14 @@
 # drafter rewrites the saved plan on it.
 #
 #   koji-plan-rule ask  <run-dir> <plan>    reads <run-dir>/owner-rule.md (the owner's own
-#       words), copies the plan (koji-plan-seed init, in <run-dir>/rule) and writes the
+#       words), keeps a copy of them, copies the plan (koji-plan-seed init, in <run-dir>/rule) and writes the
 #       drafter's prompt to <run-dir>/rule.prompt. Prints both paths
-#   koji-plan-rule save <run-dir>           reads the drafter's reply in <run-dir>/rule.reply.md:
+#   koji-plan-rule save <run-dir> [--gates-checked]   reads the drafter's reply in <run-dir>/rule.reply.md:
 #       the whole new body, a line `---POINTS---`, then one line for each open point. Writes
 #       the plan back: the new body, a dated erratum with the rule and those lines, and the
-#       open notes as they were. Prints the saved path
+#       review history as it was. Prints the saved path. It refuses a rule that changed
+#       since ask, and a reply that lost a blocking gate mark. --gates-checked: the lead
+#       has checked that each such step really went away
 #
 # save exits like koji-plan-seed writeback: 3 when the plan was edited in between (the
 # result goes beside it), 2 for a reply that cannot be used, 125 when the write failed.
@@ -17,7 +19,7 @@
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)" || exit 125
 die() { echo "koji-plan-rule: $1" >&2; exit "${2:-2}"; }
-usage() { die "usage: koji-plan-rule ask <run-dir> <plan> | save <run-dir>"; }
+usage() { die "usage: koji-plan-rule ask <run-dir> <plan> | save <run-dir> [--gates-checked]"; }
 [ $# -ge 2 ] || usage
 RUN="$2"; D="$RUN/rule"
 [ -d "$RUN" ] || die "no run dir: $RUN"
@@ -30,36 +32,40 @@ case "$1:$#" in
     [ ! -e "$RUN/rule.reply.md" ] || mv "$RUN/rule.reply.md" "$RUN/rule.$N.reply.md" || exit 125   # an old reply is not this rule's
     mkdir "$D" || exit 125
     "$BIN/koji-plan-seed" init "$3" "$D" > /dev/null || exit $?
+    cp "$RUN/owner-rule.md" "$D/owner-rule.md" || exit 125
     {
       cat <<'TEXT'
 You revise a saved implementation plan. Its owner changed one rule after the review rounds ended. Rewrite the plan on that rule. You did not write the plan: read it, and the checkout where a step depends on it.
 
 - The owner's rule is a decision. Do not weaken it, and do not argue with it in the plan.
-- Change what the rule touches: steps, order, tests, risks. Keep every other part word for word, and keep every `<!-- gate … -->` comment that still marks a step.
+- Change what the rule touches: steps, order, tests, risks. Keep every other part word for word, and keep every `<!-- gate … -->` comment that still marks a step. A step that stays keeps its `<!-- gate: NAME blocking -->` marker, word for word.
 TEXT
       # A notification shows `<` as `&lt;` and would lose the gate marks: under Claude Code the drafter writes the file.
-      if [ "$("$BIN/koji-lead" harness 2>/dev/null)" = claude ]; then
+      if [ "$("$BIN/koji-lead" cli 2>/dev/null)" = claude ]; then
         printf '\nWrite exactly this to %s with the Write tool. Edit no other file. Reply only with the word DONE:\n' "$RUN/rule.reply.md"
       else
         printf '\nEdit no file. Reply with exactly this, and nothing before it:\n'
       fi
       cat <<'TEXT'
-1. The whole new plan body, from its first heading to its last step. Leave out the front matter, the `## Open notes` section and any VERDICT line.
+1. The whole new plan body, from its first heading through its last section. Leave out the front matter, any VERDICT line and the review history that koji manages: `## Open notes`, `## Arbiter ruling` and an earlier `## Erratum`, with all that follows them.
 2. A line with only `---POINTS---`.
 3. One line for each open point of `## Open notes`: `- <who raised it>, <the point in a few words>: <solved by the rule | solved in step … | still open>, <why>`. Write `- none` when there is no open point.
 
 THE OWNER'S RULE:
 TEXT
-      cat "$RUN/owner-rule.md"
+      cat "$D/owner-rule.md"
       printf '\nTHE SAVED PLAN:\n'
       cat "$D/seed-body.md"
     } > "$RUN/rule.prompt" || exit 125
     printf 'Prompt: %s\nReply file: %s\n' "$RUN/rule.prompt" "$RUN/rule.reply.md" ;;
-  save:2)
+  save:2|save:3)
+    CHECKED="${3:-}"
+    [ -z "$CHECKED" ] || [ "$CHECKED" = --gates-checked ] || usage
     [ -s "$D/seed.path" ] || die "run ask first"
-    "$BIN/koji-py" - "$RUN" "$D" <<'PY' || exit $?
+    cmp -s "$RUN/owner-rule.md" "$D/owner-rule.md" || die "owner-rule.md changed since ask. Run ask again. Nothing was written"
+    "$BIN/koji-py" - "$RUN" "$D" "$CHECKED" <<'PY' || exit $?
 import datetime, os, re, sys
-run, d = sys.argv[1:3]
+run, d, checked = sys.argv[1:4]
 def read(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
         return fh.read()
@@ -82,17 +88,27 @@ if not body.strip():
     stop("the reply holds no plan")
 if not points:
     stop("the reply does not say what became of the open points")
-if re.search(r"(?m)^## Open notes[ \t]*$", body):
-    stop("the reply repeats the section ## Open notes")
+# The sections that reviews append to a plan. The first one starts the history.
+HISTORY = r"(?m)^## (?:Open notes[ \t]*$|Arbiter ruling — |Erratum — )"
+if re.search(HISTORY, body):
+    stop("the reply repeats a section of the review history")
 if body.lstrip().startswith("---\n"):
     stop("the reply starts with front matter")
 old = read(os.path.join(d, "seed-body.md"))
-notes = [m.start() for m in re.finditer(r"(?m)^## Open notes[ \t]*$", old)]   # koji-loop appends it last
-rule = "\n".join(("> " + l).rstrip() for l in quiet(read(os.path.join(run, "owner-rule.md"))).strip().split("\n"))
+first = re.search(HISTORY, old)
+cut = first.start() if first else len(old)
+def blocking(text):   # the marks that /duet-impl never skips
+    return set(re.findall(r"<!--\s*gate:\s*((?:(?!-->).)*?)\s+blocking\s*-->", text))
+lost = sorted(blocking(old[:cut]) - blocking(body))
+if lost and not checked:
+    sys.exit("koji-plan-rule: the reply lost the blocking mark of gate: %s. Check each step. Put a mark back in "
+             "%s/rule.reply.md, or run save again with --gates-checked when the step went away. Nothing was written"
+             % (", ".join(lost), run))
+rule = "\n".join(("> " + l).rstrip() for l in quiet(read(os.path.join(d, "owner-rule.md"))).strip().split("\n"))
 out = "\n%s\n\n## Erratum — %s, the owner's rule\n\nThe owner decided this after the review rounds. The steps above follow it.\n\n%s\n\nWhat became of the open points:\n\n%s\n" % (
     body.strip("\n"), datetime.date.today(), rule, quiet(points))
-if notes:
-    out += "\n" + old[notes[-1]:]
+if first:
+    out += "\n" + old[cut:]
 with open(os.path.join(d, "body.md"), "w", encoding="utf-8", newline="") as fh:
     fh.write(out)
 fm = read(os.path.join(d, "seed-frontmatter")) if os.path.exists(os.path.join(d, "seed-frontmatter")) else ""
