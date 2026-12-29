@@ -197,43 +197,6 @@ test_the_checkpoint_and_the_limit() {
   _plan - advance --more; assert_eq 5 "$("$KOJI/bin/koji-loop" get "$TMP/run" plan limit)" "granted once"
 }
 
-# 0.16: a missing backend record is lost run state, never an outside-voice round.
-test_2c_stops_on_a_missing_backend_record() {
-  python3 -I - "$SKILL" "$TMP/2c.sh" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-pos = s.rindex('ROUND_BACKEND=$(cat "$RUN_DIR/round-${ROUND}-backend.txt"')
-j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = s.index("\n```", pos)
-open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
-PY
-  _run_dir; "$KOJI/bin/koji-loop" start "$TMP/run" plan plan 3 >/dev/null
-  printf 'Fine.\n\nVERDICT: AGREE\n' > "$TMP/run/round-1-critique.md"
-  rm "$TMP/run/round-1-backend.txt"
-  RC=0; ( export KOJI RUN_DIR="$TMP/run" CODEX_THREAD_ID=t1; bash "$TMP/2c.sh" ) > "$TMP/out" 2>&1 || RC=$?
-  assert_exit 1 "$RC" "$(cat "$TMP/out")"
-  assert_file_contains "backend.txt is missing" "$TMP/out"
-}
-
-# 0.16: collection stops on a missing or empty backend record; it never reads it as an ordinary round.
-test_collection_stops_on_a_missing_or_empty_backend_record() {
-  python3 -I - "$SKILL" "$TMP/coll.sh" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-pos = s.index('outside-voice state: $CRITIQUE_STATE')
-j = s.rindex("```bash\n", 0, pos) + len("```bash\n"); k = s.index("\n```", pos)
-open(sys.argv[2], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
-PY
-  _run_dir
-  local C="$TMP/run/round-1-critique.md" how
-  printf '0\n' > "$C.exit"; printf 'Fine.\n\nVERDICT: AGREE\n' > "$C.raw"; : > "$C.err"
-  for how in missing empty; do
-    if [ "$how" = missing ]; then rm -f "$TMP/run/round-1-backend.txt"; else : > "$TMP/run/round-1-backend.txt"; fi
-    RC=0; ( export KOJI RUN_DIR="$TMP/run" ROUND=1; bash "$TMP/coll.sh" ) > "$TMP/out" 2>&1 || RC=$?
-    assert_exit 1 "$RC" "$how: $(cat "$TMP/out")"
-    assert_file_contains "backend.txt is missing or empty" "$TMP/out" "$how"
-  done
-}
-
 _start() {   # _start [VAR=val …] -- <args of start> → OUT, RC, R (its run folder)
   local env=(); while [ "$1" != -- ]; do env+=("$1"); shift; done; shift
   mkdir -p "$TMP/t"; RC=0

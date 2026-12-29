@@ -5,17 +5,32 @@
 #
 #   [VAR=value ...] koji-plan start <setup tuple> [<topic>]   a new run; prints RUN_DIR=<folder>
 #   koji-plan draft   <RUN_DIR>            who writes this round's draft (first the step back, in its round)
+#   koji-plan prepare <RUN_DIR>            the draft is there: who reviews it, and the calls to start
+#   koji-plan call    <RUN_DIR> main|second|lead   one critic: send, wait, keep the reply (run it in the background)
+#   koji-plan reply   <RUN_DIR> [--failed <reason>]   the lead critic's reply, that you wrote to its file
+#   koji-plan check   <RUN_DIR>            after each notification: wait, a substitute, the lock gate, or the verdict
+#   koji-plan retry   <RUN_DIR>            the lock gate once more, after its quota waits ran out
 #   koji-plan advance <RUN_DIR> [--more]   the next round, the checkpoint or the limit; --more grants a round past it
 #   koji-plan save    <RUN_DIR>            the last draft as the plan, with its open notes and the report
 #   koji-plan finish  <RUN_DIR>            release keep-awake and clean up
 #
 # The run folder keeps what a step learns: scope (root, docs), topic.txt, duet-setup. koji-loop
-# keeps the round, its mode and the limit. Files of a round N: round-N-<lead cli>.md the draft,
-# round-N-backend.txt who reviewed it, round-N-critique.md the critique that decides.
+# keeps the round, its mode and the limit. Files of a round N:
+#   round-N-<lead cli>.md      the draft
+#   round-N-backend.txt        who reviews it: codex (the outside voice), claude (the lead's own family) or
+#                              both; then what became of it: codex-quota-substituted, codex-error-substituted,
+#                              both:codex-unavailable, both:claude-unavailable, both:unavailable, …+lock-gate
+#   round-N-critique.md        the critique that decides; its .prompt .raw .err .exit .provider are the main call's
+#   outside2/round-N.md        the second outside critic (koji-plan-pair)
+#   round-N-lead.*             the lead critic's call and reply; round-N-<lead cli>-critique.md its critique
+#                              beside an outside one
+# A call writes only its own result. check, in the foreground, waits until every call of the round
+# has one, and then writes the record first and the critique that decides second: a step that stops
+# between the two is finished by the next check.
 #
 # Variables of start: ROUNDS SLUG SEED_PLAN KEEP UNATTENDED SETUP_RUN_ONLY QUOTA_BACKOFF QUOTA_MAX_WAITS.
 #
-# Exit: 0 · 1 an error · 78 refused and 79 a broken call: both stop the run.
+# Exit: 0 (WAIT too) · 1 an error · 2 this call still runs · 78 refused and 79 a broken call: both stop the run.
 # Parse the full command before waiting. An in-place edit must not change a running script.
 {
 case "$0" in */*) KB="${0%/*}" ;; *) KB=. ;; esac
@@ -72,12 +87,12 @@ printf 'root=%s\ndocs=%s\n' "$PROJECT_ROOT" "$DOCS_PATH" > "$RUN_DIR/scope" || e
 echo "Topic: $TOPIC"
 echo "Round limit: ${ROUNDS:-5} | Duet setup: $("$KDS" summary "$TUPLE")$([ -f "$RUN_DIR/unattended" ] && echo " · unattended")"
 echo "RUN_DIR=$RUN_DIR"
-LEAD_CLI=$("$KB"/koji-lead cli) || exit 1; ROUND=1; MODE=open
+LEAD_CLI=$("$KB"/koji-lead cli) || exit 1; ROUND=1; MODE=open; DRAFT="$RUN_DIR/round-1-$LEAD_CLI.md"
 step_draft
 }
 
 step_draft() {
-local DRAFT="$RUN_DIR/round-$ROUND-$LEAD_CLI.md" ASK="$RUN_DIR/round-$ROUND-draft.prompt" BACK="$RUN_DIR/round-$ROUND-stepback" TRY
+local ASK="$RUN_DIR/round-$ROUND-draft.prompt" BACK="$RUN_DIR/round-$ROUND-stepback" TRY
 if _text "$DRAFT"; then echo "Round $ROUND: the draft is there."; _next prepare; exit 0; fi
 # Three rounds of patching drew new findings each time: round 4 opens with a fresh reader.
 if [ "$MODE" = step-back ]; then
@@ -115,6 +130,258 @@ _deadlock() {   # _deadlock limit|gate|reviewer <why>
   exit 0
 }
 
+# --- One round -------------------------------------------------------------------------
+
+_quiet() { "$@" > /dev/null; }
+# A call with a result that counts: it has an exit code, no retry is promised, and nothing works on it.
+_settled() {
+  local M; [ -e "$1.exit" ] && [ ! -e "$1.claim" ] || return 1
+  for M in "$1.fresh" "$1".wake.*; do [ ! -e "$M" ] || return 1; done
+}
+_put() { cp "$1" "$2.tmp" && mv "$2.tmp" "$2" || exit 1; }   # a file whole, or not at all
+_disagree() { _mark "$SLOT" "VERDICT: DISAGREE: $1"; }       # koji's own vote: this round cannot lock
+_own() { echo "$RUN_DIR/round-$ROUND-$LEAD_CLI-critique.md"; }
+
+# Before each call of the outside voice: an older result of this round no longer counts, and in
+# pair mode the second critic is called too, unless its critique of this draft is there.
+_arm() {
+  local RC=0
+  if [ -f "$RUN_DIR/outside-pair" ]; then
+    _quiet "$KB"/koji-plan-pair begin "$RUN_DIR" "$ROUND" || RC=$?
+    case "$RC" in 0|1) ;; *) exit "$RC" ;; esac
+  else : > "$SLOT.fresh" || exit 1; fi
+}
+
+# The lead critic: an Agent call that the lead makes, or `call … lead` (a Codex or agy lead, and
+# critic=agy:MODEL:EFFORT under Claude Code, until that call failed in this round).
+_by_agent() { [ "$LEAD_CLI" = claude ] && { [ -e "$C.agent" ] || [ -z "$("$KB"/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic)" ]; }; }
+_lead_prompt() {
+  [ -s "$C.prompt" ] || _quiet "$KB"/koji-plan-prompt lead "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$C.prompt" || exit 1
+  # Its reviewer has no read-only sandbox, only the clause in its prompt: the tree is compared afterwards.
+  [ -s "$C.fp" ] || "$KB"/koji-tree-fingerprint > "$C.fp"
+}
+
+# What the round still waits for, and what to do about it. Exit 0: something is out.
+_out() {
+  local OUT=1 B CALLS="" X; B=$(head -n1 "$REC")
+  case "$B" in codex|both|*+lock-gate) CALLS=main ;; esac
+  [ "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" != pending ] || CALLS="$CALLS second"
+  for N in $CALLS; do
+    X="$SLOT"; [ "$N" = main ] || X="$S2"
+    ! _settled "$X" || continue
+    OUT=0
+    if _quiet "$KB"/koji-run-record running "$X.provider"; then echo "Round $ROUND, $N: still runs — wait for its notification, then check."
+    else echo "Round $ROUND, $N: start it now, in the background: \"$KB/koji-plan\" call \"$RUN_DIR\" $N"; fi
+  done
+  case "$B" in claude|both|codex-*-substituted)
+    if [ ! -e "$C.md" ] && [ ! -e "$C.failed" ]; then
+      OUT=0; _lead_prompt
+      if ! _by_agent; then
+        if _quiet "$KB"/koji-run-record running "$C.provider"; then echo "Round $ROUND, lead: still runs — wait for its notification, then check."
+        else echo "Round $ROUND, lead: start it now, in the background: \"$KB/koji-plan\" call \"$RUN_DIR\" lead"; fi
+      elif [ "${1:-}" = new ]; then
+        echo "Round $ROUND, lead: $(_lead_who "$RUN_DIR"), prompt $C.prompt. On its notification write its reply to $C.out, then: \"$KB/koji-plan\" reply \"$RUN_DIR\""
+      else echo "Round $ROUND, lead: no reply yet — wait for its notification. If it was never started: \"$KB/koji-plan\" prepare \"$RUN_DIR\" prints its call."; fi
+    fi ;;
+  esac
+  return $OUT
+}
+
+step_prepare() {
+# The drafter's `## Responses` go to ledger.md (the settled points that every critic reads),
+# never into the plan that a critic reviews or save writes.
+"$KB"/koji-loop split "$RUN_DIR" "$ROUND" || exit 1
+_text "$DRAFT" || { echo "FATAL: plan draft missing or empty ($DRAFT) — not dispatching a critique of nothing. When the drafter's reply holds the plan, write it there; else make its call again: \"$KB/koji-plan\" draft \"$RUN_DIR\"" >&2; exit 1; }
+if [ "$(_verdict "$DRAFT")" = UNKNOWN ]; then
+  if [ ! -e "$RUN_DIR/round-$ROUND.asked" ]; then
+    : > "$RUN_DIR/round-$ROUND.asked"
+    echo "The draft has no VERDICT line. When the drafter's reply holds one, add that line to the end of $DRAFT; else make the same call once more and ask for it. Then prepare again." >&2; exit 1
+  fi
+  echo "⚠ the draft has no VERDICT line — this round cannot lock"
+fi
+if [ ! -s "$REC" ]; then
+  B=$("$KB"/koji-duet-backend plan-round "$RUN_DIR/duet-setup") || exit 1   # codex | claude | both; a lost setup is never `codex`
+  [ "$B" = claude ] || _arm
+  _mark "$REC" "$B"
+else   # again: a call that was refused or broken may start anew
+  for X in "$SLOT" "$S2" "$C.out"; do case "$(cat "$X.exit" 2>/dev/null)" in 78|79) mv "$X.exit" "$X.refused"; rm "$X.provider.dispatch.json" 2>/dev/null ;; esac; done
+fi
+echo "Round $ROUND reviewer: $(head -n1 "$REC")"
+_out new || _next check
+}
+
+step_call() {
+local STATE RC WHO=() W AT FOR MODE="$1"
+[ -s "$REC" ] || { echo "FATAL: round $ROUND has no reviewer record ($REC) — run prepare first. No call was made." >&2; exit 79; }
+case "$1" in lead) _call_lead; return ;; main) X="$SLOT" ;; second) X="$S2" ;; *) usage ;; esac
+_claim
+if ! _settled_file; then
+  case "$1" in second)   # the provider comes from the run folder: an empty name would walk the whole order
+    W=$("$KB"/koji-plan-pair pin "$RUN_DIR") || _abort "no pinned provider for the second outside critic" ;;
+  esac
+  _text "$DRAFT" || _abort "plan draft missing or empty — not dispatching a critique of nothing"
+  case "$(head -n1 "$REC")" in *+lock-gate) MODE=gate ;; esac   # the lock gate reads the plan cold
+  _quiet "$KB"/koji-plan-prompt "$MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$X.prompt" || _abort "failed to build the reviewer prompt"
+  # A quota wait of the lock gate: this call waits by itself, then tries the whole order again.
+  for W in "$X".wake.*; do
+    [ -f "$W" ] || continue
+    read -r AT FOR < "$W"; RC=$((AT + FOR - $(date +%s))); [ "$RC" -le 0 ] || sleep "$RC"
+  done
+fi
+[ "$1" = main ] || WHO=(--only "$("$KB"/koji-plan-pair pin "$RUN_DIR")")
+# The record of the second critic lies in outside2/, so its timeout marks never touch the main walk's.
+{ STATE=$("$KB"/koji-leg "$X" --expect verdict --root "$PROJECT_ROOT" ${WHO[@]+"${WHO[@]}"} --setup "$RUN_DIR/duet-setup" --holder $$ 2>&3); RC=$?; } 3>&1
+[ "$RC" = 0 ] || exit "$RC"
+echo "Round $ROUND, $1: $STATE"; _next check
+}
+_settled_file() {   # inside the claim: the exit code is there, and no retry is promised
+  local M; [ -e "$X.exit" ] || return 1
+  for M in "$X.fresh" "$X".wake.*; do [ ! -e "$M" ] || return 1; done
+}
+
+VERDICT_AGAIN='Your last response was missing the VERDICT line — re-output the same critique with the marker appended.'
+_call_lead() {
+  local E TRY
+  X="$C"; ! _by_agent || { echo "FATAL: this critic is an Agent call that you make yourself; reply publishes it. No call was made." >&2; exit 79; }
+  [ ! -e "$C.md" ] || { echo "Round $ROUND, lead: its critique is there"; _next check; exit 0; }
+  _claim; _lead_prompt
+  E=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || _abort "cannot read the run's duet setup — effort unresolved"
+  for TRY in 1 2; do
+    rm "$C.out.exit" 2>/dev/null
+    "$KB"/koji-lead-exec 1800 "$E" "$PROJECT_ROOT" --setup "$RUN_DIR/duet-setup" < "$C.prompt" > "$C.out" 2> "$C.out.err"
+    echo $? > "$C.out.exit"
+    _refused "the lead critic"
+    sed -n 's/^koji-used: /lead critic ran: /p' "$C.out.err"
+    [ "$(cat "$C.out.exit")" = 0 ] && [ "$(_verdict "$C.out")" = UNKNOWN ] && [ "$TRY" = 1 ] || break
+    printf '\n%s\n' "$VERDICT_AGAIN" >> "$C.prompt"
+  done
+  if [ "$(cat "$C.out.exit")" != 0 ]; then
+    tail -n 3 "$C.out.err"
+    if [ "$LEAD_CLI" = claude ]; then   # critic=agy: the lead's own reviewer takes this round
+      : > "$C.agent"; _release
+      echo "⚠ the critic of the setup ended with exit $(cat "$C.out.exit") — this round has the lead's own reviewer"; mv "$C.out.exit" "$C.retried"; rm "$C.out" 2>/dev/null
+      _out new; return
+    fi
+    _lead_failed "exit $(cat "$C.out.exit")"
+  elif [ "$(_verdict "$C.out")" = UNKNOWN ]; then _lead_failed "no VERDICT line after a retry"
+  else _put "$C.out" "$C.md"; fi
+  _lead_done
+}
+_lead_failed() { _mark "$C.failed" "$1"; echo "⚠ the lead critic is unavailable: $1"; }
+_lead_done() {
+  [ "$("$KB"/koji-tree-fingerprint)" = "$(cat "$C.fp" 2>/dev/null)" ] || {
+    : > "$RUN_DIR/tree-changed"   # save notes it in the plan
+    echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
+  }
+  echo "Round $ROUND, lead: $(if [ -e "$C.md" ]; then echo OK; else echo unavailable; fi)"; _next check
+}
+
+step_reply() {
+case "$#:${1:-}" in 0:|2:--failed) ;; *) usage ;; esac
+_by_agent || { echo "FATAL: this critic is no Agent call: koji-plan call publishes its reply" >&2; exit 79; }
+[ ! -e "$C.md" ] || { echo "Round $ROUND, lead: its critique is there"; _next check; exit 0; }
+if [ "$#" = 2 ]; then _lead_failed "$2"
+# Never koji-codex-classify here: its quota scan would read a critique of rate limits as QUOTA.
+elif [ "$(_verdict "$C.out")" != UNKNOWN ]; then rm "$C.failed" 2>/dev/null; _put "$C.out" "$C.md"
+elif [ ! -e "$C.asked" ]; then
+  : > "$C.asked"; [ ! -e "$C.out" ] || mv "$C.out" "$C.first"
+  echo "The reply has no VERDICT line — make the same call once more, with this line added to its prompt: $VERDICT_AGAIN"; exit 0
+else _lead_failed "no VERDICT line after a retry"; fi
+_lead_done
+}
+
+# Every call of the round has a result: say who reviewed it, and put the critique that decides in its slot.
+_settle() {
+  local B STATE="" RC=0; B=$(head -n1 "$REC")
+  case "$B" in codex|both|*+lock-gate)
+    { STATE=$("$KB"/koji-leg "$SLOT" --expect verdict --root "$PROJECT_ROOT" --setup "$RUN_DIR/duet-setup" --collect 2>&3); RC=$?; } 3>&1
+    [ "$RC" = 0 ] || exit "$RC" ;;
+  esac
+  case "$B:$STATE" in
+    codex:OK) _put "$SLOT.raw" "$SLOT" ;;
+    codex:EMPTY)   # its verdict reads UNKNOWN: no consensus; the text stays for the drafter
+      echo "WARN: the outside voice's critique has no VERDICT line — it cannot lock this round"; _put "$SLOT.raw" "$SLOT" ;;
+    codex:*)   # not final: no wait. The next round tries the whole order again.
+      echo "⚠ outside voice $STATE — round $ROUND reviewed by a fresh-context $LEAD_CLI reviewer"
+      if [ "$STATE" = QUOTA ]; then _mark "$REC" codex-quota-substituted; else _mark "$REC" codex-error-substituted; fi
+      _out new; exit 0 ;;
+    claude:*|codex-*-substituted:*)
+      [ -s "$C.md" ] || _no_reviewer
+      _put "$C.md" "$SLOT" ;;
+    both:*)
+      if [ -s "$C.md" ]; then
+        _put "$C.md" "$(_own)"
+        if [ "$STATE" = OK ]; then _put "$SLOT.raw" "$SLOT"
+        else echo "⚠ outside voice $STATE — round $ROUND goes on with the $LEAD_CLI critique"; _mark "$REC" both:codex-unavailable; _put "$C.md" "$SLOT"; fi
+      elif [ "$STATE" = OK ]; then _mark "$REC" both:claude-unavailable; _put "$SLOT.raw" "$SLOT"
+      else _mark "$REC" both:unavailable; _no_reviewer; fi ;;
+    # A step stopped after it wrote one of these records: only the slot is left to do.
+    both:codex-unavailable:*) _put "$C.md" "$SLOT" ;;
+    both:claude-unavailable:*) _put "$SLOT.raw" "$SLOT" ;;
+    both:unavailable:*) _no_reviewer ;;
+    # The lock gate is final: never a substitute, and no lock without its verdict.
+    *+lock-gate:OK) _put "$SLOT.raw" "$SLOT" ;;
+    *+lock-gate:EMPTY) _disagree "the outside voice returned no VERDICT at the lock gate" ;;
+    *+lock-gate:QUOTA) _gate_quota ;;
+    *+lock-gate:*) _disagree "outside voice $STATE at the lock gate" ;;
+    *) echo "ERROR: unknown reviewer record '$B' in $REC" >&2; exit 1 ;;
+  esac
+}
+_no_reviewer() { _disagree "reviewer returned no VERDICT after retry"; _deadlock reviewer "no critic of round $ROUND gave a verdict"; }
+_gate_quota() {
+  local WAITS BACKOFF MAX
+  if ! "$KB"/koji-loop lockable "$RUN_DIR" plan "$CRITIC3_V"; then   # it counted and blocks: this draft cannot lock
+    _disagree "the second outside critic disagrees — not waiting out the main slot's quota"; return
+  fi
+  WAITS=$(cat "$RUN_DIR/lock-waits" 2>/dev/null || echo 0); read -r BACKOFF MAX < "$RUN_DIR/quota"
+  [ "$WAITS" -lt "$MAX" ] || _deadlock gate "outside-voice quota at the lock gate after $WAITS waits"
+  WAITS=$((WAITS + 1)); _arm
+  _mark "$SLOT.wake.$WAITS" "$(date +%s) $BACKOFF"; _mark "$RUN_DIR/lock-waits" "$WAITS"
+  echo "BACKOFF $WAITS/$MAX: the lock gate hit the outside voice's quota. The call below waits ${BACKOFF}s by itself, then asks again."
+  _out new; exit 0
+}
+
+step_check() {
+[ -s "$REC" ] || { echo "ERROR: $REC is missing or empty — run prepare; a missing record never counts as a reviewed round" >&2; exit 1; }
+X="$SLOT"; _refused "the outside voice"; X="$S2"; _refused "the second outside critic"; X="$C"; _refused "the lead critic"
+if [ "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" = pending ] && _settled "$S2"; then _quiet "$KB"/koji-plan-pair collect "$RUN_DIR" "$ROUND" || exit $?; fi
+if _out; then exit 0; fi
+local RC=0
+CRITIC3_V=$("$KB"/koji-plan-pair verdict "$RUN_DIR" "$ROUND") || RC=$?   # AGREE when there is no second outside critic that counts
+if [ "$RC" = 3 ]; then   # the main call ran in this round, and the second critic was never asked
+  RC=0; _quiet "$KB"/koji-plan-pair begin "$RUN_DIR" "$ROUND" --second-only || RC=$?
+  case "$RC" in 0) _out new; exit 0 ;; 1) CRITIC3_V=AGREE; RC=0 ;; esac
+fi
+[ "$RC" = 0 ] || exit "$RC"
+_settle
+
+LEAD_V=$(_verdict "$DRAFT"); CRITIQUE_V=$(_verdict "$SLOT"); B=$(head -n1 "$REC")
+CRITIC2_V=AGREE; [ "$B" != both ] || CRITIC2_V=$(_verdict "$(_own)")   # only on a round of both families
+echo "Round $ROUND verdicts: drafter=$LEAD_V reviewer=$CRITIQUE_V second-critic=$CRITIC2_V outside-2=$CRITIC3_V (reviewer: $B)"
+# The bar (koji-loop): AGREE locks; from round 3 a critic's PARTIAL is a note, saved under
+# `## Open notes`, and no block. The drafter must AGREE.
+LOCKABLE=1; [ "$LEAD_V" = AGREE ] || LOCKABLE=0
+for V in "$CRITIQUE_V" "$CRITIC2_V" "$CRITIC3_V"; do "$KB"/koji-loop lockable "$RUN_DIR" plan "$V" || LOCKABLE=0; done
+if [ "$LOCKABLE" = 0 ]; then echo "No consensus at round $ROUND."; _next advance; exit 0; fi
+STRATEGY=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 1) || exit 1
+case "$B:$STRATEGY" in
+  # An outside verdict is in the slot, of the round or of its lock gate.
+  codex:*|*+lock-gate:*|both:both|both:claude-unavailable:*) echo "CONSENSUS REACHED at round $ROUND"; _next save ;;
+  *:claude) echo "CONSENSUS REACHED at round $ROUND (claude-only)"; _next save ;;
+  *) # It would lock on a review of the lead's own family: one outside call decides, in this same round.
+     # The slot is emptied before the record changes: only the gate's own verdict can fill it.
+    echo "Round $ROUND would lock on a $LEAD_CLI review — running the outside-voice lock gate before locking."
+    _put "$C.md" "$(_own)"; _arm; rm "$SLOT" || exit 1
+    _mark "$REC" "$B+lock-gate"; _out new ;;
+esac
+}
+
+step_retry() {
+case "$(head -n1 "$REC" 2>/dev/null)" in *+lock-gate) [ ! -e "$SLOT" ] ;; *) false ;; esac \
+  || { echo "ERROR: round $ROUND has no open lock gate" >&2; exit 1; }
+if ! _out new; then _mark "$RUN_DIR/lock-waits" 0; _arm; _out new; fi
+}
+
 step_advance() {
 local RC=0 R="" NEW
 if [ "${1:-}" = --more ]; then   # the round past the limit is entered already; a second --more changes nothing
@@ -127,7 +394,7 @@ if [ "$R" != "$ROUND" ] || [ -e "$RUN_DIR/round-$ROUND-$LEAD_CLI.md" ]; then   #
   RC=0; NEW=$("$KB"/koji-loop next "$RUN_DIR" plan) || RC=$?
   case "$RC" in 0|1|2) ;; *) exit 1 ;; esac
   _mark "$RUN_DIR/entered" "$NEW $RC"
-  ROUND="$NEW"; MODE=$("$KB"/koji-loop get "$RUN_DIR" plan mode) || exit 1
+  ROUND="$NEW"; DRAFT="$RUN_DIR/round-$ROUND-$LEAD_CLI.md"; MODE=$("$KB"/koji-loop get "$RUN_DIR" plan mode) || exit 1
 fi
 case "$RC" in
   0) echo "Round $ROUND ($MODE)"
@@ -277,12 +544,14 @@ step_finish() {
 STEP="${1:-}"; [ "$#" = 0 ] || shift
 case "$STEP:$#:${2:-}" in
   start:*) step_start "$@"; exit $? ;;
-  draft:1:|advance:1:|advance:2:--more|save:1:|finish:1:) ;;
+  draft:1:|prepare:1:|call:2:*|reply:1:|reply:3:--failed|check:1:|retry:1:|advance:1:|advance:2:--more|save:1:|finish:1:) ;;
   *) usage ;;
 esac
 _open_run "koji-plan $STEP" "$1"; shift
 ROUND=$("$KB"/koji-loop get "$RUN_DIR" plan round) && MODE=$("$KB"/koji-loop get "$RUN_DIR" plan mode) \
   && LIMIT=$("$KB"/koji-loop get "$RUN_DIR" plan limit) || exit 1
+DRAFT="$RUN_DIR/round-$ROUND-$LEAD_CLI.md"; REC="$RUN_DIR/round-$ROUND-backend.txt"
+SLOT="$RUN_DIR/round-$ROUND-critique.md"; S2="$RUN_DIR/outside2/round-$ROUND.md"; C="$RUN_DIR/round-$ROUND-lead"
 "step_$STEP" "$@"
 exit $?
 }

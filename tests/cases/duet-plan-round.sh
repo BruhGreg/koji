@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# tests/cases/duet-plan-round.sh — one round of /duet-plan: koji-plan prepare, call, reply,
+# check and retry. koji-outside-exec and koji-lead-exec are fakes that answer from files, so
+# every pair of results is played through: who reviewed the round, which critique decides,
+# and exactly which call comes next.
+
+R="$TMP/run"
+_tree() {   # koji with the two calls replaced; the step scripts find their helpers beside themselves
+  [ ! -d "$TMP/k" ] || return 0
+  _koji_tree "$TMP/k" koji-outside-exec koji-lead-exec
+  cat > "$TMP/k/bin/koji-outside-exec" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" --replay "*) exit 80 ;; esac
+case "\$4" in */outside2/*) who=second; p=codex ;; *) who=main; p=agy ;; esac
+echo "\$who \$*" >> "$TMP/calls"; cat > "$TMP/stdin-\$who"
+a=\$(cat "$TMP/answer-\$who" 2>/dev/null || echo AGREE)
+case "\$a" in QUOTA|ERROR|TIMEOUT|REFUSED|BROKEN) echo "none - — \$a" > "\$4" ;; *) echo "\$p high — ok" > "\$4" ;; esac
+case "\$a" in
+  QUOTA) echo "Error: you hit your usage limit" >&2; exit 1 ;; ERROR) echo boom >&2; exit 1 ;;
+  TIMEOUT) exit 124 ;; REFUSED) exit 78 ;; BROKEN) exit 79 ;; EMPTY) echo "a critique with no vote" ;;
+  *) printf '%s view.\n\nVERDICT: %s\n' "\$who" "\$a" ;;
+esac
+SH
+  cat > "$TMP/k/bin/koji-lead-exec" <<SH
+#!/usr/bin/env bash
+echo "lead \$*" >> "$TMP/calls"; cat > "$TMP/stdin-lead"
+a=\$(head -n1 "$TMP/answer-lead"); sed 1d "$TMP/answer-lead" > "$TMP/answer-lead.new"; [ ! -s "$TMP/answer-lead.new" ] || mv "$TMP/answer-lead.new" "$TMP/answer-lead"
+case "\$a" in ERROR) echo "no such model" >&2; exit 1 ;; EMPTY) echo "no vote" ;; *) printf 'lead view.\n\nVERDICT: %s\n' "\$a" ;; esac
+SH
+  mkdir -p "$TMP/sb"; printf '#!/bin/sh\necho "$1 $([ -e "%s" ] && echo promised)" >> "%s/slept"\n' "$R/round-1-critique.md.fresh" "$TMP" > "$TMP/sb/sleep"
+  chmod +x "$TMP/k/bin/koji-outside-exec" "$TMP/k/bin/koji-lead-exec" "$TMP/sb/sleep"
+}
+_new() {   # _new <strategy> [pair] — round 1 with a draft that agrees
+  _tree; rm -rf "$R" "$TMP"/answer-* "$TMP/calls" "$TMP/proj"; mkdir -p "$R" "$TMP/proj"; : > "$TMP/calls"
+  ( cd "$TMP/proj" && git init -q ); [ "${2:-}" != pair ] || { mkdir -p "$R/outside2"; echo codex > "$R/outside-pair"; }
+  printf '%s|high|high|inherit\n' "$1" > "$R/duet-setup"; echo topic > "$R/topic.txt"; echo "900 20" > "$R/quota"
+  printf 'root=%s\ndocs=%s\n' "$TMP/proj" "$TMP/docs" > "$R/scope"
+  "$KOJI/bin/koji-loop" start "$R" plan plan; _draft 1 AGREE
+}
+_draft() { printf '# Plan\n\nSteps.\n\nVERDICT: %s\n' "$2" > "$R/round-$1-claude.md"; }
+_at() {   # _at <round> — the run is in that round, with a draft that agrees
+  local i=1; while [ "$i" -lt "$1" ]; do "$KOJI/bin/koji-loop" next "$R" plan > /dev/null 2>&1; i=$((i+1)); done; _draft "$1" AGREE
+}
+_ans() { echo "$2" > "$TMP/answer-$1"; }
+_step() { RC=0; OUT=$(PATH="$TMP/sb:$PATH" "$TMP/k/bin/koji-plan" "$1" "$R" ${2:+"$2"} ${3:+"$3"} 2>&1) || RC=$?; }
+_send() { local w; for w in "$@"; do _step call "$w"; done; }
+_lead() { printf 'own view.\n\nVERDICT: %s\n' "$2" > "$R/round-$1-lead.out"; _step reply; }   # the Agent's reply, by the lead
+_calls() { grep -c "^$1 " "$TMP/calls"; }
+_rec() { cat "$R/round-${1:-1}-backend.txt"; }
+
+# --- the outside voice alone ---------------------------------------------------------------
+
+test_an_outside_round_locks_loops_and_waits() {
+  _new codex; _step prepare
+  assert_exit 0 "$RC" "$OUT"; assert_contains "Round 1 reviewer: codex" "$OUT"
+  assert_contains "main: start it now, in the background: \"$TMP/k/bin/koji-plan\" call \"$R\" main" "$OUT"; assert_not_contains " lead" "$OUT"
+  _step check; assert_contains "start it now" "$OUT" "nothing was sent yet"; assert_not_contains "verdicts" "$OUT"
+  _send main; assert_exit 0 "$RC" "$OUT"; assert_contains "Round 1, main: OK" "$OUT"
+  _step check; assert_contains "CONSENSUS REACHED at round 1" "$OUT"; assert_contains 'save "' "$OUT"
+  _step check; assert_contains "CONSENSUS REACHED at round 1" "$OUT" "asked again: the same answer"; assert_eq 1 "$(_calls main)"
+  _new codex; _step prepare; _ans main "DISAGREE: step 2 drops data"; _send main; _step check
+  assert_contains "No consensus at round 1." "$OUT"; assert_contains 'advance "' "$OUT"
+  _new codex; _draft 1 "PARTIAL: unsure"; _step prepare; _send main; _step check
+  assert_contains "No consensus" "$OUT" "the drafter must agree too"
+}
+
+test_a_partial_locks_from_round_3() {
+  local n
+  for n in 2 3 4; do
+    _new codex; _at $n; _step prepare; _ans main "PARTIAL: wording"; _send main; _step check
+    if [ "$n" = 2 ]; then assert_contains "No consensus at round 2" "$OUT"; else assert_contains "CONSENSUS REACHED at round $n" "$OUT"; fi
+  done
+}
+
+test_a_reply_without_a_vote_cannot_lock_and_stays_for_the_drafter() {
+  _new codex; _step prepare; _ans main EMPTY; _send main; _step check
+  assert_contains "it cannot lock this round" "$OUT"; assert_contains "No consensus" "$OUT"
+  assert_eq codex "$(_rec)"; assert_file_contains "a critique with no vote" "$R/round-1-critique.md"
+}
+
+# --- the substitute, and the one call at the lock gate ----------------------------------------
+
+test_an_outside_error_gets_a_substitute_and_then_exactly_one_gate_call() {
+  local how tok
+  for how in QUOTA:quota ERROR:error TIMEOUT:error; do
+    tok="codex-${how##*:}-substituted"
+    _new codex; _step prepare; _ans main "${how%%:*}"; _send main; _step check
+    assert_contains "outside voice ${how%%:*} — round 1 reviewed by a fresh-context claude reviewer" "$OUT"
+    assert_eq "$tok" "$(_rec)"; assert_contains "lead: agent koji-reviewer-high, model inherit, prompt $R/round-1-lead.prompt" "$OUT"
+    [ ! -e "$R/round-1-critique.md" ]; assert_exit 0 $? "no critique decides yet"
+    _step check; assert_contains "lead: no reply yet" "$OUT"
+    _lead 1 AGREE; _step check
+    assert_contains "running the outside-voice lock gate before locking" "$OUT"; assert_eq "$tok+lock-gate" "$(_rec)"
+    assert_contains "main: start it now" "$OUT"; [ ! -e "$R/round-1-critique.md" ]; assert_exit 0 $? "only the gate's verdict can fill the slot"
+    assert_file_contains "own view." "$R/round-1-claude-critique.md" "the substitute's critique is kept"
+    _step check; assert_contains "main: start it now" "$OUT" "the old failure is no result of the gate"; assert_eq 1 "$(_calls main)"
+    _ans main AGREE; _send main; _step check
+    assert_contains "CONSENSUS REACHED at round 1" "$OUT"; assert_eq 2 "$(_calls main)" "one call for the round, one for the gate"
+    assert_file_not_contains "own view." "$TMP/stdin-main" "the gate reads the plan cold"
+  done
+}
+
+test_a_substitute_that_disagrees_needs_no_gate() {
+  _new codex; _step prepare; _ans main ERROR; _send main; _step check; _lead 1 "DISAGREE: no"; _step check
+  assert_contains "No consensus" "$OUT"; assert_eq codex-error-substituted "$(_rec)"; assert_eq 1 "$(_calls main)"
+}
+
+test_the_strategy_with_a_gate_and_the_one_without() {
+  _new claude-then-codex; _step prepare; assert_contains "Round 1 reviewer: claude" "$OUT"; assert_not_contains "main:" "$OUT"
+  _lead 1 AGREE; _step check; assert_eq claude+lock-gate "$(_rec)"
+  _ans main "DISAGREE: a gap"; _send main; _step check
+  assert_contains "No consensus" "$OUT"; assert_eq claude+lock-gate "$(_rec)"; assert_eq 1 "$(_calls main)"
+  _new claude; _step prepare; _lead 1 AGREE; _step check
+  assert_contains "CONSENSUS REACHED at round 1 (claude-only)" "$OUT"; assert_eq 0 "$(_calls main)"
+}
+
+test_the_gate_s_own_failures_never_lock() {
+  local how
+  for how in ERROR TIMEOUT EMPTY; do
+    _new claude-then-codex; _step prepare; _lead 1 AGREE; _step check; _ans main $how; _send main; _step check
+    assert_contains "No consensus" "$OUT" "$how"; assert_file_contains "VERDICT: DISAGREE" "$R/round-1-critique.md"
+    [ $how = EMPTY ] || assert_file_contains "outside voice $how at the lock gate" "$R/round-1-critique.md"
+    assert_eq claude+lock-gate "$(_rec)" "never a substitute"
+  done
+}
+
+test_the_gate_waits_for_quota_counts_and_can_be_retried() {
+  _new claude-then-codex; echo "0 2" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA
+  _send main; _step check; assert_contains "BACKOFF 1/2" "$OUT"; assert_contains "main: start it now" "$OUT"
+  _step check; assert_not_contains BACKOFF "$OUT" "asked again before the retry: it counts once"; assert_eq 1 "$(cat "$R/lock-waits")"
+  _send main; _step check; assert_contains "BACKOFF 2/2" "$OUT"
+  _send main; _step check
+  assert_contains "DEADLOCK (gate): outside-voice quota at the lock gate after 2 waits" "$OUT"; [ ! -e "$R/round-1-critique.md" ]; assert_exit 0 $? "no verdict is made up"
+  assert_eq 3 "$(_calls main)"
+  _step retry; assert_contains "main: start it now" "$OUT"; _step retry; assert_contains "main: start it now" "$OUT"
+  _ans main AGREE; _send main; _step check; assert_contains "CONSENSUS REACHED" "$OUT"
+  _step retry; assert_exit 1 "$RC" "a gate with its verdict is not open"
+}
+
+test_the_quota_wait_is_in_the_call_itself() {
+  local at; _new claude-then-codex; echo "900 20" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check
+  rm -f "$TMP/slept"
+  _ans main AGREE; _step call main
+  assert_exit 0 "$RC" "$OUT"; at=$(cat "$TMP/slept"); [ "${at% *}" -gt 890 ] && [ "${at#* }" = promised ]; assert_exit 0 $? "it sleeps with the retry still promised: $at"
+  _step check; assert_contains "CONSENSUS REACHED" "$OUT"
+}
+
+# --- both families: every pair of results -----------------------------------------------------
+
+test_both_families_every_pair_of_results() {
+  local main lead rec next slot
+  while read -r main lead rec next slot; do
+    _new both; _step prepare; assert_contains "main: start" "$OUT"; assert_contains "lead: agent" "$OUT"
+    _ans main $main; _send main; _step check; assert_contains "lead: no reply yet" "$OUT" "$main:$lead: one is still out"; assert_eq both "$(_rec)" "a call writes only its own result"
+    if [ $lead = none ]; then _step reply --failed TIMEOUT; else _lead 1 $lead; fi
+    _step check
+    assert_eq "$rec" "$(_rec)" "$main:$lead"; assert_contains "$next" "$OUT" "$main:$lead"
+    case "$slot" in none) [ ! -e "$R/round-1-critique.md" ]; assert_exit 0 $? "$main:$lead: empty slot" ;; *) assert_file_contains "$slot" "$R/round-1-critique.md" "$main:$lead" ;; esac
+    assert_eq 1 "$(_calls main)" "$main:$lead"
+  done <<'T'
+AGREE AGREE both CONSENSUS main
+AGREE DISAGREE both No main
+DISAGREE AGREE both No main
+AGREE none both:claude-unavailable CONSENSUS main
+DISAGREE none both:claude-unavailable No main
+QUOTA AGREE both:codex-unavailable+lock-gate lock none
+ERROR AGREE both:codex-unavailable+lock-gate lock none
+EMPTY AGREE both:codex-unavailable+lock-gate lock none
+TIMEOUT DISAGREE both:codex-unavailable No own
+QUOTA none both:unavailable DEADLOCK DISAGREE
+ERROR none both:unavailable DEADLOCK DISAGREE
+T
+}
+
+test_a_check_that_stopped_after_the_record_is_finished_by_the_next() {
+  _new both; _step prepare; _ans main QUOTA; _send main; _lead 1 "DISAGREE: x"
+  echo both:codex-unavailable > "$R/round-1-backend.txt"   # written, and the slot not yet
+  _step check; assert_contains "No consensus" "$OUT"; assert_file_contains "own view." "$R/round-1-critique.md"
+  # The gate was armed and the slot emptied, and the record not yet changed: it is armed once more, not sent twice.
+  _new claude-then-codex; _step prepare; _lead 1 AGREE; _step check
+  echo claude > "$R/round-1-backend.txt"
+  _step check; assert_eq claude+lock-gate "$(_rec)"; assert_contains "main: start it now" "$OUT"; _send main; assert_eq 1 "$(_calls main)"
+}
+
+# --- the lead critic ----------------------------------------------------------------------------
+
+test_a_lead_reply_without_a_vote_is_asked_for_once() {
+  _new claude; _step prepare; echo "just text" > "$R/round-1-lead.out"; _step reply
+  assert_contains "make the same call once more" "$OUT"; _step check; assert_contains "no reply yet" "$OUT"
+  echo "text again" > "$R/round-1-lead.out"; _step reply; assert_contains "lead: unavailable" "$OUT"
+  _step check; assert_contains "DEADLOCK (reviewer)" "$OUT"; assert_file_contains "reviewer returned no VERDICT after retry" "$R/round-1-critique.md"
+  _new claude; _step prepare; _step reply; assert_contains "make the same call once more" "$OUT" "no file at all is no vote"
+  _lead 1 AGREE; assert_contains "lead: OK" "$OUT"
+}
+
+test_a_tree_that_changed_under_a_lead_critic_is_noted_for_the_plan() {
+  _new claude; _step prepare; _lead 1 AGREE; assert_not_contains "working tree changed" "$OUT"; [ ! -e "$R/tree-changed" ]; assert_exit 0 $?
+  _new claude; _step prepare; echo x > "$TMP/proj/new"; _lead 1 AGREE
+  assert_contains "working tree changed while a read-only reviewer was in flight" "$OUT"; [ -e "$R/tree-changed" ]; assert_exit 0 $?
+}
+
+test_a_codex_lead_and_the_agy_critic_run_as_a_call() {
+  _new claude; mv "$R/round-1-claude.md" "$R/round-1-codex.md"; export CODEX_THREAD_ID=t1
+  _step prepare; assert_contains "call \"$R\" lead" "$OUT"
+  printf 'EMPTY\nAGREE\n' > "$TMP/answer-lead"; _step call lead
+  assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(_calls lead)" "a reply with no vote is asked for once more"; assert_file_contains "missing the VERDICT line" "$TMP/stdin-lead"
+  _step check; assert_contains "CONSENSUS REACHED at round 1 (claude-only)" "$OUT"
+  _step reply; assert_exit 79 "$RC" "its call publishes it"
+  _new claude; mv "$R/round-1-claude.md" "$R/round-1-codex.md"; _step prepare; echo ERROR > "$TMP/answer-lead"; _step call lead
+  assert_contains "unavailable: exit 1" "$OUT"; _step check; assert_contains "DEADLOCK (reviewer)" "$OUT"
+  unset CODEX_THREAD_ID
+  # Under Claude Code a critic that fails gives the round to the lead's own reviewer.
+  _new claude; echo 'claude|high|high|inherit|one|auto|critic=agy:claude-opus-4-8:max' > "$R/duet-setup"
+  _step prepare; assert_contains "call \"$R\" lead" "$OUT"; _step reply; assert_exit 79 "$RC"
+  echo ERROR > "$TMP/answer-lead"; _step call lead; assert_contains "no such model" "$OUT"; assert_contains "lead: agent koji-reviewer-high" "$OUT"
+  _step check; assert_contains "no reply yet" "$OUT"; _lead 1 AGREE; _step check; assert_contains "CONSENSUS" "$OUT"
+}
+
+# --- refused and broken calls, a missing draft --------------------------------------------------
+
+test_a_refused_or_broken_call_stops_and_can_start_anew() {
+  local how code
+  for how in REFUSED:78 BROKEN:79; do
+    code=${how##*:}; _new codex; _step prepare; _ans main ${how%%:*}; _send main; assert_exit $code "$RC"
+    _step check; assert_exit $code "$RC" "$OUT"; assert_eq codex "$(_rec)" "no substitute"; assert_contains "do not substitute" "$OUT"
+    _step prepare; assert_exit 0 "$RC"; assert_contains "main: start it now" "$OUT"; _ans main AGREE; _send main; _step check; assert_contains CONSENSUS "$OUT"
+  done
+}
+
+test_no_critic_sees_a_missing_draft_and_none_runs_before_prepare() {
+  _new codex; _step call main; assert_exit 79 "$RC"; assert_contains "run prepare first" "$OUT"; _step check; assert_exit 1 "$RC"
+  printf '\n  \n' > "$R/round-1-claude.md"; _step prepare
+  assert_exit 1 "$RC"; assert_contains "plan draft missing or empty" "$OUT"; [ ! -e "$R/round-1-backend.txt" ]; assert_exit 0 $? "nothing was recorded"
+  _draft 1 AGREE; _step prepare; rm "$R/round-1-claude.md"; _send main; assert_exit 79 "$RC"; assert_eq 0 "$(_calls main)"
+  echo "# A plan with no vote" > "$R/round-1-claude.md"; _new codex; echo "# A plan with no vote" > "$R/round-1-claude.md"
+  _step prepare; assert_exit 1 "$RC"; assert_contains "no VERDICT line" "$OUT"
+  _step prepare; assert_exit 0 "$RC" "asked once"; assert_contains "this round cannot lock" "$OUT"; _send main; _step check; assert_contains "No consensus" "$OUT"
+}
+
+# --- pair mode ------------------------------------------------------------------------------------
+
+test_the_second_outside_critic_joins_the_round() {
+  local a b next
+  while read -r a b next; do
+    _new codex pair; _step prepare; assert_contains "main: start" "$OUT"; assert_contains "second: start" "$OUT"
+    _ans main $a; _ans second $b; _send main; _step check; assert_contains "second: start" "$OUT" "$a:$b: one is still out"
+    _send second; _step check; assert_contains "$next" "$OUT" "$a:$b"; assert_eq 1 "$(_calls second)"
+  done <<'T'
+AGREE AGREE CONSENSUS
+AGREE DISAGREE No
+AGREE QUOTA CONSENSUS
+AGREE EMPTY CONSENSUS
+DISAGREE AGREE No
+QUOTA AGREE reviewed
+T
+  assert_file_contains "--only codex" "$TMP/calls" "the second critic is pinned"
+}
+
+test_a_pair_at_the_gate_and_its_quota() {
+  # The second critic blocks: the gate does not wait out the main slot's quota.
+  _new claude-then-codex pair; _step prepare; assert_not_contains "second" "$OUT" "a round of the lead's family starts no outside voice"
+  _lead 1 AGREE; _step check; assert_contains "second: start" "$OUT"
+  _ans main QUOTA; _ans second "DISAGREE: y"; _send main second; _step check
+  assert_not_contains BACKOFF "$OUT"; assert_contains "No consensus" "$OUT"; assert_file_contains "not waiting out the main slot's quota" "$R/round-1-critique.md"
+  # It agrees: only the main slot is asked again, and the second critique is kept.
+  _new claude-then-codex pair; echo "0 5" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main second; _step check
+  assert_contains "BACKOFF 1/5" "$OUT"; assert_contains "main: start it now" "$OUT"; assert_not_contains "second: start" "$OUT"
+  _ans main AGREE; _send main; _step check; assert_contains "CONSENSUS" "$OUT"; assert_eq "2 1" "$(_calls main) $(_calls second)"
+  # It failed: it goes again with the retry, and an old exit code of either is no result.
+  _new claude-then-codex pair; echo "0 5" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _ans second ERROR; _send main second; _step check
+  assert_contains "main: start it now" "$OUT"; assert_contains "second: start it now" "$OUT"
+  _step check; assert_contains "main: start it now" "$OUT"; assert_contains "second: start it now" "$OUT"; assert_eq 1 "$(cat "$R/lock-waits")"
+}

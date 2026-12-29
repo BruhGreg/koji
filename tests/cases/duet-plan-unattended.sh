@@ -1,23 +1,11 @@
 #!/usr/bin/env bash
-# tests/cases/duet-plan-unattended.sh — the blocks an unattended /duet-plan run
-# leans on, run from the skill's own text: the deadlock block that decides
-# without a question, 2b's stop on a missing draft (the drafter writes its own
-# round file now), the run marker, and the preamble's update check.
+# tests/cases/duet-plan-unattended.sh — what an unattended /duet-plan run leans on: the
+# deadlock that decides without a question, the run marker, the preamble's update check, and
+# the first and the last step.
 
 SKILL="$KOJI/duet-plan/SKILL.md"
 KL="$KOJI/bin/koji-loop"
 
-_cut() {   # _cut <heading> <out>: the first bash block under that heading
-  python3 -I - "$SKILL" "$1" "$2" <<'PY'
-import sys
-s = open(sys.argv[1], encoding="utf-8").read()
-i = s.index(sys.argv[2]); j = s.index("```bash", i) + len("```bash\n"); k = s.index("\n```", j)
-open(sys.argv[3], "w").write(s[j:k].replace("\"${KOJI_SKILLS:-$HOME/.claude/skills/koji}\"/", '"$KOJI"/') + "\n")
-PY
-}
-_run() {   # _run <script> → OUT (stdout+stderr), RC; RUN_DIR is $R
-  RC=0; OUT=$( export KOJI RUN_DIR="$R"; bash "$1" 2>&1 ) || RC=$?
-}
 _dir() { R="$TMP/$1"; rm -rf "$R"; mkdir -p "$R"; }
 
 # --- Deadlock ---
@@ -47,36 +35,6 @@ test_deadlock_attended_still_asks() {
   assert_exit 0 "$RC" "$OUT"
   assert_not_contains "Unattended run" "$OUT"; assert_contains "Ask the owner once" "$OUT"
   [ ! -e "$R/no-consensus" ]; assert_exit 0 $? "an owner's choice is not a lock without consensus"
-}
-
-# --- 2b: no critique of a draft that is not there ---
-
-_2b() {   # a run in round 1 with a setup, and the 2b common block → $TMP/2b.sh
-  _cut "#### 2b. Reviewer critiques (background)" "$TMP/2b.sh"
-  _dir "$1"; printf 'claude|high|high|inherit\n' > "$R/duet-setup"
-  "$KL" start "$R" plan plan
-}
-
-test_2b_stops_when_the_drafter_wrote_no_file() {
-  _2b b1
-  _run "$TMP/2b.sh"
-  assert_exit 1 "$RC"
-  assert_contains "FATAL: plan draft missing or empty" "$OUT"
-  [ ! -e "$R/round-1-backend.txt" ]; assert_exit 0 $? "nothing was recorded for a round with no draft"
-}
-
-test_2b_stops_on_a_blank_draft() {
-  _2b b2; printf '\n  \n\t\n' > "$R/round-1-claude.md"
-  _run "$TMP/2b.sh"
-  assert_exit 1 "$RC"
-  assert_contains "FATAL: plan draft missing or empty" "$OUT"
-}
-
-test_2b_goes_on_with_a_real_draft() {
-  _2b b3; printf '# Plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$R/round-1-claude.md"
-  _run "$TMP/2b.sh"
-  assert_exit 0 "$RC" "$OUT"
-  assert_contains "Round 1 reviewer: claude (lock gate: 0)" "$OUT"
 }
 
 # --- the marker, and the preamble ---

@@ -95,25 +95,27 @@ test_begin_starts_a_fresh_round() {
 }
 
 test_begin_waits_while_a_launched_leg_runs() {
-  _run_dir
-  printf 'pending\n' > "$TMP/run/round-1-pair.txt"; _main_done 1 agy
-  _call begin "$TMP/run" 1
-  assert_exit 2 "$RC" "the second slot has no .exit yet"
-  _run_dir
-  printf 'skipped — codex QUOTA\n' > "$TMP/run/round-1-pair.txt"
-  _call begin "$TMP/run" 1
-  assert_exit 2 "$RC" "the main slot has no .exit yet"
+  local w
+  for w in outside2/round-1.md round-1-critique.md; do
+    _run_dir; mkdir -p "$TMP/run/outside2"; printf 'pending\n' > "$TMP/run/round-1-pair.txt"
+    _live "$TMP/run/$w.provider" || { _ok; return; }
+    _call begin "$TMP/run" 1; assert_exit 2 "$RC" "$w still runs"; [ ! -e "$TMP/run/round-1-critique.md.fresh" ]; assert_exit 0 $? "nothing is promised"
+    _dead
+  done
+  # Promised and never started: the promise is made again.
+  _call begin "$TMP/run" 1; assert_exit 0 "$RC"; assert_eq pending "$(_rec 1)"
 }
 
-test_begin_clears_a_finished_attempt_and_the_stale_main_exit() {
+test_begin_promises_both_calls_and_an_old_exit_no_longer_counts() {
   _run_dir
   _main_done 1 agy; printf 'skipped — codex QUOTA\n' > "$TMP/run/round-1-pair.txt"
   _second_done 1 1 "" "rate limit"
   _call begin "$TMP/run" 1
   assert_exit 0 "$RC"
-  if [ -e "$TMP/run/round-1-critique.md.exit" ]; then _fail "the stale main .exit survived"; else _ok; fi
-  if [ -e "$TMP/run/outside2/round-1.md.raw" ]; then _fail "the old second-slot files survived"; else _ok; fi
+  [ -e "$TMP/run/round-1-critique.md.fresh" ] && [ -e "$TMP/run/outside2/round-1.md.fresh" ]; assert_exit 0 $? "koji-leg clears the old results when the calls start"
   assert_eq pending "$(_rec 1)"
+  _call collect "$TMP/run" 1; assert_exit 2 "$RC" "the old reply is not collected"
+  _call verdict "$TMP/run" 1; assert_eq PENDING "$OUT"
 }
 
 test_a_counted_critique_survives_a_retry_and_blocks_a_second_begin() {
@@ -125,9 +127,7 @@ test_a_counted_critique_survives_a_retry_and_blocks_a_second_begin() {
   _call begin "$TMP/run" 1
   assert_exit 1 "$RC" "the main slot only"
   assert_eq "counted codex" "$(_rec 1)" "the counted DISAGREE is kept"
-  if [ -e "$TMP/run/round-1-critique.md.exit" ]; then _fail "the main .exit was not cleared"; else _ok; fi
-  _call begin "$TMP/run" 1
-  assert_exit 2 "$RC" "a second begin before the retry finishes"
+  [ -e "$TMP/run/round-1-critique.md.fresh" ]; assert_exit 0 $? "the main slot is asked again"
   _call verdict "$TMP/run" 1
   assert_eq DISAGREE "$OUT" "still counted against the round"
 }
@@ -222,7 +222,7 @@ test_collect_says_pending_while_the_second_call_still_runs() {
   assert_exit 2 "$RC" "$(cat "$TMP/err")"; assert_contains "PENDING" "$OUT"; assert_eq pending "$(_rec 1)" "nothing is decided"
   _dead
   _call collect "$TMP/run" 1
-  assert_exit 79 "$RC" "ended with no status"; assert_file_contains "wait for the notification" "$TMP/err"
+  assert_exit 2 "$RC" "ended with no status"; assert_file_contains "wait for the notification" "$TMP/err"
 }
 
 test_a_breaker_in_either_directory_skips_the_second_slot() {
@@ -255,7 +255,7 @@ test_pin_reads_and_validates_the_provider() {
 test_collect_applies_the_main_slot_s_guards() {
   _run_dir; printf 'pending\n' > "$TMP/run/round-1-pair.txt"; mkdir -p "$TMP/run/outside2"
   _call collect "$TMP/run" 1
-  assert_exit 79 "$RC" "no .exit"
+  assert_exit 2 "$RC" "no result yet"
   printf '78\n' > "$TMP/run/outside2/round-1.md.exit"
   _call collect "$TMP/run" 1
   assert_exit 78 "$RC" "a harness mismatch"

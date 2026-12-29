@@ -37,16 +37,18 @@
 #            0     launch both slots                    launch the second slot
 #            1     launch the main slot only            launch nothing; run verdict again
 #            2     wait: a launched leg is still running
+#          It is the only place that promises these calls: a slot gets the mark
+#          X.fresh, and koji-leg clears the older result and the mark when the call
+#          starts. Until then the slot is open, whatever its old exit code says.
 #          A counted second critique is final for the round's draft (a lock gate,
 #          a retry and deadlock option 4 reuse it) and is never cleared. Normal
-#          mode always clears the main slot's .exit: it authorizes a main dispatch,
-#          and a stale .exit must not read as this attempt's.
+#          mode always marks the main slot: it authorizes a main dispatch.
 #          A provider that timed out gets one more try per run: the first normal
 #          begin of a later round clears its breaker marks in both directories and
 #          leaves .outside-retried-<p>. A timeout after that is final for both slots.
 # pin      Inside the second slot's block: the validated provider, or exit 79.
 # collect  After the second slot's notification: PENDING (exit 2) while its call
-#          still runs, then its fatal guards (no .exit → 79, 78, 79, as for the
+#          still runs or has no result, then its fatal guards (78, 79, as for the
 #          main slot), then OK → ok, else skipped.
 # verdict  The barrier and the vote, idempotent. Prints AGREE (pair off, nothing
 #          launched, skipped), the counted critique's verdict, or
@@ -68,6 +70,12 @@ CMD="${1:-}"; RUN="${2:-}"
 [ -n "$CMD" ] && [ -n "$RUN" ] || usage
 [ -d "$RUN" ] || die "run dir '$RUN' does not exist"
 PAIR="$RUN/outside-pair"
+_runs() { "$KOJI_BIN/koji-run-record" running "$1.provider" > /dev/null; }
+_open() {   # a call without a result that counts: no exit code, a promised retry, or it still runs
+  local M; [ -e "$1.exit" ] || return 0
+  for M in "$1.fresh" "$1".wake.*; do [ ! -e "$M" ] || return 0; done
+  _runs "$1"
+}
 p2() { local p; p=$(head -n1 "$PAIR" 2>/dev/null); case "$p" in agy|codex|claude) printf '%s' "$p" ;; *) return 1 ;; esac; }
 
 case "$CMD" in
@@ -121,24 +129,21 @@ case "$CMD" in
     case "$CMD" in
       begin)
         P2=$(p2) || die "pair mode is off for this run ($PAIR missing or invalid)"
-        # 1. A previous attempt of this round must have finished every launched
-        #    leg — in both modes: --second-only must not discard a collected
-        #    critique while the main slot it is counted against still runs.
-        if [ -n "$STATE" ]; then
-          main_done=1; [ -e "$MAIN_SLOT.exit" ] || main_done=0
-          second_done=1; [ "$STATE" = "pending" ] && [ ! -e "$S2.exit" ] && second_done=0
-          if [ "$main_done" = 0 ] || [ "$second_done" = 0 ]; then
-            echo "PENDING — round $ROUND's previous attempt is still running; wait for its notifications"; exit 2
-          fi
+        # 1. A previous attempt of this round must have finished every launched leg, in
+        #    both modes: --second-only must not discard a collected critique while the
+        #    main slot it is counted against still runs. A leg that nobody started is no leg.
+        if _runs "$MAIN_SLOT" || _runs "$S2" || { [ "$STATE" = ok ] && _open "$MAIN_SLOT"; }; then
+          echo "PENDING — round $ROUND's previous attempt is still running; wait for its notifications"; exit 2
         fi
+        if [ "$STATE" = pending ] && ! _open "$S2"; then "$0" collect "$RUN" "$ROUND" > /dev/null || exit $?; STATE=$(head -n1 "$REC"); fi
         # An answered but not yet counted critique of this draft is counted now —
         # against the main slot that just finished — never thrown away.
         if [ "$STATE" = "ok" ]; then
           "$0" verdict "$RUN" "$ROUND" >/dev/null 2>&1 || true
           STATE=$(head -n1 "$REC" 2>/dev/null || true)
         fi
-        # 2. Normal mode authorizes a main dispatch: its old completion goes.
-        [ "$MODE" = "--second-only" ] || rm -f "$MAIN_SLOT.exit"
+        # 2. Normal mode authorizes a main dispatch: its old completion no longer counts.
+        [ "$MODE" = "--second-only" ] || : > "$MAIN_SLOT.fresh" || die "cannot write $MAIN_SLOT.fresh"
         # 3. A counted critique of this draft is final.
         case "$STATE" in counted*) echo "$STATE — kept for this draft"; exit 1 ;; esac
         # 4. The breaker: the main walk's markers, and the second slot's own.
@@ -165,8 +170,7 @@ case "$CMD" in
         fi
         # 5. A fresh second slot.
         mkdir -p "$RUN/outside2" || die "cannot create $RUN/outside2"
-        rm -f "$S2" "$S2".*
-        printf 'pending\n' > "$REC" || die "cannot write $REC"
+        : > "$S2.fresh" && printf 'pending\n' > "$REC" || die "cannot write $REC"
         echo "pending — dispatch $P2"
         ;;
 
@@ -174,7 +178,7 @@ case "$CMD" in
         P2=$(p2) || die "pair mode is off for this run ($PAIR missing or invalid)"
         case "$STATE" in counted*|skipped*) echo "$STATE"; exit 0 ;; esac
         if "$KOJI_BIN/koji-run-record" running "$S2.provider"; then exit 2; fi
-        [ -e "$S2.exit" ] || { echo "FATAL: the second slot's dispatch block never recorded a status. If its background task is still open, wait for the notification. Only when that task has ended, run the same block again, without another begin; do not substitute." >&2; exit 79; }
+        ! _open "$S2" || { echo "PENDING — the second critic has no result. If its background task is still open, wait for the notification. When that task has ended, run the same call again; do not substitute." >&2; exit 2; }
         case "$(cat "$S2.exit" 2>/dev/null)" in
           78) echo "FATAL: the second slot's dispatch was refused (exit 78, reason in its .err) — no outside review happened. Stop the run." >&2; exit 78 ;;
           79) echo "FATAL: the second slot's dispatch block was malformed — no call was made. Fix the block." >&2; exit 79 ;;
@@ -198,7 +202,7 @@ case "$CMD" in
           pending) echo PENDING; exit 2 ;;
           skipped*) echo AGREE ;;
           ok)
-            [ -e "$MAIN_SLOT.exit" ] || { echo PENDING; exit 2; }
+            ! _open "$MAIN_SLOT" || { echo PENDING; exit 2; }
             MP=""; read -r MP _ < "$MAIN_SLOT.provider" 2>/dev/null || true
             [ "$MP" = "$P2" ] && echo "⚠ the second outside critic duplicates the main slot (both answered by $P2) — a second call of one model; its verdict still counts" >&2
             cp "$S2.raw" "$S2" || die "cannot save the second critique"

@@ -284,22 +284,20 @@ case "$SKILL" in
   duet-plan)
     MARKERS=(
       "Never substitute a fresh-context reviewer of the lead's own family"
-      "CONSENSUS REACHED at round"
-      'rm "$CRITIQUE_FILE"'
-      "--prose"
-      "exactly one codex call"
-      # The round lives on disk; the bar, the step back, the checkpoint and the limit are koji-loop's.
-      'koji-loop lockable "$RUN_DIR" plan'
+      "exactly one outside call"
       # The run's steps are koji-plan's: the lead does what each one prints.
       'koji-plan start "<EFFECTIVE tuple>"'
+      'koji-plan prepare "$RUN_DIR"'
+      'koji-plan call "$RUN_DIR" main'
+      'koji-plan reply "$RUN_DIR"'
+      'koji-plan check "$RUN_DIR"'
       'koji-plan advance "$RUN_DIR"'
       'koji-plan advance "$RUN_DIR" --more'
       'koji-plan save "$RUN_DIR"'
       'koji-plan finish "$RUN_DIR"'
-      # An unattended run asks nothing, and no critic is handed a missing draft.
+      # An unattended run asks nothing.
       "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
       "An unattended run asks nothing"
-      "not dispatching a critique of nothing"
       # The drafter writes its round file: a plan copied out of a notification
       # loses its gate markers.
       "The drafter writes the round file itself"
@@ -307,21 +305,24 @@ case "$SKILL" in
     # The drafter, the step back, the lead critic.
     COUNTED=(
       3 'Call the `Agent` tool'
-      2 'koji-loop sizes "$RUN_DIR"'
+      2 'fresh Agent context, never a fork'
+      1 'koji-outside-preflight || exit $?'
+      1 'CONSENSUS REACHED at round $ROUND'
       1 "Unattended run: do not ask"
+      # The round lives on disk; the bar, the step back, the checkpoint and the limit are koji-loop's.
+      1 'koji-loop lockable "$RUN_DIR" plan'
       1 'koji-loop next "$RUN_DIR" plan'
+      2 'koji-loop sizes "$RUN_DIR"'
       1 'koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE"'
-      1 'fresh Agent context, never a fork'
+      # No critic is handed a missing draft, and the critique that decides is written after the record.
+      2 "not dispatching a critique of nothing"
+      1 '_put "$C.md" "$(_own)"; _arm; rm "$SLOT" || exit 1'
+      1 '"$KB"/koji-leg "$X" --expect verdict'
       # Pair mode comes from the saved setup (VOICES=both): when it stays off, the run's tuple says
       # one voice, so no label claims the pair. A named provider is checked before the first draft.
       1 'koji-plan-pair setup "$RUN_DIR"'
       1 '[ -f "$RUN_DIR/outside-pair" ] || [ "$("$KDS" field "$TUPLE" 5)" != both ] || { TUPLE=$("$KDS" merge "$TUPLE"'
       1 'koji-duet-backend outside-legs "$RUN_DIR/duet-setup" > /dev/null || exit 1'
-      1 'koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "'
-      1 'koji-outside-preflight || exit $?'
-      1 'exit 78 ;;'
-      1 'exit 79 ;;'
-      2 'koji-dispatch-abort'
     )
     ;;
   triangulate)
