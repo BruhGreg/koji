@@ -244,6 +244,7 @@ while IFS= read -r LEG; do
   if [ -z "$DG" ] && [ "$SHAPE" = single ]; then echo "$LEG single" >> "$RUN_DIR/calls"
   else N=1; while [ "$N" -le "${DG:-5}" ]; do echo "$LEG $N" >> "$RUN_DIR/calls"; N=$((N+1)); done; fi
   [ -z "$DG" ] || KIND="$DG file groups"
+  [ -z "$DG" ] || [ "$SHAPE" = single ] || echo "$LEG: the diff is above 300 KB, so $DG file groups replace its 5 angles"
   case "$LEG" in
     "$LEAD_CLI"|"$LEAD_CLI-b")   # lead.N sets the effort of one angle (or file group); like agy.N, only when the leg fans out
       OWN=""
@@ -563,14 +564,19 @@ for F in claude claude-b agy agy-b codex codex-b; do   # one target file per fam
   CNT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-py -c 'import json,os,sys; p=sys.argv[1]; print(len(json.load(open(p))) if os.path.exists(p) else 0)' "$T") || exit 1
   [ "$CNT" = 0 ] && continue
   echo "$F cross" >> "$RUN_DIR/cross-calls.tmp"
+  # Above 300 KB: only the files that these findings name, and the text that says so.
+  PATCH="$RUN_DIR/$F.cross.patch"; CUT=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-diff-groups select "$RUN_DIR/diff.patch" "$T" "$PATCH") || exit 1
+  if [ -n "$CUT" ]; then CUT="$CUT
+
+"; else PATCH="$RUN_DIR/diff.patch"; fi
   # A Codex or agy lead runs its own legs as CLI calls (koji-lead-exec): they get the diff inline.
   case "$F:$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-lead name)" in
     "$LEAD_CLI":Claude|"$LEAD_CLI-b":Claude) echo "$F checks $CNT finding(s): agent $AGENT, model $("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup field "$TUPLE" 4)"
-             DIFF="DIFF FILE PATH: $RUN_DIR/diff.patch
+             DIFF="${CUT}DIFF FILE PATH: $PATCH
 Read the whole diff from that path with the Read tool, in parts if it is long." ;;
     *)       echo "$F checks $CNT finding(s)"
-             DIFF="DIFF:
-$(cat "$RUN_DIR/diff.patch")" ;;
+             DIFF="${CUT}DIFF:
+$(cat "$PATCH")" ;;
   esac
   printf '%s\n' "You are a code reviewer. Other reviewers flagged the findings below on this diff, and you did not raise them. For each, return your assessment with one of these labels:
 

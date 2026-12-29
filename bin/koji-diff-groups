@@ -14,6 +14,10 @@
       only with a validated reply; one pass reads every group. With the lead's CLI,
       its own calls (<cli> and <cli>-b) do not count. It exits 1 when the diff or a
       group changed since the cut.
+  koji-diff-groups select <patch> <targets.json> <out>   the diff for a cross-review of
+      the findings in <targets.json>. Above 300 KB: writes to <out> only the sections of
+      the files that the findings name, and prints the text that tells the checker what
+      was left out. Else it prints nothing and leaves no <out>: use the whole patch.
 
 /duet-review gives each reviewer of a cut diff one group, in place of one pass or
 one angle over the whole diff. Groups come from size alone, before any call: a
@@ -78,14 +82,7 @@ def sha(path):
         return hashlib.sha256(fh.read()).hexdigest()
 
 
-def cut(run):
-    for old in os.listdir(run):
-        if old == "diff.groups" or re.fullmatch(r"diff\.group-\d+\.patch", old):
-            os.remove(os.path.join(run, old))
-    with open(os.path.join(run, "diff.patch"), "rb") as fh:
-        data = fh.read()
-    if len(data) <= LIMIT:
-        return
+def sections_of(data):
     lines = re.findall(rb"[^\n]*\n|[^\n]+$", data)   # by \n only: splitlines() also splits at a lone \r
     sections = []
     for line in lines:
@@ -94,6 +91,18 @@ def cut(run):
         elif not sections:
             raise ValueError("the diff does not start with a `diff ` header")
         sections[-1].append(line)
+    return sections
+
+
+def cut(run):
+    for old in os.listdir(run):
+        if old == "diff.groups" or re.fullmatch(r"diff\.group-\d+\.patch", old):
+            os.remove(os.path.join(run, old))
+    with open(os.path.join(run, "diff.patch"), "rb") as fh:
+        data = fh.read()
+    if len(data) <= LIMIT:
+        return
+    sections = sections_of(data)
     groups, size = [], 0
     for section in sections:
         length = sum(map(len, section))
@@ -137,11 +146,56 @@ def unread(run, lead=None):
         print(",".join(str(n) for n in sorted(left)))
 
 
+def status(section):
+    """M, A, D or R as git names them; X for a file outside the project."""
+    if section[0].startswith(b"diff --extra "):
+        return "X"
+    for line in section[1:]:
+        if line.startswith(b"@@"):
+            break
+        for start, letter in ((b"new file mode", "A"), (b"deleted file mode", "D"), (b"rename from ", "R")):
+            if line.startswith(start):
+                return letter
+    return "M"
+
+
+def select(patch, targets, out):
+    if os.path.exists(out):
+        os.remove(out)
+    with open(patch, "rb") as fh:
+        data = fh.read()
+    if len(data) <= LIMIT:
+        return
+    with open(targets, encoding="utf-8") as fh:
+        named = list(dict.fromkeys(str(f["file"]) for f in json.load(fh)))
+    rows = [([text(f) for f in files_of(s)], s) for s in sections_of(data)]
+    known = {name for names, _ in rows for name in names}
+
+    def resolve(name):   # as the diff spells it; a reviewer may add ./ or git's a/ and b/
+        short = re.sub(r"^(\./)+", "", name)
+        return next((n for n in (name, short, re.sub(r"^[ab]/", "", short)) if n in known), None)
+
+    wanted = {resolve(name) for name in named}
+    kept = [(names, s) for names, s in rows if wanted & set(names)]
+    rest = ["%s %s" % (status(s), names[-1]) for names, s in rows if not wanted & set(names)]
+    with open(out + ".tmp", "wb") as fh:
+        fh.write(b"".join(b"".join(s) for _, s in kept))
+    os.replace(out + ".tmp", out)
+    print("THIS DIFF IS CUT. The whole diff is %d KB, too much for one check. Shown: every change to the files that the findings name (%s)."
+          % (-(-len(data) // 1000), ", ".join(names[-1] for names, _ in kept) or "none of them is in the diff"))
+    missing = [name for name in named if resolve(name) is None]
+    if missing:
+        print("Named by a finding, but not changed by this diff: %s." % ", ".join(missing))
+    if rest:
+        print("Also changed, not shown (M changed, A new, D deleted, R renamed, X outside the project). Read them in the checkout when a finding needs them:")
+        print("\n".join(rest[:400]) + ("\n… and %d more" % (len(rest) - 400) if len(rest) > 400 else ""))
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if len(args) != 1 and not (len(args) in (2, 3) and args[0] == "unread"):
-        sys.exit("usage: koji-diff-groups <run-dir> | unread <run-dir> [<lead-cli>]")
+    if len(args) != 1 and not (len(args) in (2, 3) and args[0] == "unread") and not (len(args) == 4 and args[0] == "select"):
+        sys.exit("usage: koji-diff-groups <run-dir> | unread <run-dir> [<lead-cli>] | select <patch> <targets.json> <out>")
     try:
-        cut(args[0]) if len(args) == 1 else unread(*args[1:])
+        cut(args[0]) if len(args) == 1 else select(*args[1:]) if args[0] == "select" else unread(*args[1:])
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit("koji-diff-groups: %s" % error)

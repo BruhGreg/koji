@@ -98,3 +98,28 @@ test_a_changed_group_or_a_bad_diff_is_an_error() {
   { echo "junk"; _sec a 400; } | _diff
   rc=0; "$DG" "$R" >/dev/null 2>&1 || rc=$?; assert_exit 1 "$rc" "text in front of the first header is never dropped"
 }
+
+_sel() { RC=0; "$DG" select "$R/diff.patch" "$R/targets.json" "$R/cut.patch" > "$TMP/out" 2>&1 || RC=$?; }
+
+test_select_keeps_only_the_files_the_findings_name() {
+  { _sec src/a 150; _sec src/b 150; _sec src/c 100; printf 'diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+n\n'; } | _diff
+  printf '[{"file":"src/b"},{"file":"./src/b"},{"file":"b/new"},{"file":"src/gone"}]' > "$R/targets.json"; _sel
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_eq "diff --git a/src/b b/src/b,diff --git a/new b/new," "$(grep '^diff ' "$R/cut.patch" | tr '\n' ',')" "in patch order, each file once"
+  assert_file_contains "THIS DIFF IS CUT. The whole diff is 401 KB" "$TMP/out"
+  assert_file_contains "the files that the findings name (src/b, new)" "$TMP/out"
+  assert_file_contains "Named by a finding, but not changed by this diff: src/gone." "$TMP/out"
+  assert_eq "M src/a,M src/c," "$(grep '^M ' "$TMP/out" | tr '\n' ',')" "the rest is listed"
+  # The finding is about a file that the diff does not touch: no change to show, and the text says so.
+  printf '[{"file":"src/gone"}]' > "$R/targets.json"; _sel
+  assert_exit 0 "$RC"; [ -f "$R/cut.patch" ] && [ ! -s "$R/cut.patch" ]; assert_exit 0 $? "an empty cut"
+  assert_file_contains "none of them is in the diff" "$TMP/out"
+}
+
+test_select_leaves_a_small_diff_whole() {
+  { _sec a 150; _sec b 150; } | _diff
+  printf '[{"file":"a"}]' > "$R/targets.json"; echo old > "$R/cut.patch"; _sel
+  assert_exit 0 "$RC"; assert_eq "" "$(cat "$TMP/out")"; [ ! -e "$R/cut.patch" ]; assert_exit 0 $? "no cut of an earlier attempt stays"
+  { _sec a 400; } | _diff; printf '[{"line":1}]' > "$R/targets.json"; _sel
+  assert_exit 1 "$RC" "a finding without a file"
+}

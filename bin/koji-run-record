@@ -1371,6 +1371,7 @@ def evidence(d, rec, cp):
         if phase == "cross-calls":
             files += ["cross-calls", "cross-calls.fp", "slots"]
             files += [n + ".prompt" for n in calls]
+            optional += [n + ".patch" for n in calls]   # a cut diff, which a checker may read by path
         if "first_pass" in cp:
             require(cp["first_pass"] == first_pass_files(d), "first-pass inputs changed")
         rc, base, _ = run_cmd([os.path.join(KOJI_BIN, "koji-tree-fingerprint"), "--state"])

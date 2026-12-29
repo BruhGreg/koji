@@ -146,6 +146,15 @@ test_a_cross_prompt_holds_the_targets_the_diff_and_known_issues() {
   assert_file_contains '/* {phase_text} {diff} */' "$P" "the diff is inline, never filled again"
   assert_file_contains "NEEDS-MORE-CONTEXT" "$P"
   [ ! -e "$TMP/run/prompt-g1-attempt-0.txt" ]; assert_exit 0 $? "the gate prompt is not touched"
+  [ ! -e "$TMP/run/gate-g1-attempt-0-agy.cross.patch" ]; assert_exit 0 $? "a small patch is not cut"
+  local patch="$TMP/run/diff-g1-attempt-0.patch"; cp "$patch" "$TMP/small"
+  python3 -c 'print("diff --git a/other b/other\n--- a/other\n+++ b/other\n@@ -0,0 +1 @@\n" + ("+" + "x" * 98 + "\n") * 3100, end="")' >> "$patch"
+  printf '[{"severity":"medium","file":"other","line":1,"category":"bug","description":"d"}]' > "$TMP/run/gate-g1-attempt-0-agy-cross-targets.json"
+  RC=0; "$GP" "$TMP/run" g1 0 parser --cross agy > "$TMP/out" 2>&1 || RC=$?
+  assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  assert_file_contains "THIS DIFF IS CUT" "$P"; assert_file_not_contains '/* {phase_text} {diff} */' "$P" "the other file is not shown"
+  assert_file_contains "M src/p.c" "$P" "but it is listed"
+  cp "$TMP/small" "$patch"
   printf '[]' > "$TMP/run/gate-g1-attempt-0-agy-cross-targets.json"; rm "$P"
   RC=0; "$GP" "$TMP/run" g1 0 parser --cross agy > "$TMP/out" 2>&1 || RC=$?
   assert_exit 1 "$RC"; assert_file_contains "a cross-review of nothing" "$TMP/out"

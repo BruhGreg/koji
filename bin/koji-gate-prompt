@@ -22,7 +22,8 @@
 # instead: the template's "## Cross-review prompt" block, filled from
 # gate-<gate_id>-attempt-<n>-<family>-cross-targets.json (required, a non-empty
 # array), the patch and known-issues.md, into
-# gate-<gate_id>-attempt-<n>-<family>.cross.prompt.
+# gate-<gate_id>-attempt-<n>-<family>.cross.prompt. A patch above 300 KB is cut to
+# the files that the findings name (koji-diff-groups select), in ….cross.patch.
 #
 # Exit 0: written; it prints the prompt's size (a warning on stderr when the
 # patch is empty or touches docs only). Exit 1:
@@ -40,10 +41,10 @@ for a in "$1" "$2" "$3" "$4"; do [ -n "$a" ] || { echo "$USAGE" >&2; exit 2; }; 
 BIN="$(cd "$(dirname "$0")" && pwd)"
 TEMPLATE="$BIN/../duet-impl/references/gate-review-prompt.md"
 
-exec "$BIN/koji-py" - "$TEMPLATE" "$1" "$2" "$3" "$4" "${6:-}" <<'PY'
-import hashlib, json, os, re, sys
+exec "$BIN/koji-py" - "$TEMPLATE" "$1" "$2" "$3" "$4" "${6:-}" "$BIN/koji-diff-groups" <<'PY'
+import hashlib, json, os, re, subprocess, sys
 
-template, run, gid, n, name, cross = sys.argv[1:7]
+template, run, gid, n, name, cross, groups = sys.argv[1:8]
 p = lambda f: os.path.join(run, f)
 def die(msg):
     sys.exit('koji-gate-prompt: ' + msg)
@@ -92,7 +93,12 @@ if cross:   # one cross leg: the findings the ring gave this family to check
         die('%s is missing or empty: a cross-review of nothing is never dispatched' % tfile)
     if not os.path.isfile(patch_file):
         die('%s is missing' % patch_file)
-    values = {'gate_name': name, 'known_issues': known, 'diff': read(patch_file).rstrip('\n'),
+    cut_file = p('gate-%s-attempt-%s-%s.cross.patch' % (gid, n, cross))
+    r = subprocess.run([sys.executable, '-I', '-X', 'utf8', groups, 'select', patch_file, tfile, cut_file], stdout=subprocess.PIPE, encoding='utf-8')
+    if r.returncode:
+        die('cannot cut the diff to the files of the findings')
+    shown = (r.stdout + '\n' + read(cut_file) if r.stdout else read(patch_file)).rstrip('\n')
+    values = {'gate_name': name, 'known_issues': known, 'diff': shown,
               'findings': json.dumps(targets, indent=1, ensure_ascii=False)}
     write(p('gate-%s-attempt-%s-%s.cross.prompt' % (gid, n, cross)),
           re.sub(r'\{(%s)\}' % '|'.join(keys), lambda x: values[x.group(1)], c.group(1)))
