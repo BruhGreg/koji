@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # koji-leg — one outside call of a skill, from its prompt file to its state. The
-# step scripts and the two triangulate skills send and collect every outside
-# reviewer with it.
+# step scripts send and collect every outside reviewer with it.
 #
 #   koji-leg <X> --expect findings|cross|consult|verdict|prose --root <dir>
 #            [--leg outside|agy|codex|claude | --only agy|codex|claude] [--angle single|N] [--effort <e>]

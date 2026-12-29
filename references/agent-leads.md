@@ -20,6 +20,7 @@ Each CLI serves one family as an outside voice (agy = Gemini, codex = GPT, claud
 
 ## Tool equivalents
 
+- **A step that prints a `call` line for your own voice** (`/duet-plan`, `/triangulate`, `/plan-triangulate-review`) makes that call itself, through `koji-lead-exec`: run the printed command. The next point is for the lines that name an effort and a prompt file.
 - **Agent tool** (a reviewer, an angle, a cross-review or a consult, often `run_in_background`) → run the same prompt through `koji-lead-exec`, as a background job, and keep its exit status. When the Agent prompt is `Read <file>`, send that file itself: a CLI reviewer cannot read outside the repo. One block starts every job of the step, then runs `wait`:
   ```bash
   for CALL in "<effort> <prompt file>" "<effort> <prompt file>"; do   # one for each lead call, never an outside call
@@ -29,7 +30,7 @@ Each CLI serves one family as an outside voice (agy = Gemini, codex = GPT, claud
   wait
   ```
   The jobs and the `wait` go in the same shell call, so a Codex lead never ends a call with live children. `<effort>` is the agent's (`koji-reviewer-<effort>` → that effort; `inherit` → `inherit`). **Read `$OUT` only when `$OUT.exit` is 0.** 78 or 79: stop the run, as the skill says for those codes. Any other code: that reviewer is unavailable (a failed leg, never `[]`). The model field of the duet setup (opus/sonnet) does not apply: the job runs your own model.
-- **Bash `run_in_background`** → start the step's background work and `wait` for it in the same shell call. Codex kills a shell call's leftover processes when the call ends, so a later call cannot wait for them. (Tested: Codex held a 75-second call; agy moved a long call to an async task and reported it done.)
+- **Bash `run_in_background`** → start all the printed calls of the step and `wait` for them in the same shell call. Codex kills a shell call's leftover processes when the call ends, so a later call cannot wait for them. (Tested: Codex held a 75-second call; agy moved a long call to an async task and reported it done.)
 - **Skill tool** (`/duet-review` from `/duet-impl`, gstack's `/plan-eng-review`) → open that skill's `SKILL.md` (`~/.claude/skills/<name>/SKILL.md`) and follow it in place, with the same scope and setup.
 - **AskUserQuestion** → ask in chat: one question, numbered options, the recommended one first. An unattended run takes the recommended option, as the skill says.
 - **Background notifications / TaskOutput** → `wait` for the jobs, then read their files.

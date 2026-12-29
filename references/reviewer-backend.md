@@ -4,6 +4,23 @@ Shared by `/duet-plan`, `/duet-impl`, `/duet-review` (and, for the outside-voice
 
 **Families, not roles.** A review step has 1–3 families — the lead's own CLI (`$LEAD_CLI` from `koji-lead cli`: `claude`, `codex` or `agy`), `agy`, `codex` or `claude` (a pinned outside voice, never the lead's CLI), or `$LEAD_CLI-b` (`/duet-review`'s second reviewer of the lead's CLI under strategy `claude`) — each writing its own slot, named by its CLI. Under a Claude Code lead these are `claude` and `claude-b`. The one-voice leg `outside` walks `outside_order` (agy → codex → claude, see "The outside voice") and names its slot after the provider that answered. Strategy tokens (`codex` = outside voice only, `claude-then-codex`), records (`codex-quota-substituted`, `+lock-gate`, `claude+codex-confirm`), `CODEX_*` variables keep `codex` as the outside-voice ROLE, so saved setups and in-flight runs keep working; the provider record says which CLI answered.
 
+## The step scripts
+
+The bash of the five skills lives in step scripts. The lead runs one step at a time, shows its lines and does what it prints: a step says which calls to start, whether something still runs, and what comes next. The judgment stays with the lead and the text of the skill. Every step reads the run folder, so no value has to survive between two shells, and the same step can run again: a call that has a result is not sent twice.
+
+| Script | Steps for |
+|---|---|
+| `bin/koji-plan` | `/duet-plan`: start, draft, prepare, call, reply, check, retry, advance, save, finish |
+| `bin/koji-gate` | `/duet-impl` Steps 1 and 2: the run, and each gate |
+| `bin/koji-final` | `/duet-impl` Steps 3 to 6: the final review, its fix round, the kept records, the report |
+| `bin/koji-review` | `/duet-review` |
+| `bin/koji-triangulate` | `/triangulate` (`koji-triangulate-persist save` keeps the result) |
+| `bin/koji-plan-votes` | `/plan-triangulate-review`: the votes |
+| `bin/koji-leg` | one outside call for all of them: send it, or replay it, check the reply, name its state |
+| `bin/koji-steps` | what the scripts share: the claim on a call, the exits that stop a run |
+
+Each script lists its steps in its first lines. The rules below are what the scripts keep; you need them to choose a setup, to read a record, or to change a script.
+
 ## The setup tuple
 
 The six original fields can carry optional reviewer overrides in a seventh field. The format is `STRATEGY|OUTSIDE_EFFORT|CLAUDE_EFFORT|CLAUDE_MODEL|VOICES|FANOUT[|OVERRIDES]`. A 4-field tuple (saved or embedded before 0.13.0) reads as `…|one|auto`.
@@ -38,7 +55,7 @@ Gates   codex|max|max|opus|both|none|agy=gemini-4-carbon:high,arbiter=agy:gemini
 Final   codex|xhigh|max|opus|both|agy:xhigh+codex:xhigh|agy=gemini-4-neon:xhigh
 ```
 
-The run's copy lives at **`$RUN_DIR/duet-setup`** (one line). Every Bash block that needs a field reads it from there through the helper — never from a remembered shell variable, since each block is a fresh shell. The last pick lives globally at `koji-config get duet_setup` (`~/.config/koji/config.yaml`): budget is per user, not per project.
+The run's copy lives at **`$RUN_DIR/duet-setup`** (one line), and every step reads it from there. The last pick lives globally at `koji-config get duet_setup` (`~/.config/koji/config.yaml`): budget is per user, not per project.
 
 ### Helpers
 
@@ -57,16 +74,7 @@ The run's copy lives at **`$RUN_DIR/duet-setup`** (one line). Every Bash block t
 6. **No saved pick, or Change** → the dialog below. Answers overlay `EFFECTIVE`.
 7. **`AskUserQuestion` not callable** (headless runtime) → `EFFECTIVE`; print `Duet setup: <summary> (no prompt available)`.
 
-Then, in one Bash block:
-
-```bash
-TUPLE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup validate "$EFFECTIVE") || exit 1
-[ "${SETUP_RUN_ONLY:-}" = 1 ] || "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set duet_setup "$TUPLE"     # skip in the embedded case — the parent saved it
-RUN_FANOUT="<depth words: +claude, none, or empty>"           # this run only, never saved (see "Fan-out")
-[ -z "$RUN_FANOUT" ] || TUPLE=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup merge "$TUPLE" "|||||$RUN_FANOUT") || exit 1
-printf '%s\n' "$TUPLE" > "$RUN_DIR/duet-setup"
-echo "Duet setup: $("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-duet-setup summary "$TUPLE")"
-```
+Then give the tuple to the skill's `start` step. It validates it, saves it as the last pick (not with `SETUP_RUN_ONLY=1`, and not for an embedded run), adds the depth words of this run (`RUN_FANOUT="+claude"` or `none`, never saved; see "Fan-out"), writes `$RUN_DIR/duet-setup` and prints the summary.
 
 ## The dialog
 
@@ -117,12 +125,10 @@ Three CLIs fill the outside-voice role at the same level: **agy** (Google Antigr
 
 **Order.** `koji-config get outside_order`, default `agy,codex,claude`, read at every dispatch (no state crosses a fresh shell) and printed by `koji-outside-preflight` at every run start. An order phrase ("codex first") sets it — `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set outside_order codex,agy`. The reply says so in one line: the order is a global preference, so it also holds for later runs until it is changed. A one-provider phrase ("use codex", "agy only") or a pair phrase ("agy and codex", "both outside voices") sets `VOICES`, not the order. A stray word is ignored with a warning and the valid providers are kept (`codex,gemini` → `codex`; the preflight's own `codex → agy` → `codex agy`); only a value with no valid provider falls back to the default. Phrases that set strategy or effort ("with both reviewers", "outside at max") still map onto the duet tuple; field 2 is the default effort for outside providers.
 
-**One dispatch.** Every outside-voice call site runs the same line; only `X`, the kind and the prompt differ:
+**One dispatch.** `bin/koji-leg` makes every outside call, with the same line; only `X` (the stem of the call's files), the kind and the prompt differ:
 
 ```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-outside-exec "$TIMEOUT" "$EFFORT" "$PROJECT_ROOT" "$X.provider" --expect <kind> \
-  < "$PROMPT_TXT" > "$X.raw" 2> "$X.err"
-CE=$?; echo "$CE" > "$X.exit"
+"$KB/koji-outside-exec" "$TIMEOUT" "$EFFORT" "$ROOT" "$X.provider" --expect <kind> < "$X.prompt" > "$X.raw" 2> "$X.err"
 ```
 
 Duet calls pass `--setup "$RUN_DIR/duet-setup"`. A final outside first pass also passes `--angle` (`single` for a leg that does not fan out). `--expect` is the site's output contract: `findings` (gate and review arrays), `cross` (cross-review verdicts), `consult` (consult replies), `arbiter` (pinned rulings), `verdict` (prose ending in a `VERDICT:` line: `/duet-plan` critiques and `/plan-triangulate-review` votes), `prose` (`/triangulate` positions). The wrapper checks each provider's reply with the same helpers the collection site uses. A reply that is empty, in the wrong shape, an error, a quota or a timeout sends the **same prompt** to the next provider — so the call site's own malformed-reply retry runs only when every provider failed, and it re-runs the whole order once. `--leg outside` (the default) is that walk; `--leg agy` or `--leg codex` pins that provider for its family of the pair — no fallback, and the breaker never skips it. A setup that names one provider pins it in the wrapper too, and refuses the walk or another provider (79); only an arbiter is exempt. The consult keeps `--only <provider>`.
@@ -193,7 +199,7 @@ Same-model caveat (printed by `/duet-review` Step 6 and `/duet-impl` Step 6 when
 
 > You are a REVIEWER, not an implementer. Read anything you need under the repository, but do NOT modify it: no Edit, no Write, no file creation, no state-mutating `git`, no build/format/fix commands. Editing here would corrupt the diff under review and invalidate the verdict. Your entire output is the review text in the format requested above. Do not open the owner's memory notes (the `memory/` folder in the koji docs dir).
 
-Codex's `-s read-only` is an enforced sandbox; this clause is an instruction, and the reviewer agents hold Edit/Write. So every Claude-backend site also **fingerprints the tree** with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint` before dispatch (written to a `.fp` file next to the slot — each Bash block is a fresh shell) and compares on collection. A mismatch prints:
+Codex's `-s read-only` is an enforced sandbox; this clause is an instruction, and the reviewer agents hold Edit/Write. So every Claude-backend site also **fingerprints the tree** with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-tree-fingerprint` before dispatch (written to a `.fp` file next to the slot — each Bash block is a fresh shell) and compares afterwards. A mismatch prints:
 
 > ⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale
 
@@ -236,7 +242,7 @@ koji's premise is that the outside voice is a different model family from Review
 
 78 is **not** a reviewer failure and the quota/error rule below does **not** apply to it. A stand-in reviewer here would be the lead's family grading itself: precisely the two-placeholders-into-a-PASS failure. An undeclared agy lead declares once and runs the preamble again; any other 78 stops the run with *"outside review unavailable: <reason>; no outside process started. Missing coverage."*
 
-A failed Bash block does not halt the agent, so stopping is the agent's job; each skill carries that instruction in prose and `koji-selfcheck` pins it.
+A failed Bash block does not halt the agent, so stopping is the agent's job: each skill says so, every step that reads a call passes 78 and 79 on, and `koji-selfcheck` pins both.
 
 `koji-outside-exec` and the adapters re-check and return 78 as well, so a call site that somehow bypassed the preamble still fails closed rather than dispatching.
 
