@@ -37,6 +37,7 @@ T=${TMPDIR:-/tmp}; RUN_DIR=$(mktemp -d "${T%/}/ptr-XXXXXX") || exit 1
 [ "${KEEP:-0}" != 1 ] || : > "$RUN_DIR/keep" || exit 1   # finish honors it
 printf 'by=koji-plan-votes\nroot=%s\n' "$PROJECT_ROOT" > "$RUN_DIR/scope" && printf '%s|%s\n' "${EFFORT:-xhigh}" "${TIMEOUT:-1800}" > "$RUN_DIR/codex-settings" \
   && echo "$LEAD_LINE" > "$RUN_DIR/lead" && echo 0 > "$RUN_DIR/finding-n" || exit 1
+echo "Outside voice: effort ${EFFORT:-xhigh}, timeout ${TIMEOUT:-1800}s"
 "$KB"/koji-keepawake start "$RUN_DIR/keepawake" || true   # the walk goes on for hours; finish releases it
 echo "RUN_DIR=$RUN_DIR"
 }
@@ -140,11 +141,11 @@ _open_vote outside; _open_vote lead
 _text "$X" && _text "$OURS" || exit 0
 [ ! -r "$X.provider" ] || read -r P _ < "$X.provider"
 echo "votes: $LEAD_CLI (lead) and ${P:-none} (outside)"
+echo "Read both votes: $OURS and $X. They voted on $ASK.sent."
 if "$KB"/koji-triangulate-review-consensus --names "$LEAD_CLI" "${P:-outside}" "$OURS" "$X"; then
   echo "LOCKED: finding $N, in round $R. Record the resolution, as both voted on it, and who conceded on what evidence:"
   sed -n '/^PROPOSED RESOLUTION:/,/^[[:space:]]*$/p' "$ASK.sent"
 else
-  echo "Read both votes: $OURS and $X. They voted on $ASK.sent."
   if [ "$R" -lt "$CAP" ]; then echo "SPLIT: finding $N, round $R of $CAP."; _next again
   else echo "STILL SPLIT after $CAP rounds: finding $N goes to the owner, with both positions and the crux."; fi
 fi

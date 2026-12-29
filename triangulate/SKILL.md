@@ -67,7 +67,7 @@ Flags (all optional — most users never need any):
 - **Both outside voices** ("with agy and codex", "three voices", "both outside voices") → `VOICES=both`, this run only (there is no saved setup here): you + your two outside CLIs, each pinned. With one CLI installed, one outside voice, and a line says why.
 - **One provider** ("codex only", "use agy") → `VOICES=codex` (or `agy`, `claude`), this run only: that CLI, pinned, never another.
 - **agy model** ("agy on gemini-4-carbon") → `AGY_MODEL`: every agy call of the run uses that Gemini model.
-- **Unattended** (the phrase "unattended", or a call from an unattended run) → set `UNATTENDED=1` in the Preamble block and in Step 1's block. The run asks nothing: a missing question is an error to the caller, Step 3 asks no question (the rounds run to the limit), Step 5 saves nothing, Step 6 keeps the run folder, and the report says `unattended: the caller decides and saves`.
+- **Unattended** (the phrase "unattended", or a call from an unattended run) → set `UNATTENDED=1` in the Preamble block and in front of Step 1's command. The run asks nothing: a missing question is an error to the caller, Step 3 asks no question (the rounds run to the limit), Step 5 saves nothing, Step 6 keeps the run folder, and the report says `unattended: the caller decides and saves`.
 
 **Outside-voice effort: default xhigh, opt down by saying so.** The outside voice runs at `xhigh` (~30-min timeout per provider, ~2.5× tokens; agy clamps to the highest level its model offers). Drop to `high` (`EFFORT=high TIMEOUT=900`) ONLY when the user's invocation phrase signals lighter effort — e.g., "quick triangulate", "lighter pass", "use high effort", "save tokens", "fast pass". Don't downgrade for "the question seems simple" or similar heuristics; only on explicit user signal. Your own voice inherits the session's effort level — set it (for Claude Code, `/effort max`) before running if you want a max-effort voice.
 - `--no-save` — in-session only; skip persistence entirely (no fold-in, no prompt, no file write).
@@ -79,7 +79,7 @@ Flags (all optional — most users never need any):
 
 ## Step 1 — Setup
 
-The question goes in as it is, between the two `KOJI_QUESTION` lines (a backtick or `$` in it stays text). Put the variables of the request before the command: `VOICES`, `AGY_MODEL`, `EFFORT`, `TIMEOUT`, `ROUNDS`, `STANCES`, `NO_CODEX`, `KEEP`, `UNATTENDED`.
+The question goes in as it is, between the two `KOJI_QUESTION` lines (a backtick or `$` in it stays text). Put the variables of the request in front of the command, on the same line: `VOICES`, `AGY_MODEL`, `EFFORT`, `TIMEOUT`, `ROUNDS`, `STANCES`, `NO_CODEX`, `KEEP`, `UNATTENDED`.
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-triangulate start <<'KOJI_QUESTION'

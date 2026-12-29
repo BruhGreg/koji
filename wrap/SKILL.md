@@ -554,7 +554,7 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
    [ -n "$SESSION_DIR" ] && { rm "$SESSION_DIR/duet-rules.json" 2>/dev/null || :; }
    rmdir "$SESSION_DIR" 2>/dev/null || true
    ```
-   Idempotent. The `[ -n "$SESSION_DIR" ]` guard prevents `rm /duet-rules.json` if the variable is unset. `rmdir` is a no-op if other state lives in the dir — sibling skills writing to `$SESSION_DIR` should add their own cleanup line. Runs unconditionally at end of Step 5. Without a fresh `/kick-off`, the next `/wrap` degrades to working-tree-only diff (Pass A weakens).
+   Idempotent. The `[ -n "$SESSION_DIR" ]` guard prevents `rm /duet-rules.json` if the variable is unset. `rmdir` is a no-op if other state lives in the dir — sibling skills writing to `$SESSION_DIR` should add their own cleanup line. Runs unconditionally at end of Step 5. Without a fresh `/kick-off`, the next `/wrap` degrades to working-tree-only diff (Step 2c sees only uncommitted changes).
 
 ---
 

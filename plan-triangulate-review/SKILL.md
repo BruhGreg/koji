@@ -101,7 +101,7 @@ Before any model spend or keep-awake, show a one-time estimate and get one opt-i
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plan-votes start
 ```
 
-It prints `RUN_DIR=<folder>` and keeps the machine awake until Step 8. Put `EFFORT`, `TIMEOUT` or `KEEP=1` (keep the run folder) before the command. Every later step takes that folder (write it in for `$RUN_DIR`): **do what it prints.** Exit 78 or 79 of any step stops the run: no cross-model vote is possible, so record no vote, and never put a reviewer of your own family in its place.
+It prints `RUN_DIR=<folder>` and keeps the machine awake until Step 8. Put `EFFORT`, `TIMEOUT` or `KEEP=1` (keep the run folder) in front of the command, on the same line. Every later step takes that folder (write it in for `$RUN_DIR`): **do what it prints.** Exit 78 or 79 of any step stops the run: no cross-model vote is possible, so record no vote, and never put a reviewer of your own family in its place.
 
 Keep these running counters in your head for the report + log: **`TRIAGED`** (every finding surfaced, any bucket), **`DEBATED`** (went to a vote), **`STILL_SPLIT`** (hit the round cap), **`UNRESOLVED`** (still-splits you left open at escalation — usually 0, since escalation resolves them).
 

@@ -40,7 +40,7 @@ test_start_makes_a_run_folder_and_finish_ends_it() {
   assert_contains "koji-scratch: your own files go in" "$OUT"; assert_eq "xhigh|1800" "$(cat "$R/codex-settings")"; assert_eq 0 "$(cat "$R/finding-n")"; assert_eq 1 "$(_calls 'keepawake start')"
   _step finish; [ ! -e "$R" ]; assert_exit 0 $? "$OUT"; assert_contains "koji cleanup:" "$OUT"; assert_contains "none — nothing was debated" "$OUT"; assert_eq 1 "$(_calls 'keepawake stop')"
   _new; echo "agy gemini" > "$R/lead"; : > "$TMP/calls"; _step finish; assert_exit 1 "$RC" "another lead"; [ -d "$R" ]; assert_exit 0 $?; assert_eq 1 "$(_calls 'keepawake stop')" "the hold ends all the same"
-  _new KEEP=1 EFFORT=high TIMEOUT=900; assert_eq "high|900" "$(cat "$R/codex-settings")"; _step finish; [ -d "$R" ] && [ -f "$R/koji-done" ]; assert_exit 0 $? "a kept run: $OUT"
+  _new KEEP=1 EFFORT=high TIMEOUT=900; assert_contains "effort high, timeout 900s" "$OUT"; assert_eq "high|900" "$(cat "$R/codex-settings")"; _step finish; [ -d "$R" ] && [ -f "$R/koji-done" ]; assert_exit 0 $? "a kept run: $OUT"
 }
 
 test_two_agrees_lock_the_finding() {
@@ -49,7 +49,7 @@ test_two_agrees_lock_the_finding() {
   local v; for v in claude outside; do assert_file_contains "PROPOSED RESOLUTION: one port for each" "$R/finding-1-r1-$v.md.prompt"; assert_file_contains "VERDICT: DISAGREE" "$R/finding-1-r1-$v.md.prompt"; done
   _step tally; assert_contains "outside: it does not run and has no vote" "$OUT"; assert_contains "lead: no reply yet" "$OUT"; assert_not_contains LOCKED "$OUT"
   _step call outside; assert_contains "outside = OK" "$OUT"; assert_file_contains "--expect verdict" "$TMP/calls"; _step tally; assert_not_contains "outside:" "$OUT"; assert_not_contains LOCKED "$OUT" "one vote never locks"
-  _ours finding-1-r1 AGREE; _step tally; assert_exit 0 "$RC"; assert_contains "votes: claude (lead) and agy (outside)" "$OUT"; assert_contains "consensus: both AGREE" "$OUT"; assert_contains "LOCKED: finding 1, in round 1" "$OUT"; assert_contains "PROPOSED RESOLUTION: one port for each" "$OUT" "what both voted on"
+  _ours finding-1-r1 AGREE; _step tally; assert_exit 0 "$RC"; assert_contains "votes: claude (lead) and agy (outside)" "$OUT"; assert_contains "consensus: both AGREE" "$OUT"; assert_contains "LOCKED: finding 1, in round 1" "$OUT"; assert_contains "Read both votes: $R/finding-1-r1-claude.md and $R/finding-1-r1-outside.md" "$OUT" "who conceded is in them"; assert_contains "PROPOSED RESOLUTION: one port for each" "$OUT" "what both voted on"
   _step call outside; assert_eq 1 "$(_calls outside)" "again: no second call"; _step call lead; assert_exit 79 "$RC" "an Agent call"
   _ask "a second one"; assert_eq 2 "$(cat "$R/finding-n")"; assert_file_contains "VERDICT: AGREE" "$R/finding-1-r1-claude.md" "vote 1 is untouched"; [ -s "$R/finding-2-r1-outside.md.prompt" ]; assert_exit 0 $?
   echo "codex xhigh — ok" > "$R/finding-2-r1-outside.md.provider"

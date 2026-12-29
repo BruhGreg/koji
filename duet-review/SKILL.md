@@ -68,7 +68,7 @@ On a blocked resume keep the evidence, wait until no call of the run works any m
 
 ## Step 1 — Scope the diff
 
-Put the variables that the user's words set (see Arguments) in front of the command. `SETUP_RUN_ONLY=1`: the owner said "this run only" or "do not save". `SETUP_SOURCE`: where the tuple came from (saved, dialog, phrase).
+Put the variables that the user's words set (see Arguments) in front of the command, on the same line. `SETUP_RUN_ONLY=1`: the owner said "this run only" or "do not save". `SETUP_SOURCE`: where the tuple came from (saved, dialog, phrase).
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-review start "<EFFECTIVE tuple>"   # e.g. WORKTREE=1 SINCE=<sha> in front

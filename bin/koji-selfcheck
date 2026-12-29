@@ -299,7 +299,7 @@ case "$SKILL" in
       'koji-plan save "$RUN_DIR"'
       'koji-plan finish "$RUN_DIR"'
       # An unattended run asks nothing.
-      "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
+      "set \`UNATTENDED=1\` in the Preamble block and in front of Step 1's command"
       "An unattended run asks nothing"
       # The drafter writes its round file: a plan copied out of a notification
       # loses its gate markers.
@@ -333,7 +333,7 @@ case "$SKILL" in
     MARKERS=(
       "Never substitute a fresh-context reviewer of the lead's own family"
       # Unattended asks nothing.
-      "set \`UNATTENDED=1\` in the Preamble block and in Step 1's block"
+      "set \`UNATTENDED=1\` in the Preamble block and in front of Step 1's command"
       # The question goes in on stdin: a backtick or a dollar sign in it never runs.
       "koji-triangulate start <<'KOJI_QUESTION'"
     )
