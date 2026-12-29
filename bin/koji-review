@@ -283,7 +283,8 @@ _outside() {
   local MODE="$1" LEG="$2" N="$3" ASK KIND PASS EFFORT INPUT STATE RC RESULT
   local ARGS=()
   ! _is_lead "$LEG" || { echo "FATAL: $LEG is the lead: make its call as plan or cross printed it, then reply. No call was made." >&2; exit 79; }
-  _known_call "$LEG" "$N"; _claim
+  _known_call "$LEG" "$N"; ! _over "$N" || return 0
+  _claim
   if [ "$N" = cross ]; then
     KIND=cross
     # Pinned to LEG when LEG is a leg of its own (both outside voices, or the one the owner
@@ -341,7 +342,8 @@ step_reply() {
       || { echo "ERROR: $X.json.tmp is your own list: correct it and run this again. Never write [] for findings that you have." >&2; exit 1; }
     echo "$LEG: $X.json"; exit 0
   fi
-  _known_call "$LEG" "$N"; [ "$N" != cross ] || SHAPE=(--cross)
+  _known_call "$LEG" "$N"; ! _over "$N" || return 0
+  [ "$N" != cross ] || SHAPE=(--cross)
   if [ -e "$X.json" ] && [ ! -e "$X.json.tmp" ]; then   # this step ran twice, or was cut off before the checkpoint
     "$KB"/koji-run-record collected "$RUN_DIR" "$X.json" || echo "WARNING: result not checkpointed" >&2
     echo "$LEG $N: its reply is there already"; return
@@ -359,15 +361,20 @@ step_reply() {
   echo "$LEG $N: $STATE"
 }
 
-# A final verdict (its cross-review is done, or none is owed) ends the first pass: a late
-# notification or a resumed run repeats nothing of it.
-_final() {
-  "$KB"/koji-py -c "import json, sys; v = json.load(open(sys.argv[1])); sys.exit(v['cross_review_required'] is not False and v['cross_review_done'] is not True)" "$RUN_DIR/verdict.json" 2>/dev/null || return 1
-  echo "Nothing to do: this review has its final verdict. Go on after Step 4, and repeat no step that you did."
+# A pass that has ended takes nothing more: no late reply, no second look at its calls. The first pass
+# ends with its recorded verdict, the cross pass with the final one. koji-run-record writes `stage`
+# into a verdict that it recorded: without it, that step was cut off and runs again.
+_over() {   # _over [cross]
+  case "$("$KB"/koji-py -c "import json, sys; v = json.load(open(sys.argv[1])); rec, done = 'stage' in v, v['cross_review_done'] is True; print('final' if rec and (done or v['cross_review_required'] is False) else 'first' if rec or done else '')" "$RUN_DIR/verdict.json" 2>/dev/null):${1:-}" in
+    final:*) echo "Nothing to do: this review has its final verdict. Go on after Step 4, and repeat no step that you did." ;;
+    first:cross) return 1 ;;
+    first:*) echo "Nothing to do: the first pass has its verdict, and a cross-review is owed. Go on with Step 4: 4a, or 4b and 4c when its calls are out." ;;
+    *) return 1 ;;
+  esac
 }
 
 step_check() {
-[ -n "${1:-}" ] || ! _final || exit 0
+! _over "${1:-}" || exit 0
 CALLS=$(_list "${1:-}")
 WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
 [ -s "$CALLS" ] || { echo "ERROR: $CALLS is missing or empty — no call was planned" >&2; exit 1; }
@@ -422,7 +429,7 @@ return "$RC"
 
 step_synth() {
 _refused_calls
-! _final || exit 0
+! _over || exit 0
 # A recovered run may reach this step during the last quota retry batch.
 if [ -s "$RUN_DIR/calls.waits" ]; then
   W=$(cat "$RUN_DIR/calls.waits") || exit 1

@@ -210,7 +210,7 @@ if [ -s "$REC" ]; then   # again: a call that was refused or broken may start an
 else
   if ! _text "$NEW"; then
     echo "FATAL: plan draft missing or empty ($NEW) — not dispatching a critique of nothing. When the drafter's reply holds the plan, write it there." >&2
-    if [ -e "$RUN_DIR/round-$ROUND.asked" ]; then echo "It was asked twice. When its reply holds no plan either: stop, tell the user, and run \"$KB/koji-plan\" finish \"$RUN_DIR\"" >&2
+    if [ -e "$RUN_DIR/round-$ROUND.asked" ]; then : > "$RUN_DIR/keep"; echo "It was asked twice. When its reply holds no plan either: stop, tell the user, and run \"$KB/koji-plan\" finish \"$RUN_DIR\", which keeps the folder with the earlier drafts" >&2
     else : > "$RUN_DIR/round-$ROUND.asked"; echo "Else make its call once more: \"$KB/koji-plan\" draft \"$RUN_DIR\"" >&2; fi
     exit 1
   fi

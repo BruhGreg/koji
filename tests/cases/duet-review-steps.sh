@@ -677,9 +677,9 @@ test_without_fan_out_every_family_reads_the_groups() {
   mv "$TMP/run/calls" "$TMP/run/calls.gone"; _run "$TMP/s3.sh"; mv "$TMP/run/calls.gone" "$TMP/run/calls"
   assert_exit 1 "$RC" "without the plan no family may look unavailable"
   # A run started on 0.21.0 keeps what it consolidated.
-  echo '[]' > "$TMP/run/claude.json"; _run "$TMP/s3.sh"
+  echo '[]' > "$TMP/run/claude.json"; rm "$TMP/run/verdict.json"; _run "$TMP/s3.sh"
   assert_file_contains "claude=$TMP/run/claude.json" "$TMP/run/slots"; assert_file_not_contains "claude-angle" "$TMP/run/slots"
-  rm "$TMP/run/claude.json" "$TMP/run"/*-angle-6.json; _run "$TMP/s3.sh"
+  rm "$TMP/run/claude.json" "$TMP/run/verdict.json" "$TMP/run"/*-angle-6.json; _run "$TMP/s3.sh"
   assert_file_contains "First-pass verdict: REJECT" "$TMP/out" "no one read group 6"
   assert_file_contains '"unread_groups": [' "$TMP/run/verdict.json"
 }
@@ -784,7 +784,7 @@ test_there_is_no_report_while_a_cross_review_is_owed() {
   _st report "$TMP/run"; assert_exit 1 "$RC"; assert_file_contains "Go back to Step 4" "$TMP/out"
   _st apply-check "$TMP/run"; assert_exit 1 "$RC"; assert_file_contains "Go back to Step 4" "$TMP/out"
   [ ! -e "$TMP/run/koji-done" ]; assert_exit 0 $? "an open review is not given up to the cleanup"
-  echo '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true,"reviewers":["claude","agy"],"yield":{"claude":{"raised":0,"agreed":0}}}' > "$TMP/run/verdict.json"
+  echo '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true,"stage":"final","reviewers":["claude","agy"],"yield":{"claude":{"raised":0,"agreed":0}}}' > "$TMP/run/verdict.json"
   _st report "$TMP/run"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -e "$TMP/run/koji-done" ]; assert_exit 0 $?
   # A late notification of the first pass: the final verdict stays as it is.
   cp "$TMP/run/verdict.json" "$TMP/verdict.before"; local s; for s in check synth; do _st $s "$TMP/run"; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out" "$s"; assert_file_not_contains DONE "$TMP/out"; done
@@ -792,10 +792,26 @@ test_there_is_no_report_while_a_cross_review_is_owed() {
 }
 
 test_a_verdict_that_needed_no_cross_review_is_final_too() {
-  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf '{"verdict":"PASS","cross_review_required":false,"cross_review_done":false}' > "$TMP/run/verdict.json"; cp "$TMP/run/verdict.json" "$TMP/v"
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf '{"verdict":"PASS","cross_review_required":false,"cross_review_done":false,"stage":"prelim"}' > "$TMP/run/verdict.json"; cp "$TMP/run/verdict.json" "$TMP/v"
   printf 'claude single\n' > "$TMP/run/calls"; printf '[%s]' "$(_f high 1 late)" > "$TMP/run/claude.json"; local s
   for s in check synth; do RC=0; "$KOJI/bin/koji-review" $s "$TMP/run" > "$TMP/out" 2>&1 || RC=$?; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out" "$s"; done
   cmp -s "$TMP/v" "$TMP/run/verdict.json"; assert_exit 0 $? "a late reply replaces nothing"
+}
+
+test_a_recorded_verdict_ends_the_first_pass() {
+  local v r="$TMP/run"
+  _rs() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  for v in 'false:has its final verdict' 'true:a cross-review is owed'; do
+    _setup; printf 'root=%s\n' "$TMP" > "$r/scope"; echo claude > "$r/legs"; printf 'claude single\n' > "$r/calls"; echo "NO REPLY" > "$r/claude.failed"; printf '[]' > "$r/claude.json.tmp"
+    printf '{"verdict":"PASS","cross_review_required":%s,"cross_review_done":false,"stage":"prelim"}' "${v%%:*}" > "$r/verdict.json"
+    _rs reply "$r" claude single; assert_exit 0 "$RC"; assert_file_contains "${v#*:}" "$TMP/out"; [ -e "$r/claude.failed" ] && [ ! -e "$r/claude.json" ]; assert_exit 0 $? "a late reply changes nothing that the verdict stands on"
+    # Not recorded: the synthesis was cut off, and the step runs again.
+    printf '{"verdict":"PASS","cross_review_required":%s,"cross_review_done":false}' "${v%%:*}" > "$r/verdict.json"
+    _rs reply "$r" claude single; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -e "$r/claude.json" ]; assert_exit 0 $?
+  done
+  # The final verdict that a cut left without its record: the first pass never writes over it, `final` still owes the record.
+  printf '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true}' > "$r/verdict.json"; cp "$r/verdict.json" "$TMP/v"
+  _rs synth "$r"; assert_exit 0 "$RC"; cmp -s "$TMP/v" "$r/verdict.json"; assert_exit 0 $?; assert_file_contains "4b and 4c" "$TMP/out"
 }
 
 test_a_setup_that_is_gone_stops_the_review() {

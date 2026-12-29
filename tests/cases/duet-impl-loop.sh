@@ -1051,12 +1051,26 @@ test_an_answer_about_other_findings_never_withdraws_the_new_ones() {
   printf '[%s]' "$(_f high 1 bug agy)" > "$TMP/run/findings-g1-attempt-0.json"; echo '{}' > "$(_g verdict.json)"
   _run "$TMP/ask.sh" attempt=0; echo '{"a.txt:1:bug": "guard it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-agy.json)"; echo 0 > "$(_g consult-agy.exit)"
-  _run "$TMP/prompts.sh" attempt=0; [ -e "$(_g consult-agy.json)" ]; assert_exit 0 $? "the same question keeps its answer"
-  echo '{"a.txt:1:bug": "delete it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; [ ! -e "$(_g consult-agy.json)" ] && [ ! -e "$(_g consult-agy.exit)" ]; assert_exit 0 $? "another planned fix is another question"
-  # The first pass gets another result: the consult about it is void.
-  printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-agy.json)"
+  # Both steps again: the same questions, so the answer stays. An answer is about the fix that was asked.
+  _run "$TMP/ask.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"; cp "$(_g consult-agy.prompt)" "$TMP/p"
+  echo '{"a.txt:1:bug": "delete it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; assert_exit 0 "$RC"; assert_file_contains "they stay" "$TMP/out"
+  cmp -s "$TMP/p" "$(_g consult-agy.prompt)" && [ -e "$(_g consult-agy.json)" ]; assert_exit 0 $? "the prompt that was answered"
+  # The first pass gets another result: the consult about it is void, and what a cut left goes with the next one.
   printf '[%s]' "$(_f high 1 bug)" > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
-  [ ! -e "$(_g consult-ask-agy.json)" ] && [ ! -e "$(_g consult-agy.json)" ] && [ ! -e "$(_g consult-agy.prompt)" ]; assert_exit 0 $?
+  [ ! -e "$(_g consult-ask-agy.json)" ] && [ ! -e "$(_g consult-agy.json)" ]; assert_exit 0 $?
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-agy.json)"
+  printf '[%s]' "$(_f high 2 leak agy)" > "$TMP/run/findings-g1-attempt-0.json"; _run "$TMP/ask.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  [ ! -e "$(_g consult-agy.json)" ] && [ ! -e "$(_g consult-agy.exit)" ] && [ ! -e "$(_g consult.asked)" ]; assert_exit 0 $? "nothing of the earlier consult is left"
+  _run "$TMP/prompts.sh" attempt=0; assert_exit 1 "$RC"; assert_file_contains "no planned fix for: a.txt:2:leak" "$TMP/out"
+  echo '{"a.txt:2:leak": "close it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; assert_exit 0 "$RC"; assert_file_contains "close it" "$(_g consult-agy.prompt)"
+}
+
+test_the_leads_consult_answer_survives_a_second_list() {
+  _repo; "$KL" start "$TMP/run" gate-g1 gate 0; printf 'codex|high|high|inherit|both|auto\n' > "$TMP/run/duet-setup"; _gate_step "$TMP/ask.sh" consult-ask; _gate_step "$TMP/prompts.sh" consult-prompts
+  printf 'diff --git a/a.txt b/a.txt\n+line two\n' > "$TMP/run/diff-g1-attempt-0.patch"; printf '[%s]' "$(_f high 1 bug claude)" > "$TMP/run/findings-g1-attempt-0.json"
+  _run "$TMP/ask.sh" attempt=0; echo '{"a.txt:1:bug": "guard it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
+  echo '[]' > "$(_g consult-claude.json.tmp)"; cp "$(_g consult-claude.prompt)" "$TMP/p"
+  _run "$TMP/ask.sh" attempt=0; _run "$TMP/prompts.sh" attempt=0; [ -e "$(_g consult-claude.json.tmp)" ] && cmp -s "$TMP/p" "$(_g consult-claude.prompt)"; assert_exit 0 $?
 }
 
 test_a_reply_step_that_runs_twice_changes_nothing() {

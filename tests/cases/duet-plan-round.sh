@@ -317,7 +317,7 @@ test_no_critic_sees_a_missing_draft_and_none_runs_before_prepare() {
   _new codex; _step call main; assert_exit 79 "$RC"; assert_contains "run prepare first" "$OUT"; _step check; assert_exit 1 "$RC"
   printf '\n  \n' > "$R/round-1-draft.md"; _step prepare
   assert_exit 1 "$RC"; assert_contains "plan draft missing or empty" "$OUT"; [ ! -e "$R/round-1-backend.txt" ]; assert_exit 0 $? "nothing was recorded"
-  assert_contains "make its call once more" "$OUT"; _step prepare; assert_exit 1 "$RC"; assert_contains "asked twice" "$OUT" "a drafter that writes nothing ends the run"; assert_not_contains "once more" "$OUT"
+  assert_contains "make its call once more" "$OUT"; _step prepare; assert_exit 1 "$RC"; assert_contains "asked twice" "$OUT" "a drafter that writes nothing ends the run"; assert_not_contains "once more" "$OUT"; [ -e "$R/keep" ]; assert_exit 0 $? "finish keeps the earlier drafts"
   _draft 1 AGREE; _step prepare; rm "$R/round-1-draft.md"; _send main; assert_exit 0 "$RC" "the reviewed draft is still there"; assert_file_contains "Steps." "$TMP/stdin-main"
   _new codex; echo "# A plan with no vote" > "$R/round-1-draft.md"
   _step prepare; assert_exit 1 "$RC"; assert_contains "no VERDICT line" "$OUT"

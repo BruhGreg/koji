@@ -461,7 +461,7 @@ _consult_result() {
 _unmerge() {   # a call has another result than the one that was merged: the consult about those findings is void too
   local F
   rm "$V" "$S.json" "$G-cross.legs" 2>/dev/null || :
-  for F in claude claude-b agy agy-b codex codex-b; do rm "$G-consult-ask-$F.json" "$G-consult-$F".{json,failed,prompt} 2>/dev/null || :; done
+  for F in claude claude-b agy agy-b codex codex-b; do rm "$G-consult-ask-$F.json" "$G-consult-$F".{json,failed} 2>/dev/null || :; done
 }
 
 # The lead's own call: the array that the lead found in the reply. Never koji-codex-classify
@@ -765,22 +765,37 @@ step_defer() {
 }
 
 step_consult_ask() {
-"$KB"/koji-py - "$S.json" "$G-consult-ask-" "$LEAD_CLI" "$G-consult-fixes.json" <<'PY' || exit 1
-import json, sys
+local F X RC=0
+# Every question first. The same ones as before: a consult that is under way goes on. Other ones: nothing of
+# an earlier consult counts, and what is left of it goes before the first new question is there.
+_asks() { "$KB"/koji-py - "$S.json" "$G-consult-ask-" "$LEAD_CLI" "$G-consult-fixes.json" "$1" <<'PY'
+import json, os, sys
 ask = {}
 for f in json.load(open(sys.argv[1])):
     for fam in (f.get('agreed_by') or []) if f.get('severity') == 'high' else []:
         ask.setdefault(fam, []).append(f)   # a HIGH that names no family is asked of no one: it stands
 lead = sys.argv[3]
 fams = [f for f in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b') if f in ask]
+path = lambda fam: sys.argv[2] + fam + '.json'
+if sys.argv[5] == 'same':
+    sys.exit(0 if all((json.load(open(path(f))) if os.path.exists(path(f)) else None) == ask.get(f) for f in ('claude', 'claude-b', 'agy', 'agy-b', 'codex', 'codex-b')) else 3)
 for fam in fams:
-    json.dump(ask[fam], open(sys.argv[2] + fam + '.json', 'w'))
+    with open(path(fam) + '.tmp', 'w') as fh:
+        json.dump(ask[fam], fh)
+    os.replace(path(fam) + '.tmp', path(fam))
 print('consult: ' + (', '.join('%s%s %d HIGH(s)' % (f, ' (lead)' if f in (lead, lead + '-b') else '', len(ask[f])) for f in fams) or 'no family to ask — next: after-consult'))
 if fams:
     print('Write your planned fix for each HIGH to %s: {"<fingerprint>": "<planned fix>", ...}. Then run consult-prompts. The fingerprints:' % sys.argv[4])
     for fp in dict.fromkeys('%s:%s:%s' % (f.get('file'), f.get('line'), f.get('category')) for fam in fams for f in ask[fam]):
         print('  ' + fp)
 PY
+}
+_asks same || RC=$?
+case "$RC" in 0) ;; 3)
+  for F in claude claude-b agy agy-b codex codex-b; do _stem "$F" consult; _forget "the $F consult leg" || exit 0; done
+  rm "$G-consult.asked" "$G"-consult-ask-{claude,claude-b,agy,agy-b,codex,codex-b}.json 2>/dev/null || : ;;
+  *) exit 1 ;; esac
+_asks new || exit 1
 "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null || exit 1
 "$KB"/koji-run-record checkpoint "$RUN_DIR" consult --gate="$gate_id" --attempt "$attempt" \
   || echo "WARNING: no verified consult checkpoint. Check the original jobs before resuming." >&2
@@ -789,13 +804,12 @@ PY
 step_consult_prompts() {
   local FAM
   "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null || exit 1
-  for FAM in claude claude-b agy agy-b codex codex-b; do
-    [ -f "$G-consult-ask-$FAM.json" ] || continue
-    _stem "$FAM" consult; [ ! -e "$X.prompt" ] || mv "$X.prompt" "$X.prompt.old" || exit 1
-    "$KB"/koji-gate-prompt "$RUN_DIR" "$gate_id" "$attempt" "$gate_name" --consult "$FAM" || exit 1
-    # Another finding or another planned fix: the answer to the earlier question no longer counts.
-    cmp -s "$X.prompt.old" "$X.prompt" || _forget "the $FAM consult leg" || { rm "$X.prompt"; exit 0; }
-  done
+  # Once they are asked, the prompts stay: an answer is about the planned fix that its prompt holds.
+  if [ -e "$G-consult.asked" ]; then echo "The prompts were written before, and they stay: a planned fix that you changed since then is not in them."
+  else for FAM in claude claude-b agy agy-b codex codex-b; do
+    [ ! -f "$G-consult-ask-$FAM.json" ] || "$KB"/koji-gate-prompt "$RUN_DIR" "$gate_id" "$attempt" "$gate_name" --consult "$FAM" || exit 1
+  done; fi
+  : > "$G-consult.asked" || exit 1
   echo "Every consult call, in parallel, then after-consult:"
   _calls consult
 }
