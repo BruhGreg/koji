@@ -1060,7 +1060,8 @@ test_an_answer_about_other_findings_never_withdraws_the_new_ones() {
   [ ! -e "$(_g consult-ask-agy.json)" ] && [ ! -e "$(_g consult-agy.json)" ]; assert_exit 0 $?
   printf '[{"fingerprint":"a.txt:1:bug","verdict":"WITHDRAW","guidance":""}]' > "$(_g consult-agy.json)"
   printf '[%s]' "$(_f high 2 leak agy)" > "$TMP/run/findings-g1-attempt-0.json"; _run "$TMP/ask.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
-  [ ! -e "$(_g consult-agy.json)" ] && [ ! -e "$(_g consult-agy.exit)" ] && [ ! -e "$(_g consult.asked)" ]; assert_exit 0 $? "nothing of the earlier consult is left"
+  [ ! -e "$(_g consult-agy.json)" ] && [ ! -e "$(_g consult-agy.exit)" ] && [ ! -e "$(_g consult.asked)" ] && [ ! -e "$(_g consult-agy.prompt)" ]; assert_exit 0 $? "nothing of the earlier consult is left"
+  _run "$TMP/after.sh" attempt=0; assert_file_contains "was never started" "$TMP/out" "cut off before consult-prompts"
   _run "$TMP/prompts.sh" attempt=0; assert_exit 1 "$RC"; assert_file_contains "no planned fix for: a.txt:2:leak" "$TMP/out"
   echo '{"a.txt:2:leak": "close it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; assert_exit 0 "$RC"; assert_file_contains "close it" "$(_g consult-agy.prompt)"
 }
@@ -1071,6 +1072,9 @@ test_the_leads_consult_answer_survives_a_second_list() {
   _run "$TMP/ask.sh" attempt=0; echo '{"a.txt:1:bug": "guard it"}' > "$(_g consult-fixes.json)"; _run "$TMP/prompts.sh" attempt=0; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   echo '[]' > "$(_g consult-claude.json.tmp)"; cp "$(_g consult-claude.prompt)" "$TMP/p"
   _run "$TMP/ask.sh" attempt=0; _run "$TMP/prompts.sh" attempt=0; [ -e "$(_g consult-claude.json.tmp)" ] && cmp -s "$TMP/p" "$(_g consult-claude.prompt)"; assert_exit 0 $?
+  # Cut off before the checkpoint: the second reply still asks for it (this run has none, so it says so).
+  _gate_step "$TMP/ok.sh" reply claude consult; mv "$(_g consult-claude.json.tmp)" "$(_g consult-claude.json)"
+  _run "$TMP/ok.sh" attempt=0; assert_exit 0 "$RC"; assert_file_contains "is there already" "$TMP/out"; assert_file_contains "consult result not checkpointed" "$TMP/out"
 }
 
 test_a_reply_step_that_runs_twice_changes_nothing() {

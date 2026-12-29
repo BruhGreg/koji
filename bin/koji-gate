@@ -476,7 +476,10 @@ step_reply() {
     case "${2:-}" in TIMEOUT|MALFORMED|QUOTA|EMPTY|ERROR) ;; *) echo "FATAL: --failed takes TIMEOUT, MALFORMED, QUOTA, EMPTY or ERROR" >&2; exit 79 ;; esac
   fi
   RESULT="$X.json"; [ -n "$KIND" ] || RESULT="$S-$LEG.json"
-  if [ "$#" = 0 ] && [ ! -e "$ARRAY" ] && [ -e "$RESULT" ]; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi   # this step ran twice
+  if [ "$#" = 0 ] && [ ! -e "$ARRAY" ] && [ -e "$RESULT" ]; then   # this step ran twice, or was cut off before the checkpoint
+    [ "$KIND" != consult ] || "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: consult result not checkpointed" >&2
+    echo "Gate $gate_name: the reply of $LEG is there already"; return
+  fi
   _lead_exit "$LEG ${KIND:-review}" "$@"
   [ "$KIND" != consult ] || { [ -f "$G-consult-ask-$LEG.json" ] && [ ! -e "$X.json" ]; } || { echo "FATAL: $LEG was not asked, or its reply is there already" >&2; exit 1; }
   if [ -z "$STATE" ]; then
@@ -792,7 +795,7 @@ PY
 }
 _asks same || RC=$?
 case "$RC" in 0) ;; 3)
-  for F in claude claude-b agy agy-b codex codex-b; do _stem "$F" consult; _forget "the $F consult leg" || exit 0; done
+  for F in claude claude-b agy agy-b codex codex-b; do _stem "$F" consult; _forget "the $F consult leg" || exit 0; rm "$X.prompt" 2>/dev/null || :; done
   rm "$G-consult.asked" "$G"-consult-ask-{claude,claude-b,agy,agy-b,codex,codex-b}.json 2>/dev/null || : ;;
   *) exit 1 ;; esac
 _asks new || exit 1

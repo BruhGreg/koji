@@ -283,7 +283,7 @@ _outside() {
   local MODE="$1" LEG="$2" N="$3" ASK KIND PASS EFFORT INPUT STATE RC RESULT
   local ARGS=()
   ! _is_lead "$LEG" || { echo "FATAL: $LEG is the lead: make its call as plan or cross printed it, then reply. No call was made." >&2; exit 79; }
-  _known_call "$LEG" "$N"; ! _over "$N" || return 0
+  _known_call "$LEG" "$N"; _refused "$LEG $N"; ! _over "$N" || return 0
   _claim
   if [ "$N" = cross ]; then
     KIND=cross
@@ -337,12 +337,13 @@ step_reply() {
   _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-review call publishes its reply" >&2; exit 79; }
   if [ "$#" = 4 ]; then case "$N:$4" in merged:*) usage ;; *:TIMEOUT|*:QUOTA|*:MALFORMED|*:ERROR|*:EMPTY|*:"NO REPLY") ;; *) echo "FATAL: --failed takes TIMEOUT, QUOTA, MALFORMED, ERROR, EMPTY or \"NO REPLY\"" >&2; exit 79 ;; esac; fi
   if [ "$N" = merged ]; then   # the lead's own list from its angles
+    ! _over || exit 0
     _stem "$LEG" merged
     "$KB"/koji-duet-findings-check "$X.json.tmp" && mv "$X.json.tmp" "$X.json" \
       || { echo "ERROR: $X.json.tmp is your own list: correct it and run this again. Never write [] for findings that you have." >&2; exit 1; }
     echo "$LEG: $X.json"; exit 0
   fi
-  _known_call "$LEG" "$N"; ! _over "$N" || return 0
+  _known_call "$LEG" "$N"; _refused "$LEG $N"; ! _over "$N" || return 0
   [ "$N" != cross ] || SHAPE=(--cross)
   if [ -e "$X.json" ] && [ ! -e "$X.json.tmp" ]; then   # this step ran twice, or was cut off before the checkpoint
     "$KB"/koji-run-record collected "$RUN_DIR" "$X.json" || echo "WARNING: result not checkpointed" >&2
@@ -361,11 +362,17 @@ step_reply() {
   echo "$LEG $N: $STATE"
 }
 
-# A pass that has ended takes nothing more: no late reply, no second look at its calls. The first pass
-# ends with its recorded verdict, the cross pass with the final one. koji-run-record writes `stage`
-# into a verdict that it recorded: without it, that step was cut off and runs again.
+# A pass that has ended takes nothing more: no late reply, no second look at its calls. The run record
+# says so, never verdict.json: a step that was cut off before its record runs again. The first pass ends
+# with its verdict, the cross pass with the final one.
 _over() {   # _over [cross]
-  case "$("$KB"/koji-py -c "import json, sys; v = json.load(open(sys.argv[1])); rec, done = 'stage' in v, v['cross_review_done'] is True; print('final' if rec and (done or v['cross_review_required'] is False) else 'first' if rec or done else '')" "$RUN_DIR/verdict.json" 2>/dev/null):${1:-}" in
+  case "$("$KB"/koji-py -c "
+import json, sys
+load = lambda name: json.load(open(sys.argv[1] + name, encoding='utf-8'))
+cp, v = load('/run-record.json')['checkpoint'], load('/verdict.json')
+ended, cross = 'verdict' in cp, cp['phase'] == 'cross-calls'
+print('final' if ended and (cross or not v['cross_review_required']) else 'first' if ended or cross else '')
+" "$RUN_DIR" 2>/dev/null):${1:-}" in
     final:*) echo "Nothing to do: this review has its final verdict. Go on after Step 4, and repeat no step that you did." ;;
     first:cross) return 1 ;;
     first:*) echo "Nothing to do: the first pass has its verdict, and a cross-review is owed. Go on with Step 4: 4a, or 4b and 4c when its calls are out." ;;
@@ -374,11 +381,11 @@ _over() {   # _over [cross]
 }
 
 step_check() {
+_refused_calls   # first: a refused call stops the run, also when it says so late
 ! _over "${1:-}" || exit 0
 CALLS=$(_list "${1:-}")
 WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
 [ -s "$CALLS" ] || { echo "ERROR: $CALLS is missing or empty — no call was planned" >&2; exit 1; }
-_refused_calls
 RC=0; PENDING=0; LOST=""; ENDED=""; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
 NEED=0; UNREAD=$("$KB"/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI") || UNREAD=""   # file groups no outside call has read yet
 while IFS=' ' read -r LEG N; do

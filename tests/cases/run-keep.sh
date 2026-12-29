@@ -540,6 +540,10 @@ test_a_copy_that_is_older_than_the_run_replaces_nothing() {
   RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
   assert_exit 0 "$RC"; assert_file_contains "the run went on during the copy" "$TMP/err"; assert_file_contains '"3"' "$d/run-record.json"; [ ! -e "$R/kept-dir" ]; assert_exit 0 $? "the run folder stays"
   assert_eq "" "$(find "$P/.koji" -name '.new-*' 2>/dev/null)" "the copy is gone"
+  # The run got a result that this copy does not have: it takes nothing away.
+  _shim git 'case " $* " in (*" ls-files -- "*) echo BLOCKED | tee "'"$R"'/final-result" > "'"$d"'/final-result" ;; esac; exec "$REAL" "$@"'
+  RC=0; ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" "$R" plan ) > "$TMP/out" 2>"$TMP/err" || RC=$?
+  assert_exit 0 "$RC"; assert_file_contains "the run went on during the copy" "$TMP/err"; assert_file_contains BLOCKED "$d/final-result"
 }
 
 test_an_extra_file_outlives_a_refresh_that_stopped_before_its_list() {

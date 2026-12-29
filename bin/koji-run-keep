@@ -597,7 +597,7 @@ for p, _, names in os.walk(new):
             mine[rel] = digest(os.path.join(p, n))
 old = earlier()
 if old:
-    if any(f in mine and digest(os.path.join(run, f)) != mine[f] for f in ("run-record.json", "final-result")):
+    if any((f in mine or failed == "0") and digest(os.path.join(run, f)) != mine.get(f) for f in ("run-record.json", "final-result")):
         shutil.rmtree(new, ignore_errors=True)   # reopened during the copy: a later finish may have kept more
         sys.exit("koji-run-keep: the run went on during the copy: %s stays as it is" % os.path.basename(old))
     refresh(old)
