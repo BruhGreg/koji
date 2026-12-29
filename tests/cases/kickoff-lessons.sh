@@ -4,7 +4,7 @@ INSTALL="$HOME/.claude/skills/koji"
 mkdir -p "$INSTALL" "$TMP/project/docs" "$TMP/buffers"
 cp -R "$KOJI/bin" "$INSTALL/"
 BLOCK="$TMP/block"
-awk '/^3\. \*\*Lessons \(focus-filtered\)/ { found=1 }
+awk '/^3\. \*\*Lessons\./ { found=1 }
      found && /```bash/ { copying=1; next }
      copying && /```/ { exit }
      copying { print }' "$KOJI/kick-off/SKILL.md" > "$BLOCK"

@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# koji-migrations — /kick-off step 0a: find the one-time migration steps that are due.
+#
+#   koji-migrations [--after <id>]     ids, in order: 0a 0b 0d 0f 0g 0h 0i
+#
+# It runs the ones that need no decision (0d; 0h with no convention doc) and
+# goes on. At the first one that needs the lead it prints `MIGRATION <id>` and
+# the facts for that section of kick-off/references/migrations.md, then stops.
+# --after <id> starts behind <id>, so "skip this time" does not come back.
+# A helper that fails is named on stderr and the next check runs: exit 0.
+set -uo pipefail
+
+usage() {
+  echo "Usage: koji-migrations [--after 0a|0b|0d|0f|0g|0h|0i]" >&2
+  exit 2
+}
+
+AFTER=""
+if [ $# -gt 0 ]; then
+  { [ $# = 2 ] && [ "$1" = --after ]; } || usage
+  case "$2" in 0a|0b|0d|0f|0g|0h|0i) AFTER=$2 ;; *) usage ;; esac
+fi
+
+case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
+BIN="$(cd "$BIN" && pwd)"
+
+failed() { echo "koji-migrations: $1 failed" >&2; }
+
+# koji-source names a helper that fails. koji-detect only ever sets the TODO
+# flag to true, so an inherited one must go first.
+unset TODO_NEEDS_MIGRATION
+source "$BIN/koji-source" koji-detect || exit 0
+export PROJECT_ROOT DOCS_DIR DOCS_PATH   # the helpers below read them
+CLAUDE_MD="$PROJECT_ROOT/CLAUDE.md"
+
+declined() {   # declined <key> — the owner said "never ask again" for this project
+  local v
+  v=$("$BIN/koji-config" get "$1_$SESSION_HASH") || { failed koji-config; return 1; }
+  [ "$v" = true ]
+}
+
+due() {   # due <id> [fact line ...] — hand this one to the lead and stop
+  echo "MIGRATION $1"
+  shift
+  [ $# = 0 ] || printf '%s\n' "$@"
+  exit 0
+}
+
+old_block() {   # the pre-0.5.0 auto-read block is in CLAUDE.md
+  [ -f "$CLAUDE_MD" ] && awk '
+    /^## Session Management \(koji\)/ { in_block=1; next }
+    in_block && /^## / { in_block=0 }
+    in_block && /^On session start:/ { found=1 }
+    END { exit found ? 0 : 1 }
+  ' "$CLAUDE_MD" 2>/dev/null
+}
+
+m_0a() {
+  local KOJI_NEEDS_MIGRATION=false KOJI_LEGACY_FILES=""
+  source "$BIN/koji-source" koji-migrate-check || return 0
+  [ "$KOJI_NEEDS_MIGRATION" = true ] || return 0
+  due 0a "legacy files: $KOJI_LEGACY_FILES" "project root: $PROJECT_ROOT"
+}
+
+m_0b() {
+  [ "$TODO_NEEDS_MIGRATION" = true ] || return 0
+  due 0b "todo file: $TODO_FILE" "from: $DOCS_PATH/$TODO_FILE" "to: $PROJECT_ROOT/$TODO_FILE" \
+    "docs path: $DOCS_PATH"
+}
+
+m_0d() {
+  # A message comes with true, with cleanup, and with the refused (false) conflict.
+  local KOJI_MIGRATION_MSG=""
+  source "$BIN/koji-source" koji-migrate-load-on-kickoff || return 0
+  [ -z "$KOJI_MIGRATION_MSG" ] || printf '%s\n' "$KOJI_MIGRATION_MSG"
+}
+
+m_0f() {
+  old_block || return 0
+  declined claude_md_migration_declined && return 0
+  due 0f "file: $CLAUDE_MD"
+}
+
+m_0g() {
+  # The old block is 0f's, skipped or declined: both rewrite the same block.
+  old_block && return 0
+  [ -f "$CLAUDE_MD" ] && awk '
+    /^## Session Management \(koji\)/ { in_block=1; block_exists=1; next }
+    in_block && /^## / { in_block=0 }
+    in_block && /research-capture-eval/ { found=1 }
+    END { exit (block_exists && !found) ? 0 : 1 }
+  ' "$CLAUDE_MD" 2>/dev/null || return 0
+  declined claude_md_research_capture_declined && return 0
+  due 0g "file: $CLAUDE_MD"
+}
+
+m_0h() {
+  local found line
+  [ -f "$DOCS_PATH/CODEBASE_CONVENTIONS.md" ] && return 0
+  declined codebase_conventions_declined && return 0
+  found=$("$BIN/koji-scan-conventions") || { failed koji-scan-conventions; return 0; }
+  if [ -z "$found" ]; then
+    "$BIN/koji-scaffold-conventions" >/dev/null || { failed koji-scaffold-conventions; return 0; }
+    echo 'Set up CODEBASE_CONVENTIONS.md (codebase-fit). Sources: none.'
+    return 0
+  fi
+  echo "MIGRATION 0h"
+  while IFS= read -r line; do printf 'candidate: %s\n' "$line"; done <<< "$found"
+  exit 0
+}
+
+m_0i() {
+  local EFFECTIVE_MODE="" MODE_SOURCE="" INERT_LOCAL_MODE="" INERT_PROJECT_MODE=""
+  local EFFECTIVE_BYPASS="" CLAUDE_VERSION="" SETTINGS_ROOT="" APPROXIMATE=""
+  declined bypass_migration_declined && return 0
+  source "$BIN/koji-source" koji-permission-mode || return 0
+  [ -n "$INERT_LOCAL_MODE$INERT_PROJECT_MODE" ] || return 0
+  due 0i "inert local mode: ${INERT_LOCAL_MODE:-none}" "inert project mode: ${INERT_PROJECT_MODE:-none}" \
+    "effective mode: $EFFECTIVE_MODE" "mode source: $MODE_SOURCE" "settings root: $SETTINGS_ROOT"
+}
+
+for id in 0a 0b 0d 0f 0g 0h 0i; do
+  if [ -n "$AFTER" ]; then
+    [ "$id" != "$AFTER" ] || AFTER=""
+    continue
+  fi
+  "m_$id"
+done
+exit 0

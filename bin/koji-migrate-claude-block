@@ -19,7 +19,7 @@
 #
 # Lives in bin/ on purpose: parser-heavy migration code shouldn't live in a
 # rendered SKILL.md; helpers run via bash directly, so future awk field refs are
-# safe here. The two inline callers — kick-off 0f/0g — were byte-identical; this
+# safe here. The two inline callers — kick-off/references/migrations.md — were byte-identical; this
 # is the single source of truth for the rewrite mechanics they shared. The marker
 # stays a literal awk regex (both callers use the same one): passing it as a
 # dynamic `-v` string would mangle the `\(koji\)` escapes and break byte-identity.

@@ -74,63 +74,13 @@ If `HAS_SESSION_LOG` is `false` or `HAS_HANDOFF` is `false`, tell the user to ru
 
 ## Workflow
 
-### 0a. Migration check (docs/ → .koji/)
-
-Run the migration detection script:
+### 0a. One-time migrations
 
 ```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-migrate-check
-echo "Needs migration: $KOJI_NEEDS_MIGRATION"
-echo "Legacy files: $KOJI_LEGACY_FILES"
+"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-migrations
 ```
 
-If `KOJI_NEEDS_MIGRATION` is `true`, tell the user:
-
-> Found koji files in legacy location: $KOJI_LEGACY_FILES
-> Your `.koji.yaml` points to `.koji/`.
->
-> 1. **Migrate** — move files to `.koji/` and update references
-> 2. **Skip** — keep them in `docs/` (update `.koji.yaml` to match)
-
-If **Migrate**: create `.koji/`, move each file from `docs/` to `.koji/`, move `docs/sessions/` to `.koji/sessions/` if present, update `CLAUDE.md` and agent config references, re-run koji-detect.
-If **Skip**: patch `.koji.yaml` to `docs_dir: docs`, continue normally.
-If `KOJI_NEEDS_MIGRATION` is `false`, skip silently.
-
-### 0b. TODO migration (docs dir → project root)
-
-If `$TODO_NEEDS_MIGRATION` is `true`, the TODO file is inside the docs dir (e.g., `.koji/TODO.md`) but the canonical location is the project root. Migrate it:
-
-1. Move the file: `$DOCS_PATH/$TODO_FILE` → `$PROJECT_ROOT/$TODO_FILE`
-2. Scan the project for references to the old path and update them:
-   - `CLAUDE.md` — update any `.koji/TODO.md` references to `TODO.md`
-   - `$DOCS_PATH/AI_HANDOFF.md` — update links like `[TODO.md](TODO.md)` to `[TODO.md](../TODO.md)` or absolute
-   - `AGENTS.md` — update `.koji/TODO.md` references
-   - `.koji.yaml` — remove `todo.file` if it was set to the old path
-3. If `COMPLETED_TASKS.md` exists in the docs dir and references `TODO.md`, update those links too.
-4. Tell the user: `Moved $TODO_FILE to project root (koji 0.3.0 convention).`
-5. Re-source koji-detect to update `$TODO_PATH`.
-
-If `$TODO_NEEDS_MIGRATION` is `false`, skip silently.
-
-### 0d. Load-on-Kick-Off migration (v0.4.3)
-
-Run the one-shot migrator, then print its summary message **only** when something actually migrated:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-migrate-load-on-kickoff
-case "${KOJI_MIGRATED_LOAD_KO:-false}" in
-  true|cleanup) echo "$KOJI_MIGRATION_MSG" ;;
-esac
-true
-```
-
-The migrator moves any `## Load on Kick-Off` section from `AI_HANDOFF.md` into `agent-session.md` (above the first `## Session:` entry). Idempotent — no-op after first successful run. Emitted values:
-
-- `KOJI_MIGRATED_LOAD_KO=true` — section moved; `$KOJI_MIGRATION_MSG` is the human summary.
-- `KOJI_MIGRATED_LOAD_KO=cleanup` — section already in agent-session.md, stray duplicate stripped from handoff; `$KOJI_MIGRATION_MSG` is the summary.
-- `KOJI_MIGRATED_LOAD_KO=false` — no-op; `$KOJI_MIGRATION_MSG` is unset.
-
-**Why the explicit `case` + trailing `true`:** `[ -n "$KOJI_MIGRATION_MSG" ] && echo "$KOJI_MIGRATION_MSG"` looks correct but exits 1 when MSG is empty/unset — and when that line is the last command in a parallel-Bash batch, the harness sees exit 1 and cancels sibling Bash calls. The `case` branches on a known-good value set and always exits 0; the trailing `true` guards against future edits adding a line below that re-introduces a failing-test trailer.
+Relay the lines it prints. When it prints `MIGRATION <id>`, read that section of [references/migrations.md](references/migrations.md) and handle it. Then run the block again with `--after <id>` added. Repeat until it prints no `MIGRATION` line.
 
 ### 0e. Record session start
 
@@ -167,230 +117,7 @@ fi
 
 **First-write-wins:** if the file already exists (a previous `/kick-off` was not followed by `/wrap`), do NOT overwrite — the real session start is preserved across accidental re-kick-offs. The one exception is in the block: a marker that is on neither side of HEAD's history is reset, with one line. `/wrap` deletes the file at end-of-session, so the next `/kick-off` creates a fresh marker.
 
-**Empty-repo behavior:** if the project has no commits yet (no HEAD), the sentinel is NOT written this kick-off — the next `/kick-off` after the first commit will write it cleanly. /wrap in the meantime degrades to working-tree-only diff (Pass A weakens, other passes unaffected).
-
-### 0f. CLAUDE.md old-block migration
-
-Earlier koji versions (< v0.5.0) wrote a 3-instruction auto-read block into project `CLAUDE.md` that duplicated `/kick-off`'s job and pointed `TODO.md` to the wrong path. Current `/koji-init` writes a pointer-only block; this step migrates existing projects.
-
-Detect the old block:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-OLD_BLOCK_DETECTED=false
-if [ -f "$PROJECT_ROOT/CLAUDE.md" ] && awk '
-  /^## Session Management \(koji\)/ { in_block=1; next }
-  in_block && /^## / { in_block=0 }
-  in_block && /^On session start:/ { found=1 }
-  END { exit found ? 0 : 1 }
-' "$PROJECT_ROOT/CLAUDE.md" 2>/dev/null; then
-  OLD_BLOCK_DETECTED=true
-fi
-
-CLAUDE_MD_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "claude_md_migration_declined_$SESSION_HASH" 2>/dev/null || true)
-echo "MIGRATE_NEEDED=$OLD_BLOCK_DETECTED DECLINED=${CLAUDE_MD_DECLINED:-false}"
-```
-
-Read the printed line: the next blocks run in a fresh shell and do not see these variables. If it shows `MIGRATE_NEEDED=true` and `DECLINED` is not `true`, use AskUserQuestion:
-
-> Found old koji `## Session Management (koji)` block in CLAUDE.md with 3 auto-read instructions (one of which points TODO.md to the wrong path). Modern koji uses a pointer-only block that defers to `/kick-off` for context loading. Migrate?
-
-Options:
-- **A) Migrate now** (recommended) — replace the block with the pointer-only version
-- **B) Skip this time** — ask again next kick-off
-- **C) Decline permanently for this project** — never ask again
-
-**If A**, rewrite the block atomically. Build the new block, then hand the
-atomic rewrite to `koji-migrate-claude-block` (same-dir mktemp + the section-
-replace awk + `mv`-on-success; promote-only-on-success, never touching the
-original until the new content is fully written; cleans up both temps on every
-path):
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-NEW_BLOCK_FILE=$(mktemp)
-cat > "$NEW_BLOCK_FILE" <<EOF
-## Session Management (koji)
-
-Session docs in \`$DOCS_DIR/\` (handoff, lessons, session log + Load on Kick-Off) and \`$TODO_FILE\` at project root. Use \`/kick-off\` to start a session, \`/wrap\` to end, \`/take-note\` mid-session. For substantial research worth keeping, capture to \`$DOCS_DIR/research/\` — see \`references/research-capture-eval.md\` in the koji installation for criteria.
-EOF
-
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-migrate-claude-block "$PROJECT_ROOT/CLAUDE.md" "$NEW_BLOCK_FILE" \
-  || { echo "ERROR: migration failed; CLAUDE.md unchanged" >&2; return 1 2>/dev/null || exit 1; }
-```
-
-Tell the user (only after the helper succeeded — i.e. after the `mv` landed): `Migrated CLAUDE.md to pointer-only koji block.`
-
-**If B**: do nothing this session — the check fires again next kick-off.
-
-**If C**: persist the decline so this prompt never fires again for this project:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "claude_md_migration_declined_$SESSION_HASH" true
-```
-
-Tell the user: `Won't ask again FOR THIS PROJECT. Edit CLAUDE.md manually if you change your mind, or unset with: koji-config set claude_md_migration_declined_$SESSION_HASH false` (the `$SESSION_HASH` namespacing keeps the decline project-scoped).
-
-### 0g. CLAUDE.md research-capture-eval pointer migration (v0.5.6)
-
-`/koji-init` (v0.5.6+) writes a research-capture-eval pointer into the project's `## Session Management (koji)` block. This step migrates existing projects whose koji block predates the addition.
-
-Detect:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-RC_BLOCK_DETECTED=false
-if [ -f "$PROJECT_ROOT/CLAUDE.md" ]; then
-  awk '
-    /^## Session Management \(koji\)/ { in_block=1; block_exists=1; next }
-    in_block && /^## / { in_block=0 }
-    in_block && /research-capture-eval/ { found=1 }
-    END {
-      # exit 0 if block exists AND pointer is missing (needs migration)
-      if (block_exists && !found) exit 0
-      exit 1
-    }
-  ' "$PROJECT_ROOT/CLAUDE.md" 2>/dev/null && RC_BLOCK_DETECTED=true
-fi
-
-RC_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "claude_md_research_capture_declined_$SESSION_HASH" 2>/dev/null || true)
-echo "MIGRATE_NEEDED=$RC_BLOCK_DETECTED DECLINED=${RC_DECLINED:-false}"
-```
-
-Read the printed line: the next blocks run in a fresh shell and do not see these variables. If it shows `MIGRATE_NEEDED=true` and `DECLINED` is not `true`, use AskUserQuestion:
-
-> Your CLAUDE.md's koji block doesn't mention the research-capture-eval reference (v0.5.6 addition). When investigation produces "too valuable to throw away" findings during `/duet-plan`, `/triangulate`, or vanilla prompts, this pointer tells the agent where to capture them. Add it now?
-
-Options:
-- **A) Migrate now** (recommended) — extend the koji block with the research-capture-eval pointer
-- **B) Skip this time** — ask again next kick-off
-- **C) Decline permanently for this project** — never ask again
-
-**If A**, rewrite the block atomically. Same shared rewriter as 0f — build the
-new block, then call `koji-migrate-claude-block` (the new block already carries
-the research-capture-eval pointer, so this step and 0f write identical content;
-they differ only in the success message below):
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-NEW_BLOCK_FILE=$(mktemp)
-cat > "$NEW_BLOCK_FILE" <<EOF
-## Session Management (koji)
-
-Session docs in \`$DOCS_DIR/\` (handoff, lessons, session log + Load on Kick-Off) and \`$TODO_FILE\` at project root. Use \`/kick-off\` to start a session, \`/wrap\` to end, \`/take-note\` mid-session. For substantial research worth keeping, capture to \`$DOCS_DIR/research/\` — see \`references/research-capture-eval.md\` in the koji installation for criteria.
-EOF
-
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-migrate-claude-block "$PROJECT_ROOT/CLAUDE.md" "$NEW_BLOCK_FILE" \
-  || { echo "ERROR: migration failed; CLAUDE.md unchanged" >&2; return 1 2>/dev/null || exit 1; }
-```
-
-Tell the user (only after the helper succeeded — i.e. after the `mv` landed): `Added research-capture-eval pointer to CLAUDE.md's koji block.`
-
-**If B**: do nothing this session — the check fires again next kick-off.
-
-**If C**: persist the decline:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "claude_md_research_capture_declined_$SESSION_HASH" true
-```
-
-Tell the user: `Won't ask again FOR THIS PROJECT. Edit CLAUDE.md manually if you change your mind, or unset with: koji-config set claude_md_research_capture_declined_$SESSION_HASH false`.
-
-### 0h. Codebase-fit conventions setup (v0.6.0)
-
-The codebase-fit feature (`/duet-plan` Fit Contract, `/duet-impl` review) reads `$DOCS_PATH/CODEBASE_CONVENTIONS.md`. New projects get it from `/koji-init`; this step backfills it into projects that predate the feature, registering any convention docs the project already has.
-
-Detect:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-if [ -f "$DOCS_PATH/CODEBASE_CONVENTIONS.md" ]; then CBF_EXISTS=true; else CBF_EXISTS=false; fi
-CBF_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "codebase_conventions_declined_$SESSION_HASH" 2>/dev/null || true)
-echo "CODEBASE_CONVENTIONS.md exists: $CBF_EXISTS | declined: ${CBF_DECLINED:-false}"
-```
-
-If `CBF_EXISTS` is `true` OR `CBF_DECLINED` is `true`, **skip this step silently** — idempotent: a no-op once the doc exists or the user has declined.
-
-Otherwise, scan for the project's existing convention docs:
-
-```bash
-CANDIDATES=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scan-conventions)
-[ -n "$CANDIDATES" ] && printf 'Convention candidates:\n%s\n' "$CANDIDATES" || echo "Convention candidates: (none)"
-```
-
-**If `$CANDIDATES` is non-empty** — use AskUserQuestion (list the actual candidate paths in the prompt body):
-
-> koji's codebase-fit feature tracks how new code should fit this project. It found existing convention docs: `<candidate list>`. Set up `CODEBASE_CONVENTIONS.md` to point at them?
-
-Options:
-- **A) Link the found docs** — `sources:` points at all the listed docs. (Pick "Other" to name a subset — e.g. link `CONTRIBUTING.md` but skip a stale `.cursorrules`.)
-- **B) Set up, link none** — create the hub with empty `sources:`; the found docs are not authoritative conventions.
-- **C) Don't set up** — decline; koji won't ask again for this project.
-
-**If `$CANDIDATES` is empty** — nothing to confirm; treat it as choice B with no prompt.
-
-**On A / B / empty** — scaffold the hub by running `koji-scaffold-conventions` with the confirmed convention-doc paths as arguments — `koji-scaffold-conventions CONTRIBUTING.md .cursorrules` for choice A, or with **no arguments** for choice B / no candidates. The helper (`"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scaffold-conventions`) owns the canonical stub format and skips silently if `CODEBASE_CONVENTIONS.md` already exists:
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-scaffold-conventions [confirmed-source-path ...]
-```
-
-Tell the user: `Set up CODEBASE_CONVENTIONS.md (codebase-fit). Sources: <comma-list, or "none">.`
-
-**On C** — persist the decline so the prompt never fires again for this project:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "codebase_conventions_declined_$SESSION_HASH" true
-```
-
-Tell the user: `Won't set up codebase-fit FOR THIS PROJECT. Re-enable with: koji-config set codebase_conventions_declined_$SESSION_HASH false`.
-
-### 0i. Inert project bypass key (v0.8.0)
-
-Pre-v0.8.0 `/koji-init` offered to write `permissions.defaultMode: bypassPermissions` into `.claude/settings.local.json`. Since Claude Code 2.1.257 that key is inert — only user settings (`~/.claude/settings.json`), managed settings, or `claude --permission-mode` can set bypass — so it now does nothing except mislead `/wrap` Step 4's permission-hygiene check. This step offers to remove it.
-
-Detect (the helper resolves the *effective* mode the way Claude Code does and names any inert project-scope value; it never edits anything in report mode):
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-permission-mode
-BYPASS_DECLINED=$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config get "bypass_migration_declined_$SESSION_HASH" 2>/dev/null || true)
-echo "Inert bypass key — local: ${INERT_LOCAL_MODE:-none} | project: ${INERT_PROJECT_MODE:-none} | effective: $EFFECTIVE_MODE ($MODE_SOURCE) | declined: ${BYPASS_DECLINED:-false}"
-```
-
-If `INERT_LOCAL_MODE` and `INERT_PROJECT_MODE` are both empty, OR `BYPASS_DECLINED` is `true`, **skip this step silently** — idempotent: a no-op once the key is gone or the user has declined.
-
-Otherwise, if AskUserQuestion is not callable, print one line naming the file(s) that carry the key (`INERT_LOCAL_MODE` → `.claude/settings.local.json`, `INERT_PROJECT_MODE` → `.claude/settings.json`) and continue:
-
-> note: `.claude/settings.local.json` sets `permissions.defaultMode=bypassPermissions` — inert since Claude Code 2.1.257. Remove with: `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-permission-mode --remove-inert`
-
-Otherwise use AskUserQuestion:
-
-> `.claude/settings.local.json` sets `permissions.defaultMode: bypassPermissions` (written by an older `/koji-init`). Claude Code ≥ 2.1.257 ignores bypass set at project scope, so the key does nothing — and it confuses `/wrap`'s permission hygiene. Your effective mode is `<EFFECTIVE_MODE>` (from `<MODE_SOURCE>`) and stays unchanged either way. Remove the key?
-
-Options:
-- **A) Remove the inert key** (recommended) — the helper edits only the project-scope file(s), atomically, every other key preserved
-- **B) Leave it** — koji won't ask again for this project
-
-**If A**:
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-permission-mode --remove-inert
-```
-
-Tell the user: `Removed inert bypass key from <file(s)>. To actually run in bypass mode, set permissions.defaultMode in ~/.claude/settings.json yourself or launch with claude --permission-mode bypassPermissions — koji never writes ~/.claude/settings.json.`
-
-**If B**: persist the decline so the prompt never fires again for this project:
-
-```bash
-source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-config set "bypass_migration_declined_$SESSION_HASH" true
-```
-
-Tell the user: `Won't ask again FOR THIS PROJECT. Re-enable with: koji-config set bypass_migration_declined_$SESSION_HASH false`.
+**Empty-repo behavior:** if the project has no commits yet (no HEAD), the sentinel is NOT written this kick-off — the next `/kick-off` after the first commit will write it cleanly. /wrap in the meantime degrades to working-tree-only diff (the list step then sees only uncommitted changes).
 
 ### 0j. Project memory (v0.14.0)
 
@@ -416,13 +143,13 @@ Read these files and internalize the content — do NOT dump them back to the us
 
 1. `$DOCS_PATH/AI_HANDOFF.md` — project state, architecture rules, gotchas
 2. `$TODO_PATH` — open tasks, tech debt, blockers (if `$HAS_TODO` is `true`)
-3. **Lessons (focus-filtered).** For every file size, run this block once. Set `USER_FOCUS` to the user's focus text, if any. The helper combines it with the last session's notes, up to ten open TODO items and active plan names.
+3. **Lessons.** Run this block once, for every file size:
 
    ```bash
-   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-kickoff-lessons "${USER_FOCUS:-}"
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-kickoff-lessons
    ```
 
-   Judge which candidates matter. The helper includes recent lessons and matches, or the newest ten without focus. It limits the entire result to 24,576 bytes and records the exact size. On selection failure it supplies a bounded excerpt. Mention any warning in one line in the brief. Accept an empty result. Do not read `lessons.md` again.
+   It prints the ten newest lessons in full and one line for each other lesson, in at most 24,576 bytes, and records the size. For a line that matters for this session (its focus, the last notes, the open tasks), read that lesson in `$DOCS_PATH/lessons.md` at its line number. Do not read the whole file. Mention a warning in one line in the brief. Accept an empty result.
 4. `$DOCS_PATH/agent-session.md` — read the **last** session entry for continuity (what was done, notes for next session)
 5. `$MEM_PATH/MEMORY.md` — only when 0j printed `MEM_READ=1` (the project's memory index; Claude Code loads it by itself otherwise)
 
@@ -510,7 +237,7 @@ done <<< "$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research 
 
 `<slug>` = `basename "$p_path" .md`. Skip silently when count is `0` (nothing to do) or `> 2` (the user should curate via `## Load on Kick-Off` directly; auto-loading 3+ plans inflates kick-off context unpredictably).
 
-At ≤ 2 active plans, "active" ≈ "relevant" — load it. This catches the case where a recent `/wrap` or `/duet-plan` locked a plan the next session is going to work on, but the LOKO proposal hasn't run yet OR Notes-for-Next-Session keywords didn't match the plan filename to trigger Tier 2 reference-follow. The LOKO write-side mechanism (wrap Pass A.2) is the primary path; this auto-load is the deterministic safety net.
+At ≤ 2 active plans, "active" ≈ "relevant" — load it. This catches the case where a recent `/wrap` or `/duet-plan` locked a plan the next session is going to work on, but `/wrap` has not put it in `## Load on Kick-Off` yet, or the notes for the next session do not name it.
 
 **Tier 2 — Reference-follow (if session note has references):**
 

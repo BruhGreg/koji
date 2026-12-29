@@ -6,8 +6,8 @@
 export HOME="$TMP/home" KOJI_STATE_DIR="$TMP/state"
 mkdir -p "$HOME"
 
-_cut() {   # _cut <anchor inside the block> <out>
-  python3 -I - "$KOJI/kick-off/SKILL.md" "$1" "$2" <<'PY'
+_cut() {   # _cut <anchor inside the block> <out> [file under kick-off/]
+  python3 -I - "$KOJI/kick-off/${3:-SKILL.md}" "$1" "$2" <<'PY'
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 pos = s.index(sys.argv[2])
@@ -37,11 +37,11 @@ test_the_step_2_block_records_the_last_session_entry_size() {
 }
 
 test_blocks_that_use_detected_variables_source_koji_detect_first() {
-  local a
-  for a in 'mkdir -p "$SESSION_DIR"' 'OLD_BLOCK_DETECTED=false' 'NEW_BLOCK_FILE=$(mktemp)' 'claude_md_migration_declined_$SESSION_HASH" true' \
-    'RC_BLOCK_DETECTED=false' 'claude_md_research_capture_declined_$SESSION_HASH" true' 'CBF_EXISTS=true' 'codebase_conventions_declined_$SESSION_HASH" true' \
-    'bypass_migration_declined_$SESSION_HASH" true' 'STACK_FILE:'; do
-    _cut "$a" "$TMP/blk.sh"
+  local a f
+  for a in 'mkdir -p "$SESSION_DIR"' 'STACK_FILE:' 'NEW_BLOCK_FILE=$(mktemp)' 'DECLINED_KEY_$SESSION_HASH" true' \
+    'codebase_conventions_declined_$SESSION_HASH" true' 'bypass_migration_declined_$SESSION_HASH" true'; do
+    case "$a" in *mkdir*|STACK*) f=SKILL.md ;; *) f=references/migrations.md ;; esac
+    _cut "$a" "$TMP/blk.sh" "$f"
     case "$(sed -n 1p "$TMP/blk.sh" | sed 's/^ *//')" in
       "source ~/"*koji-source*koji-detect*|'source "$KOJI"/bin/koji-source koji-detect') _ok ;;
       *) _fail "block holding [$a] does not start with the koji-detect source: $(sed -n 1p "$TMP/blk.sh")" ;;
@@ -129,18 +129,4 @@ test_2d_is_silent_with_no_tally() {
 
 test_the_preamble_starts_a_fresh_tally() {
   assert_file_contains ': > "$SESSION_DIR/context-sizes"' "$KOJI/kick-off/SKILL.md"
-}
-
-test_the_migration_detect_blocks_print_their_decision() {
-  local out
-  _repo
-  _cut 'OLD_BLOCK_DETECTED=false' "$TMP/d1.sh"; _cut 'RC_BLOCK_DETECTED=false' "$TMP/d2.sh"
-  out=$(_run "$TMP/d1.sh"); assert_contains "MIGRATE_NEEDED=false DECLINED=false" "$out" "no CLAUDE.md: no migration"
-  printf '# p\n\n## Session Management (koji)\n\nOn session start: read x\n' > "$TMP/r/CLAUDE.md"
-  out=$(_run "$TMP/d1.sh"); assert_contains "MIGRATE_NEEDED=true DECLINED=false" "$out" "the old block is reported"
-  out=$(_run "$TMP/d2.sh"); assert_contains "MIGRATE_NEEDED=true DECLINED=false" "$out" "a block without the pointer is reported"
-  ( cd "$TMP/r" && eval "$("$KOJI/bin/koji-detect")" && "$KOJI/bin/koji-config" set "claude_md_migration_declined_$SESSION_HASH" true )
-  out=$(_run "$TMP/d1.sh"); assert_contains "MIGRATE_NEEDED=true DECLINED=true" "$out" "a decline is reported"
-  printf '# p\n\n## Session Management (koji)\n\nsee research-capture-eval\n' > "$TMP/r/CLAUDE.md"
-  out=$(_run "$TMP/d2.sh"); assert_contains "MIGRATE_NEEDED=false DECLINED=false" "$out" "the pointer is present"
 }
