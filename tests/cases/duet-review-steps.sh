@@ -659,3 +659,29 @@ test_strategy_claude_reads_the_groups_twice() {
   assert_file_contains "claude-b=$TMP/run/claude-b-angle-3.json" "$TMP/run/slots"
   : > "$TMP/run/cross-calls"; _run "$TMP/s6.sh"; assert_file_not_contains "No outside voice" "$TMP/out" "no outside voice was asked"
 }
+
+test_a_refused_call_stops_every_deciding_step() {
+  local f rc
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'claude single\nagy single\n' > "$TMP/run/calls"; printf 'agy cross\n' > "$TMP/run/cross-calls"
+  echo '[]' > "$TMP/run/claude.json"; echo '[]' > "$TMP/run/agy.json"; echo '[]' > "$TMP/run/agy.cross.json"
+  _st() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  for f in agy.exit claude.out.exit; do for rc in 78 79; do   # an outside call, and one of the lead's by koji-lead-exec
+    echo "$rc" > "$TMP/run/$f"
+    _st check "$TMP/run"; assert_exit "$rc" "$RC" "check, $f"; assert_file_contains "do not substitute" "$TMP/out"
+    _st synth "$TMP/run"; assert_exit "$rc" "$RC" "synth, $f"; [ ! -e "$TMP/run/verdict.json" ]; assert_exit 0 $? "no verdict"
+    rm "$TMP/run/$f"
+  done; done
+  echo 78 > "$TMP/run/agy.cross.exit"; _st check "$TMP/run" cross; assert_exit 78 "$RC"; _st final "$TMP/run"; assert_exit 78 "$RC"
+  rm "$TMP/run/agy.cross.exit" "$TMP/run/claude.json"; echo 124 > "$TMP/run/claude.out.exit"
+  _st reply "$TMP/run" claude single; assert_eq TIMEOUT "$(cat "$TMP/run/claude.failed")" "a reply of a failed CLI call is not read"
+}
+
+test_a_lost_call_is_named_and_an_agent_call_is_waited_for() {
+  _setup; printf 'root=%s\n' "$TMP" > "$TMP/run/scope"; printf 'claude single\nagy single\ncodex single\n' > "$TMP/run/calls"; echo '[]' > "$TMP/run/codex.json"
+  _st() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
+  _st check "$TMP/run"; assert_file_contains "WAIT: 2 call(s) still out" "$TMP/out" "no claim: an Agent call, or one that has not started"
+  sleep 30 & local pid=$!; "$KOJI/bin/koji-run-record" claim "$TMP/run/agy" "$pid"
+  _st check "$TMP/run"; assert_file_contains "WAIT: 2 call(s) still out" "$TMP/out" "its worker lives"
+  kill "$pid"; wait "$pid" 2>/dev/null
+  _st check "$TMP/run"; assert_exit 0 "$RC"; assert_file_contains "LOST: agy/single — the task ended" "$TMP/out"
+}

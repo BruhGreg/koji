@@ -37,7 +37,7 @@ _review_step() {   # _review_step <a text of the step> <label> <leg> — the ste
 # _sent <leg> <single|cross> — a call that ended after its exit was recorded, and before it was published.
 _sent() {
   local x="$R/$1" kind=findings; [ "$2" = single ] || { x="$x.cross"; kind=cross; }
-  "$B/koji-leg" "$x" --expect "$kind" --root "$P" --leg "$1" --setup "$R/duet-setup" --fresh >/dev/null 2>&1; rm -f "$x.json.tmp"
+  "$B/koji-leg" "$x" --expect "$kind" --root "$P" --leg "$1" --setup "$R/duet-setup" >/dev/null 2>&1; rm -f "$x.json.tmp"
 }
 
 _block() {

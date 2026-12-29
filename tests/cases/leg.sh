@@ -121,29 +121,35 @@ test_collect_never_sends() {
   _leg --expect findings --setup "$R/duet-setup" --collect; assert_eq "0 OK 0" "$RC $OUT $(cat "$X.exit")"
 }
 
-test_fresh_clears_and_never_replays_the_old_outcome() {
-  _fk; echo '{}' > "$X.provider.dispatch.json"; echo "75 -" > "$R/replay"; echo "0 $TMP/one" > "$R/plan"
-  echo 75 > "$X.exit"; echo QUOTA > "$X.failed"; echo QUOTA > "$X.unavailable"; echo '1 900' > "$X.wake.1"
-  _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 ERROR 0" "$RC $OUT $(_calls)" "without --fresh the old outcome stands"
-  _leg --expect findings --setup "$R/duet-setup" --fresh; assert_eq "0 OK 1" "$RC $OUT $(_calls)"
-  assert_file_not_contains " --replay" "$R/log"
-  [ ! -e "$X.failed" ] && [ ! -e "$X.unavailable" ] && [ ! -e "$X.wake.1" ]; assert_exit 0 $? "the old marks are gone"
-  # A crash after the clearing, with the new walk finished: --fresh replays it.
-  rm "$X.exit"; echo "0 $TMP/none" > "$R/replay"; _leg --expect findings --setup "$R/duet-setup" --fresh
-  assert_eq "0 OK []" "$RC $OUT $(cat "$X.json.tmp")"
+test_a_mark_promises_one_retry() {
+  local m
+  for m in fresh wake.1; do
+    _fk; echo '{}' > "$X.provider.dispatch.json"; echo "75 -" > "$R/replay"; printf '0 %s\n0 %s\n' "$TMP/one" "$TMP/none" > "$R/plan"
+    echo 75 > "$X.exit"; echo QUOTA > "$X.failed"; echo QUOTA > "$X.unavailable"
+    _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 ERROR 0" "$RC $OUT $(_calls)" "$m: without a mark the old outcome stands"
+    echo '1 900' > "$X.$m"
+    _leg --expect findings --setup "$R/duet-setup" --collect; assert_eq "2 0" "$RC $(_calls)" "$m: a collect sends nothing"; [ -e "$X.$m" ]; assert_exit 0 $? "and keeps the promise"
+    _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK 1" "$RC $OUT $(_calls)" "$m"
+    assert_file_not_contains " --replay" "$R/log" "$m: the journal holds the old outcome"
+    [ ! -e "$X.failed" ] && [ ! -e "$X.unavailable" ] && [ ! -e "$X.$m" ]; assert_exit 0 $? "$m: the old outcome and the mark are gone"
+    _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK 1" "$RC $OUT $(_calls)" "$m: used once"
+  done
+  # A crash after the clearing, with the new walk finished: the walk is replayed.
+  _fk; echo '{}' > "$X.provider.dispatch.json"; echo "0 $TMP/none" > "$R/replay"; : > "$X.fresh"
+  _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK []" "$RC $OUT $(cat "$X.json.tmp")"
 }
 
 test_a_running_call_is_left_alone() {
   local before m
   _fk; _live "$X.provider" || { _ok; return; }
   echo 0 > "$X.exit"; cp "$TMP/one" "$X.raw"; echo 1 > "$X.failed"; echo keep > "$X.json.tmp"
-  before=$(cd "$R" && find . -type f ! -name .run-record.lock -exec cksum {} + | sort)
-  for m in '' --fresh --collect; do
+  : > "$X.fresh"; before=$(cd "$R" && find . -type f ! -name .run-record.lock -exec cksum {} + | sort)
+  for m in '' --collect; do
     _leg --expect findings --setup "$R/duet-setup" $m
     assert_eq "2 [] 0" "$RC [$OUT] $(_calls)" "[$m]"; assert_file_contains "PENDING — this call is still running" "$TMP/err"
     assert_eq "$before" "$(cd "$R" && find . -type f ! -name .run-record.lock -exec cksum {} + | sort)" "[$m] nothing changed"
   done
-  _dead; _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK" "$RC $OUT" "its provider ended"
+  _dead; rm "$X.fresh"; _leg --expect findings --setup "$R/duet-setup"; assert_eq "0 OK" "$RC $OUT" "its provider ended"
 }
 
 test_the_claim_of_a_live_worker_holds() {

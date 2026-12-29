@@ -8,7 +8,7 @@
 #   koji-review call        <RUN_DIR> <leg> <label>   send one outside call, wait, publish its reply (run it in the background)
 #   koji-review collect     <RUN_DIR> <leg> <label>   the same for a call that has ended; it never sends
 #   koji-review reply       <RUN_DIR> <leg> <label> [--failed <reason>]   publish X.json.tmp, the lead's reply
-#   koji-review check       <RUN_DIR> [cross]         WAIT, BACKOFF, NONE or DONE
+#   koji-review check       <RUN_DIR> [cross]         WAIT, LOST, BACKOFF, NONE or DONE
 #   koji-review synth       <RUN_DIR>                 the first-pass verdict
 #   koji-review cross       <RUN_DIR>                 the prompts of the cross-review
 #   koji-review final       <RUN_DIR>                 the verdict after the cross-review
@@ -39,6 +39,18 @@ _scope() { sed -n "s/^$1=//p" "$RUN_DIR/scope"; }
 _list() { case "$1" in cross) echo "$RUN_DIR/cross-calls" ;; *) echo "$RUN_DIR/calls" ;; esac; }
 _stem() {   # _stem <leg> <label> — X, the stem of that call's files
   case "$2" in single|merged) X="$RUN_DIR/$1" ;; cross) X="$RUN_DIR/$1.cross" ;; *) X="$RUN_DIR/$1-angle-$2" ;; esac
+}
+# A refused or broken call is no state of a reviewer: it stops the step, before any reply is
+# read. A shell that starts several calls and waits for them returns 0 all the same.
+_refused() {   # _refused <list>
+  local LEG N F RC
+  while IFS=' ' read -r LEG N; do
+    _stem "$LEG" "$N"
+    for F in "$X.exit" "$X.out.exit"; do   # .out.exit: a call of the lead by koji-lead-exec
+      RC=$(cat "$F" 2>/dev/null)
+      case "$RC" in 78|79) echo "FATAL: $LEG $N ended with exit $RC ($F): $([ "$RC" = 78 ] && echo refused || echo "a broken call"), no review happened. Stop the run; do not substitute." >&2; exit "$RC" ;; esac
+    done
+  done < "$1" || exit 1
 }
 _known_call() {   # _known_call <leg> <label> — the call plan has this line; sets X
   _stem "$1" "$2"
@@ -258,11 +270,9 @@ done < "$RUN_DIR/lead-calls"
 step_call() { _outside "" "$@"; }
 step_collect() { _outside --collect "$@"; }
 _outside() {
-  local MODE="$1" LEG="$2" N="$3" W ASK KIND PASS EFFORT INPUT STATE RC RESULT
+  local MODE="$1" LEG="$2" N="$3" ASK KIND PASS EFFORT INPUT STATE RC RESULT
   local ARGS=()
   _known_call "$LEG" "$N"
-  W=$(cat "$(_list "$N").waits" 2>/dev/null || echo 0)
-  [ ! -e "$X.wake.$W" ] || ARGS+=(--fresh)   # a quota wait promised this retry
   if [ "$N" = cross ]; then
     KIND=cross
     # Pinned to LEG when LEG is a leg of its own (both outside voices, or the one the owner
@@ -319,6 +329,12 @@ step_reply() {
     echo "$LEG: $X.json"; exit 0
   fi
   _known_call "$LEG" "$N"; [ "$N" != cross ] || SHAPE=(--cross)
+  case "$(cat "$X.out.exit" 2>/dev/null)" in   # a call by koji-lead-exec: only exit 0 has a reply
+    ''|0) ;;
+    78|79) _refused "$(_list "$N")" ;;
+    124) set -- "$1" "$2" --failed TIMEOUT ;;
+    *) set -- "$1" "$2" --failed ERROR ;;
+  esac
   if [ "${3:-}" = --failed ]; then STATE="${4:?the reason is missing}"
   elif "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$X.json.tmp"; then STATE=OK
   elif [ ! -e "$X.retried" ]; then
@@ -335,7 +351,8 @@ step_check() {
 CALLS=$(_list "${1:-}")
 LEAD_CLI=$("$KB"/koji-lead cli) || exit 1   # the lead's own CLI: claude | codex | agy
 WAITS=$(cat "$CALLS.waits" 2>/dev/null || echo 0)
-PENDING=0; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
+_refused "$CALLS"
+PENDING=0; LOST=""; ANSWERED=""; OUT_OK=0; QUOTA=0; REDO=""; RETRIES=()
 NEED=0; UNREAD=$("$KB"/koji-diff-groups unread "$RUN_DIR" "$LEAD_CLI") || UNREAD=""   # file groups no outside call has read yet
 while IFS=' ' read -r LEG N; do
   case "$N" in single) X="$RUN_DIR/$LEG" ;; cross) X="$RUN_DIR/$LEG.cross" ;; *) X="$RUN_DIR/$LEG-angle-$N" ;; esac
@@ -346,8 +363,10 @@ while IFS=' ' read -r LEG N; do
     echo "failed: $LEG $N — $(cat "$X.failed")"
     case "$LEG" in "$LEAD_CLI"|"$LEAD_CLI-b") ;; *) grep -qx QUOTA "$X.failed" && { REDO="$REDO $LEG/$N"; RETRIES+=("$X"); QUOTA=1   # only a quota is worth a wait
       [ -z "$UNREAD" ] || case ",single,$UNREAD," in *",$N,"*) NEED=1 ;; esac; } ;; esac
-  else PENDING=$((PENDING+1)); fi
+  elif [ -e "$X.claim" ] && ! "$KB"/koji-run-record running "$X.provider" >/dev/null; then LOST="$LOST $LEG/$N"   # its worker is dead
+  else PENDING=$((PENDING+1)); fi   # an Agent call has no claim: only its notification tells
 done < "$CALLS"
+[ -z "$LOST" ] || { echo "LOST:$LOST — the task ended before it published a result. Run each of these calls again now: it uses the reply that is there, or sends the call once more."; exit 0; }
 if [ "$PENDING" -gt 0 ]; then echo "WAIT: $PENDING call(s) still out"; exit 0; fi
 # The lead's reviewers hold Edit/Write: compare with the fingerprint taken before dispatch.
 [ "$("$KB"/koji-tree-fingerprint)" = "$(cat "$CALLS.fp" 2>/dev/null)" ] \
@@ -374,6 +393,7 @@ else echo "DONE:$ANSWERED"; fi
 }
 
 step_synth() {
+_refused "$RUN_DIR/calls"
 # A recovered run may reach this step during the last quota retry batch.
 if [ -s "$RUN_DIR/calls.waits" ]; then
   W=$(cat "$RUN_DIR/calls.waits") || exit 1
@@ -490,6 +510,7 @@ mv "$RUN_DIR/cross-calls.tmp" "$RUN_DIR/cross-calls" || exit 1
 
 step_final() {
 [ -s "$RUN_DIR/cross-calls" ] || { echo "ERROR: no cross-calls list — run 4a first"; exit 1; }
+_refused "$RUN_DIR/cross-calls"
 LEAD_CLI=$("$KB"/koji-lead cli) || exit 1
 read -r _ MAX < "$RUN_DIR/quota"; W=$(cat "$RUN_DIR/cross-calls.waits" 2>/dev/null || echo 0)
 while IFS=' ' read -r F N; do   # every cross leg is in: a validated reply, or a failure no back-off will retry
