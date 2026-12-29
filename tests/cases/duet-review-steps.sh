@@ -786,36 +786,36 @@ test_there_is_no_report_while_a_cross_review_is_owed() {
   [ ! -e "$TMP/run/koji-done" ]; assert_exit 0 $? "an open review is not given up to the cleanup"
   echo '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true,"reviewers":["claude","agy"],"yield":{"claude":{"raised":0,"agreed":0}}}' > "$TMP/run/verdict.json"
   _st report "$TMP/run"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -e "$TMP/run/koji-done" ]; assert_exit 0 $?
-  _ended cross-calls verdict
+  _ended final
   # A late notification of the first pass: the final verdict stays as it is.
   cp "$TMP/run/verdict.json" "$TMP/verdict.before"; local s; for s in check synth; do _st $s "$TMP/run"; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out" "$s"; assert_file_not_contains DONE "$TMP/out"; done
   cmp -s "$TMP/verdict.before" "$TMP/run/verdict.json"; assert_exit 0 $?
 }
 
-# _ended calls|cross-calls [verdict] — what the run record says: the phase, and if its verdict is recorded.
-_ended() { printf '{"checkpoint":{"phase":"%s"%s}}' "$1" "${2:+,\"verdict\":\"x\"}" > "$TMP/run/run-record.json"; }
+# _ended [prelim|final] — the verdict that the run record holds; none: the synthesis was cut off.
+_ended() { local e=""; [ -z "${1:-}" ] || e=$(printf '{"file":"verdict.json","stage":"%s"}' "$1"); printf '{"verdicts":[%s]}' "$e" > "$TMP/run/run-record.json"; }
 
 test_a_recorded_verdict_ends_the_pass() {
   local v s r="$TMP/run"
   _rs() { RC=0; "$KOJI/bin/koji-review" "$@" > "$TMP/out" 2>&1 || RC=$?; }
   for v in 'false:has its final verdict' 'true:a cross-review is owed'; do
     _setup; printf 'root=%s\n' "$TMP" > "$r/scope"; echo claude > "$r/legs"; printf 'claude single\n' > "$r/calls"; echo "NO REPLY" > "$r/claude.failed"; printf '[%s]' "$(_f high 1 late)" > "$r/claude.json.tmp"
-    printf '{"verdict":"PASS","cross_review_required":%s,"cross_review_done":false}' "${v%%:*}" > "$r/verdict.json"; cp "$r/verdict.json" "$TMP/v"; _ended calls verdict
+    printf '{"verdict":"PASS","cross_review_required":%s,"cross_review_done":false}' "${v%%:*}" > "$r/verdict.json"; cp "$r/verdict.json" "$TMP/v"; _ended prelim
     for s in "reply $r claude single" "reply $r lead merged" "check $r" "synth $r"; do _rs $s; assert_exit 0 "$RC" "$s: $(cat "$TMP/out")"; assert_file_contains "${v#*:}" "$TMP/out" "$s"; done
     [ -e "$r/claude.failed" ] && [ ! -e "$r/claude.json" ] && cmp -s "$TMP/v" "$r/verdict.json"; assert_exit 0 $? "a late reply changes nothing that the verdict stands on"
     # A late refusal still stops the run.
     echo 79 > "$r/claude.out.exit"; for s in "reply $r claude single" "check $r"; do _rs $s; assert_exit 79 "$RC" "$s"; done; rm "$r/claude.out.exit"
     # Not recorded: the synthesis was cut off, whatever it had written, and the step runs again.
-    printf '{"verdict":"REJECT","cross_review_required":false,"cross_review_done":true,"stage":"prelim"}' > "$r/verdict.json"; _ended calls
+    printf '{"verdict":"REJECT","cross_review_required":false,"cross_review_done":true,"stage":"prelim"}' > "$r/verdict.json"; _ended
     _rs reply "$r" claude single; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ -e "$r/claude.json" ]; assert_exit 0 $?
     _rs check "$r"; assert_file_contains "DONE: claude/single" "$TMP/out"
   done
   # The cross pass: open until its verdict is recorded, and the first pass stays closed.
-  printf '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true}' > "$r/verdict.json"; cp "$r/verdict.json" "$TMP/v"; _ended cross-calls
+  printf '{"verdict":"PASS","cross_review_required":true,"cross_review_done":true}' > "$r/verdict.json"; cp "$r/verdict.json" "$TMP/v"; _ended prelim
   echo 'claude cross' > "$r/cross-calls"; echo '[]' > "$r/claude.cross.json.tmp"
   _rs synth "$r"; assert_exit 0 "$RC"; cmp -s "$TMP/v" "$r/verdict.json"; assert_exit 0 $?; assert_file_contains "4b and 4c" "$TMP/out"
   _rs reply "$r" claude cross; assert_exit 0 "$RC"; [ -e "$r/claude.cross.json" ]; assert_exit 0 $? "$(cat "$TMP/out")"
-  _ended cross-calls verdict; _rs check "$r" cross; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out"
+  _ended final; _rs check "$r" cross; assert_exit 0 "$RC"; assert_file_contains "has its final verdict" "$TMP/out"
   echo 78 > "$r/claude.cross.out.exit"; _rs check "$r" cross; assert_exit 78 "$RC" "a refused call that says so late"
 }
 

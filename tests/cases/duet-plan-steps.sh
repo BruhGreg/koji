@@ -140,6 +140,11 @@ VERDICT: AGREE'
   sed -i.bak 's|^cat > .*|cat > /dev/null; echo call >> "'"$TMP"'/calls"|' "$TMP/fake/codex"
   _plan CODEX_THREAD_ID=t1 draft
   assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c call "$TMP/calls")"
+  # The second try fails: the draft without a vote stays, and the round goes on with it.
+  mv "$TMP/run/round-2-draft.md" "$TMP/first-draft"; mv "$TMP/calls" "$TMP/calls.before"
+  sed -i.bak 's|echo call >> .*|echo call >> "'"$TMP"'/calls"; [ "$(wc -l < "'"$TMP"'/calls")" -lt 2 ] \|\| exit 1|' "$TMP/fake/codex"
+  _plan CODEX_THREAD_ID=t1 draft
+  assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c call "$TMP/calls")"; assert_contains 'prepare "' "$OUT"; assert_file_contains "A plan with no vote." "$TMP/run/round-2-draft.md"
 }
 
 test_the_drafter_prompt_names_every_input_by_path() {
@@ -172,6 +177,11 @@ test_round_4_opens_with_a_step_back() {
   assert_file_contains "$TMP/run/round-4-stepback.md" "$TMP/run/round-4-draft.prompt"
   : > "$TMP/run/round-4-stepback.md"; _plan - draft
   assert_contains "step back unavailable" "$OUT"
+  _fake 'A plan.
+
+VERDICT: AGREE'
+  echo > "$TMP/run/round-4-stepback.md"; mv "$TMP/run/round-3-claude.md" "$TMP/run/round-3-codex.md"; _plan CODEX_THREAD_ID=t1 draft
+  assert_contains "step back unavailable" "$OUT"; assert_file_contains "You own this plan" "$TMP/run/round-4-draft.prompt"; assert_file_not_contains "step back ---" "$TMP/run/round-4-draft.prompt" "a blank line is no proposal"
   assert_file_not_contains "A fresh reader stepped back" "$TMP/run/round-4-draft.prompt"
 }
 

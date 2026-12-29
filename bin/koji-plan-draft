@@ -51,7 +51,7 @@ $(cat "$F")
 "
 done
 STEP=""
-[ -s "$RUN_DIR/round-$ROUND-stepback.md" ] && STEP="
+grep -q '[^[:space:]]' "$RUN_DIR/round-$ROUND-stepback.md" 2>/dev/null && STEP="
 A fresh reader stepped back from the whole loop; its proposal follows. Decide first whether its simpler design should replace the patched one: adopt it unless it breaks a stated goal, and say which you chose under ## Responses.
 --- step back ---
 $(cat "$RUN_DIR/round-$ROUND-stepback.md")

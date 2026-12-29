@@ -369,9 +369,8 @@ _over() {   # _over [cross]
   case "$("$KB"/koji-py -c "
 import json, sys
 load = lambda name: json.load(open(sys.argv[1] + name, encoding='utf-8'))
-cp, v = load('/run-record.json')['checkpoint'], load('/verdict.json')
-ended, cross = 'verdict' in cp, cp['phase'] == 'cross-calls'
-print('final' if ended and (cross or not v['cross_review_required']) else 'first' if ended or cross else '')
+v, had = load('/verdict.json'), [x['stage'] for x in load('/run-record.json')['verdicts'] if x['file'] == 'verdict.json']
+print('final' if 'final' in had or had and not v['cross_review_required'] else 'first' if had else '')
 " "$RUN_DIR" 2>/dev/null):${1:-}" in
     final:*) echo "Nothing to do: this review has its final verdict. Go on after Step 4, and repeat no step that you did." ;;
     first:cross) return 1 ;;
