@@ -30,6 +30,17 @@ test_outside_choices_per_gate_and_final() {
   assert_contains "overrides agy=gemini-4-carbon:high,arbiter=agy:gemini-4-carbon:high" "$(_ds summary "$gate")"
 }
 
+test_the_lead_arbiter_can_have_its_own_model() {
+  local t='codex|max|max|sonnet|both|none|arbiter=lead:fable:xhigh' rc=0 v
+  assert_eq "$t" "$(KOJI_LEAD_FAMILY=claude _ds validate "$t")"
+  assert_eq 'lead xhigh fable 1800' "$(KOJI_LEAD_FAMILY=claude _ds resolve "$t" arbiter)" "not the reviewers' model"
+  assert_eq 'lead xhigh inherit 1800' "$(KOJI_LEAD_FAMILY=gpt _ds resolve "$t" arbiter)" "the effort applies, the model cannot"
+  assert_file_contains "only a Claude Code lead can pick the arbiter's model" "$TMP/ds.err"
+  for v in lead:haiku:high lead:fable lead:fable:low lead::high lead:inherit:high; do
+    rc=0; _ds validate "codex|max|max|opus|both|none|arbiter=$v" >/dev/null || rc=$?; assert_exit 1 "$rc" "$v"
+  done
+}
+
 test_override_merge_and_clear() {
   local t='both|max|xhigh|inherit|both|codex|agy=gemini-4-neon:xhigh,arbiter=agy'
   assert_eq "$t" "$(_ds merge "$t" '|||')" "a legacy overlay keeps the saved reviewer choices"

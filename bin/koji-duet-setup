@@ -21,6 +21,7 @@
 #   OVERRIDES       Comma-separated CLI options, e.g. agy=gemini-4-carbon:high,agy.2=xhigh:900,arbiter=agy
 #                   CLI=MODEL:EFFORT, CLI.1..5 or CLI.all=EFFORT:SECONDS (angles), CLI.single=EFFORT:SECONDS
 #                   (every single pass), arbiter=lead|CLI[:MODEL:EFFORT]
+#                   (for lead: fable, opus or sonnet, which only a Claude Code lead can choose)
 #                   lead=off: the final review runs without the lead, when two outside voices can run
 #                   (final-legs in koji-duet-backend). lead=on, the default, removes it.
 #                   lead.1..5=EFFORT: one of the lead's own angles (no seconds: an Agent call has no clock)
@@ -164,6 +165,7 @@ _options() {   # validate an overlay before replacing matching keys from its bas
       arbiter)
         case "$val" in
           lead|agy|claude|codex) ;;
+          lead:*) [[ $val =~ ^lead:(fable|opus|sonnet):(high|xhigh|max)$ ]] || return 1 ;;
           agy:*|claude:*|codex:*) _reviewer "${val%%:*}" "${val#*:}" || return 1 ;;
           *) return 1 ;;
         esac ;;
@@ -203,6 +205,11 @@ _resolve() {   # one outside candidate. An arbiter may select the lead instead.
   [ "$p" = lead ] || opt=$(_option "$p")   # `lead` is on or off, not a model and effort
   case "$arb" in *:*) opt="${arb#*:}" ;; esac
   if [ -n "$opt" ]; then m="${opt%:*}"; e="${opt##*:}"; fi
+  case "$arb" in lead:*)
+    if [ "$("$KB/koji-lead" cli 2>/dev/null)" != claude ]; then
+      echo "koji-duet-setup: only a Claude Code lead can pick the arbiter's model — '$m' is not used, this lead's own model rules" >&2; m=inherit
+    fi ;;
+  esac
   if [ "$n" = single ]; then
     case "$arb" in
       *:*) ;;   # an arbiter with its own pin
