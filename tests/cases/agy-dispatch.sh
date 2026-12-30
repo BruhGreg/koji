@@ -968,11 +968,14 @@ test_a_claude_model_stays_out_of_every_outside_slot() {
 
 test_a_skill_that_does_not_answer_stops_agy_before_its_first_lookup() {
   local d H="$TMP/skillhome"
-  for d in .agents/skills .gemini/skills .gemini/config/skills; do
-    _setup; rm -rf "$H"; mkdir -p "$H/$d/x"; mkfifo "$H/$d/x/SKILL.md"
-    _run high HOME="$H"; assert_exit 125 "$RC" "$d: $(cat "$TMP/err")"; assert_contains "so agy would hang at its start: $H/$d/x/SKILL.md" "$(cat "$TMP/err")"
+  for d in .agents/skills .gemini/skills .gemini/config/skills; do   # and one that lies deeper is not agy's
+    _setup; rm -rf "$H"; mkdir -p "$H/$d/x"; mkdir -p "$H/$d/x/deep"; mkfifo "$H/$d/x/deep/SKILL.md"
+    _run high HOME="$H"; assert_exit 0 "$RC" "$d, below a skill: $(cat "$TMP/err")"
+    _setup; mkfifo "$H/$d/x/SKILL.md"; _run high HOME="$H"; assert_exit 125 "$RC" "$d: $(cat "$TMP/err")"; assert_contains "so agy would hang at its start: $H/$d/x/SKILL.md" "$(cat "$TMP/err")"
     assert_eq "0 0" "$(_lookups model) $(_calls)" "agy never started"
   done
+  _setup; rm -rf "$H"; mkdir -p "$TMP/repo/.agent/skills/x"; mkfifo "$TMP/repo/.agent/skills/x/SKILL.md"; _run high HOME="$H"; assert_exit 125 "$RC" "the project's .agent"
+  rm -r "$TMP/repo/.agent"; mkdir -p "$H/$d/x"; mkfifo "$H/$d/x/SKILL.md"
   # A refusal that comes before the first start of agy keeps its code.
   _setup; _run high HOME="$H" KOJI_AGY_MODEL=gemini-4-neon KOJI_LEAD_FAMILY=nonsense; assert_exit 78 "$RC"
   _setup; _run high HOME="$H" KOJI_AGY_MODEL=claude-opus-5-5; assert_exit 75 "$RC" "$(cat "$TMP/err")"

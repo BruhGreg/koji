@@ -459,7 +459,20 @@ test_the_projects_skills_and_codex_home_are_looked_at_and_the_rest_is_no_news() 
   mkfifo "$P/.agents/skills/mine/SKILL.md"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
   assert_exit 125 "$rc" "the project's own skills"; rm "$P/.agents/skills/mine/SKILL.md"
   mkfifo "$TMP/cx/skills/own/SKILL.md"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" CODEX_HOME="$TMP/cx" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
-  assert_exit 125 "$rc" "CODEX_HOME"
+  assert_exit 125 "$rc" "CODEX_HOME"; rm "$TMP/cx/skills/own/SKILL.md"
+  local d; for d in "$P/.codex/skills/x" "$TMP/cx/skills/.system/x"; do
+    mkdir -p "$d"; mkfifo "$d/SKILL.md"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" CODEX_HOME="$TMP/cx" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
+    assert_exit 125 "$rc" "$d"; rm "$d/SKILL.md"
+  done
+}
+
+test_a_walk_that_cannot_be_ended_does_not_hold_the_call() {
+  # A call that hangs in the kernel ignores every signal. This stand-in ignores them too, and goes on for 40 s.
+  local t out B="$TMP/walkbin"; rm -rf "$B"; mkdir "$B"
+  printf '#!/bin/bash\ntrap "" TERM INT HUP PIPE ALRM\necho /silent/disk/SKILL.md\nfor i in 1 2 3 4 5 6 7 8; do sleep 5; done\n' > "$B/koji-py"; chmod +x "$B/koji-py"
+  t=$SECONDS; out=$(source "$KOJI/bin/koji-dispatch-lib"; KOJI_BIN="$B"; set -eu; x=$(koji_skills_stuck codex "$TMP"); echo "$x")
+  assert_contains "would hang at its start: /silent/disk/SKILL.md." "$out"; [ $((SECONDS - t)) -lt 15 ]; assert_exit 0 $? "took $((SECONDS - t)) s"
+  printf '#!/bin/bash\nexit 1\n' > "$B/koji-py"; assert_eq "" "$(source "$KOJI/bin/koji-dispatch-lib"; KOJI_BIN="$B"; koji_skills_stuck agy "$TMP")" "no Python: no news"
 }
 
 test_a_missing_codex_is_said_before_any_skill_is_opened() {

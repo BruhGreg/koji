@@ -702,21 +702,23 @@ test_a_run_dir_goes_with_the_packages_that_a_build_fetched_into_it() {
   for d in work/dd/SourcePackages work/.build; do
     _package_run "$d"; out=$(_sc finish "$R"); _gone "$R" && _ok || _fail "$d kept: $out"
   done
-  printf '[safe]\n\tbareRepository = explicit\n' > "$TMP/gitconfig"
-  _package_run work/.build; out=$(GIT_CONFIG_GLOBAL="$TMP/gitconfig" _sc finish "$R"); _gone "$R" && _ok || _fail "safe.bareRepository: $out"
 }
 
-test_a_package_that_holds_more_than_its_mirror_keeps_the_run_dir() {
+test_a_package_that_someone_worked_in_keeps_the_run_dir() {
   _proj; local c n out
-  for c in "edit:uncommitted" "commit:its package mirror" "stash:its package mirror" "tag:its package mirror" "elsewhere:the project does not have" "noorigin:the project does not have" "archive:an archive"; do
-    n="${c%%:*}"; _package_run work/.build
+  for c in "edit:uncommitted" "archive:an archive" commit pushed dropped stash tag packed linked elsewhere lender; do
+    n="${c%%:*}"; [ "$n" != "$c" ] || c="$n:commits or tags that the project does not have"; _package_run work/.build
     case "$n" in
       edit)      echo x >> "$C/p" ;;
       commit)    _g "$C" commit -q --allow-empty -m mine ;;
       stash)     echo x >> "$C/p"; _g "$C" stash -q ;;
       tag)       _g "$C" tag -a mine -m "only here" ;;
-      elsewhere) _g "$C" remote set-url origin "$TMP/pkg" ;;
-      noorigin)  _g "$C" remote remove origin ;;
+      pushed)    _g "$C" checkout -q -b mine; _g "$C" commit -q --allow-empty -m mine; _g "$C" push -q origin mine ;;   # the mirror goes with the run
+      dropped)   _g "$C" commit -q --allow-empty -m mine; _g "$C" reset -q --hard HEAD~1 ;;
+      packed)    _g "$C" commit -q --allow-empty -m mine; _g "$C" gc -q ;;
+      linked)    _g "$R/work/.build/repositories/pkg-1a2b" worktree add -q --detach "$TMP/tmp/linked-pkg" ;;
+      elsewhere) mv "$R/work/.build/checkouts" "$R/work/.build/copies" ;;
+      lender)    echo "$TMP/pkg/.git/objects" > "$C/.git/objects/info/alternates" ;;
       archive)   echo "/out/" > "$C/.git/info/exclude"; mkdir -p "$C/out/App.xcarchive" ;;
     esac
     out=$(_sc finish "$R"); [ -d "$R" ]; assert_exit 0 $? "$n stays: $out"; assert_contains "${c#*:}" "$out" "$n says why"

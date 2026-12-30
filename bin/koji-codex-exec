@@ -164,12 +164,12 @@ fi
 # KOJI_CHILD_ENV sets KOJI_OUTSIDE_DEPTH: codex hands it to every shell it runs,
 # so a review koji started can never start another (koji_harness_guard refuses
 # it there; the read-only, no-network sandbox stops it too).
-# The prompt read can wait on a slow writer, so the family rule is checked again
-# at the launch: an agy lead that declared GPT meanwhile is refused.
-koji_family_guard koji-codex-exec gpt || exit $?
 command -v codex >/dev/null 2>&1 || { echo "koji-codex-exec: codex is not on PATH — no call made" >&2; exit 75; }
 STUCK=$(koji_skills_stuck codex "$PROJECT_ROOT")   # the path only in the note: the classifier reads the plain lines
 [ -z "$STUCK" ] || { note "$STUCK"; echo "koji-codex-exec: a skill that codex opens at its start does not answer — no call made" >&2; exit 125; }
+# The prompt read and the look at the skills can take a while, so the family rule is checked again
+# at the launch: an agy lead that declared GPT meanwhile is refused.
+koji_family_guard koji-codex-exec gpt || exit $?
 PARSED_REPLY=$(mktemp "${TMPDIR:-/tmp}/koji-codex-reply.XXXXXX") \
   && PARSED_ERR=$(mktemp "${TMPDIR:-/tmp}/koji-codex-perr.XXXXXX") \
   || { echo "koji-codex-exec: cannot create parser buffers in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }

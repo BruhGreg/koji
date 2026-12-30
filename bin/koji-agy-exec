@@ -157,7 +157,7 @@ CAP="${KOJI_AGY_LOOKUP_CAP:-60}"
 SKILLS_OK=""
 _lookup() {   # _lookup <out-file> <slash-command> [agy args...] — koji-timeout's status
   local out="$1" stuck; shift
-  if [ -z "$SKILLS_OK" ]; then   # the first start of agy is always a lookup
+  if [ -z "${SKILLS_OK:-}" ]; then   # the first start of agy is always a lookup
     stuck=$(koji_skills_stuck agy "$PROJECT_ROOT")   # the path only in the note: the classifier reads the plain lines
     [ -z "$stuck" ] || { note "$stuck"; echo "koji-agy-exec: a skill that agy opens at its start does not answer — no call made" >&2; exit 125; }
     SKILLS_OK=1

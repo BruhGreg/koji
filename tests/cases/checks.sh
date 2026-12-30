@@ -124,6 +124,19 @@ test_gate_leaves_a_missing_tool_to_the_lead() {
   assert_exit 1 "$rc"; assert_eq 'Commit gate: FAILED — exit 1' "$last"
 }
 
+test_gate_says_how_much_of_the_output_it_shows() {
+  local out rc last; _checks_repo long
+  _conf 'commit_gate: echo "a.js:1 real error"; seq 1 39; exit 1'; _gate; assert_contains '--- output of the gate (exit 1), all 40 lines' "$out"; assert_contains 'real error' "$out"
+  _conf 'commit_gate: echo "a.js:1 real error"; seq 1 40; exit 1'; _gate; assert_contains '--- output of the gate (exit 1), the last 40 of 41 lines' "$out"
+}
+
+test_gate_fails_when_git_cannot_read_the_tree() {
+  local out rc last; _checks_repo badgit; mkdir -p "$TMP/badgit-bin"
+  printf '#!/bin/sh\ncase " $* " in *" diff --binary "*) exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" > "$TMP/badgit-bin/git"; chmod +x "$TMP/badgit-bin/git"
+  _conf 'commit_gate: echo ran > ran'; _gate PATH="$TMP/badgit-bin:$PATH"
+  assert_exit 1 "$rc"; assert_contains 'Commit gate: FAILED — git cannot read' "$last"; [ ! -e "$REP/ran" ]; assert_exit 0 $? "the gate did not start"
+}
+
 test_gate_says_changed_and_stages_nothing() {
   local out rc last; _checks_repo fmt
   printf 'bad\n' > "$REP/code"; printf 'x\n' > "$REP/gone"; printf 'doc\n' > "$REP/doc"

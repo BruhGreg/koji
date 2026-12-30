@@ -12,7 +12,8 @@ set -u
 if [ "${1:-}" = gate ] && [ "$#" = 1 ]; then
   KB=$(cd "$(dirname "$0")" && pwd) || exit 1
   _end() { printf 'Commit gate: %s\n' "$2"; exit "$1"; }
-  _tree() { { git -C "$PROJECT_ROOT" diff --binary; git -C "$PROJECT_ROOT" write-tree; } | cksum; }   # tracked files and the index: an untracked cache is no change
+  # Tracked files and the index: an untracked cache is no change. It fails when git does.
+  _tree() ( set -o pipefail; { git -C "$PROJECT_ROOT" diff --binary --no-ext-diff --no-textconv && git -C "$PROJECT_ROOT" write-tree; } | cksum )
   # shellcheck source=koji-source
   source "$KB/koji-source" koji-detect && [ -n "${WRAP_COMMIT_GATE_TIMEOUT:-}" ] || _end 1 "FAILED — koji cannot read the project's settings (koji-detect)"
   case "${WRAP_COMMIT_GATE:-auto}" in
@@ -25,14 +26,15 @@ if [ "${1:-}" = gate ] && [ "$#" = 1 ]; then
   # A file, not a pipe: a server that the gate leaves behind can hold a pipe open for ever.
   LOG=$(mktemp "${TMPDIR:-/tmp}/koji-gate.XXXXXX") || _end 0 "skipped — the gate could not start: no temp file can be made"
   trap 'rm -f "$LOG"' EXIT
-  before=$(_tree)
+  before=$(_tree) || _end 1 "FAILED — git cannot read the tracked files and the index"
   stamp=$(KOJI_CHECK="$GATE" "$KB/koji-checks" begin 2>/dev/null) || stamp=""
   "$KB/koji-timeout" "$WRAP_COMMIT_GATE_TIMEOUT" bash -c "$GATE" > "$LOG" 2>&1
   rc=$?
   [ -z "$stamp" ] || "$KB/koji-checks" finish wrap "$stamp" "$rc" || :
   changed=""; [ "$before" = "$(_tree)" ] || changed=1
   [ "$rc$changed" != 0 ] || _end 0 pass
-  echo "--- the last lines of the gate (exit $rc)"; tail -n 20 "$LOG"; echo "---"
+  n=$(($(wc -l < "$LOG"))); part="all $n"; [ "$n" -le 40 ] || part="the last 40 of $n"
+  echo "--- output of the gate (exit $rc), $part lines"; tail -n 40 "$LOG"; echo "---"
   if [ "$rc" = 124 ]; then   # the deadline, whatever the log or the tree says
     echo "Set wrap.commit_gate_timeout (seconds) or a faster wrap.commit_gate in .koji.yaml, or set the gate to none."
     # A linter walks every folder of the project: a worktree in it can double the work.
