@@ -248,6 +248,7 @@ test_step_1_builds_rules_from_the_scope_revision() {
 }
 
 test_a_final_review_takes_everything_from_its_parent() {
+  mkdir -p "$TMP/voice"; printf '#!/bin/sh\nexit 0\n' > "$TMP/voice/agy"; chmod +x "$TMP/voice/agy"; local PATH="$TMP/voice:$PATH"   # a machine without agy
   local p f; _parent; p="$T_PARENT"
   echo 'codex|high|high|inherit|agy|none' > "$p/duet-setup.final"; echo '- a.txt: accepted' > "$p/known-issues.md"; echo gemini > "$p/exclude-families"
   T_PARENT="$p" _step1 BASE=HEAD STAGED=1 NO_AUTO_APPLY= QUOTA_BACKOFF=9 RUN_FANOUT=+claude

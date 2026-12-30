@@ -813,6 +813,7 @@ test_a_call_that_cannot_be_made_leaves_no_claim() {
 }
 
 test_prepare_never_takes_the_files_of_a_call_that_runs() {
+  mkdir -p "$TMP/voice"; printf '#!/bin/sh\nexit 0\n' > "$TMP/voice/agy"; chmod +x "$TMP/voice/agy"; local PATH="$TMP/voice:$PATH"   # a machine without agy
   local X; _repo; _gate_step "$TMP/p.sh" prepare; echo 'codex|high|high|inherit|agy|auto' > "$TMP/run/duet-setup"; echo two >> "$P/a.txt"
   _run "$TMP/p.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"
   for X in agy agy.cross consult-agy; do   # also when the confirm keeps the lead's part
