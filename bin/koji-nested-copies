@@ -3,10 +3,11 @@
 """koji-nested-copies <run-dir> <project-root>: may a run folder go with the git
 checkouts inside it?
 
-Reviewers sometimes copy the project into their run folder. Such a copy blocks
-the cleanup only when its removal could lose something. This prints nothing and
-exits 0 when git proves, for every checkout at any depth, that the project's own
-repository has it all. Otherwise it prints the first reason and exits 1; any
+Reviewers sometimes copy the project into their run folder, and a build there
+fetches packages. Such a checkout blocks the cleanup only when its removal could
+lose something. This prints nothing and exits 0 when git proves, for every checkout
+at any depth, that its source has it all: the project's own repository, or for a
+package that Xcode or SwiftPM fetched the mirror it was cloned from. Otherwise it prints the first reason and exits 1; any
 doubt or error is a reason. Files that git ignores are build output and do not
 count. koji-scratch asks this for its own run folders only.
 """
@@ -37,6 +38,18 @@ def same(a, b):
     return os.path.realpath(os.fsdecode(a).rstrip("\r\n")) == os.path.realpath(b)
 
 
+def source(copy, project):
+    """The repository that must have all of this checkout: its name, and how git reaches it."""
+    # Xcode and SwiftPM keep <x>/checkouts/<package> next to its bare mirror <x>/repositories/<package>-<hash>.
+    base, folder = os.path.split(os.path.dirname(copy))
+    origin = os.fsdecode(git(copy, "config", "--default", "", "--get", "remote.origin.url")).rstrip("\r\n")
+    if folder == "checkouts" and origin:
+        origin = os.path.realpath(origin)
+        if os.path.dirname(origin) == os.path.realpath(os.path.join(base, "repositories")):
+            return "its package mirror", (origin, "--git-dir=.")   # named, for safe.bareRepository=explicit
+    return "the project", (project,)
+
+
 def check(copy, name, project):
     gitdir = os.path.join(copy, name)
     if os.path.islink(gitdir) or not os.path.isdir(gitdir):
@@ -60,8 +73,9 @@ def check(copy, name, project):
         raise Keep("uncommitted changes")
     # Commits of every ref, stash and reflog, and what each ref names (a tag has its own object).
     objects = git(copy, "rev-list", "--all", "--reflog", "HEAD") + git(copy, "for-each-ref", "--format=%(objectname)")
-    if b" missing\n" in git(project, "cat-file", "--batch-check", input=objects):
-        raise Keep("commits or tags that the project does not have")
+    owner, where = source(copy, project)
+    if b" missing\n" in git(*where, "cat-file", "--batch-check", input=objects):
+        raise Keep("commits or tags that %s does not have" % owner)
 
 
 def fail(error):

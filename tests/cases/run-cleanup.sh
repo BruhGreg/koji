@@ -687,6 +687,42 @@ test_a_copy_that_holds_more_than_the_project_keeps_the_run_dir() {
   done
 }
 
+# A finished run with a package as SwiftPM leaves it: a bare mirror and a shared clone of it. Sets R and C; $1 = the folder of the build.
+_package_run() {
+  if [ ! -d "$TMP/pkg" ]; then
+    git init -q "$TMP/pkg"; echo p > "$TMP/pkg/p"; _g "$TMP/pkg" add p; _g "$TMP/pkg" commit -qm one
+    _g "$TMP/pkg" checkout -q -b release; _g "$TMP/pkg" commit -q --allow-empty -m "only a tag reaches this"; _g "$TMP/pkg" tag -a 1.0.0 -m one; _g "$TMP/pkg" checkout -q -; _g "$TMP/pkg" branch -q -D release
+  fi
+  R=$(_run); _sc snap "$R" >/dev/null; mkdir -p "$R/$1/checkouts"; C="$R/$1/checkouts/pkg"
+  git clone -q --mirror "$TMP/pkg" "$R/$1/repositories/pkg-1a2b"; git clone -q --shared "$R/$1/repositories/pkg-1a2b" "$C"; _g "$C" checkout -q 1.0.0; _done "$R"
+}
+
+test_a_run_dir_goes_with_the_packages_that_a_build_fetched_into_it() {
+  _proj; local out d
+  for d in work/dd/SourcePackages work/.build; do
+    _package_run "$d"; out=$(_sc finish "$R"); _gone "$R" && _ok || _fail "$d kept: $out"
+  done
+  printf '[safe]\n\tbareRepository = explicit\n' > "$TMP/gitconfig"
+  _package_run work/.build; out=$(GIT_CONFIG_GLOBAL="$TMP/gitconfig" _sc finish "$R"); _gone "$R" && _ok || _fail "safe.bareRepository: $out"
+}
+
+test_a_package_that_holds_more_than_its_mirror_keeps_the_run_dir() {
+  _proj; local c n out
+  for c in "edit:uncommitted" "commit:its package mirror" "stash:its package mirror" "tag:its package mirror" "elsewhere:the project does not have" "noorigin:the project does not have" "archive:an archive"; do
+    n="${c%%:*}"; _package_run work/.build
+    case "$n" in
+      edit)      echo x >> "$C/p" ;;
+      commit)    _g "$C" commit -q --allow-empty -m mine ;;
+      stash)     echo x >> "$C/p"; _g "$C" stash -q ;;
+      tag)       _g "$C" tag -a mine -m "only here" ;;
+      elsewhere) _g "$C" remote set-url origin "$TMP/pkg" ;;
+      noorigin)  _g "$C" remote remove origin ;;
+      archive)   echo "/out/" > "$C/.git/info/exclude"; mkdir -p "$C/out/App.xcarchive" ;;
+    esac
+    out=$(_sc finish "$R"); [ -d "$R" ]; assert_exit 0 $? "$n stays: $out"; assert_contains "${c#*:}" "$out" "$n says why"
+  done
+}
+
 test_finish_gives_each_run_its_own_reason_when_two_share_a_name() {
   _proj
   local A B out; A="$TMP/tmp/dup"; B="$TMP/tmp/sub/dup"; mkdir -p "$A" "$B"
