@@ -231,12 +231,12 @@ koji_buffer_prompt() {   # koji_buffer_prompt <who> <dest-file>   (stdin → des
 # permission prompt: the CLI then hangs without a word until the deadline. This walks the
 # folders that each of them opens (measured: agy only <folder>/<skill>/SKILL.md; codex
 # through links, 6 levels, 2,000 folders for each root; neither goes into hidden ones).
-# The walk names each path before it touches it, and an empty line ends it. Bash reads
-# that and never waits for the walk itself: a call that hangs in the kernel cannot be
-# killed. No line for 3 seconds: the last path is the one. A missing folder, an unreadable
-# file or a walk that breaks prints nothing.
+# The walk names each path before it touches it, and an empty line comes after its end.
+# Bash reads that and never waits for the walk itself: a call that hangs in the kernel
+# cannot be killed. No line for 3 seconds: the last path is the one. A missing folder, an
+# unreadable file, a walk that breaks or one of more than a minute is no news.
 koji_skills_stuck() {   # koji_skills_stuck <codex|agy> <root>
-  local cli="$1" p="$2" own="${CODEX_HOME:-$HOME/.codex}/skills" at line
+  local cli="$1" p="$2" own="${CODEX_HOME:-$HOME/.codex}/skills" at line from=$SECONDS
   case "$cli" in
     codex) set -- 6 "$p/.agents/skills" "$p/.codex/skills" "$HOME/.agents/skills" "$own" "$own/.system" /etc/codex/skills ;;
     agy)   set -- 1 "$p/.agents/skills" "$p/.agent/skills" "$HOME/.agents/skills" "$HOME/.gemini/skills" "$HOME/.gemini/config/skills" ;;
@@ -244,8 +244,8 @@ koji_skills_stuck() {   # koji_skills_stuck <codex|agy> <root>
   esac
   {
     IFS= read -r -t 20 at || at=""   # Python's own start can be slow
-    while [ -n "$at" ] && IFS= read -r -t 3 line; do at="$line"; done
-  } < <("$KOJI_BIN/koji-py" -c 'import os, signal, sys
+    while [ -n "$at" ] && IFS= read -r -t 3 line; do at="$line"; [ $((SECONDS - from)) -lt 60 ] || at=""; done
+  } < <(exec 2>/dev/null </dev/null; KOJI_PY_RAW=1 "$KOJI_BIN/koji-py" -c 'import os, signal, sys
 def say(text):
     getattr(signal, "alarm", int)(9)   # no one reads by then: end, if this can end
     os.write(1, os.fsencode(" ".join(text.split("\n"))) + b"\n")
@@ -261,27 +261,24 @@ def walk(folder, depth, seen):
         return
     seen.add(real)
     try:
-        names = sorted(os.listdir(folder))
+        entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
     except OSError:
         return
-    for name in names:
-        path = os.path.join(folder, name)
-        if name == "SKILL.md":
+    for entry in entries:
+        path = os.path.join(folder, entry.name)
+        if entry.name == "SKILL.md":
             note(path)
             try:
                 with open(path, "rb") as f:
                     f.read(1)
             except OSError:
                 pass
-        elif depth and not name.startswith("."):
+        elif depth and not entry.name.startswith(".") and not entry.is_file(follow_symlinks=False):
             say(path)
             if os.path.isdir(path):
                 walk(path, depth - 1, seen)
-try:
-    for top in sys.argv[2:]:
-        walk(top, int(sys.argv[1]), set())
-finally:
-    say("")' "$@" 2>/dev/null </dev/null)
+for top in sys.argv[2:]:
+    walk(top, int(sys.argv[1]), set())' "$@"; echo)
   [ -z "$at" ] || printf '⚠ a skill does not answer, so %s would hang at its start: %s. On a Mac, look for a permission prompt on the screen; else check that disk.\n' "$cli" "$at"
 }
 

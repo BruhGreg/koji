@@ -19,6 +19,8 @@ for c in python3 python "py -3"; do
     "Python 3"*)
       case "${OSTYPE:-}" in
         msys*|cygwin*)
+          # tr holds lines back until its buffer is full. A caller that reads them live writes no \r itself.
+          [ -z "${KOJI_PY_RAW:-}" ] || exec $c -I -X utf8 "$@"
           # Native Windows Python ends lines with \r\n, and bash's $(...) keeps
           # the \r, so [ "$n" = 0 ] fails. Strip it here, once, for every caller.
           $c -I -X utf8 "$@" | tr -d '\r'; s=("${PIPESTATUS[@]}")

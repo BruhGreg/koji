@@ -26,15 +26,17 @@ if [ "${1:-}" = gate ] && [ "$#" = 1 ]; then
   # A file, not a pipe: a server that the gate leaves behind can hold a pipe open for ever.
   LOG=$(mktemp "${TMPDIR:-/tmp}/koji-gate.XXXXXX") || _end 0 "skipped — the gate could not start: no temp file can be made"
   trap 'rm -f "$LOG"' EXIT
-  before=$(_tree) || _end 1 "FAILED — git cannot read the tracked files and the index"
+  unread="FAILED — git cannot read the tracked files and the index"
+  before=$(_tree) || _end 1 "$unread"
   stamp=$(KOJI_CHECK="$GATE" "$KB/koji-checks" begin 2>/dev/null) || stamp=""
   "$KB/koji-timeout" "$WRAP_COMMIT_GATE_TIMEOUT" bash -c "$GATE" > "$LOG" 2>&1
   rc=$?
   [ -z "$stamp" ] || "$KB/koji-checks" finish wrap "$stamp" "$rc" || :
-  changed=""; [ "$before" = "$(_tree)" ] || changed=1
+  after=$(_tree) || after=""
+  changed=""; [ "$before" = "$after" ] || changed=1
   [ "$rc$changed" != 0 ] || _end 0 pass
-  n=$(($(wc -l < "$LOG"))); part="all $n"; [ "$n" -le 40 ] || part="the last 40 of $n"
-  echo "--- output of the gate (exit $rc), $part lines"; tail -n 40 "$LOG"; echo "---"
+  part="the last 40 lines"; if tail -n 40 "$LOG" | cmp -s - "$LOG"; then part=all; fi
+  echo "--- output of the gate (exit $rc): $part"; tail -n 40 "$LOG"; printf '\n---\n'
   if [ "$rc" = 124 ]; then   # the deadline, whatever the log or the tree says
     echo "Set wrap.commit_gate_timeout (seconds) or a faster wrap.commit_gate in .koji.yaml, or set the gate to none."
     # A linter walks every folder of the project: a worktree in it can double the work.
@@ -43,6 +45,7 @@ if [ "${1:-}" = gate ] && [ "$#" = 1 ]; then
     done; [ -z "$IN" ] || echo "Exclude it in the gate's own ignore list, or move it out of the project."; }
     _end 1 "FAILED — timed out after ${WRAP_COMMIT_GATE_TIMEOUT}s"
   fi
+  [ -n "$after" ] || _end 1 "$unread"
   [ -z "$changed" ] || _end 1 "CHANGED — the gate changed tracked files or the index (exit $rc); git status shows them"
   # A command may exit 125 itself (docker, git bisect). Only koji-timeout's own line means that nothing ran.
   if [ "$rc" = 125 ] && grep -q '^koji-timeout:' "$LOG"; then _end 0 "skipped — the gate could not start (koji-timeout)"; fi

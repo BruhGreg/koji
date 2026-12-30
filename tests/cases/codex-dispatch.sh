@@ -466,12 +466,19 @@ test_the_projects_skills_and_codex_home_are_looked_at_and_the_rest_is_no_news() 
   done
 }
 
+test_the_walk_is_read_live_where_koji_py_filters_its_output() {
+  local out H="$TMP/winhome"; mkdir -p "$H/.gemini/skills/x"; mkfifo "$H/.gemini/skills/x/SKILL.md"   # Git Bash: koji-py pipes Python through tr
+  out=$(export OSTYPE=msys HOME="$H"; source "$KOJI/bin/koji-dispatch-lib"; KOJI_BIN="$KOJI/bin"; koji_skills_stuck agy "$TMP"); assert_contains "$H/.gemini/skills/x/SKILL.md" "$out"
+  assert_eq "a" "$(OSTYPE=msys "$KOJI/bin/koji-py" -c 'print("a", end="\r\n")')" "every other caller keeps the filter"
+}
+
 test_a_walk_that_cannot_be_ended_does_not_hold_the_call() {
   # A call that hangs in the kernel ignores every signal. This stand-in ignores them too, and goes on for 40 s.
   local t out B="$TMP/walkbin"; rm -rf "$B"; mkdir "$B"
   printf '#!/bin/bash\ntrap "" TERM INT HUP PIPE ALRM\necho /silent/disk/SKILL.md\nfor i in 1 2 3 4 5 6 7 8; do sleep 5; done\n' > "$B/koji-py"; chmod +x "$B/koji-py"
   t=$SECONDS; out=$(source "$KOJI/bin/koji-dispatch-lib"; KOJI_BIN="$B"; set -eu; x=$(koji_skills_stuck codex "$TMP"); echo "$x")
   assert_contains "would hang at its start: /silent/disk/SKILL.md." "$out"; [ $((SECONDS - t)) -lt 15 ]; assert_exit 0 $? "took $((SECONDS - t)) s"
+  printf '#!/bin/bash\necho /a/path; exit 1\n' > "$B/koji-py"; assert_eq "" "$(source "$KOJI/bin/koji-dispatch-lib"; KOJI_BIN="$B"; koji_skills_stuck agy "$TMP")" "a walk that dies: no news"
   printf '#!/bin/bash\nexit 1\n' > "$B/koji-py"; assert_eq "" "$(source "$KOJI/bin/koji-dispatch-lib"; KOJI_BIN="$B"; koji_skills_stuck agy "$TMP")" "no Python: no news"
 }
 

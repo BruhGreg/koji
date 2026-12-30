@@ -42,8 +42,8 @@ def fetched(copy):
     """Is it a package that Xcode or SwiftPM fetched, and no one worked in it?
 
     <x>/checkouts/<package> borrows every object from <x>/repositories/<package>-<hash>, a bare
-    mirror of the package's own repository. A commit, a stash, a tag or a staged file made in the
-    checkout, pushed or not, is an object of its own."""
+    mirror of the package's own repository. A commit, a stash, an annotated tag or a staged file
+    made in the checkout, pushed or not, is an object of its own."""
     base, folder = os.path.split(os.path.dirname(copy))
     try:
         with open(os.path.join(copy, ".git", "objects", "info", "alternates"), "rb") as lender:

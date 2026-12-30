@@ -120,6 +120,12 @@ PS
     [ "$(cat "$tmp/lookup.out")" = "$command" ]
   done
   echo "Windows agy lookups OK"
+  # The look at the skills reads its lines while the walk still runs.
+  mkdir -p "$tmp/home/.gemini/skills/x"; touch "$tmp/home/.gemini/skills/x/SKILL.md"
+  [ -z "$(HOME="$tmp/home" koji_skills_stuck agy "$PROJECT_ROOT")" ]
+  IFS= read -r -t 20 line < <(KOJI_PY_RAW=1 "$KOJI_BIN/koji-py" -c 'import os, time; os.write(1, b"/a/path\n"); time.sleep(30)' 2>/dev/null)
+  [ "$line" = /a/path ]
+  echo "Windows skill walk OK"
 )
 
 # A native Python helper that starts a Bash helper, and a list with a BOM.
