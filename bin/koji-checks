@@ -1,8 +1,51 @@
 #!/usr/bin/env bash
 # koji-checks suggest [session-start SHA]   suggest existing companion tests
 # koji-checks pre-push 'command'            time an existing check and return its exit code
-# /wrap calls begin and finish around its own supervisor. Reporting is optional.
+# koji-checks gate                          run the commit gate of /wrap
+#
+# The last line of `gate` decides, and what the lead has to read comes before it:
+#   Commit gate: none | pass | skipped — <why>      exit 0: the commit may go on
+#   Commit gate: CHANGED — <what>                   exit 1: stage what belongs to the commit, run it once more
+#   Commit gate: FAILED — <why>                     exit 1: no commit
+# It never stages a file. Both commands time their check with begin and finish; that report is optional.
 set -u
+if [ "${1:-}" = gate ] && [ "$#" = 1 ]; then
+  KB=$(cd "$(dirname "$0")" && pwd) || exit 1
+  _end() { printf 'Commit gate: %s\n' "$2"; exit "$1"; }
+  _tree() { { git -C "$PROJECT_ROOT" diff --binary; git -C "$PROJECT_ROOT" write-tree; } | cksum; }   # tracked files and the index: an untracked cache is no change
+  # shellcheck source=koji-source
+  source "$KB/koji-source" koji-detect && [ -n "${WRAP_COMMIT_GATE_TIMEOUT:-}" ] || _end 1 "FAILED — koji cannot read the project's settings (koji-detect)"
+  case "${WRAP_COMMIT_GATE:-auto}" in
+    none) GATE="" ;;
+    auto) GATE=""; if grep -qs '"lint:check"' "$PROJECT_ROOT/package.json"; then GATE="npm run lint:check"; fi ;;
+    *)    GATE="$WRAP_COMMIT_GATE" ;;
+  esac
+  [ -n "$GATE" ] || _end 0 none
+  cd "$PROJECT_ROOT" || _end 1 "FAILED — cannot enter $PROJECT_ROOT"
+  # A file, not a pipe: a server that the gate leaves behind can hold a pipe open for ever.
+  LOG=$(mktemp "${TMPDIR:-/tmp}/koji-gate.XXXXXX") || _end 0 "skipped — the gate could not start: no temp file can be made"
+  trap 'rm -f "$LOG"' EXIT
+  before=$(_tree)
+  stamp=$(KOJI_CHECK="$GATE" "$KB/koji-checks" begin 2>/dev/null) || stamp=""
+  "$KB/koji-timeout" "$WRAP_COMMIT_GATE_TIMEOUT" bash -c "$GATE" > "$LOG" 2>&1
+  rc=$?
+  [ -z "$stamp" ] || "$KB/koji-checks" finish wrap "$stamp" "$rc" || :
+  changed=""; [ "$before" = "$(_tree)" ] || changed=1
+  [ "$rc$changed" != 0 ] || _end 0 pass
+  echo "--- the last lines of the gate (exit $rc)"; tail -n 20 "$LOG"; echo "---"
+  if [ "$rc" = 124 ]; then   # the deadline, whatever the log or the tree says
+    echo "Set wrap.commit_gate_timeout (seconds) or a faster wrap.commit_gate in .koji.yaml, or set the gate to none."
+    # A linter walks every folder of the project: a worktree in it can double the work.
+    git worktree list --porcelain | sed -n 's/^worktree //p' | { IN=""; while IFS= read -r W; do
+      [ ! -d "$W" ] || case "$W" in "$PROJECT_ROOT"/*) IN=1; echo "This worktree is inside the project, so the gate may scan it too: $W" ;; esac
+    done; [ -z "$IN" ] || echo "Exclude it in the gate's own ignore list, or move it out of the project."; }
+    _end 1 "FAILED — timed out after ${WRAP_COMMIT_GATE_TIMEOUT}s"
+  fi
+  [ -z "$changed" ] || _end 1 "CHANGED — the gate changed tracked files or the index (exit $rc); git status shows them"
+  # A command may exit 125 itself (docker, git bisect). Only koji-timeout's own line means that nothing ran.
+  if [ "$rc" = 125 ] && grep -q '^koji-timeout:' "$LOG"; then _end 0 "skipped — the gate could not start (koji-timeout)"; fi
+  _end 1 "FAILED — exit $rc"
+fi
 if [ "${1:-}" = pre-push ] && [ "$#" = 2 ] && [ -n "$2" ]; then
   stamp="$(KOJI_CHECK="$2" "$0" begin 2>/dev/null)" || stamp=""
   bash -c "$2"

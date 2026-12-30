@@ -411,75 +411,19 @@ Otherwise, if `$SETTINGS_ROOT/.claude/settings.local.json` exists (treat missing
 
    `--no-edit --trailer` keeps the subject, body and existing trailers (`Co-Authored-By`, `Claude-Session`) intact — appending a paragraph by hand detaches them. If `git commit --trailer` is unsupported (git < 2.32), use `git commit --amend --no-edit` and mention the fold in the session log instead; never rewrite the message by hand.
 
-4. **Commit gate** — runs once, after staging and before any commit, in every strategy below. One block resolves the command and runs it: a gate resolved in one block is empty in the next (a fresh shell), and an empty gate would pass without running.
-
-   `auto` picks only `lint:check` (check-only by convention — a bare `lint` script is often `--fix` and mutates the tree). Anything mutating or slow must be configured explicitly (`.koji.yaml` → `wrap: { commit_gate: "<command>" }`). Test suites never run by default. If the block prints `Commit gate: none`, skip to the strategy. It runs the gate against the working tree (the staged files are what gets linted in practice — a check-only gate reads the tree). Run the block with `run_in_background`: a gate can outlast a foreground call. Change and stage nothing until it ends. Decide only from its `Gate exit:` line: a configured gate without one has failed.
+4. **Commit gate** — runs once, after staging and before any commit, in every strategy below. Run it with `run_in_background`: a gate can outlast a foreground call. Change and stage nothing until it ends.
 
    ```bash
-   source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
-   [ $? = 0 ] && [ -n "${WRAP_COMMIT_GATE_TIMEOUT:-}" ] || { echo "Gate exit: 1 | koji-detect failed"; exit 1; }   # never "no gate"
-   case "${WRAP_COMMIT_GATE:-auto}" in   # empty must mean auto, never "no gate"
-     none) GATE="" ;;
-     auto) if [ -f "$PROJECT_ROOT/package.json" ] && grep -q '"lint:check"' "$PROJECT_ROOT/package.json"; then GATE="npm run lint:check"; else GATE=""; fi ;;
-     *)    GATE="$WRAP_COMMIT_GATE" ;;
-   esac
-   if [ -n "$GATE" ]; then echo "Commit gate: configured"; else echo "Commit gate: none"; fi
-   if [ -n "$GATE" ]; then
-   GATE_LOG=$(mktemp)
-   TREE_BEFORE=$( (git -C "$PROJECT_ROOT" diff --binary; git -C "$PROJECT_ROOT" write-tree) | cksum)
-   # koji-timeout is real timeout(1) when present and a supervisor otherwise, so
-   # the gate is never uncapped and nothing it spawns outlives it.
-   GATE_TIMEOUT="${WRAP_COMMIT_GATE_TIMEOUT:-1800}"
-   case "$GATE_TIMEOUT" in ''|*[!0-9]*|0) GATE_TIMEOUT=1800 ;; esac
-   CHECK_START=$(cd "$PROJECT_ROOT" && KOJI_CHECK="$GATE" "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks begin 2>/dev/null) || CHECK_START=""
-   (cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-timeout "$GATE_TIMEOUT" bash -c "$GATE") > "$GATE_LOG" 2>&1
-   GATE_EXIT=$?
-   [ -z "$CHECK_START" ] || (cd "$PROJECT_ROOT" && "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks finish wrap "$CHECK_START" "$GATE_EXIT") || :
-   # 124 and 125 are the supervisor's, not the gate's. Folding them into "the
-   # gate failed" would cost the user their wrap and name the wrong cause: 124
-   # is the deadline, 125 means the supervisor could not start at all.
-   case "$GATE_EXIT" in
-     124) # A deadline IS an abort — the tree is unverified, so nothing is
-          # committed. Say so once, here, and let the decision list below skip
-          # its generic line rather than contradict this one.
-          echo "Commit gate TIMED OUT after ${GATE_TIMEOUT}s — the tree is unverified, so nothing is committed; changes remain staged."
-          echo "  Configure wrap.commit_gate_timeout (seconds) or a faster wrap.commit_gate in .koji.yaml, or set it to none."
-          # A linter walks every folder of the project: a worktree in it can double the work.
-          TOP=$(git -C "$PROJECT_ROOT" rev-parse --show-toplevel)
-          git -C "$PROJECT_ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | { IN=""; while IFS= read -r W; do
-            [ ! -d "$W" ] || case "$W" in "$TOP"/*) IN=1; echo "  This worktree is inside the project, so the gate may scan it too: $W" ;; esac
-          done; [ -z "$IN" ] || echo "  Exclude it in the gate's own ignore list, or move it out of the project."; }
-          ;;
-     125) # Only the SUPERVISOR's own 125. koji-timeout passes a command's status
-          # through unchanged, and docker run and git bisect both exit 125 — so a
-          # bare rewrite to 0 would take a failing gate's 125 and commit a red
-          # tree. koji-timeout prefixes every self-diagnostic with "koji-timeout:".
-          if grep -q '^koji-timeout:' "$GATE_LOG"; then
-            echo "note: the gate supervisor could not start (temp dir unusable) — gate SKIPPED, proceeding as if unavailable"
-            GATE_EXIT=0
-          else
-            echo "Commit gate failed (exit 125) — nothing committed."
-          fi ;;
-   esac
-   TREE_AFTER=$( (git -C "$PROJECT_ROOT" diff --binary; git -C "$PROJECT_ROOT" write-tree) | cksum)
-   if [ "$TREE_BEFORE" = "$TREE_AFTER" ]; then GATE_TOUCHED=no; else GATE_TOUCHED=yes; fi
-   echo "Gate exit: $GATE_EXIT | gate modified tracked files: $GATE_TOUCHED"
-   if [ "$GATE_EXIT" != 0 ]; then echo "--- gate log (last 20 lines)"; tail -20 "$GATE_LOG"; fi
-   rm "$GATE_LOG" 2>/dev/null || :
-   fi
+   "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks gate
    ```
 
-   (The checksum covers the staged tree and unstaged changes to *tracked* files only, so a linter writing an untracked `.eslintcache` is not mistaken for a formatter.) Decide:
+   It runs `wrap.commit_gate` of `.koji.yaml` against the working tree: `auto` is `npm run lint:check` when the project has it, never a `lint` that may fix files, never a test suite. **Its last line decides**; no `Commit gate:` line at the end means FAILED.
 
-   - `GATE_EXIT=0` and `GATE_TOUCHED=no` → **pass**. Print nothing more.
-   - `GATE_EXIT=124` → **failed (deadline)**, whatever the log shows. The block above already printed the reason; do **not** repeat the generic line. Show the gate log the block printed and abort exactly as the failed case below does.
-   - `GATE_EXIT=127` or the log tail shows `command not found` (any gate), or — **only when the gate is a Node command** (`auto`, or a configured command starting with `npm` / `npx` / `node` / `pnpm` / `yarn`) — the log tail shows `Cannot find module` / `ENOENT`, or `package.json` exists but `$PROJECT_ROOT/node_modules` does not → **gate unavailable — skipped**. One warning line; continue as if there were no gate. An unavailable gate never aborts a wrap (a fresh clone must not lose its session log to a missing `node_modules`). A failing `cargo test` or `make check` is never waved through on a Node heuristic.
-   - `GATE_TOUCHED=yes` (the gate formatted files) → restage the same set and re-run the gate block **once**: `if [ -n "$(git -C "$PROJECT_ROOT" diff --cached --name-only)" ]; then git -C "$PROJECT_ROOT" diff --cached --name-only -z | xargs -0 git -C "$PROJECT_ROOT" add --; fi`. A second `yes`, or a non-zero exit, → **failed**.
-   - Any other non-zero exit → **failed**. Show the gate log the block printed, then **abort**: `Commit gate failed (exit $GATE_EXIT) — nothing committed; changes remain staged.` Skip to sub-step 7 (its leftover cleanup still runs) and **skip sub-step 8** — nothing was committed, so the session-start sentinel and per-session state stay in place for the wrap that eventually lands the commit. Autonomy never means committing a red tree.
+   - `none`, `pass`, `skipped` → go on; give the reason of a skip in one line.
+   - `CHANGED` → the gate edited files, as a formatter does. Stage again what belongs to this commit (in a split: not the docs), then run the gate once more. A second `CHANGED` is a failure.
+   - `FAILED` → read the lines it printed. When they show only that a tool or module of the gate is not installed, and nothing about the code, treat it as skipped and say so: a fresh clone must not lose its session log. Never after a timeout, and never for an error in the code (`error TS2307: Cannot find module './x'` is one). Otherwise **abort**: show the lines, say `Commit gate failed — nothing committed; changes remain staged.`, and go to sub-step 7 (its leftover cleanup still runs). **Skip sub-step 8**: the session-start sentinel and per-session state stay for the wrap that lands the commit. Autonomy never means committing a red tree.
 
-   Include the tree ID, elapsed time and any repeat in the summary. Never skip a repeated check. Leave hooks alone during wrap.
-
-   Optional pre-push integration for the hook owner: wrap an existing command with `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-checks pre-push 'npm run lint:check'`. Replace the example with the exact gate command. It runs under Bash and returns the command’s exit code. Only the same directory, command and index tree qualify as a repeat. Unstaged or untracked changes disable comparison.
+   Put the check line (tree ID, time, any repeat) into the summary. Never skip a repeated check. Leave hooks alone during wrap.
 
    In the **Split** strategy the gate runs once, before the first commit — a check-only gate reads the whole tree, so per-commit runs add nothing.
 

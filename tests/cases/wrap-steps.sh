@@ -189,33 +189,15 @@ test_wrap_commit_gate_timeout_config_and_prune_list_only() {
     t=$(cd "$M" && eval "$("$KOJI/bin/koji-detect")" && printf '%s' "$WRAP_COMMIT_GATE_TIMEOUT")
     assert_eq "1800" "$t" "invalid ($bad) falls back to 1800"
   done
-  assert_file_contains 'WRAP_COMMIT_GATE_TIMEOUT' "$KOJI/wrap/SKILL.md" "wrap uses configured timeout"
   assert_file_contains 'koji-run-keep prune || true' "$KOJI/wrap/SKILL.md" "wrap runs list-only prune"
   assert_file_not_contains 'koji-run-keep prune --apply' "$KOJI/wrap/SKILL.md" "wrap never auto-deletes kept runs"
 }
 
-test_a_gate_that_times_out_names_the_worktrees_inside_the_project() {
-  _setup
-  ( cd "$M" && G worktree add -q "$M/.wt/gone" -b gone && rm -rf .wt/gone && G worktree add -q "$M/.wt/in side" -b inside && G worktree add -q "$M/.wt/two" -b two )   # $W is next to the project, not in it
-  _cut 'TREE_BEFORE=$(' 1 "$TMP/gate.sh"
-  printf 'wrap:\n  commit_gate: sleep 20\n  commit_gate_timeout: 1\n' > "$M/.koji.yaml"
-  out=$(_run "$M" "$TMP/gate.sh")
-  assert_contains "Commit gate TIMED OUT after 1s" "$out"
-  assert_contains "inside the project, so the gate may scan it too: $M/.wt/in side" "$out"
-  assert_eq 1 "$(printf '%s\n' "$out" | grep -c "Exclude it in the gate's own ignore list, or move it out of the project")" "what to do about it, once"
-  assert_not_contains ".wt/gone" "$out" "its folder is gone"; assert_not_contains "scan it too: $W" "$out"; assert_not_contains "scan it too: $M"$'\n' "$out"
-  printf 'wrap:\n  commit_gate: exit 1\n' > "$M/.koji.yaml"
-  assert_not_contains "scan it too" "$(_run "$M" "$TMP/gate.sh")" "only for a timeout"
-  ( cd "$M" && G worktree remove --force "$M/.wt/in side" && G worktree remove --force "$M/.wt/two" ); printf 'wrap:\n  commit_gate: sleep 20\n  commit_gate_timeout: 1\n' > "$M/.koji.yaml"
-  out=$(_run "$M" "$TMP/gate.sh"); assert_contains "TIMED OUT" "$out"; assert_not_contains "Exclude it" "$out" "no worktree in the project"
-}
-
-test_a_deadline_is_decided_before_a_log_line_can_make_the_gate_unavailable() {
-  # A gate that timed out can have printed ENOENT too. "Unavailable" would commit an unverified tree.
-  local s="$KOJI/wrap/SKILL.md" deadline skip
-  deadline=$(grep -n -- '- `GATE_EXIT=124`' "$s" | cut -d: -f1); skip=$(grep -n 'gate unavailable — skipped' "$s" | cut -d: -f1)
-  [ -n "$deadline" ] && [ -n "$skip" ] && [ "$deadline" -lt "$skip" ]; assert_exit 0 $? "line $deadline before line $skip"
-  assert_contains "whatever the log shows" "$(sed -n "${deadline}p" "$s")"
+test_the_commit_gate_is_one_command() {
+  # Claude Code can refuse a block that holds a `bash -c` of a variable next to an `rm`: the gate runs in koji-checks (checks.sh tests it).
+  _cut 'koji-checks gate' 1 "$TMP/gate.sh"
+  assert_eq '"$KOJI"/bin/koji-checks gate' "$(cat "$TMP/gate.sh")"
+  assert_file_not_contains 'bash -c' "$KOJI/wrap/SKILL.md"
 }
 
 test_failed_wrap_preserves_the_watch_until_session_cleanup() {
