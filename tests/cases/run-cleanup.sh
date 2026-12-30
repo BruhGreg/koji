@@ -706,7 +706,7 @@ test_a_run_dir_goes_with_the_packages_that_a_build_fetched_into_it() {
 
 test_a_package_that_someone_worked_in_keeps_the_run_dir() {
   _proj; local c n out
-  for c in "edit:uncommitted" "archive:an archive" commit pushed dropped stash tag packed linked elsewhere lender; do
+  for c in "edit:uncommitted" "archive:an archive" commit pushed dropped stash tag packed linked unlinked elsewhere lender; do
     n="${c%%:*}"; [ "$n" != "$c" ] || c="$n:commits or tags that the project does not have"; _package_run work/.build
     case "$n" in
       edit)      echo x >> "$C/p" ;;
@@ -717,6 +717,8 @@ test_a_package_that_someone_worked_in_keeps_the_run_dir() {
       dropped)   _g "$C" commit -q --allow-empty -m mine; _g "$C" reset -q --hard HEAD~1 ;;
       packed)    _g "$C" commit -q --allow-empty -m mine; _g "$C" gc -q ;;
       linked)    _g "$R/work/.build/repositories/pkg-1a2b" worktree add -q --detach "$TMP/tmp/linked-pkg" ;;
+      unlinked)  _g "$R/work/.build/repositories/pkg-1a2b" worktree add -q -b mine "$TMP/tmp/unlinked-pkg"; _g "$TMP/tmp/unlinked-pkg" commit -q --allow-empty -m mine
+                 _g "$R/work/.build/repositories/pkg-1a2b" worktree remove "$TMP/tmp/unlinked-pkg" ;;   # the commit is in the mirror only
       elsewhere) mv "$R/work/.build/checkouts" "$R/work/.build/copies" ;;
       lender)    echo "$TMP/pkg/.git/objects" > "$C/.git/objects/info/alternates" ;;
       archive)   echo "/out/" > "$C/.git/info/exclude"; mkdir -p "$C/out/App.xcarchive" ;;

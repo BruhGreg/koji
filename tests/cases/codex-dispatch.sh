@@ -460,9 +460,9 @@ test_the_projects_skills_and_codex_home_are_looked_at_and_the_rest_is_no_news() 
   assert_exit 125 "$rc" "the project's own skills"; rm "$P/.agents/skills/mine/SKILL.md"
   mkfifo "$TMP/cx/skills/own/SKILL.md"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" CODEX_HOME="$TMP/cx" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
   assert_exit 125 "$rc" "CODEX_HOME"; rm "$TMP/cx/skills/own/SKILL.md"
-  local d; for d in "$P/.codex/skills/x" "$TMP/cx/skills/.system/x"; do
-    mkdir -p "$d"; mkfifo "$d/SKILL.md"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" CODEX_HOME="$TMP/cx" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
-    assert_exit 125 "$rc" "$d"; rm "$d/SKILL.md"
+  local d; for d in "$P/.codex/skills/x/SKILL.md" "$TMP/cx/skills/.system/x/SKILL.md" "$H/.agents/skills/good/agents/openai.yaml"; do
+    mkdir -p "${d%/*}"; mkfifo "$d"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" CODEX_HOME="$TMP/cx" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
+    assert_exit 125 "$rc" "$d"; rm "$d"
   done
 }
 

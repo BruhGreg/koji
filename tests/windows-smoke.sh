@@ -111,6 +111,7 @@ Add-Type -OutputType ConsoleApplication -OutputAssembly $env:KOJI_TEST_EXE -Type
 PS
   export PATH="$tmp/native:$PATH"
   KOJI_BIN="$root/bin" CAP=60
+  export HOME="$tmp/home"; mkdir -p "$HOME/.gemini/skills/x"; touch "$HOME/.gemini/skills/x/SKILL.md"   # not the skills of this machine
   source "$KOJI_BIN/koji-dispatch-lib"
   sed -n '/^_lookup() {/,/^}$/p' "$KOJI_BIN/koji-agy-exec" > "$tmp/lookup.sh"
   source "$tmp/lookup.sh"
@@ -121,8 +122,7 @@ PS
   done
   echo "Windows agy lookups OK"
   # The look at the skills reads its lines while the walk still runs.
-  mkdir -p "$tmp/home/.gemini/skills/x"; touch "$tmp/home/.gemini/skills/x/SKILL.md"
-  [ -z "$(HOME="$tmp/home" koji_skills_stuck agy "$PROJECT_ROOT")" ]
+  [ -z "$(koji_skills_stuck agy "$PROJECT_ROOT")" ]
   IFS= read -r -t 20 line < <(KOJI_PY_RAW=1 "$KOJI_BIN/koji-py" -c 'import os, time; os.write(1, b"/a/path\n"); time.sleep(30)' 2>/dev/null)
   [ "$line" = /a/path ]
   echo "Windows skill walk OK"

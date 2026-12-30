@@ -52,9 +52,11 @@ def fetched(copy):
         return False
     if folder != "checkouts" or os.path.dirname(mirror) != os.path.realpath(os.path.join(base, "repositories")):
         return False
-    linked = os.path.join(mirror, "worktrees")
+    # Git makes these in a bare mirror only for a linked worktree, and for a commit on a branch in one.
+    if any(os.path.lexists(os.path.join(mirror, trace)) for trace in ("worktrees", "logs")):
+        return False
     own = git(copy, "count-objects", "-v").splitlines()
-    return b"count: 0" in own and b"in-pack: 0" in own and not (os.path.isdir(linked) and os.listdir(linked))
+    return b"count: 0" in own and b"in-pack: 0" in own
 
 
 def check(copy, name, project):

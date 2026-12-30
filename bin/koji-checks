@@ -47,8 +47,8 @@ if [ "${1:-}" = gate ] && [ "$#" = 1 ]; then
   fi
   [ -n "$after" ] || _end 1 "$unread"
   [ -z "$changed" ] || _end 1 "CHANGED — the gate changed tracked files or the index (exit $rc); git status shows them"
-  # A command may exit 125 itself (docker, git bisect). Only koji-timeout's own line means that nothing ran.
-  if [ "$rc" = 125 ] && grep -q '^koji-timeout:' "$LOG"; then _end 0 "skipped — the gate could not start (koji-timeout)"; fi
+  # A command may exit 125 itself (docker, git bisect). Nothing ran when koji-timeout's own lines are all there is.
+  if [ "$rc" = 125 ] && [ -s "$LOG" ] && ! grep -qv '^koji-timeout:' "$LOG"; then _end 0 "skipped — the gate could not start (koji-timeout)"; fi
   _end 1 "FAILED — exit $rc"
 fi
 if [ "${1:-}" = pre-push ] && [ "$#" = 2 ] && [ -n "$2" ]; then

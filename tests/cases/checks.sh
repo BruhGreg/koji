@@ -187,6 +187,7 @@ test_gate_that_times_out_fails_and_names_the_worktrees_inside_the_project() {
 test_gate_tells_its_supervisor_from_a_command_that_exits_125() {
   local out rc last; _checks_repo super
   _conf 'commit_gate: exit 125'; _gate; assert_exit 1 "$rc"; assert_eq 'Commit gate: FAILED — exit 125' "$last"
+  _conf 'commit_gate: echo "koji-timeout: an inner one"; echo "a.js:1 real error"; exit 125'; _gate; assert_exit 1 "$rc" "it ran"; assert_eq 'Commit gate: FAILED — exit 125' "$last"
   _conf 'commit_gate: exit 0'; _gate TMPDIR="$TMP/no-such-folder"
   assert_exit 0 "$rc" "$out"; assert_contains 'Commit gate: skipped — ' "$last" "no temp folder"
 }

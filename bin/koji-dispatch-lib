@@ -246,6 +246,7 @@ koji_skills_stuck() {   # koji_skills_stuck <codex|agy> <root>
     IFS= read -r -t 20 at || at=""   # Python's own start can be slow
     while [ -n "$at" ] && IFS= read -r -t 3 line; do at="$line"; [ $((SECONDS - from)) -lt 60 ] || at=""; done
   } < <(exec 2>/dev/null </dev/null; KOJI_PY_RAW=1 "$KOJI_BIN/koji-py" -c 'import os, signal, sys
+FILES = ("SKILL.md", "openai.yaml")   # codex reads <skill>/agents/openai.yaml too
 def say(text):
     getattr(signal, "alarm", int)(9)   # no one reads by then: end, if this can end
     os.write(1, os.fsencode(" ".join(text.split("\n"))) + b"\n")
@@ -261,19 +262,19 @@ def walk(folder, depth, seen):
         return
     seen.add(real)
     try:
-        entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+        entries = sorted((e for e in os.scandir(folder) if e.name in FILES or not e.is_file(follow_symlinks=False)), key=lambda e: e.name)
     except OSError:
         return
     for entry in entries:
         path = os.path.join(folder, entry.name)
-        if entry.name == "SKILL.md":
+        if entry.name in FILES:
             note(path)
             try:
                 with open(path, "rb") as f:
                     f.read(1)
             except OSError:
                 pass
-        elif depth and not entry.name.startswith(".") and not entry.is_file(follow_symlinks=False):
+        elif depth and not entry.name.startswith("."):
             say(path)
             if os.path.isdir(path):
                 walk(path, depth - 1, seen)
