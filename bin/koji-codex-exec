@@ -33,8 +33,9 @@
 # and .stderr), so a running or killed attempt can be inspected.
 #
 # Exit codes it originates: 78 (refused: a nested review, an undeclared agy lead, or the lead's own family), 79 (the CALLER is broken),
-# 75 (a prompt over codex's limit with no .git directory to hand it over in —
-# codex would refuse it inline), 125 (the environment: an unusable temp dir,
+# 75 (codex is not installed, or a prompt over its limit with no .git directory to
+# hand it over in — codex would refuse it inline), 125 (the environment: an unusable
+# temp dir, or a skill on a disk that does not answer,
 # matching koji-timeout's own 125 so it classifies as ERROR and degrades rather
 # than hard-stopping the run).
 #
@@ -166,6 +167,9 @@ fi
 # The prompt read can wait on a slow writer, so the family rule is checked again
 # at the launch: an agy lead that declared GPT meanwhile is refused.
 koji_family_guard koji-codex-exec gpt || exit $?
+command -v codex >/dev/null 2>&1 || { echo "koji-codex-exec: codex is not on PATH — no call made" >&2; exit 75; }
+STUCK=$(koji_skills_stuck codex "$PROJECT_ROOT")   # the path only in the note: the classifier reads the plain lines
+[ -z "$STUCK" ] || { note "$STUCK"; echo "koji-codex-exec: a skill that codex opens at its start does not answer — no call made" >&2; exit 125; }
 PARSED_REPLY=$(mktemp "${TMPDIR:-/tmp}/koji-codex-reply.XXXXXX") \
   && PARSED_ERR=$(mktemp "${TMPDIR:-/tmp}/koji-codex-perr.XXXXXX") \
   || { echo "koji-codex-exec: cannot create parser buffers in ${TMPDIR:-/tmp} — no call made" >&2; exit 125; }

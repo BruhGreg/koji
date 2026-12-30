@@ -1426,3 +1426,11 @@ test_record_lock_recovery_requires_a_dead_local_owner() {
   assert_exit 0 "$RC" 'resume after a killed dispatcher'
   [ -f "$rec.2.codex.events" ] && [ ! -e "$rec.lock" ] && _ok || _fail 'resume did not reserve a fresh attempt'
 }
+
+test_a_provider_whose_skill_does_not_answer_is_passed_over() {
+  _setup agy codex; local rc=0 H="$TMP/skillhome" P; P="$TMP/fake:$(_clean_sys_path)"; mkdir -p "$H/.gemini/skills/x"; mkfifo "$H/.gemini/skills/x/SKILL.md"
+  printf 'P\n' | env PATH="$P" HOME="$H" FAKE_AGY_DIR="$TMP/rec" FAKE_CODEX_DIR="$TMP/rec" "$OUT_EXEC" 60 high "$KOJI" "$TMP/run/o.provider" --expect findings > "$TMP/o" 2> "$TMP/e" || rc=$?
+  assert_exit 0 "$rc" "$(cat "$TMP/e")"; assert_contains "codex high — answered after agy: error (exit 125)" "$(head -n 1 "$TMP/run/o.provider")"
+  assert_contains "agy: ⚠ a skill does not answer, so agy would hang at its start: $H/.gemini/skills/x/SKILL.md" "$(cat "$TMP/run/o.provider")"
+  [ ! -e "$TMP/run/.outside-timeout-agy" ]; assert_exit 0 $? "agy is tried again next time"
+}

@@ -72,6 +72,8 @@ for case_file in tests/cases/*.sh; do
     # No case may touch the owner's koji state (~/.config/koji): each starts with
     # its own, and a case that needs another sets it.
     export KOJI_STATE_DIR="$TMP/.koji-state"
+    # Nor read the skills of this machine, which codex and agy open at their start.
+    unset CODEX_HOME; export HOME="$TMP/.home"; mkdir -p "$HOME"
     . "$KOJI/tests/lib.sh"
     . "$case_file"
     for t in $(declare -F | awk '{print $3}' | grep '^test_'); do

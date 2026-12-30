@@ -154,8 +154,14 @@ command -v agy >/dev/null 2>&1 || { echo "koji-agy-exec: agy is not on PATH — 
 # the free way to list models; `agy -p /models` is not a slash command, so agy
 # sends it to the model and it costs tokens.
 CAP="${KOJI_AGY_LOOKUP_CAP:-60}"
+SKILLS_OK=""
 _lookup() {   # _lookup <out-file> <slash-command> [agy args...] — koji-timeout's status
-  local out="$1"; shift
+  local out="$1" stuck; shift
+  if [ -z "$SKILLS_OK" ]; then   # the first start of agy is always a lookup
+    stuck=$(koji_skills_stuck agy "$PROJECT_ROOT")   # the path only in the note: the classifier reads the plain lines
+    [ -z "$stuck" ] || { note "$stuck"; echo "koji-agy-exec: a skill that agy opens at its start does not answer — no call made" >&2; exit 125; }
+    SKILLS_OK=1
+  fi
   # Git Bash would hand a native agy `/usage` as C:/Program Files/Git/usage. Other systems ignore the variable.
   ( cd "$PROJECT_ROOT" && exec "${KOJI_CHILD_ENV[@]}" MSYS2_ARG_CONV_EXCL='/usage;/model;/effort' "$KOJI_BIN/koji-timeout" "$CAP" agy -p "$@" --output-format json ) \
     < /dev/null > "$out" 2>/dev/null

@@ -965,3 +965,16 @@ test_a_claude_model_stays_out_of_every_outside_slot() {
   assert_exit 78 "$RC" "and a model of the lead's family"
   [ ! -e "$TMP/rec/stream.argv" ]; assert_exit 0 $? "no review ran"
 }
+
+test_a_skill_that_does_not_answer_stops_agy_before_its_first_lookup() {
+  local d H="$TMP/skillhome"
+  for d in .agents/skills .gemini/skills .gemini/config/skills; do
+    _setup; rm -rf "$H"; mkdir -p "$H/$d/x"; mkfifo "$H/$d/x/SKILL.md"
+    _run high HOME="$H"; assert_exit 125 "$RC" "$d: $(cat "$TMP/err")"; assert_contains "so agy would hang at its start: $H/$d/x/SKILL.md" "$(cat "$TMP/err")"
+    assert_eq "0 0" "$(_lookups model) $(_calls)" "agy never started"
+  done
+  # A refusal that comes before the first start of agy keeps its code.
+  _setup; _run high HOME="$H" KOJI_AGY_MODEL=gemini-4-neon KOJI_LEAD_FAMILY=nonsense; assert_exit 78 "$RC"
+  _setup; _run high HOME="$H" KOJI_AGY_MODEL=claude-opus-5-5; assert_exit 75 "$RC" "$(cat "$TMP/err")"
+  _setup; _run high HOME="$H" KOJI_AGY_MODEL=gemini-4-neon; assert_exit 125 "$RC" "a pinned model: before /effort"; assert_eq 0 "$(_lookups effort)"
+}

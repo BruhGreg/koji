@@ -430,3 +430,40 @@ test_the_preflight_warns_once_when_the_state_dir_is_not_writable() {
   assert_not_contains "cannot write" "$out" "writable: no warning"
   [ -z "$(ls -A "$TMP/rw-state")" ]; assert_exit 0 $? "the probe file is removed"
 }
+
+# --- a skill that does not answer ------------------------------------------------
+# A FIFO never answers an open: the silent disk of these tests.
+_skill() { mkdir -p "$1"; printf -- '---\nname: x\n---\n' > "$1/SKILL.md"; }
+test_a_skill_that_does_not_answer_stops_codex_before_it_starts() {
+  local path rc=0 t H="$TMP/skillhome"; path=$(_fake_codex); rm -rf "$H" "$TMP/disk 429"; rm -f "$TMP/argv.txt"
+  _skill "$H/.agents/skills/good"; mkdir -p "$TMP/disk 429/team/review" "$H/.codex/skills"; mkfifo "$TMP/disk 429/team/review/SKILL.md"
+  ln -s "$TMP/disk 429" "$H/.codex/skills/linked"
+  t=$SECONDS; printf 'P\n' | env PATH="$path" HOME="$H" "$EXEC" 60 high "$KOJI" > "$TMP/o" 2> "$TMP/err" || rc=$?
+  assert_exit 125 "$rc" "$(cat "$TMP/err")"; [ $((SECONDS - t)) -lt 15 ]; assert_exit 0 $? "took $((SECONDS - t)) s"
+  [ -f "$TMP/argv.txt" ]; assert_exit 1 $? "codex never started"
+  assert_contains "koji-note: ⚠ a skill does not answer" "$(cat "$TMP/err")"; assert_contains "$H/.codex/skills/linked/team/review/SKILL.md (→ " "$(cat "$TMP/err")" "two folders deep, behind a link"
+  echo "$rc" > "$TMP/exit"; grep -v '^koji-note: ' "$TMP/err" > "$TMP/err.plain"
+  assert_not_contains 429 "$(cat "$TMP/err.plain")"; assert_eq ERROR "$("$KOJI/bin/koji-codex-classify" "$TMP/o" "$TMP/err.plain" "$TMP/exit")" "a path with 429 is no quota"
+  # The preflight says it too, starts no codex, and stops nothing.
+  rc=0; env PATH="$path" HOME="$H" KOJI_STATE_DIR="$TMP/state" "$PRE" > /dev/null 2> "$TMP/pre.err" || rc=$?
+  assert_exit 0 "$rc"; assert_contains "koji: ⚠ a skill does not answer, so codex would hang" "$(cat "$TMP/pre.err")"; [ -f "$TMP/argv.txt" ]; assert_exit 1 $? "not even codex --version"
+}
+
+test_the_projects_skills_and_codex_home_are_looked_at_and_the_rest_is_no_news() {
+  local path rc=0 H="$TMP/skillhome2" P="$TMP/skillproj"; path=$(_fake_codex); rm -rf "$H" "$P" "$TMP/cx"
+  _skill "$H/.agents/skills/good"; ln -s "$TMP/not-there" "$H/.agents/skills/dead"; ln -s "$H/.agents/skills" "$H/.agents/skills/loop"
+  mkdir -p "$H/.agents/skills/.hidden" "$H/.agents/skills/locked" "$H/.gemini/skills/other" "$P/.agents/skills/mine" "$TMP/cx/skills/own"
+  mkfifo "$H/.agents/skills/.hidden/SKILL.md" "$H/.gemini/skills/other/SKILL.md"; _skill "$H/.agents/skills/locked"; chmod 000 "$H/.agents/skills/locked/SKILL.md"
+  printf 'P\n' | env PATH="$path" HOME="$H" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
+  assert_exit 0 "$rc" "a dead link, a loop, a hidden folder, an unreadable file, agy's folder: $(cat "$TMP/err")"; assert_not_contains "does not answer" "$(cat "$TMP/err")"
+  mkfifo "$P/.agents/skills/mine/SKILL.md"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
+  assert_exit 125 "$rc" "the project's own skills"; rm "$P/.agents/skills/mine/SKILL.md"
+  mkfifo "$TMP/cx/skills/own/SKILL.md"; rc=0; printf 'P\n' | env PATH="$path" HOME="$H" CODEX_HOME="$TMP/cx" "$EXEC" 60 high "$P" > /dev/null 2> "$TMP/err" || rc=$?
+  assert_exit 125 "$rc" "CODEX_HOME"
+}
+
+test_a_missing_codex_is_said_before_any_skill_is_opened() {
+  local rc=0 H="$TMP/skillhome3"; mkdir -p "$H/.agents/skills/x"; mkfifo "$H/.agents/skills/x/SKILL.md"
+  printf 'P\n' | env PATH="$(_clean_sys_path)" HOME="$H" "$EXEC" 60 high "$KOJI" > /dev/null 2> "$TMP/err" || rc=$?
+  assert_exit 75 "$rc"; assert_contains "codex is not on PATH" "$(cat "$TMP/err")"
+}

@@ -10,7 +10,8 @@
 #      dispatch wrapper, so the rules cannot drift.
 #   1c. A warning when koji's state dir cannot be written (non-blocking).
 #   2. The outside-voice order and which providers are installed (non-blocking).
-#   3. Known-bad codex CLI warning (non-blocking): codex-cli 0.120.0-0.120.2
+#   3. A skill that codex or agy would hang on (non-blocking; koji_skills_stuck).
+#   4. Known-bad codex CLI warning (non-blocking): codex-cli 0.120.0-0.120.2
 #      have stdin deadlock bugs, and stdin is exactly how koji feeds prompts.
 #
 # Lives in the preamble, not only in the wrappers: a wrapper's stderr is the
@@ -89,7 +90,15 @@ if [ -z "$AVAILABLE" ]; then
   exit 0
 fi
 
-# --- 3. Known-bad codex CLI warning -------------------------------------------
+# --- 3. A skill that does not answer --------------------------------------------
+# Not a stop: a lead-only run needs no outside voice, and each call looks again.
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || ROOT="$PWD"
+for p in $AVAILABLE; do
+  STUCK=$(koji_skills_stuck "$p" "$ROOT")
+  [ -z "$STUCK" ] || { echo "koji: $STUCK" >&2; [ "$p" != codex ] || AVAILABLE=""; }   # 4 starts codex
+done
+
+# --- 4. Known-bad codex CLI warning -------------------------------------------
 case " $AVAILABLE " in *" codex "*) ;; *) exit 0 ;; esac
 
 # Capture the status from codex, NOT from a pipeline: a pipeline reports the

@@ -12,6 +12,7 @@
 #   koji_family_guard <who> <voice-family>            0, or 78 + reason (the outside voice is the lead's family)
 #   koji_check_dispatch_args <who> <t> <effort> <root> 0, or 79
 #   koji_buffer_prompt <who> <dest-file>               0, 79 (caller) or 125 (environment)
+#   koji_skills_stuck <codex|agy> <root>               prints why the CLI would hang at its start, or nothing
 #   koji_boundary <root>                               the filesystem-scope preamble
 #
 # The functions RETURN codes; each entry point does `|| exit $?`. The meanings
@@ -222,6 +223,66 @@ koji_buffer_prompt() {   # koji_buffer_prompt <who> <dest-file>   (stdin → des
     *) echo "$who: cannot inspect the prompt buffer (grep exited $rc) — no call made" >&2
        return 125 ;;
   esac
+}
+
+# --- a skill that does not answer -----------------------------------------------
+# codex and agy open every SKILL.md when they start (claude, with koji's flags, opens
+# none). One can lie on a disk that does not answer, or macOS can wait for a click on
+# its permission prompt: the CLI then hangs without a word until the deadline. This
+# walks the same folders first, as codex does (through links, 6 levels, 2,000 folders
+# for each root, no hidden ones), and gives up when nothing moves for 3 seconds.
+# All disk access is in a thread that the process does not wait for. Each path is noted
+# before it is touched. A missing folder or an unreadable file is no news, and neither
+# is a walk that breaks: only silence prints a line.
+koji_skills_stuck() {   # koji_skills_stuck <codex|agy> <root>
+  local cli="$1" at p="$2/.agents/skills"
+  case "$cli" in
+    codex) set -- "$p" "$HOME/.agents/skills" "${CODEX_HOME:-$HOME/.codex}/skills" ;;
+    agy)   set -- "$p" "$HOME/.agents/skills" "$HOME/.gemini/skills" "$HOME/.gemini/config/skills" ;;
+    *) return 0 ;;
+  esac
+  at=$("$KOJI_BIN/koji-py" -c 'import os, sys, threading
+at = [""]
+def note(path):
+    at[0] = path
+    real = os.path.realpath(path)
+    if real != path:
+        at[0] = "%s (→ %s)" % (path, real)
+    return real
+def walk(folder, depth, seen):
+    real = note(folder)
+    if real in seen or len(seen) >= 2000:
+        return
+    seen.add(real)
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(folder, name)
+        if name == "SKILL.md":
+            note(path)
+            try:
+                with open(path, "rb") as f:
+                    f.read(1)
+            except OSError:
+                pass
+        elif depth < 6 and not name.startswith("."):
+            at[0] = path
+            if os.path.isdir(path):
+                walk(path, depth + 1, seen)
+def look():
+    for top in sys.argv[1:]:
+        walk(top, 0, set())
+t = threading.Thread(target=look, daemon=True)
+t.start()
+while t.is_alive():
+    was = at[0]
+    t.join(3)
+    if t.is_alive() and at[0] == was:
+        print(was, flush=True)
+        os._exit(0)' "$@" 2>/dev/null)
+  [ -z "$at" ] || printf '⚠ a skill does not answer, so %s would hang at its start: %s. On a Mac, look for a permission prompt on the screen; else check that disk.\n' "$cli" "$at"
 }
 
 # --- outside-voice order ------------------------------------------------------
