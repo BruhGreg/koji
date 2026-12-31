@@ -561,7 +561,7 @@ def placeholder(path):
 def local_links(text):
     seen = set()
     for m in re.finditer(r'\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^\s)]+)(?:[ \t]+"[^"\n]*")?\)', text):
-        p = unquote(re.split(r"[?#]", m.group(1).strip("<>"), 1)[0])
+        p = unquote(re.split(r"[?#]", m.group(1).strip("<>"), maxsplit=1)[0])
         if not p or p.startswith("//"):
             continue
         if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", p) and not re.match(r"^[A-Za-z]:/", p):

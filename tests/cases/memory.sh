@@ -978,3 +978,10 @@ test_a_setting_in_an_unreadable_parent_is_not_missing() {
   assert_exit 1 "$rc" "link refuses"
   assert_file_not_contains "docs/memory" "$P/.claude/settings.local.json"
 }
+
+test_check_prints_no_python_warning() {
+  _adopted
+  printf -- '---\nname: a\ndescription: d\n---\n\nSee [the plan](docs/plan.md#step).\n' > "$P/docs/memory/a.md"; printf -- '- [A](a.md) — d\n' > "$P/docs/memory/MEMORY.md"
+  _km check > /dev/null 2> "$TMP/check.err"
+  assert_file_not_contains "Warning" "$TMP/check.err"
+}
