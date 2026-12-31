@@ -70,7 +70,7 @@ test_agy_with_another_family_names_the_right_choice() {
   _ds validate "$t|agy=gpt-6:high" >/dev/null || rc=$?
   assert_exit 1 "$rc"; assert_file_contains "agy reviews with Gemini models only, not 'gpt-6' — use codex=MODEL:EFFORT" "$TMP/ds.err"
   _ds merge "$t" '||||||agy=claude-opus-5:high' >/dev/null
-  assert_file_contains "use strategy 'both' (a fresh reviewer of the lead's own family)" "$TMP/ds.err" "a Claude lead, a Claude model"
+  assert_file_contains "use strategy 'both' (a fresh reviewer of the lead's own family), with critic=agy:MODEL:EFFORT" "$TMP/ds.err" "a Claude lead, a Claude model"
   CODEX_THREAD_ID=x _ds validate "$t|agy=opus:high" >/dev/null
   assert_file_contains "use claude=MODEL:EFFORT" "$TMP/ds.err" "a Codex lead"
   CODEX_THREAD_ID=x _ds validate "$t|arbiter=agy:gpt-6:high" >/dev/null

@@ -259,11 +259,12 @@ test_a_named_provider_is_the_only_outside_leg() {
   done
 }
 
-test_the_critic_option_is_named_as_ignored_at_gates_and_reviews() {
+test_the_critic_option_is_named_as_ignored_at_reviews() {
   local p c; p=$(_clis agy codex)
   for c in gate-legs review-legs final-legs; do
     _legs "$p" 'both|max|xhigh|opus|one|auto|critic=agy:claude-opus-5-5:high' "$c" >/dev/null
-    assert_contains "works in /duet-plan only — ignored here" "$(cat "$TMP/be.err")" "$c"
+    if [ $c = gate-legs ]; then assert_eq "" "$(cat "$TMP/be.err")" "it works at a gate"
+    else assert_contains "at the gates of /duet-impl only — ignored here" "$(cat "$TMP/be.err")" "$c"; fi
     _legs "$p" 'both|max|xhigh|opus|one|auto' "$c" >/dev/null
     assert_eq "" "$(cat "$TMP/be.err")" "$c without it says nothing"
   done

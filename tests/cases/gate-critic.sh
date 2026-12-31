@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# tests/cases/gate-critic.sh — critic=agy:MODEL:EFFORT at the gates of /duet-impl (0.22.2): agy makes the
+# lead's own calls, first pass, cross, consult and substitute. The two callers are fakes.
+
+_run_with() {   # _run_with <setup tuple> [VAR=value]: a run with one gate, prepared. R, G and S are set
+  if [ ! -d "$TMP/k" ]; then
+    _koji_tree "$TMP/k" koji-outside-exec koji-lead-exec koji-keepawake koji-outside-preflight
+    local f; for f in koji-keepawake koji-outside-preflight; do printf '#!/bin/sh\nexit 0\n' > "$TMP/k/bin/$f"; done
+    # An answer file holds one line per call: exit code, then the reply. The last one stays.
+    cat > "$TMP/k/bin/koji-lead-exec" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "$TMP/lead-calls"; cat > "$TMP/lead-prompt"; [ ! -e "$TMP/during" ] || bash "$TMP/during"
+a=\$(head -n1 "$TMP/lead"); sed 1d "$TMP/lead" > "$TMP/lead.new"; [ ! -s "$TMP/lead.new" ] || mv "$TMP/lead.new" "$TMP/lead"
+echo "koji-used: agy high claude-opus-5-5" >&2; echo "\${a#* }"; exit "\${a%% *}"
+SH
+    cat > "$TMP/k/bin/koji-outside-exec" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" --replay "*) exit 80 ;; esac
+kind=""; p=""; for a in "\$@"; do [ "\$p" = --expect ] && kind="\$a"; p="\$a"; done; cat > /dev/null
+echo "codex high — ok" > "\$4"; [ ! -e "$TMP/outside-down" ] || { echo "none - — down" > "\$4"; echo boom >&2; exit 1; }
+cat "$TMP/outside-\$kind"
+SH
+    chmod +x "$TMP/k/bin/"*
+  fi
+  P="$TMP/proj"; rm -rf "$P" "$TMP/t" "$TMP"/lead* "$TMP"/outside-* "$TMP/during"; mkdir -p "$P/.koji/plans" "$TMP/t" "$TMP/clis"; : > "$TMP/lead-calls"
+  local c; for c in codex agy claude; do printf '#!/bin/sh\n' > "$TMP/clis/$c"; chmod +x "$TMP/clis/$c"; done
+  ( cd "$P" && git init -q -b main && git config user.name t && git config user.email t@example.invalid && git config commit.gpgsign false
+    printf 'docs_dir: .koji\n' > .koji.yaml; printf 'one\n' > a.txt; printf -- '---\nstatus: pending\n---\n\n# P\n<!-- gate: g -->\n' > .koji/plans/p.md; git add -A && git commit -qm init )
+  export TMPDIR="$TMP/t" KOJI_STATE_DIR="$TMP/state" PATH="$TMP/clis:$(_clean_sys_path)"
+  LEAD=(env "${2:-A=1}"); _g_start "$1"
+}
+_g_start() {
+  _do env SETUP_RUN_ONLY=1 "$TMP/k/bin/koji-gate" start .koji/plans/p.md "$1"; assert_exit 0 "$RC" "$OUT"
+  R=$(printf '%s\n' "$OUT" | sed -n 's/^RUN_DIR=//p'); _gate segment g; echo "Do it." > "$R/gate-$(cat "$R/gate")-phase.md"
+  printf 'one\ntwo\n' > "$P/a.txt"; echo '0 []' > "$TMP/lead"; echo '[]' > "$TMP/outside-findings"; echo '[]' > "$TMP/outside-cross"
+  _gate prepare; assert_exit 0 "$RC" "$OUT"; G="$R/gate-$(cat "$R/gate")-attempt-0"; S="$R/findings-$(cat "$R/gate")-attempt-0"
+}
+_do() { RC=0; OUT=$( cd "$P" && "${LEAD[@]}" "$@" 2>&1 ) || RC=$?; }
+_gate() { local s="$1"; shift; _do "$TMP/k/bin/koji-gate" "$s" "$R" "$@"; }
+_sent() { wc -l < "$TMP/lead-calls" | tr -d ' '; }
+_high() { printf '[{"severity":"high","category":"%s","file":"a.txt","line":%s,"description":"bad","suggested_fix":{"kind":"code","details":"fix"},"confidence":0.9,"likelihood":"likely"}]' "$1" "$2"; }
+_array() { cp "$G-$1.out" "${2:-$S-$1.json.tmp}"; }   # the lead takes the array out of the reply
+CRIT='critic=agy:claude-opus-5-5:high'
+
+test_agy_makes_every_lead_call_of_a_gate() {
+  _run_with "both|high|high|inherit|one|none|$CRIT"
+  assert_contains "  claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude" "$OUT" "a command, no agent"; assert_not_contains "agent " "$OUT"
+  _gate refresh; assert_contains "koji-gate\" call \"$R\" claude" "$OUT"
+  _gate merge; assert_contains "the claude leg has no result yet, and nothing works on it — run it again now: \"$TMP/k/bin/koji-gate\" call" "$OUT"
+  echo "0 $(_high bug 2)" > "$TMP/lead"; _gate call claude; assert_exit 0 "$RC" "$OUT"
+  assert_contains "$G-claude.out" "$OUT"; assert_contains "$S-claude.json.tmp" "$OUT"; assert_contains "koji-gate\" reply \"$R\" claude" "$OUT"; assert_contains "agy high claude-opus-5-5" "$OUT" "who answered"
+  assert_contains "--setup $R/duet-setup" "$(cat "$TMP/lead-calls")"; assert_file_contains "Do it." "$TMP/lead-prompt"; assert_file_contains "$(awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;exit}' "$KOJI/references/reviewer-backend.md")" "$TMP/lead-prompt" "the read-only clause"
+  _gate call claude; assert_contains "$G-claude.out" "$OUT"; assert_eq 1 "$(_sent)" "again: the reply that is there"
+  _gate collect claude; assert_exit 0 "$RC"; assert_eq 1 "$(_sent)"
+  _gate call outside; assert_contains OK "$OUT"; _gate merge; assert_contains "the claude leg has no result yet" "$OUT" "nobody published it"
+  _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; assert_eq 1 "$(_sent)"
+  # The cross leg and the consult go the same way.
+  _high race 1 > "$TMP/outside-findings"; rm "$S-codex.json"; rm -f "$G-outside.exit" "$G-outside".provider*; _gate call outside; assert_contains OK "$OUT"
+  _gate merge; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude cross" "$OUT"
+  echo '0 [{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/lead"; _gate call claude cross; _array claude.cross "$G-claude.cross.json.tmp"; _gate reply claude cross; assert_contains "cross leg = OK" "$OUT"
+  echo '[{"fingerprint":"a.txt:2:bug","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call outside cross; [ -e "$G-codex.cross.json" ] || _gate call codex cross
+  _gate merge; assert_contains "next: decide" "$OUT"; echo 0 > "$R/loop/gate-$(cat "$R/gate")/limit"; _gate decide; _gate consult-ask; assert_contains "claude (lead)" "$OUT"
+  echo '{"a.txt:2:bug":"x","a.txt:1:race":"y"}' > "$G-consult-fixes.json"; _gate consult-prompts; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude consult" "$OUT"
+  _gate call claude consult; assert_exit 0 "$RC" "$OUT"; assert_contains "$G-consult-claude.json.tmp" "$OUT"; assert_eq 3 "$(_sent)"
+  _gate after-consult; assert_contains "the claude consult leg has no result yet" "$OUT"
+}
+
+test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 no such model' > "$TMP/lead"; _gate call claude
+  assert_exit 0 "$RC" "$OUT"; assert_contains "ended with exit 1" "$OUT"; assert_contains "claude: agent koji-reviewer-high, model inherit, prompt $G-claude.prompt; its array goes to $S-claude.json.tmp" "$OUT"
+  _gate call claude; assert_contains "agent koji-reviewer-high" "$OUT" "asked again: the same line"; assert_eq 1 "$(_sent)"
+  _gate merge; assert_contains "wait for its notification" "$OUT"; assert_contains "call \"$R\" claude" "$OUT" "an agent that never started can be found again"
+  _gate refresh; assert_contains "claude: agent koji-reviewer-high" "$OUT" "a relisting does not go back to the critic"
+  # It has two tries of its own, and no exit code of agy counts for it.
+  echo '{}' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "make the same call once more" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  # Under a Codex lead the takeover is a koji-lead-exec call of the lead, as without a critic.
+  _run_with "both|high|high|inherit|one|none|critic=agy:gpt-6-astra:high" CODEX_THREAD_ID=t1; assert_contains "koji-gate\" call \"$R\" codex" "$OUT"
+  echo '1 down' > "$TMP/lead"; _gate call codex; assert_contains "codex: effort high, prompt $G-codex.prompt" "$OUT"
+  echo '[]' > "$S-codex.json.tmp"; _gate reply codex; assert_exit 1 "$RC" "that call has recorded nothing yet"; echo 0 > "$G-codex.out.exit"; _gate reply codex; assert_contains "codex leg = OK" "$OUT"
+}
+
+test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
+  _run_with "both|high|high|inherit|one|none|$CRIT"; printf '0 [{}]\n0 []\n' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude
+  assert_contains "MALFORMED" "$OUT"; assert_contains "koji-gate\" call \"$R\" claude" "$OUT"
+  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_exit 1 "$RC" "no second call was made"; [ ! -e "$S-claude.json" ] && [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $?
+  _gate call claude; assert_eq 2 "$(_sent)"; assert_file_contains "re-output ONLY the array" "$TMP/lead-prompt"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; _gate call claude; _gate reply claude; _gate call claude; _gate reply claude; assert_contains "malformed twice — unavailable" "$OUT"
+}
+
+test_a_reply_to_an_older_prompt_never_counts() {
+  _run_with "both|high|high|inherit|one|none|$CRIT"; _gate call claude; _array claude
+  echo "More to read." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_file_contains "More to read." "$G-claude.prompt"
+  _gate reply claude; assert_exit 1 "$RC" "$OUT"; [ ! -e "$S-claude.json" ]; assert_exit 0 $?
+  _gate call claude; assert_eq 2 "$(_sent)"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  # The prompt changes while agy works.
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo "echo changed >> '$G-claude.prompt'" > "$TMP/during"; _gate call claude; rm "$TMP/during"
+  assert_contains "call \"$R\" claude" "$OUT"; assert_not_contains "reply \"$R\"" "$OUT"
+}
+
+test_refused_and_interrupted_calls_of_the_critic() {
+  local rc; for rc in 78 79; do
+    _run_with "both|high|high|inherit|one|none|$CRIT"; echo "$rc x" > "$TMP/lead"; _gate call claude; assert_exit "$rc" "$RC"; assert_contains "do not substitute" "$OUT"
+    _gate merge; assert_exit "$rc" "$RC"; _gate call claude; assert_exit "$rc" "$RC"; assert_eq 1 "$(_sent)" "never sent again by itself"
+    _gate prepare; echo '0 []' > "$TMP/lead"; _gate call claude; assert_exit 0 "$RC" "$OUT"
+  done
+  _run_with "both|high|high|inherit|one|none|$CRIT"; _gate collect claude; assert_exit 0 "$RC"; assert_eq 0 "$(_sent)" "collect never sends"
+  "$KOJI/bin/koji-run-record" claim "$G-claude" $$; _gate call claude; assert_exit 2 "$RC" "one worker for a call"; _gate merge; assert_contains "wait for its notification" "$OUT"
+  rm "$G-claude.claim"
+  # A takeover that stopped halfway is finished by the next call.
+  echo '1 x' > "$TMP/lead"; _gate call claude; : > "$G-claude.critic"; echo 0 > "$G-claude.out.exit"; _gate call claude; assert_contains "agent koji-reviewer-high" "$OUT"; [ ! -e "$G-claude.critic" ] && [ ! -e "$G-claude.out.exit" ]; assert_exit 0 $?
+}
+
+test_who_makes_a_call_that_began_before_or_without_a_critic() {
+  _run_with "both|high|high|inherit|one|none"; assert_contains "claude: agent koji-reviewer-high" "$OUT"; _gate call claude; assert_exit 79 "$RC"; assert_contains "never an outside voice" "$OUT"
+  # The same files as an open run of 0.22.1 whose setup has a critic: its agent works already.
+  echo "both|high|high|inherit|one|none|$CRIT" > "$R/duet-setup"; _gate refresh; assert_contains "claude: agent koji-reviewer-high" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  # A substitute for an outside voice that is down.
+  _run_with "codex|high|high|inherit|one|none|$CRIT"; assert_not_contains "claude:" "$OUT"; : > "$TMP/outside-down"; _gate call outside; _gate merge; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude" "$OUT"
+  _gate call claude; _array claude; _gate reply claude; _gate merge; assert_contains "next: decide" "$OUT"; assert_eq "['claude']" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["reviewers"])' "$G-verdict.json")"
+}

@@ -69,13 +69,14 @@ _refused() {   # _refused <the call, in words>
 }
 
 # How the lead's own call X ended: STATE stays empty when its reply can be read. An Agent call has
-# no exit code; a koji-lead-exec call always records one, and only 0 has a reply.
+# no exit code; a koji-lead-exec call always records one (X.critic: agy makes this call of a gate), and
+# only 0 has a reply.
 _lead_exit() {   # _lead_exit <the call, in words> [--failed <reason>]
   _refused "$1"; STATE=""
   if [ "${2:-}" = --failed ]; then STATE="${3:?the reason is missing}"; return; fi
   case "$(cat "$X.out.exit" 2>/dev/null)" in
     0) ;;
-    '') [ "$LEAD_CLI" = claude ] || { echo "ERROR: $1 has recorded no exit code ($X.out.exit): it still runs, or it was cut off. Wait for its job. When that has ended, make the same call again." >&2; exit 1; } ;;
+    '') { [ "$LEAD_CLI" = claude ] && [ ! -e "$X.critic" ]; } || { echo "ERROR: $1 has recorded no exit code ($X.out.exit): it still runs, or it was cut off. Wait for its job. When that has ended, make the same call again." >&2; exit 1; } ;;
     124) STATE=TIMEOUT ;;
     *) STATE=ERROR ;;
   esac
@@ -105,7 +106,7 @@ _retry() { if [ -e "$X.out.exit" ]; then mv "$X.out.exit" "$X.retried" || exit 1
 _forget() {
   _refused "$1"
   if "$KB"/koji-run-record running "$X.provider" > /dev/null; then echo "$1 still works on an earlier question. Wait for its notification, then run this step again."; return 1; fi
-  rm "$X".{json,json.tmp,failed,exit,retried,retry.prompt,out,out.exit} 2>/dev/null || :
+  rm "$X".{json,json.tmp,failed,exit,retried,retry.prompt,out,out.exit,fp,sent,critic} "$X".critic-failed* 2>/dev/null || :
 }
 
 # A run that has ended and goes on. It stops when that is not possible: blocked, another lead or branch, a folder that is gone.

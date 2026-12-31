@@ -20,7 +20,7 @@ Each CLI serves one family as an outside voice (agy = Gemini, codex = GPT, claud
 
 ## Tool equivalents
 
-- **A step that prints a `call` line for your own voice** (`/duet-plan`, `/triangulate`, `/plan-triangulate-review`) makes that call itself, through `koji-lead-exec`: run the printed command. The next point is for the lines that name an effort and a prompt file.
+- **A step that prints a `call` line for your own voice** (`/duet-plan`, `/triangulate`, `/plan-triangulate-review`, and `/duet-impl` with `critic=…`) makes that call itself, through `koji-lead-exec`: run the printed command. The next point is for the lines that name an effort and a prompt file.
 - **Agent tool** (a reviewer, an angle, a cross-review or a consult, often `run_in_background`) → run the same prompt through `koji-lead-exec`, as a background job, and keep its exit status. When the Agent prompt is `Read <file>`, send that file itself: a CLI reviewer cannot read outside the repo. One block starts every job of the step, then runs `wait`:
   ```bash
   OUTS=()

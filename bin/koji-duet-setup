@@ -25,7 +25,7 @@
 #                   lead=off: the final review runs without the lead, when two outside voices can run
 #                   (final-legs in koji-duet-backend). lead=on, the default, removes it.
 #                   lead.1..5=EFFORT: one of the lead's own angles (no seconds: an Agent call has no clock)
-#                   critic=agy:MODEL:EFFORT: in /duet-plan, agy runs the lead-family critic on this
+#                   critic=agy:MODEL:EFFORT: in /duet-plan and at /duet-impl's gates, agy runs the lead-family critic on this
 #                   full model ID of the lead's own family. Never an outside voice.
 #                   MODEL inherit leaves the CLI's normal choice in place.
 #
@@ -142,7 +142,7 @@ _reviewer() {   # <provider> <model>:<effort>
   case "$m" in opus|sonnet|fable) family=claude ;; esac
   case "$1:$family" in agy:claude|agy:gpt)
     case "$family" in gpt) use="codex=MODEL:EFFORT" ;; *) use="claude=MODEL:EFFORT" ;; esac
-    [ "$family" != "$("$KB/koji-lead" family)" ] || use="strategy 'both' (a fresh reviewer of the lead's own family)"
+    [ "$family" != "$("$KB/koji-lead" family)" ] || use="strategy 'both' (a fresh reviewer of the lead's own family), with critic=agy:MODEL:EFFORT when agy is to run it"
     echo "koji-duet-setup: agy reviews with Gemini models only, not '$m' — use $use" >&2; return 1 ;;
   esac
   case "$m" in gpt|claude|gemini) return 1 ;; esac

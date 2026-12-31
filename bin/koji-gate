@@ -23,6 +23,9 @@
 # gate's id), gate-<id>.segment (its name and base). koji-loop keeps the attempt. The files of a
 # call are X.*, with X = gate-<id>-attempt-<n>-<leg>, …-<leg>.cross or …-consult-<leg>.
 #
+# critic=agy:MODEL:EFFORT in the setup: agy makes the lead's calls, by `call`. X.critic marks such a call
+# from its listing until agy failed; X.critic-failed then says that the lead's own reviewer has it.
+#
 # Variables of start: WALK WALK_SCOPE RETRIES UNATTENDED RUN_FANOUT FINAL_SETUP SETUP_SOURCE
 # SETUP_RUN_ONLY FROM_GATE PREVIOUS_RUN NO_FINAL_REVIEW NO_PROMISE_AUDIT QUOTA_BACKOFF QUOTA_MAX_WAITS.
 # Variables of prepare: GATE_CHECK_CMD GATE_CHECK_NAME GATE_REVIEW_COMMAND.
@@ -73,10 +76,10 @@ _out() {   # _out [cross|consult], the legs on stdin
     OUT=0
     if [ "$KIND" = consult ] && [ ! -s "$X.prompt" ]; then
       echo "Gate $gate_name: $NAME was never started — write the planned fixes to $G-consult-fixes.json, then run \"$KB/koji-gate\" consult-prompts \"$RUN_DIR\", which lists it"
-    elif _is_lead "$LEG"; then
+    elif _is_lead "$LEG" && [ ! -e "$X.critic" ]; then
       if [ -e "$X.out.exit" ]; then echo "Gate $gate_name: $NAME has ended and its reply is not published — do that now: \"$KB/koji-gate\" reply $CMD"
       elif [ -z "$KIND" ] && [ ! -s "$X.prompt" ]; then echo "Gate $gate_name: $NAME was never started — run \"$KB/koji-gate\" refresh \"$RUN_DIR\", which lists it"
-      else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi
+      else echo "Gate $gate_name: $NAME has no result yet — wait for its notification$([ ! -e "$X.critic-failed" ] || echo ". Never started? \"$KB/koji-gate\" call $CMD prints its call")"; fi
     elif _idle; then echo "Gate $gate_name: $NAME has no result yet, and nothing works on it — run it again now: \"$KB/koji-gate\" call $CMD"
     else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi
   done <<< "$LEGS"
@@ -114,21 +117,27 @@ _record() { printf '%s\n' "$@" > "$REC.tmp" && mv "$REC.tmp" "$REC" || exit 1; }
 # Code and a koji-lead-exec call under another lead (references/agent-leads.md). Its reviewer has
 # no read-only sandbox, only the clause at the end of its prompt: record the tree, reply compares it.
 _calls() {   # _calls [cross|consult]
-  local KIND="${1:-}" LEG F WHO TO
+  local KIND="${1:-}" LEG
   case "$KIND" in
     cross) cat "$G-cross.legs.tmp" ;;   # merge publishes the list when every call can start
     consult) _asked ;;
     *) case "$(head -n1 "$REC")" in claude+codex-confirm) sed 1d "$REC" ;; codex-*-substituted) echo "$LEAD_CLI" ;; *) cat "$REC" ;; esac ;;
   esac > "$G.legs" || exit 1
-  WHO=$(_lead_who "$RUN_DIR") || exit 1
   while IFS= read -r LEG; do
     _stem "$LEG" "$KIND"
     if ! _is_lead "$LEG"; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; fi
-    TO="$X.json.tmp"; [ -n "$KIND" ] || { TO="$S-$LEG.json.tmp"; cp "$PROMPT_TXT" "$X.prompt" || exit 1; }
+    [ -n "$KIND" ] || cp "$PROMPT_TXT" "$X.prompt" || exit 1
     grep -qF "$(_clause | head -n1)" "$X.prompt" || { echo; _clause; } >> "$X.prompt" || exit 1
+    # Once for each call: a relisting (X.fp is there) never changes who makes it.
+    [ -e "$X.fp" ] || [ -z "$("$KB"/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic)" ] || : > "$X.critic" || exit 1
     "$KB"/koji-tree-fingerprint > "$X.fp"
-    echo "  $LEG: $WHO, prompt $X.prompt; its array goes to $TO, then \"$KB/koji-gate\" reply \"$RUN_DIR\" $LEG${KIND:+ $KIND}"
+    if [ -e "$X.critic" ]; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; else _own_call "$LEG" "$KIND"; fi
   done < "$G.legs"
+}
+_array_of() { [ -n "$2" ] && echo "$X.json.tmp" || echo "$S-$1.json.tmp"; }   # <leg> <kind> — where the lead writes the array of a reply
+_own_call() {   # <leg> <kind> — the line of a call that the lead's own reviewer makes
+  local WHO; WHO=$(_lead_who "$RUN_DIR") || exit 1
+  echo "  $1: $WHO, prompt $X.prompt; its array goes to $(_array_of "$1" "$2"), then \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"
 }
 _clause() { awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;s=1;next} f&&s{exit}' "$KB/../references/reviewer-backend.md"; }
 
@@ -303,7 +312,7 @@ case "$(head -n1 "$REC" 2>/dev/null)" in
   *)
     for F in "$G"-*.fp; do   # an Agent call leaves no process to wait for
       X="${F%.fp}"; LEG="${X#"$G-"}"
-      [ ! -e "$F" ] || ! _is_lead "$LEG" || [ -e "$S-$LEG.json" ] || [ -e "$X.unavailable" ] \
+      [ ! -e "$F" ] || [ -e "$X.critic" ] || ! _is_lead "$LEG" || [ -e "$S-$LEG.json" ] || [ -e "$X.unavailable" ] \
         || echo "⚠ the earlier $LEG call has no reply yet. It read what was prepared before: ignore its reply when it comes, and use only the call below."
     done
     # A fresh attempt: clear all derived slots, verdicts, legs, .unavailable and .retried so
@@ -388,16 +397,56 @@ step_refresh() {
 
 # One outside call, sent (or only collected), then published. A slot file exists only when it
 # holds a checked array: [] is never written for a review that did not pass the check.
+ARRAY_AGAIN='Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none.'
 _leg_prompt() {   # the leg's own copy of the gate's prompt; `again` asks for the array once more
-  { cat "$PROMPT_TXT"; [ -z "${1:-}" ] || printf '\n%s\n' 'Your last response was not a JSON array of the requested shape — re-output ONLY the array, `[]` if none.'; } > "$X.prompt.tmp" \
+  { cat "$PROMPT_TXT"; [ -z "${1:-}" ] || printf '\n%s\n' "$ARRAY_AGAIN"; } > "$X.prompt.tmp" \
     && mv "$X.prompt.tmp" "$X.prompt" || exit 1
 }
 step_call() { _outside "" "$@"; }
 step_collect() { _outside --collect "$@"; }
+# A call of the lead that agy makes. The lead takes the array out of the reply, as for each call of its own.
+_critic_call() {   # <'' | --collect> <leg> <kind>
+  local LEG="$2" KIND="$3" NAME="$2 ${3:-review}" ARGS="\"$RUN_DIR\" $2${3:+ $3}" RESULT="$S-$2.json" E RC
+  [ -z "$KIND" ] || RESULT="$X.json"
+  _claim; _refused "the $NAME"
+  if [ ! -e "$X.critic-failed" ]; then
+    if [ -e "$RESULT" ] && _answered; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi
+    if ! _answered; then
+      [ -z "$1" ] || { echo "Gate $gate_name: the $NAME has no reply to its prompt. This sends it: \"$KB/koji-gate\" call $ARGS"; return; }
+      [ -s "$X.prompt" ] || { echo "ERROR: $X.prompt is not there yet. No call was made." >&2; exit 1; }
+      [ "$KIND" != consult ] || "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null || _abort "cannot verify external consult scope"
+      E=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || _abort "cannot read the run's duet setup — effort unresolved"
+      _critic_ask > "$X.sent" && _lead_send "$X.sent" "$E" --setup "$RUN_DIR/duet-setup" || exit 1
+      _refused "the $NAME"
+    fi
+    RC=$(cat "$X.out.exit")
+    if [ "$RC" = 0 ]; then
+      sed -n "s/^koji-used: /Gate $gate_name: the $NAME ran on: /p" "$X.out.err" 2>/dev/null
+      if _answered; then echo "Gate $gate_name: the $NAME has its reply in $X.out — write its JSON array to $(_array_of "$LEG" "$KIND") (no array: write nothing), then: \"$KB/koji-gate\" reply $ARGS"
+      else echo "Gate $gate_name: the prompt of the $NAME changed while it ran — once more: \"$KB/koji-gate\" call $ARGS"; fi
+      return
+    fi
+    tail -n 3 "$X.out.err"
+    echo "⚠ the critic of the setup ended with exit $RC — the lead's own reviewer makes this call"
+    _mark "$X.critic-failed" "$RC"
+  fi
+  # Its files go aside, also after a stop halfway: the other reviewer has its own two tries and its own exit code.
+  if [ -e "$X.critic" ]; then
+    for E in out out.err out.exit retried; do [ ! -e "$X.$E" ] || mv "$X.$E" "$X.critic-failed.$E" || exit 1; done
+    rm "$X.critic" || exit 1
+  fi
+  echo "Gate $gate_name: start it now, if it is not started yet:"; _own_call "$LEG" "$KIND"
+}
+_critic_ask() { cat "$X.prompt" && { [ ! -e "$X.retried" ] || printf '\n%s\n' "$ARRAY_AGAIN"; }; }   # what to send now
+_answered() { [ "$(cat "$X.out.exit" 2>/dev/null)" = 0 ] && _critic_ask 2>/dev/null | cmp -s - "$X.sent"; }   # X.out answers exactly that
 _outside() {
   local MODE="$1" LEG="$2" KIND="${3:-}" ASK STATE RC FAM EXPECT="${3:-findings}"
-  _is_lead "$LEG" && { echo "FATAL: $LEG is the lead — its ${KIND:-review} is a lead call, never an outside voice" >&2; exit 79; }
-  _stem "$LEG" "$KIND"; ASK=(--leg "$LEG"); _claim
+  _stem "$LEG" "$KIND"; ASK=(--leg "$LEG")
+  if _is_lead "$LEG"; then
+    [ -e "$X.critic" ] || [ -e "$X.critic-failed" ] || { echo "FATAL: $LEG is the lead — its ${KIND:-review} is a lead call, never an outside voice" >&2; exit 79; }
+    _critic_call "$MODE" "$LEG" "$KIND"; return
+  fi
+  _claim
   if [ "$MODE" = "" ] && [ ! -f "$X.exit" ]; then
     case "$KIND" in
       '') grep -q '[^[:space:]]' "$PROMPT_TXT" 2>/dev/null \
@@ -471,7 +520,7 @@ step_reply() {
   shift; case "${1:-}" in cross|consult) KIND="$1"; SHAPE=("--$1"); shift ;; esac
   _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-gate call publishes its reply" >&2; exit 79; }
   case "$#:${1:-}" in 0:|2:--failed) ;; *) usage ;; esac
-  _stem "$LEG" "$KIND"; ARRAY="$X.json.tmp"; [ -n "$KIND" ] || ARRAY="$S-$LEG.json.tmp"
+  _stem "$LEG" "$KIND"; ARRAY=$(_array_of "$LEG" "$KIND")
   if [ "${1:-}" = --failed ]; then
     case "${2:-}" in TIMEOUT|MALFORMED|QUOTA|EMPTY|ERROR) ;; *) echo "FATAL: --failed takes TIMEOUT, MALFORMED, QUOTA, EMPTY or ERROR" >&2; exit 79 ;; esac
   fi
@@ -481,6 +530,7 @@ step_reply() {
     echo "Gate $gate_name: the reply of $LEG is there already"; return
   fi
   _lead_exit "$LEG ${KIND:-review}" "$@"
+  [ "$#" != 0 ] || [ ! -e "$X.critic" ] || _answered || { echo "ERROR: the prompt of the $LEG ${KIND:-review} changed after this reply — run \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND} again" >&2; exit 1; }
   [ "$KIND" != consult ] || { [ -f "$G-consult-ask-$LEG.json" ] && [ ! -e "$X.json" ]; } || { echo "FATAL: $LEG was not asked, or its reply is there already" >&2; exit 1; }
   if [ -z "$STATE" ]; then
     if "$KB"/koji-duet-findings-check ${SHAPE[@]+"${SHAPE[@]}"} "$ARRAY"; then STATE=OK; else STATE=MALFORMED; fi
@@ -493,7 +543,10 @@ step_reply() {
       [ ! -e "$ARRAY" ] || mv "$ARRAY" "$X.malformed" || exit 1
       if [ "$STATE" != MALFORMED ]; then _mark "$X.unavailable" "$STATE"; STATE="$STATE — unavailable"
       elif [ -e "$X.retried" ]; then _mark "$X.unavailable" MALFORMED; STATE="malformed twice — unavailable"
-      else _retry; STATE="MALFORMED — make the same call once more, with this line added to its prompt: Your last response was not a JSON array of the requested shape — re-output ONLY the array, \`[]\` if none."; fi
+      else
+        _retry; STATE="MALFORMED — make the same call once more, with this line added to its prompt: $ARRAY_AGAIN"
+        [ ! -e "$X.critic" ] || STATE="MALFORMED — once more, it asks for the array again: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG"
+      fi
     fi
   fi
   [ "$("$KB"/koji-tree-fingerprint)" = "$(cat "$X.fp" 2>/dev/null)" ] \

@@ -154,6 +154,8 @@ Add `--expected-tests --tests <n>` when tests ran, and `--target`, `--skips` and
 
 **3. Start every call that the step listed, in parallel**, each in the background. Tell the user which gate and attempt is under review and by whom, then **return control**: each notification brings you back. Meanwhile you may [build the next segment ahead](references/parallel-slices.md#build-ahead) in its own worktree. The lead checkout stays as it is until the gate closes.
 
+**The printed line decides.** A `koji-gate call` line is run as an outside call, also for a lead leg (`critic=agy:…` in the setup): on its notification do what it printed. That can be a lead call after all, when agy failed.
+
 **An outside call** (`LEG` = `outside`, `agy`, `codex` or `claude`): the printed command, one per leg, with **`run_in_background: true`**. It sends the call, waits, checks the reply and publishes it.
 
 ```bash

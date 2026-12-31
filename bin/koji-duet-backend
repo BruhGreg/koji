@@ -185,7 +185,7 @@ case "$CONTEXT" in
     STRATEGY=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 1)
     VOICES=$("$KOJI_BIN/koji-duet-setup" field "$TUPLE" 5)
     case "$CONTEXT:$TUPLE" in
-      gate-legs:*[,\|]critic=*|review-legs:*[,\|]critic=*|final-legs:*[,\|]critic=*) printf 'koji-duet-backend: the critic= option works in /duet-plan only — ignored here\n' >&2 ;;
+      review-legs:*[,\|]critic=*|final-legs:*[,\|]critic=*) printf 'koji-duet-backend: the critic= option works in /duet-plan and at the gates of /duet-impl only — ignored here\n' >&2 ;;
     esac
     case "$CONTEXT:$STRATEGY" in
       outside-legs:claude) ;;
