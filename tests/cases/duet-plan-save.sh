@@ -487,6 +487,16 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'Verdict: PARTIAL — exclude build/*\n**VERDICT:** PARTIAL — drop the prefix KOJI_\n**VERDICT: PARTIAL — name the zone**\n**VERDICT**: PARTIAL: keep src/**\n\nVERDICT: PARTIAL\n' > "$TMP/c/run/round-2-critique.md"; _save
   assert_contains "$(printf '> PARTIAL — exclude build/*\n> PARTIAL — drop the prefix KOJI_\n> PARTIAL — name the zone\n> PARTIAL: keep src/**\n')" "$(cat "$TMP/c/docs/plans/"*.md)" "the reason as it was written"
+  local line want; while IFS='|' read -r line want; do
+    _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"; printf 'A point.\n\n%s\n' "$line" > "$TMP/c/run/round-2-critique.md"; _save
+    assert_eq "- reviewer: $want" "$(grep '^- reviewer: ' "$TMP/c/docs/plans/"*.md)" "$line"
+  done <<'T'
+**VERDICT**: PARTIAL: keep src/**|keep src/**
+**VERDICT: PARTIAL: name the zone**|name the zone
+**VERDICT:** **PARTIAL** — drop the prefix KOJI_|drop the prefix KOJI_
+VERDICT: **PARTIAL: name the zone**|name the zone
+VERDICT: `PARTIAL` (keep src/**)|keep src/**
+T
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   # The same words under another vote are an open point all the same.
   printf 'Use UTC for timestamps.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; printf 'Use UTC for timestamps.\n\nVERDICT: PARTIAL: see above\n' > "$TMP/c/run/round-2-claude-critique.md"

@@ -160,7 +160,7 @@ test_the_drafter_prompt_names_every_input_by_path() {
   assert_file_contains "whole output to $TMP/run/round-2-draft.md" "$ask"
   assert_file_not_contains "Step B is missing." "$ask" "paths, never contents"
   assert_file_not_contains "outside voice 2" "$ask"
-  echo 'counted agy' > "$TMP/run/round-1-pair.txt"; _plan - draft
+  rm "$ask"; echo 'counted agy' > "$TMP/run/round-1-pair.txt"; _plan - draft
   assert_file_contains "outside voice 2 (agy): $TMP/run/outside2/round-1.md" "$ask"
   rm "$TMP/run/round-1-critique.md"; _plan - draft
   assert_exit 1 "$RC" "a round with no critique has nothing to answer"

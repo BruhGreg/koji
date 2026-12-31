@@ -170,8 +170,8 @@ T
 
 test_a_walk_s_scope_can_go_on_in_the_next_line() {
   local f t; t=$(printf '\t')
-  f="$(_plan wl "status: pending" "walks:" "  A: Parts 1–4, see" "    https://example.org/docs   # a comment" '  B: "Parts 5–7: the # rest,' '    and more"' "  C: >" "    - Part 8 of #124 and rollback" "    # Part 9" "" "  # a comment" "  - D" "next-step: x")"
-  assert_eq "$(printf 'A%sParts 1–4, see https://example.org/docs\nB%sParts 5–7: the # rest, and more\nC%s- Part 8 of #124 and rollback # Part 9\nD%s' "$t" "$t" "$t" "$t")" "$("$PR" --walks "$f")"
+  f="$(_plan wl "status: pending" "walks:" "  A: Parts 1–4, see" "    https://example.org/docs   # a comment" '  B: "Parts 5–7: the # rest,' '    #124 and CI" # Skip tests on macOS' "  C: >" "    - Part 8 of #124 and rollback" "    # Part 9" "" "  # a comment" "  - D" "next-step: x")"
+  assert_eq "$(printf 'A%sParts 1–4, see https://example.org/docs\nB%sParts 5–7: the # rest, #124 and CI\nC%s- Part 8 of #124 and rollback # Part 9\nD%s' "$t" "$t" "$t" "$t")" "$("$PR" --walks "$f")"
   f="$(_plan wm "status: pending" "walks:" "- A: one" "    note: two" "- B")"; assert_eq "$(printf 'A%sone note: two\nB%s' "$t" "$t")" "$("$PR" --walks "$f")"
 }
 
@@ -417,6 +417,8 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-cut "status: in-progress" "walks: [A," 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-dash "status: in-progress" "walks:" "- A" "  -" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-null "status: in-progress" "implemented: null" "final-review: PASS" "pending-checks: [phone]" > /dev/null
+  _plan o-open "status: in-progress" "implemented: 2026-12-30" 'final-review: "PASS' "pending-checks: [phone]" > /dev/null
+  _plan o-opened "status: in-progress" "walks: [A]" 'walk-A: "PASS' "pending-checks: [phone]" > /dev/null
   _plan o-remark "status: in-progress" "walks: # release order" "  A: Setup" "  B: deploy" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-named "status: in-progress" "walks:" "  - A" "  - the second one" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-revised "status: pending" "implemented: 2026-12-31" "final-review: PASS" "duet-planned-after-build: yes" "pending-checks: [phone]" > /dev/null
@@ -429,8 +431,8 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-broken "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone" > /dev/null
   _plan o-twice "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" "pending-checks: [a]" > /dev/null
   open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
-  assert_eq "o-blank.md o-broken.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
-  assert_eq 22 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 20 "$("$PR" --count open-plan)"
+  assert_eq "o-blank.md o-broken.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-open.md o-opened.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
+  assert_eq 24 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 22 "$("$PR" --count open-plan)"
   assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
   waiting=$("$PR" --waiting); assert_exit 0 $?
   assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"

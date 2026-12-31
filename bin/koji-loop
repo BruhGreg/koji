@@ -148,18 +148,22 @@ voices = [('reviewer', f'{run}/round-{rnd}-critique.md'),
           ('second outside critic', f'{run}/outside2/round-{rnd}.md'),
           ('drafter', f'{run}/round-{rnd}-{lead_cli}.md')]
 notes, quotes, seen, told = [], [], {''}, set()
+def vote(l):
+    """What a vote line says, without its name and the marks around it. The words keep theirs."""
+    mark, closed = re.match(r'[\s>#-]*([*_`]*)[\s*_`>#-]*VERDICT\s*([*_`]*)', l, re.I).groups()
+    l = l.split(':', 1)[1].strip()
+    if mark and not closed:   # **VERDICT:** x, or **VERDICT: x**
+        l = l[len(mark):] if l.startswith(mark) else l[:-len(mark)] if l.endswith(mark) else l
+    m = re.match(r'\s*([*_`]+)\w+([*_`]*)', l)   # **PARTIAL: x**, but not **PARTIAL** — x**
+    if m and not m.group(2) and l.endswith(m.group(1)):
+        l = l.strip()[len(m.group(1)):-len(m.group(1))]
+    return l.strip()
 def said_in(lines):
     """The critique without its vote: the last vote line goes, an earlier one stays without its name."""
     out, at = [], [i for i, l in enumerate(lines) if re.match(VERDICT, l, re.I)]
     for i, l in enumerate(lines):
         if i in at:
-            mark, closed = re.match(r'[\s>#-]*([*_`]*)[\s*_`>#-]*VERDICT\s*([*_`]*)', l, re.I).groups()
-            l = l.split(':', 1)[1].strip()
-            mark = '' if closed else mark   # **VERDICT**: x, or **VERDICT:** x, or **VERDICT: x**
-            if mark and l.startswith(mark):
-                l = l[len(mark):].strip()
-            elif mark and l.endswith(mark):
-                l = l[:-len(mark)].strip()
+            l = vote(l)
             if i == at[-1] or re.match(r'[\W_]*(AGREE|PARTIAL|DISAGREE)[\W_]*$', l, re.I):
                 continue
         out.append(l)
@@ -171,14 +175,14 @@ for name, path in voices:
         continue
     # The last VERDICT line, in any shape koji-duet-verdict reads.
     vl = [l for l in lines if re.match(VERDICT, l, re.I)]
-    m = re.match(r'^[^:]*:[\s*_`]*(AGREE|PARTIAL|DISAGREE)(?![A-Za-z0-9])[\s*_`]*([:\-—–(.]?)\s*(.*?)[\s*_`]*$', vl[-1] if vl else '', re.I)
+    m = re.match(r'^[\s*_`]*(AGREE|PARTIAL|DISAGREE)(?![A-Za-z0-9])[\s*_`]*([:\-—–(.]?)\s*(.*)$', vote(vl[-1]) if vl else '', re.I)
     if not m:
         continue
     if m.group(1).upper() == 'AGREE':
         if not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
             continue   # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
         text = said_in(lines)
-        said = (text, vl[-1].split(':', 1)[1].strip() if re.search(r'\w', m.group(3)) else '')
+        said = (text, m.group(3) if re.search(r'\w', m.group(3)) else '')
         if name != 'drafter' and said not in told and (re.search(r'\w', m.group(3)) or text not in seen):
             print('The %s agreed and left notes: %s' % (name, path))
         told.add(said)

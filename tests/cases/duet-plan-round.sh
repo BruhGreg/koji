@@ -10,7 +10,7 @@ _tree() {   # koji with the two calls replaced; the step scripts find their help
   _koji_tree "$TMP/k" koji-outside-exec koji-lead-exec
   cat > "$TMP/k/bin/koji-outside-exec" <<SH
 #!/usr/bin/env bash
-case " \$* " in *" --replay "*) exit 80 ;; esac
+case " \$* " in *" --replay "*) [ -e "$TMP/replay" ] || exit 80 ;; esac
 case "\$4" in */outside2/*) who=second; p=codex ;; *) who=main; p=agy ;; esac
 echo "\$who \$*" >> "$TMP/calls"; cat > "$TMP/stdin-\$who"
 a=\$(cat "$TMP/answer-\$who" 2>/dev/null || echo AGREE)
@@ -433,6 +433,12 @@ test_no_lock_gate_is_paid_or_waited_for_after_new_words() {
   _step check; assert_contains "No consensus" "$OUT"; _step advance; assert_contains "DRAFTER, round 2" "$OUT"
 }
 
+test_a_reply_that_was_cut_off_is_kept_when_words_end_the_lock_gate() {
+  _new claude-then-codex; _step prepare; _lead 1 AGREE; _step check; _ans main "PARTIAL: name the table"; _send main
+  rm "$R/round-1-critique.md.exit"; echo '{}' > "$R/round-1-critique.md.provider.dispatch.json"; : > "$TMP/replay"
+  _add; _send main; assert_contains "no call was made" "$OUT"; _step check; rm "$TMP/replay"; assert_contains "No consensus" "$OUT"; assert_file_contains "name the table" "$R/round-1-critique.md"
+}
+
 test_a_second_critique_is_kept_when_words_end_the_lock_gate() {
   _new claude-then-codex pair; echo "0 5" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _ans second ERROR; _send main second; _step check; assert_contains "second: start it now" "$OUT"
   _ans second "PARTIAL: name the table"; _send second; _add; _step check; assert_contains "No consensus" "$OUT"; assert_contains "second-outside=PARTIAL" "$OUT"
@@ -492,6 +498,9 @@ test_words_that_the_plan_was_not_written_for_are_saved_with_it() {
   printf 'EMPTY\nERROR\n' > "$TMP/answer-lead"; _step draft; assert_contains "the first draft stays" "$OUT"; assert_file_contains "also export CSV" "$TMP/stdin-lead"; assert_file_contains "also export CSV" "$R/topic.txt"
   assert_file_not_contains "also export CSV" "$R/round-5-draft.prompt" "the prompt of the draft that counts"
   printf 'AGREE\n' > "$TMP/answer-lead"; rm "$R/round-5-draft.md"; _step draft; assert_file_contains "also export CSV" "$R/round-5-draft.prompt"; unset CODEX_THREAD_ID
+  # The same for a drafter that is an agent, when its call is printed again: the first one may be the one that answers.
+  _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; rm -f "$R/round-5-draft.md"; _step draft; assert_contains "prompt $R/round-5-draft.prompt." "$OUT"
+  _add; _step draft; assert_contains "prompt $R/round-5-draft.prompt.again." "$OUT"; assert_file_contains "also export CSV" "$R/round-5-draft.prompt.again"; assert_file_not_contains "also export CSV" "$R/round-5-draft.prompt"
   # The drafter had them: the plan was written for them.
   _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _add; _step check; _step advance; _step draft; _draft 5 AGREE; _step prepare; _send main; _step check; _step advance; _step save
   assert_exit 0 "$RC" "$OUT"; assert_not_contains "not written for" "$(cat "$TMP/docs/plans/topic.md")"

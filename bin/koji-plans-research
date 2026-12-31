@@ -135,6 +135,16 @@ _fm_walks_scoped() {
   awk -v strict="${2:-}" '
     function put(x, s) { print x "\t" s; if (strict && (x in had)) print "<" x " twice>"; had[x] = 1 }
     function bad() { if (strict) print "<unreadable>" }
+    function unq(r,   i, n, c, x, s) {   # the text up to the closing quote oq, which it clears. A # inside is data
+      n = length(r); s = ""   # YAML quoting: a doubled quote in single quotes, backslash-quote and double backslash in double quotes
+      for (i = 1; i <= n; i++) {
+        c = substr(r, i, 1); x = substr(r, i + 1, 1)
+        if ((oq == "\047" && c == oq && x == oq) || (oq == "\"" && c == "\\" && (x == "\"" || x == "\\"))) { s = s x; i++; continue }
+        if (c == oq) { oq = ""; break }
+        s = s c
+      }
+      return s
+    }
     function flush() { if (id != "") put(id, sc); id = "" }
     END { flush() }
     { sub(/\r$/, "") }
@@ -142,13 +152,14 @@ _fm_walks_scoped() {
     NR > 200 { exit 0 }
     in_fm && /^---[[:space:]]*$/ { exit 0 }
     in_fm && in_w {
-      match($0, /^[[:space:]]*/); d = RLENGTH; block = entry && colon && sc0 ~ /^[>|]/   # in a block of text a # is data
-      if ($0 ~ /^[[:space:]]*(#.*)?$/ && !(block && d > ind && d < length($0))) next
+      match($0, /^[[:space:]]*/); d = RLENGTH
+      if (d == length($0)) next
+      text = entry && colon && d > ind && (oq != "" || block)   # a line of quoted text, or of a block of text: a # is data
+      if (!text && substr($0, d + 1, 1) == "#") next
       if (entry && colon && d > ind) {
         t = substr($0, d + 1)
-        if (oq == "" && !block) sub(/[[:space:]]+#.*$/, "", t)
+        if (oq != "") t = unq(t); else if (!text) sub(/[[:space:]]+#.*$/, "", t)
         sub(/[[:space:]]+$/, "", t)
-        if (oq != "" && substr(t, length(t)) == oq) { t = substr(t, 1, length(t) - 1); oq = "" }
         sc = (sc == "" || sc ~ /^[>|][-+]?$/) ? t : sc " " t
         next
       }
@@ -160,20 +171,11 @@ _fm_walks_scoped() {
         if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
           colon = 1; sc = substr(line, RLENGTH + 1); line = substr(line, 1, RLENGTH - 1)
           sub(/^[[:space:]]+/, "", sc)
-          q = substr(sc, 1, 1)
-          if (q == "\"" || q == "\047") {   # a quoted scope runs to its closing quote: a # inside is data
-            r = substr(sc, 2); sc = ""; L = length(r); i = 1; oq = q
-            while (i <= L) {   # YAML quoting: a doubled quote in single quotes, backslash-quote and double backslash in double quotes
-              ch = substr(r, i, 1); nx = substr(r, i + 1, 1)
-              if (q == "\047" && ch == q && nx == q) { sc = sc q; i += 2; continue }
-              if (q == "\"" && ch == "\\" && (nx == "\"" || nx == "\\")) { sc = sc nx; i += 2; continue }
-              if (ch == q) { oq = ""; break }
-              sc = sc ch; i++
-            }
-          } else { sub(/[[:space:]]+#.*$/, "", sc) }
+          block = sc ~ /^[>|]/
+          if (sc ~ /^["\047]/) { oq = substr(sc, 1, 1); sc = unq(substr(sc, 2)) } else sub(/[[:space:]]+#.*$/, "", sc)
         } else { sub(/[[:space:]]+#.*$/, "", line) }
         gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc); sc0 = (q ~ /["\047]/ ? "" : sc)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc);
         if (line ~ /^[A-Za-z0-9_-]+$/) id = line; else bad()
         next
       }
@@ -331,6 +333,9 @@ for ln in fm:
         sys.exit(3)
     seen_keys.add(key)
     val_raw = strip_comment(rest)
+    if re.match(r"walk-|(final-review|implemented)$", key) and unclosed(val_raw):
+        print("MALFORMED_FRONTMATTER: the quote of %s never closes" % key)
+        sys.exit(3)
     scalars[key] = unquote(val_raw)
     prev_key_empty = (val_raw == "")
     if key == "pending-checks":

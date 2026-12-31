@@ -133,6 +133,7 @@ _calls() {   # _calls [cross|consult]
     [ -n "$KIND" ] || _same_question || _renew "$LEG"
     if ! _is_lead "$LEG"; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; fi
     [ -n "$KIND" ] || [ ! -e "$S-$LEG.json" ] || { echo "  $LEG: its reply is there — nothing to start"; continue; }
+    [ -e "$X.critic" ] || [ ! -e "$X.out.exit" ] || { echo "  $LEG: it has ended and its reply is not published — do that now: \"$KB/koji-gate\" reply \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; }
     [ -n "$KIND" ] || [ ! -e "$X.unavailable" ] || { echo "  $LEG: it has ended without a usable reply ($(cat "$X.unavailable")) — nothing to start"; continue; }
     [ -n "$KIND" ] || cp "$PROMPT_TXT" "$X.prompt" || exit 1
     grep -qF "$(_clause | head -n1)" "$X.prompt" || { echo; _clause; } >> "$X.prompt" || exit 1

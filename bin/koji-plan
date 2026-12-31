@@ -137,6 +137,7 @@ if [ "$LEAD_CLI" != claude ] && [ "$ROUND" -gt 1 ]; then
   : > "$RUN_DIR/round-$ROUND.asked" || exit 1   # a draft with no vote was asked for twice
   _next prepare; exit 0
 fi
+[ ! -s "$ASK" ] || ASK="$ASK.again"   # the drafter that was asked first may still answer: the owner's words since then count as late
 "$KB"/koji-plan-prompt draft "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$ASK" > /dev/null || exit 1
 if [ "$LEAD_CLI" = claude ]; then echo "DRAFTER, round $ROUND: agent general-purpose, prompt $ASK. It writes $NEW itself."
 else echo "DRAFTER, round 1: you write the draft yourself, as $ASK says, to $NEW."; fi
@@ -268,7 +269,6 @@ if ! _settled_file; then
   esac
   _text "$DRAFT" || _abort "plan draft missing or empty — not dispatching a critique of nothing"
   case "$(head -n1 "$REC")" in *+lock-gate) MODE=gate ;; esac   # the lock gate reads the plan cold
-  _quiet "$KB"/koji-plan-prompt "$MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$X.prompt" || _abort "failed to build the reviewer prompt"
   # A quota wait of the lock gate: this call waits by itself, then tries the whole order again.
   for W in "$X".wake.*; do
     [ -f "$W" ] || continue
@@ -277,6 +277,7 @@ if ! _settled_file; then
     _mark "$RUN_DIR/lock-waits" "${W##*.}"   # a wait counts when it is over
   done
   if [ "$MODE" = gate ] && _unread; then echo "The owner added to the topic: round $ROUND cannot lock, so no call was made."; _next check; exit 0; fi
+  _quiet "$KB"/koji-plan-prompt "$MODE" "$RUN_DIR" "$ROUND" --project-root "$PROJECT_ROOT" --out "$X.prompt" || _abort "failed to build the reviewer prompt"
 fi
 [ "$1" = main ] || WHO=(--only "$("$KB"/koji-plan-pair pin "$RUN_DIR")")
 # The record of the second critic lies in outside2/, so its timeout marks never touch the main walk's.
@@ -424,6 +425,7 @@ _gate_quota() {
 }
 
 step_check() {
+local WHO
 [ -s "$REC" ] || { echo "ERROR: $REC is missing or empty — run prepare; a missing record never counts as a reviewed round" >&2; exit 1; }
 X="$SLOT"; _refused "the outside voice"; X="$S2"; _refused "the second outside critic"; X="$C"; _refused "the lead critic"
 [ ! -e "$GATE" ] || { _to_gate; exit 0; }
@@ -431,6 +433,9 @@ case "$(head -n1 "$REC")" in *+lock-gate)   # its answer would decide nothing an
   if _unread; then for X in "$SLOT" "$S2"; do
     [ "$X" = "$SLOT" ] || [ "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" = pending ] || continue
     ! _settled "$X" && ! _quiet "$KB"/koji-run-record running "$X.provider" || continue
+    WHO=(); [ "$X" = "$SLOT" ] || WHO=(--only "$("$KB"/koji-plan-pair pin "$RUN_DIR")")
+    # A call that was cut off after its reply still gives it.
+    [ -e "$X.exit" ] || _quiet "$KB"/koji-leg "$X" --expect verdict --root "$PROJECT_ROOT" ${WHO[@]+"${WHO[@]}"} --setup "$RUN_DIR/duet-setup" --collect 2>&1
     [ -e "$X.exit" ] || _mark "$X.exit" 1
     rm -f "$X.fresh" "$X".wake.* || exit 1
   done; fi ;;

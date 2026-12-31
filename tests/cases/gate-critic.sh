@@ -85,7 +85,8 @@ test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
   # Under a Codex lead the takeover is a koji-lead-exec call of the lead, as without a critic.
   _run_with "both|high|high|inherit|one|none|critic=agy:gpt-6-astra:high" CODEX_THREAD_ID=t1; assert_contains "koji-gate\" call \"$R\" codex" "$OUT"
   echo '1 down' > "$TMP/lead"; _gate call codex; assert_contains "codex: effort high, prompt $G-codex.prompt" "$OUT"
-  echo '[]' > "$S-codex.json.tmp"; _gate reply codex; assert_exit 1 "$RC" "that call has recorded nothing yet"; echo 0 > "$G-codex.out.exit"; _gate reply codex; assert_contains "codex leg = OK" "$OUT"
+  echo '[]' > "$S-codex.json.tmp"; _gate reply codex; assert_exit 1 "$RC" "that call has recorded nothing yet"; echo 0 > "$G-codex.out.exit"
+  cp "$S-codex.json.tmp" "$TMP/array"; _gate refresh; assert_contains "do that now: \"$TMP/k/bin/koji-gate\" reply \"$R\" codex" "$OUT"; assert_not_contains "effort high, prompt" "$OUT"; cp "$TMP/array" "$S-codex.json.tmp"; _gate reply codex; assert_contains "codex leg = OK" "$OUT"
 }
 
 test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
