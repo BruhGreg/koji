@@ -6,7 +6,7 @@ From the lead checkout, run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koj
 
 Each detached worktree starts with the lead's working files, including earlier gates and non-ignored untracked files. Working files take precedence over staged versions. The lead's HEAD and index stay in place. Keep symlink changes with the lead. Workers can use existing links within the checkout.
 
-Slices omit local Claude settings, configured private notes and every folder marked by `memory/MEMORY.md`, even when tracked or left behind after a move. A new snapshot has no parent. Worktrees still share Git objects and refs. Use the single checkout for submodules, sparse checkouts, work that depends on excluded files or history, or when the workers must not have access to the repository's history.
+Slices omit local Claude settings, configured private notes and every folder marked by `memory/MEMORY.md`, even when tracked or left behind after a move. A new snapshot has no parent. Worktrees still share Git objects and refs. The folder of a submodule is empty in a slice: work inside a submodule stays with the lead, and `land` refuses a slice that holds some. Use the single checkout for sparse checkouts, work that depends on excluded files or history, or when the workers must not have access to the repository's history.
 
 Give each worker its own absolute checkout path and allowed repo-relative paths. Run commands and tests there, with separate build outputs. Workers must leave edits uncommitted, avoid shared Git settings and report all edits and test results. Wait for every worker to finish. Check each `git -C "$SLICE" status --short --ignored` against its report.
 

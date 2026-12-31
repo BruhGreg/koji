@@ -59,11 +59,10 @@ verify_lead() {
   "$SNAP" same "$group/.source-tree" --omit "$omit" || die "$1"
 }
 
-# Do not let index flags silently suppress working files. Submodule contents
-# cannot travel in a tree object, even when the gitlink itself is current.
+# Do not let index flags silently suppress working files.
 check_index() {
-  git ls-files --stage -v | LC_ALL=C awk '/^[a-zSM] / || /^. 160000 / {bad=1} END{exit bad}' ||
-    die "resolve conflicts or use a full checkout without submodules or hidden index entries"
+  git ls-files --stage -v | LC_ALL=C awk '/^[a-zSM] / {bad=1} END{exit bad}' ||
+    die "resolve conflicts or use a full checkout without hidden index entries"
 }
 check_tree() {
   # Git preserves symlink text. A link back into the lead would defeat isolation.
@@ -71,9 +70,17 @@ check_tree() {
 import ntpath, os, subprocess, sys
 from pathlib import PurePath
 root = os.path.realpath(os.getcwd())
+index = subprocess.check_output(["git", "ls-files", "--stage", "-z"]).split(b"\0")
+submodules = {e.split(b"\t", 1)[1] for e in index if e.startswith(b"160000 ")}
+# In .gitmodules too: a gate stages all files, and with them a repository that nobody made a submodule.
+named = subprocess.run(["git", "config", "-z", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"], stdout=subprocess.PIPE).stdout
+submodules &= {e.split(b"\n", 1)[1] for e in named.split(b"\0") if b"\n" in e}
 for entry in sys.stdin.buffer.read().split(b"\0"):
     if entry.startswith(b"160000 "):
-        sys.exit("koji-slices: a nested repository cannot be copied into a slice")
+        name = entry.split(b"\t", 1)[1]
+        # A tree cannot hold the files of another repository.
+        if name not in submodules or b"\n" in name:
+            sys.exit("koji-slices: a nested repository cannot be copied into a slice: " + os.fsdecode(name))
     if not entry.startswith(b"120000 "):
         continue
     meta, name = entry.split(b"\t", 1)
@@ -141,7 +148,7 @@ try:
     with tempfile.TemporaryDirectory() as tmp:
         index = os.path.join(tmp, "index")
         shutil.copy2(os.path.join(os.fsdecode(git("rev-parse", "--absolute-git-dir")).rstrip("\r\n"), "index"), index)
-        ours = names("diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", base, "--", GIT_INDEX_FILE=index)
+        ours = names("diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=dirty", "-z", base, "--", GIT_INDEX_FILE=index)
         ours |= names("ls-files", "--others", "--exclude-standard", "-z", GIT_INDEX_FILE=index)
     both = ours & names("diff-tree", "-r", "--name-only", "--no-renames", "-z", base, tree, "--")
 except (OSError, IndexError, subprocess.SubprocessError) as error:
@@ -151,6 +158,20 @@ PY
 }
 # Closed: landed or dropped. The group has its own record, for a slice with no run folder.
 is_closed() { grep -qxF -- "$slice" "$group/.landed" 2>/dev/null || { [ -n "$run" ] && grep -qxF -- "$slice" "$run/ahead.landed" 2>/dev/null; }; }
+# The submodules of the tree $1, as "<commit><tab><path>".
+submodules() { git ls-tree -rz "$1" | tr '\0' '\n' | sed -n 's/^160000 commit //p'; }
+# Each submodule folder of the slice that holds something, as "<clean|changed><tab><path>". Git says
+# nothing of a file in a folder that has no checkout, and can be told to be silent about a checkout.
+filled_submodules() {
+  local commit path held
+  submodules "$tree" | while IFS=$'\t' read -r commit path; do
+    [ -d "$path" ] || continue
+    held=$(ls -A "$path") && [ -z "$held" ] && continue
+    if [ -e "$path/.git" ] && [ "$(git -C "$path" rev-parse HEAD 2>&1)" = "$commit" ] &&
+      [ -z "$(git -C "$path" status --porcelain --ignore-submodules=none 2>&1)" ]; then held=clean; else held=changed; fi
+    printf '%s\t%s\n' "$held" "$path"
+  done
+}
 close_slice() { [ ! -d "$run" ] || add_line "$run/ahead.landed" "$slice"; add_line "$group/.landed" "$slice"; }
 # The slice at $slice, checked: sets base and tree. Run from the lead with group and omit set.
 slice_tree() {
@@ -166,6 +187,11 @@ slice_tree() {
   git diff-tree -r --raw --no-renames "$base" "$tree" -- |
     awk '$1 == ":120000" || $2 == "120000" {bad=1} END{exit bad}' ||
     die "keep symlink changes in the lead checkout"
+  # Not diff-tree: submodule.<name>.ignore hides a move from it.
+  [ "$(submodules "$base")" = "$(submodules "$tree")" ] ||
+    die "the slice adds, moves or removes a submodule: do that in the lead checkout"
+  changed=$(filled_submodules | sed -n 's/^changed	//p' | tr '\n' ' ')
+  [ -z "$changed" ] || die "no patch can hold the work in the folder of a submodule: ${changed}— take it out, do it in the lead checkout"
 }
 tree_diff() { git diff --no-color --no-ext-diff --no-textconv --binary --full-index --src-prefix=a/ --dst-prefix=b/ "$1" "$2" --; }
 lead_tree() { "$SNAP" capture /dev/null --omit "$omit"; }
@@ -298,6 +324,11 @@ would_lose() {
     { echo "its index holds other staged changes"; return; }
   now=$(git ls-files -o -i --exclude-standard --directory | head -n 3 | tr '\n' ' ')
   [ -z "$now" ] || { echo "it holds files that Git ignores: $now"; return; }
+  now=$(filled_submodules | cut -f 2- | tr '\n' ' ')
+  [ -z "$now" ] || { echo "a submodule is checked out in it: $now"; return; }
+  # A submodule that was taken out again: its stash and its commits are still in the worktree's Git folder.
+  now=$(git rev-parse --absolute-git-dir) || { echo "its Git folder cannot be read"; return; }
+  [ ! -d "$now/modules" ] || [ -z "$(ls -A "$now/modules")" ] || { echo "it holds the repository of a submodule: $now/modules"; return; }
   while IFS= read -r path; do
     [ -z "$path" ] || [ ! -e "$path" ] || { echo "it holds a private path: $path"; return; }
   done <<< "$omit"
@@ -375,6 +406,7 @@ case "${1:-}" in
       (cd "$group/$name" && check_tree "$tree" && [ "$(worker_tree)" = "$tree" ]) ||
         die "checkout differs from the base in $group/$name"
     done
+    [ -z "$(submodules "$tree")" ] || echo "koji-slices: this project has submodules. Their folders are empty in a slice: work in one stays in the lead checkout" >&2
     verify_lead "the lead changed while the worktrees were made: drop them and run this again"
     if [ -n "$run" ]; then
       for name in "$@"; do add_line "$run/ahead" "$gate"$'\t'"$group/$name"; done

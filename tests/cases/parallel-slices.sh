@@ -730,3 +730,54 @@ test_only_the_marks_of_this_slice_hold_it_open() {
   mv "$L/one" "$L/one.log"; git -C "$L" add one.log; echo '*.log' >> "$L/.gitignore"
   _land; assert_exit 1 "$RC"; assert_file_contains "  one.log" "$TMP/out"
 }
+
+# 0.22.2: a project with submodules. A slice has their folders, empty; its patch cannot hold what is in one.
+_sub() { git -c protocol.file.allow=always -c user.name=test -c user.email=t@test.invalid -c commit.gpgsign=false "$@"; }
+_sub_repo() {   # _sub_repo <folder> → $L, a lead with the submodule vendor/up
+  L="$TMP/$1/lead"; mkdir -p "$TMP/$1"; _slice_repo "$TMP/$1/up" && _slice_repo "$L" &&
+    _sub -C "$L" submodule --quiet add "$TMP/$1/up" vendor/up && _sub -C "$L" commit -qm "add a submodule"
+}
+test_a_project_with_submodules_can_use_slices() {
+  _sub_repo subs || { _fail setup; return; }
+  local api ui
+  api=$(_from "$L" start api ui 2> "$TMP/err") || { _fail "start: $(cat "$TMP/err")"; return; }
+  ui=$(printf '%s\n' "$api" | sed -n 2p); api=$(printf '%s\n' "$api" | sed -n 1p)
+  assert_file_contains "submodules" "$TMP/err"; assert_eq "" "$(ls -A "$api/vendor/up")" "empty in a slice"
+  echo api > "$api/nested/file"; echo ui > "$ui/old"
+  # The lead moves the submodule meanwhile: the slice still has the base's, so both stay.
+  echo two > "$TMP/subs/up/old"; _commit "$TMP/subs/up"; _sub -C "$L/vendor/up" pull -q || { _fail pull; return; }
+  _sub -C "$L" add vendor/up; _sub -C "$L" commit -qm "move it"
+  _from "$L" land "$api" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  assert_eq api "$(cat "$L/nested/file")"; [ ! -d "$api" ]; assert_exit 0 $? "the worktree goes: $(cat "$TMP/out")"
+  assert_eq two "$(cat "$L/vendor/up/old")"; assert_eq " M nested/file" "$(git -C "$L" status --porcelain)" "the submodule did not move"
+  # A clean checkout in the slice, made for a build: the work lands, the worktree stays.
+  _sub -C "$ui" submodule --quiet update --init 2>/dev/null || { _fail "submodule update"; return; }
+  _from "$L" land "$ui" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
+  assert_eq ui "$(cat "$L/old")"; assert_file_contains "kept the worktree: a submodule is checked out in it: vendor/up" "$TMP/out"; [ -d "$ui" ]; assert_exit 0 $?
+}
+test_work_in_a_submodule_of_a_slice_is_never_lost() {
+  _sub_repo lost || { _fail setup; return; }
+  local s how
+  for how in file edit move ignored; do
+    s=$(_from "$L" start "$how" 2>/dev/null) || { _fail "start $how"; return; }
+    echo "$how" > "$s/nested/file"
+    [ "$how" = file ] || _sub -C "$s" submodule --quiet update --init 2>/dev/null
+    case "$how" in
+      file) echo x > "$s/vendor/up/new.c" ;;
+      edit) echo x > "$s/vendor/up/old" ;;
+      move) echo x > "$s/vendor/up/old"; _commit "$s/vendor/up" ;;
+      ignored) _sub -C "$s" config submodule.vendor/up.ignore all; echo x > "$s/vendor/up/old"; _commit "$s/vendor/up" ;;   # Git hides the move then
+    esac
+    _from "$L" land "$s" > "$TMP/out" 2>&1; assert_exit 1 $? "$how: $(cat "$TMP/out")"
+    assert_file_contains "submodule" "$TMP/out" "$how"; assert_eq original "$(cat "$L/nested/file")" "$how: nothing applied"
+    _from "$L" drop "$s" > "$TMP/out" 2>&1; assert_file_contains "kept the worktree" "$TMP/out" "$how"; [ -d "$s/vendor/up" ]; assert_exit 0 $? "$how"
+  done
+  _sub -C "$L" config --unset submodule.vendor/up.ignore
+  # Checked out, stashed and taken out again: the folder is empty, the stash is in the worktree's Git folder.
+  s=$(_from "$L" start stash 2>/dev/null); echo stash > "$s/nested/file"; _sub -C "$s" submodule --quiet update --init 2>/dev/null
+  echo x > "$s/vendor/up/old"; _sub -C "$s/vendor/up" stash -q; _sub -C "$s" submodule --quiet deinit vendor/up; assert_eq "" "$(ls -A "$s/vendor/up")"
+  _from "$L" land "$s" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"; assert_file_contains "kept the worktree: it holds the repository of a submodule" "$TMP/out"
+  # A repository that nobody made a submodule is none, also when a gate has staged it with all files.
+  _slice_repo "$L/stray"; _from "$L" start other > "$TMP/out" 2>&1; assert_exit 1 $?; assert_file_contains "a nested repository cannot be copied into a slice: stray" "$TMP/out"
+  git -C "$L" add -A 2>/dev/null; _from "$L" start other > "$TMP/out" 2>&1; assert_exit 1 $?; assert_file_contains "a nested repository cannot be copied into a slice: stray" "$TMP/out"
+}
