@@ -183,6 +183,7 @@ test_a_walk_s_scope_can_go_on_in_the_next_line() {
   _scopes $'A|Build it\nB|x' '- "A: Build it"   # c' '- "B": x'
   _scopes $'A|#778 Split the store # and CI\nB|one #2\nC|' '  - "A: #778 Split the store # and CI"   # c' "  - 'B: one #2'" '  - "C"  # c'
   _scopes $'A|Build #123 and ⏎ ship #124" # c\nB|x ⏎ y\'' '  - "A: Build #123 and' '    ship #124" # c' "  - 'B: x" "   y'"
+  _scopes $'A|#123 fix the uploader ⏎ and test it" ⏎ # c\nB|say \\"no\\" ⏎ to \'it\'"' '  - "A:' '    #123 fix the uploader' '    and test it"' "      # c" '  - "B: say \"no\"' "    to 'it'\""
   _scopes $'A|- one ⏎ - two\nB|' "- A:" "  - one" "  - two" "- B"
 }
 
@@ -208,6 +209,9 @@ A,B|- A\n-\n- B
 A,B|  A: Build\n  "B: Ship
 A,B|- "A: Build\n  and ship\n- B
 T
+  # A quote over more lines: only a real closing quote closes it.
+  f="$(_plan wq "status: in-progress" "walks:" '  - "A: Build' '    and say \"yes\"' "  - B" 'walk-A: "PASS"' 'walk-B: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $?; assert_file_contains "<unreadable>" "$TMP/o"
+  f="$(_plan wr "status: in-progress" "walks:" '  - "A: Build' '    and say \"yes\""' "      # c" "  - B" 'walk-A: "PASS"' 'walk-B: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 0 $? "$(cat "$TMP/o")"
   f="$(_plan wp "status: in-progress" 'walks: [A, "C]' 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "a quote that never closes"; f="$(_plan wp "status: in-progress" "walks: [A, 'C']" 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > /dev/null 2>&1; assert_exit 0 $?
   assert_file_contains "<unreadable>" "$TMP/o"; f="$(_plan wo "status: in-progress" "walks: [A, A]" 'walk-A: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $?; assert_file_contains "<A twice>" "$TMP/o"
 }

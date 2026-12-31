@@ -110,8 +110,9 @@ test_a_closed_gate_is_not_refreshed() {
   _gate prepare; assert_exit 1 "$RC"; assert_contains "is closed: nothing to prepare" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $?
   _gate decide; assert_exit 0 "$RC"; assert_contains "closed already, and its result stands" "$OUT"; assert_contains "Next: segment" "$OUT"; assert_eq 0 "$("$KOJI/bin/koji-loop" get "$R" "gate-$(cat "$R/gate")" round)" "no retry is spent"
   # A gate that ended the run is closed too, and has no next segment.
-  _run_with "both|high|high|inherit|one|none"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge; _gate merge
-  printf '## Gate: g\n' > "$R/deferred-findings.md"; echo "BLOCKED (gate g: 1 unresolved HIGH)" > "$R/final-result"; _gate decide; assert_not_contains "Next: segment" "$OUT"
+  _run_with "both|high|high|inherit|one|none"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; echo '[]' > "$TMP/outside-findings"; _gate call outside; _gate merge
+  echo '[{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call codex cross; _gate merge; assert_contains "next: decide" "$OUT"
+  printf '## Gate: g\n' > "$R/deferred-findings.md"; echo "BLOCKED (gate g: 1 unresolved HIGH)" > "$R/final-result"; _gate decide; assert_exit 0 "$RC" "$OUT"; assert_not_contains "closed already" "$OUT"; assert_not_contains "Next: segment" "$OUT"
 }
 
 test_a_claim_that_a_dead_step_left_never_holds_the_gate() {
