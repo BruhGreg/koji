@@ -934,7 +934,8 @@ def cmd_consult(args):
                     failures[family] = "MALFORMED"
                     continue
                 answers[family] = json.loads(read(reply))
-                said[family] = {r["fingerprint"]: r["verdict"] for r in answers[family]}
+                # Two answers on one finding: the last one counts here, and that is never the WITHDRAW.
+                said[family] = {r["fingerprint"]: r["verdict"] for r in sorted(answers[family], key=lambda r: r["verdict"] != "WITHDRAW")}
         remaining = []
         for finding in findings:
             fp = "%s:%s:%s" % tuple(finding.get(k) for k in ("file", "line", "category"))

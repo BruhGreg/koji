@@ -171,13 +171,15 @@ T
 
 test_a_walk_s_scope_can_go_on_in_the_next_line() {
   local f t; t=$(printf '\t')
-  f="$(_plan wl "status: pending" "walks:" "  A: Parts 1–4, see" "    https://example.org/docs   # a comment" '  B: "Parts 5–7: the # rest,' '    #124 and CI" # Skip tests on macOS' "  C: >" "    - Part 8 of #124 and rollback" "    # Part 9" "" "  # a comment" "  - D" "next-step: x")"
-  assert_eq "$(printf 'A%sParts 1–4, see https://example.org/docs\nB%sParts 5–7: the # rest, #124 and CI\nC%s- Part 8 of #124 and rollback # Part 9\nD%s' "$t" "$t" "$t" "$t")" "$("$PR" --walks "$f")"
-  f="$(_plan wm "status: pending" "walks:" "- A: one" "    note: two" "- B")"; assert_eq "$(printf 'A%sone note: two\nB%s' "$t" "$t")" "$("$PR" --walks "$f")"
-  f="$(_plan wq "status: pending" "walks:" "  A:   # the first" '    "Build the cache, fix #123' '    and its #124 invalidation"   # soon' "  B:" '    - "the # sign"  # a comment' "    - it's done # a comment" "    - 'owner''s #42 and rollback' # x" '    - "a \" #43' '      #44 b"' "  C: one 'two # three' four # five")"
-  assert_eq "$(printf 'A%sBuild the cache, fix #123 and its #124 invalidation\nB%s- "the # sign" - it'"'"'s done - '"'owner''s #42 and rollback'"' - "a \\" #43 #44 b"\nC%sone '"'two # three'"' four' "$t" "$t" "$t")" "$("$PR" --walks "$f")"
-  f="$(_plan wr "status: pending" "walks:" "  A:" '    - "first line' '      #2 of it" # c' "    # Skip tests on macOS" "    - last # c" "  B:" "    - >" "      Fix #123 and add rollback" "      # not a comment" "    # a comment" "    - x # c" "  C: done")"
-  assert_eq "$(printf 'A%s- "first line #2 of it" - last\nB%s- > Fix #123 and add rollback # not a comment - x\nC%sdone' "$t" "$t" "$t")" "$("$PR" --walks "$f")"
+  _scopes() { local want="$1"; shift; f="$(_plan wl "status: pending" "walks:" "$@" "next-step: x")"; assert_eq "$(printf '%s' "$want" | tr '|' "$t")" "$("$PR" --walks "$f")"; }
+  # One line is a value.
+  _scopes $'A|Parts 1–4\nB|the # rest, it\'s\nC|a "b"\nD|"x" and y\nE|\nF|"open' '  A: Parts 1–4   # c' "  B: 'the # rest, it''s'  # c" '  C: "a \"b\""' '  D: "x" and y' "  E:   # c" '  F: "open'
+  # More lines are kept as they are written: no word goes, and a comment still looks like one.
+  _scopes $'A|Parts 1–4, see ⏎ https://example.org/docs   # c\nB|"Parts 5–7: ⏎ #124 and CI" # c\nC|> ⏎ - Part 8 of #124 ⏎ # Part 9\nD|' "  A: Parts 1–4, see" "    https://example.org/docs   # c" '  B: "Parts 5–7:' '    #124 and CI" # c' "  C: >" "    - Part 8 of #124" "" "    # Part 9" "  # a comment" "  - D"
+  _scopes $'A|"#123": add rollback ⏎ - \'owner\'\'s #42\' ⏎ note: x\nB|' "  - A:" '      "#123": add rollback' "      - 'owner''s #42'" "      note: x" "  - B"
+  # A list right below the name, no deeper: YAML allows it.
+  _scopes $'API|- Build the API ⏎ - Write unit ⏎ tests\nUI|- Draw' "  API:" "  - Build the API" "  - Write unit" "    tests" "  UI:   # c" "  - Draw"
+  _scopes $'A|- one ⏎ - two\nB|' "- A:" "  - one" "  - two" "- B"
 }
 
 test_a_doubled_quote_in_a_single_quoted_value_is_one_quote() {
@@ -200,6 +202,7 @@ A,A|  - A: Build\n  - A: Ship
 A,B|  A: Build\n  words\n  B: Ship
 A,B|- A\n-\n- B
 T
+  f="$(_plan wp "status: in-progress" 'walks: [A, "C]' 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "a quote that never closes"; f="$(_plan wp "status: in-progress" "walks: [A, 'C']" 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > /dev/null 2>&1; assert_exit 0 $?
   assert_file_contains "<unreadable>" "$TMP/o"; f="$(_plan wo "status: in-progress" "walks: [A, A]" 'walk-A: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $?; assert_file_contains "<A twice>" "$TMP/o"
 }
 

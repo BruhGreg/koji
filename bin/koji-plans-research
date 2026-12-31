@@ -126,46 +126,38 @@ _fm_put() {
 
 # The walks a plan lists under `walks:` in its frontmatter, one `<id>\t<scope>`
 # line each: an inline list (`walks: [A, B]`), a block list (`- A`) or a map
-# (`A: Parts 1-4`). The scope is empty for a list. A line that starts deeper than the name of
-# its entry goes on with the scope, also when it holds a colon or starts with a dash. So each line of
-# the list is an entry, more of a scope, or neither: with `strict` that is a line `<unreadable>`,
-# and a second walk of one name is `<A twice>`. No walk is ever left out in silence.
+# (`A: Parts 1-4`). The scope is empty for a list. A scope of one line is a value, without its quotes
+# or its comment. One that goes on in lines that start deeper than its name (or in a list right below
+# the name) is kept as it is written, with ` ⏎ ` between its lines: no reader of YAML that could drop a word.
+# So each line under `walks:` is an entry, more of a scope, or neither: with `strict` that is a line
+# `<unreadable>`, and a second walk of one name is `<A twice>`. No walk is left out in silence.
 _fm_walks_scoped() {
   local file="$1"
   [ -f "$file" ] || return 0
   awk -v strict="${2:-}" '
     function put(x, s) { print x "\t" s; if (strict && (x in had)) print "<" x " twice>"; had[x] = 1 }
     function bad() { if (strict) print "<unreadable>" }
-    function unq(r,   i, n, c, x, s) {   # the text up to the closing quote oq, which it clears. A # inside is data
-      n = length(r); s = ""   # YAML quoting: a doubled quote in single quotes, backslash-quote and double backslash in double quotes
-      for (i = 1; i <= n; i++) {
-        c = substr(r, i, 1); x = substr(r, i + 1, 1)
-        if ((oq == "\047" && c == oq && x == oq) || (oq == "\"" && c == "\\" && (x == "\"" || x == "\\"))) { s = s x; i++; continue }
-        if (c == oq) { oq = ""; break }
-        s = s c
+    function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    function value(s,   q, i, n, c, x, v) {   # characters are compared, never matched: awk can hold half of a letter there, and stops on a pattern
+      q = substr(s, 1, 1)
+      if (q == "#") return ""
+      if (q != "\"" && q != "\047") { sub(/[[:space:]]+#.*$/, "", s); return s }
+      n = length(s); v = ""   # YAML quoting: a doubled quote in single quotes, backslash-quote and double backslash in double quotes
+      for (i = 2; i <= n; i++) {
+        c = substr(s, i, 1); x = substr(s, i + 1, 1)
+        if ((q == "\047" && c == q && x == q) || (q == "\"" && c == "\\" && (x == "\"" || x == "\\"))) { v = v x; i++; continue }
+        if (c == q) return (substr(s, i + 1) ~ /^[[:space:]]*(#.*)?$/) ? v : s
+        v = v c
       }
       return s
     }
-    function plain(t,   i, n, c, p) {   # without its comment. A # inside quotes is no comment; a quote opens only after a blank or a bracket
-      n = length(t); p = " "   # q, an open quote, lives on into the next line. One character is compared, never matched: awk can hold half of a letter there, and stops on a pattern
-      for (i = 1; i <= n; i++) {
-        c = substr(t, i, 1)
-        if (q != "") {
-          if ((q == "\"" && c == "\\") || (q == "\047" && c == q && substr(t, i + 1, 1) == q)) i++
-          else if (c == q) q = ""
-        }
-        else if (c == "#" && index(" \t", p)) return substr(t, 1, i - 1)
-        else if (index("\"\047", c) && index(" \t[{,(", p)) q = c
-        p = c
-      }
-      return t
+    function flush() { if (id != "") put(id, more ? sc : trim(value(sc))); id = "" }
+    function name(x, whole,   y) {   # an id without its quotes. A quote of its own has to close
+      y = x; gsub(/^["\047]|["\047]$/, "", y)
+      if (y !~ /^[A-Za-z0-9_-]+$/) { bad(); return "" }
+      if (whole && x != y && x != "\"" y "\"" && x != "\047" y "\047") bad()
+      return y
     }
-    function first(s) {   # where a scope starts, behind its name or below it
-      block = s ~ /^[>|]/; bi = ind; q = ""
-      if (s !~ /^["\047]/) return plain(s)
-      oq = substr(s, 1, 1); return unq(substr(s, 2))
-    }
-    function flush() { if (id != "") put(id, sc); id = "" }
     END { flush() }
     { sub(/\r$/, "") }
     NR == 1 { if ($0 != "---") exit 0; in_fm = 1; next }
@@ -174,45 +166,33 @@ _fm_walks_scoped() {
     in_fm && in_w {
       match($0, /^[[:space:]]*/); d = RLENGTH
       if (d == length($0)) next
-      if (block && d <= bi) block = 0
-      text = entry && colon && d > ind && (oq != "" || q != "" || block)   # a line of quoted text, or of a block of text: a # is data
-      if (!text && substr($0, d + 1, 1) == "#") next
-      if (entry && colon && d > ind) {
-        t = substr($0, d + 1)
-        if (oq != "") t = unq(t); else if (!block) {
-          t = (sc == "" ? first(t) : plain(t))
-          if (q == "" && t ~ /[-:][[:space:]]+[>|][-+0-9]*[[:space:]]*$/) { block = 1; bi = d }   # a bullet or a key with a block of text
-        }
-        sub(/[[:space:]]+$/, "", t)
-        sc = (sc == "" || sc ~ /^[>|][-+]?$/) ? t : sc " " t
+      dash = $0 ~ /^[[:space:]]*-([[:space:]]|$)/
+      if (colon && d == ind && dash && !more && value(sc) == "") { seq = 1; sc = "" }
+      if (colon && (d > ind || (seq && d == ind && dash))) {
+        sc = (sc == "" ? "" : sc " ⏎ ") trim($0); more = 1
         next
       }
+      if (substr($0, d + 1, 1) == "#") next
       if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
-        flush(); entry = 1; ind = d; oq = ""; colon = 0
-        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = substr($0, RLENGTH + 1) } else { line = $0 }
-        sub(/^[[:space:]]+/, "", line)
-        sc = ""
+        flush(); ind = d; colon = 0; more = 0; seq = 0; sc = ""
+        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = substr($0, RLENGTH + 1) } else { line = trim($0) }
         if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
-          colon = 1; sc = substr(line, RLENGTH + 1); line = substr(line, 1, RLENGTH - 1)
-          sub(/^[[:space:]]+/, "", sc)
-          sc = first(sc)
+          colon = 1; sc = trim(substr(line, RLENGTH + 1)); line = substr(line, 1, RLENGTH - 1)
         } else { sub(/[[:space:]]+#.*$/, "", line) }
-        gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc)
-        if (line ~ /^[A-Za-z0-9_-]+$/) id = line; else bad()
+        id = name(trim(line), !colon)
         next
       }
       if ($0 ~ /^-/ || d > 0) { bad(); next }
       in_w = 0
     }
     in_fm && /^walks[[:space:]]*:/ {
-      rest = $0; sub(/^walks[[:space:]]*:/, "", rest); sub(/[[:space:]]+#.*$/, "", rest); sub(/^[[:space:]]+/, "", rest)
+      rest = $0; sub(/^walks[[:space:]]*:/, "", rest); sub(/[[:space:]]+#.*$/, "", rest); rest = trim(rest)
       if (rest ~ /^\[/) {
-        if (rest !~ /\][[:space:]]*$/) bad()
-        gsub(/^\[|\][[:space:]]*$/, "", rest)
+        if (rest !~ /\]$/) bad()
+        gsub(/^\[|\]$/, "", rest)
         n = split(rest, a, ",")
-        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) put(x, ""); else if (i < n || a[i] ~ /[^[:space:]]/) bad() }
-      } else if (rest == "") { in_w = 1 } else bad()
+        for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] == "" && i == n) continue; x = name(a[i], 1); if (x != "") put(x, "") }
+      } else if (rest == "") { in_w = 1; colon = 0 } else bad()
     }
   ' "$file" 2>/dev/null
 }

@@ -367,7 +367,8 @@ _settle() {
   case "$B:$STATE" in
     # The lock gate is final: never a substitute, and no lock without its verdict.
     *+lock-gate:OK) _put "$SLOT.raw" "$SLOT" ;;
-    *+lock-gate:EMPTY) _disagree "the outside voice returned no VERDICT at the lock gate" ;;
+    *+lock-gate:EMPTY)   # its words stay for the drafter and for Open notes, under koji's own vote
+      { cat "$SLOT.raw"; printf '\n\nVERDICT: DISAGREE: the outside voice returned no VERDICT at the lock gate\n'; } > "$SLOT.voted" && _put "$SLOT.voted" "$SLOT" ;;
     *+lock-gate:QUOTA) _gate_quota ;;
     *+lock-gate:*) _disagree "outside voice $STATE at the lock gate" ;;
     # A step stopped after it wrote one of these records: only the slot is left to do.

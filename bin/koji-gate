@@ -413,6 +413,7 @@ _calls
 step_receipt() { "$KB"/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" "$@" || exit 1; }
 
 step_refresh() {
+  ! "$KB"/koji-slices closed "$RUN_DIR" "$gate_id" || { echo "ERROR: the gate '$gate_name' is closed: nothing to refresh. New work needs a gate of its own." >&2; exit 1; }
   case "$(head -n1 "$REC")" in claude+codex-*) echo "A confirm reads the prompt that the lead read: nothing to refresh."; exit 0 ;; esac
   "$KB"/koji-tree-snapshot same "$TREE_REC" && "$KB"/koji-extra-paths same "$RUN_DIR/gate-$gate_id" "$attempt" \
     || { echo "ERROR: the files are not the frozen ones any more — run prepare again, then the checks" >&2; exit 1; }
@@ -435,7 +436,7 @@ _ran_on() { local E; [ ! -e "$X.critic" ] || sed -n 's/^koji-used: //p' "$X.out.
 _critic_call() {   # <'' | --collect> <leg> <kind>
   local LEG="$2" KIND="$3" NAME="$2 ${3:-review}" ARGS="\"$RUN_DIR\" $2${3:+ $3}" E RC
   _claim; _refused "the $NAME"
-  ! _ended "$LEG" "$KIND" || { _ran_on; return; }
+  if E=$(_ended "$LEG" "$KIND"); then _ran_on; echo "$E"; return; fi   # the last line says what is next
   if [ ! -e "$X.critic-failed" ]; then
     if [ ! -e "$X.out.exit" ]; then
       [ -z "$1" ] || { echo "Gate $gate_name: the $NAME has no reply. This sends it: \"$KB/koji-gate\" call $ARGS"; return; }

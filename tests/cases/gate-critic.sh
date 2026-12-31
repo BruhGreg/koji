@@ -51,7 +51,7 @@ test_agy_makes_every_lead_call_of_a_gate() {
   assert_contains "$G-claude.out" "$OUT"; assert_contains "$S-claude.json.tmp" "$OUT"; assert_contains "koji-gate\" reply \"$R\" claude" "$OUT"; assert_contains "agy high claude-opus-5-5" "$OUT" "who answered"; sed -i.bak 's,^name=.*,name=API / UI,' "$R/gate-$(cat "$R/gate").segment"; _gate call claude; assert_contains "Gate API / UI: the claude review ran on: agy high" "$OUT"; mv "$R/gate-$(cat "$R/gate").segment.bak" "$R/gate-$(cat "$R/gate").segment"
   assert_contains "--setup $R/duet-setup" "$(cat "$TMP/lead-calls")"; assert_file_contains "Do it." "$TMP/lead-prompt"; assert_file_contains "$(awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;exit}' "$KOJI/references/reviewer-backend.md")" "$TMP/lead-prompt" "the read-only clause"
   _gate call claude; assert_contains "$G-claude.out" "$OUT"; assert_eq 1 "$(_sent)" "again: the reply that is there"
-  _gate collect claude; assert_exit 0 "$RC"; assert_eq 1 "$(_sent)"
+  _gate collect claude; assert_exit 0 "$RC"; assert_eq 1 "$(_sent)"; assert_contains "ran on: agy high" "$OUT"; assert_contains "reply \"$R\" claude" "$(printf '%s\n' "$OUT" | tail -n1)" "the last line is the next step"
   _gate call outside; assert_contains OK "$OUT"; _gate merge; assert_contains "the claude review has its reply in $G-claude.out" "$OUT" "nobody published it"; assert_not_contains "run it again" "$OUT"
   _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; assert_eq 1 "$(_sent)"
   # The cross leg and the consult go the same way.
@@ -102,6 +102,11 @@ test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; printf '0 [{}]\n0 []\n' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude
   _gate call claude; assert_eq 2 "$(_sent)"; assert_file_contains "re-output ONLY the array" "$TMP/lead-prompt"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; _gate call claude; _gate reply claude; _gate call claude; _gate reply claude; assert_contains "malformed twice — unavailable" "$OUT"
+}
+
+test_a_closed_gate_is_not_refreshed() {
+  _run_with "both|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge; _gate decide; assert_contains PASS "$OUT"
+  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_exit 1 "$RC"; assert_contains "is closed: nothing to refresh" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $? "its review stays"
 }
 
 test_a_claim_that_a_dead_step_left_never_holds_the_gate() {

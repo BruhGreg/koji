@@ -120,7 +120,7 @@ test_the_gate_s_own_failures_never_lock() {
   for how in ERROR TIMEOUT EMPTY; do
     _new claude-then-codex; _step prepare; _lead 1 AGREE; _step check; _ans main $how; _send main; _step check
     assert_contains "No consensus" "$OUT" "$how"; assert_file_contains "VERDICT: DISAGREE" "$R/round-1-critique.md"
-    [ $how = EMPTY ] || assert_file_contains "outside voice $how at the lock gate" "$R/round-1-critique.md"
+    if [ $how = EMPTY ]; then assert_file_contains "a critique with no vote" "$R/round-1-critique.md"; else assert_file_contains "outside voice $how at the lock gate" "$R/round-1-critique.md"; fi
     assert_eq claude+lock-gate "$(_rec)" "never a substitute"
   done
 }

@@ -1335,7 +1335,7 @@ test_a_high_goes_only_when_every_family_in_agreed_by_withdrew_it() {
     '{"severity":"high","file":"a.txt","line":4,"category":"io","description":"io at 4","agreed_by":[]}' > "$TMP/run/findings-g1-attempt-0.json"
   local w='"verdict":"WITHDRAW","guidance":""'
   printf '[{"fingerprint":"a.txt:1:bug",%s},{"fingerprint":"a.txt:3:leak",%s},{"fingerprint":"a.txt:4:io",%s}]' "$w" "$w" "$w" > "$(_g consult-agy.json)"
-  printf '[{"fingerprint":"a.txt:1:bug","verdict":"RECONFIRM","guidance":"guard it"}]' > "$(_g consult-codex.json)"
+  printf '[{"fingerprint":"a.txt:1:bug","verdict":"RECONFIRM","guidance":"guard it"},{"fingerprint":"a.txt:1:bug",%s}]' "$w" > "$(_g consult-codex.json)"   # both answers: it stands
   printf '[{"fingerprint":"a.txt:2:race",%s}]' "$w" > "$(_g consult-claude.json)"
   _run "$TMP/after.sh" attempt=0
   assert_file_contains "withdrawn by claude: a.txt:2:race" "$TMP/out"
