@@ -39,7 +39,7 @@ total() {
 if [ "$1" = total ]; then total; exit 0; fi
 
 TAGGED=$("$DS" --scan-tagged) || { echo "koji-loko: cannot read the tagged documents — leave the list as it is" >&2; exit 1; }
-PLANS=$("$PR" --filter active-plan 2>/dev/null) || { echo "koji-loko: cannot read the plans — leave the list as it is" >&2; exit 1; }
+PLANS=$("$PR" --filter open-plan 2>/dev/null) || { echo "koji-loko: cannot read the plans — leave the list as it is" >&2; exit 1; }
 if [ -z "$LISTED$TAGGED$PLANS" ]; then
   [ -z "$(git -C "$PROJECT_ROOT" ls-files -- '*.md' 2>/dev/null | head -n 1)" ] ||
     echo "Note: no docs are tagged with \`covers:\` yet. Run \`/inspect-doc-drift\` to tag docs, so /wrap can suggest context for the next session."

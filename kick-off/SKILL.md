@@ -183,9 +183,9 @@ UNCOMMITTED=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
 echo "Branch: $CURRENT_BRANCH"
 echo "Uncommitted changes: $UNCOMMITTED"
 
-for filter in active-plan active-research invalid; do
+for filter in open-plan active-research invalid; do
   case "$filter" in
-    active-plan) label="Active plans" ;;
+    open-plan) label="Active plans" ;;
     active-research) label="Active research" ;;
     invalid) label="Frontmatter warnings" ;;
   esac
@@ -198,7 +198,8 @@ for filter in active-plan active-research invalid; do
     fi
     printf '%s: %s\n' "$label" "$count"
     [ "$count" = 0 ] || printf '%s\n' "$records"
-    if [ "$filter" = active-plan ] && [ "$count" != 0 ]; then
+    if [ "$filter" = open-plan ]; then
+      "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --waiting
       "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --check-bases
     fi
   else
@@ -207,7 +208,7 @@ for filter in active-plan active-research invalid; do
 done
 ```
 
-Include the branch, uncommitted changes and any printed plan warnings in the brief. Respect optional `branch:` and `base:` fields. Never switch branches automatically.
+Include the branch, uncommitted changes and any printed plan warnings in the brief. A plan that `waits only for` checks is built and passed: show its line, and never load its file. Respect optional `branch:` and `base:` fields. Never switch branches automatically.
 
 Use the printed records in the brief. The seven tab-separated fields are `path\tkind\tstatus\tstatus_source\torigin\ttarget\tnext_step`.
 
@@ -232,7 +233,7 @@ Record each loaded plan's size as `plan:<project-relative path>`. Step 2c can th
 source "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-source koji-detect
 while IFS=$'\t' read -r ap_path ap_rest; do
   [ -f "$PROJECT_ROOT/$ap_path" ] && printf 'plan:%s %s\n' "$ap_path" "$(wc -c < "$PROJECT_ROOT/$ap_path" | tr -d ' ')" >> "$SESSION_DIR/context-sizes"
-done <<< "$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter active-plan 2>/dev/null || true)"
+done <<< "$("${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --filter open-plan 2>/dev/null || true)"
 ```
 
 `<slug>` = `basename "$p_path" .md`. Skip silently when count is `0` (nothing to do) or `> 2` (the user should curate via `## Load on Kick-Off` directly; auto-loading 3+ plans inflates kick-off context unpredictably).
@@ -243,7 +244,7 @@ At ≤ 2 active plans, "active" ≈ "relevant" — load it. This catches the cas
 
 If the "Notes for Next Session" from step 2 mentions specific files, directories, plans, or modules:
 
-1. List `$PLANS_DIR` and `$RESEARCH_DIR` — read any plan/research file whose filename matches keywords from the note
+1. List `$PLANS_DIR` and `$RESEARCH_DIR` — read any plan/research file whose filename matches keywords from the note (not a plan that only waits for checks)
 2. Grep `$DOCS_PATH/$ARCHIVE_DIR/` for archived sessions matching the focus topic — read the top 2 matches (headers + summary only, not full entries)
 3. If the note mentions specific file paths, read them if they exist and are <200 lines
 

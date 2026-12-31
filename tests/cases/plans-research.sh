@@ -345,3 +345,27 @@ test_review_regressions_strict_frontmatter_and_walks() {
   "$KOJI/bin/koji-py" -c 'import sys; b=open(sys.argv[1],"rb").read(); assert b"\r\n" in b and b"claude@abc123" in b' "$f" \
     && _ok || _fail "CRLF lost in --add-author-family"
 }
+
+test_a_plan_that_only_waits_for_checks_is_not_open_work() {
+  local open waiting
+  rm -f "$PLANS_DIR"/*.md
+  _plan w-walks "status: in-progress" "walks: [A, B]" 'walk-A: "PASS 2026-12-30"' 'walk-B: "PASS-WITH-NOTES 2026-12-31"' "pending-checks: [phone, windows]" 'check-phone: "PASS 2026-12-31"' "next-step: ask for a Windows run" > /dev/null
+  _plan w-plain "status: pending" "implemented: 2026-12-31" 'final-review: "PASS after 1 fix round(s)"' "pending-checks:" "  - try it on a real phone" > /dev/null
+  _plan o-walk "status: in-progress" "walks: [A, B]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
+  _plan o-reject "status: pending" "implemented: 2026-12-31" "final-review: REJECT" "pending-checks: [phone]" > /dev/null
+  _plan o-passing "status: pending" "implemented: 2026-12-31" "final-review: PASSING-SOON" "pending-checks: [phone]" > /dev/null
+  _plan o-review "status: pending" "implemented: 2026-12-31" "final-review: PASS" "pending: review" "pending-checks: [phone]" > /dev/null
+  _plan o-new "status: pending" "pending-checks: [phone]" > /dev/null
+  _plan o-cleared "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" 'check-phone: "PASS 2026-12-31"' > /dev/null
+  _plan o-broken "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone" > /dev/null
+  _plan o-twice "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" "pending-checks: [a]" > /dev/null
+  open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
+  assert_eq "o-broken.md o-cleared.md o-new.md o-passing.md o-reject.md o-review.md o-twice.md o-walk.md " "$open"
+  assert_eq 10 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 8 "$("$PR" --count open-plan)"
+  assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
+  waiting=$("$PR" --waiting); assert_exit 0 $?
+  assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"
+  assert_contains ".koji/plans/w-plain.md waits only for: try it on a real phone" "$waiting"
+  assert_eq 3 "$(printf '%s\n' "$waiting" | wc -l | tr -d ' ')"; assert_contains "--clear-check" "$(printf '%s\n' "$waiting" | tail -n 1)"
+  rm "$PLANS_DIR"/w-*.md; assert_eq "" "$("$PR" --waiting)" "nothing waits: silent"
+}

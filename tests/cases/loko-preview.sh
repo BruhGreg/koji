@@ -245,6 +245,10 @@ test_loko_preview_matches_the_small_active_plan_set() {
       assert_contains "Total added bytes $plan_bytes (warning budget 0, working docs $plan_bytes)." "$out" "$n active plans"
     fi
   done
+  # A plan that only waits for checks is none of the two that kick-off loads.
+  printf -- '---\nstatus: in-progress\nwalks: [A]\nwalk-A: "PASS 2026-12-30"\npending-checks: [phone]\n---\nplan\n' > "$PREVIEW_REPO/notes/plans/plan-3.md"
+  out=$(printf '%s\n' notes/plans/plan-1.md notes/plans/plan-3.md | _doc_status --loko-preview)
+  assert_contains $'notes/plans/plan-1.md\t0\tworking-doc\tauto-loaded' "$out"; assert_not_contains $'notes/plans/plan-3.md\t0' "$out"
 }
 
 test_loko_shared_documents_keep_leading_parent_components() {

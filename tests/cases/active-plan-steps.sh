@@ -38,6 +38,7 @@ test_active_plan_records_and_evidence_are_visible() {
   printf -- '---\nstatus: in-progress\norigin-session: "2026\t12"\ntarget: "Check\tfixtures"\nnext-step: "Run\ttests"\n---\n' > "$plans/committed.md"
   printf '# untouched\n' > "$plans/quiet[1].md"
   printf '# subject only\n' > "$plans/subject.md"
+  printf -- '---\nstatus: in-progress\nwalks: [A]\nwalk-A: "PASS 2026-12-30"\npending-checks: [phone]\n---\n' > "$plans/built.md"
   printf -- '---\nstatus: unvalidated\nnext-step: "Check the logs"\n---\n' > "$research/idea.md"
   printf -- '---\nstatus: "wrong\tvalue"\n---\n' > "$research/invalid.md"
   printf 'docs/plans/ignored.md\n' > "$repo/.gitignore"
@@ -53,7 +54,7 @@ test_active_plan_records_and_evidence_are_visible() {
   printf '# untracked with spaces\n' > "$plans/first action.md"
   printf '# ignored\n' > "$plans/ignored.md"
   cp -R "$repo/docs" "$TMP/original"
-  _cut kick-off 'for filter in active-plan' "$kickoff" &&
+  _cut kick-off 'for filter in open-plan' "$kickoff" &&
     _cut wrap 'ACTIVE_PLANS=$(' "$wrap" || { _fail "extract plan blocks"; return; }
 
   for shell in "${SHELLS[@]}"; do
@@ -62,13 +63,14 @@ test_active_plan_records_and_evidence_are_visible() {
       continue
     fi
     _require_line 'Active plans: 6' "$out"
+    _require_line 'docs/plans/built.md waits only for: phone' "$out"
     _require_line 'Active research: 1' "$out"
     _require_line 'Frontmatter warnings: 1' "$out"
     _require_line $'docs/plans/committed.md\tplan\tin-progress\texplicit\t2026 12\tCheck fixtures\tRun tests' "$out"
     _require_line $'docs/plans/first action.md\tplan\tpending\tinferred\t-\t-\t-' "$out"
     _require_line $'docs/research/idea.md\tresearch\tunvalidated\texplicit\t-\t-\tCheck the logs' "$out"
     _require_line $'docs/research/invalid.md\tresearch\twrong value\tinvalid\t-\t-\t-' "$out"
-    assert_eq '8:0' "$(awk -F '\t' '/^docs\// { n++; if (NF != 7) bad++ } END { printf "%d:%d", n, bad }' "$out")" "$shell field counts"
+    assert_eq '8:0' "$(awk -F '\t' '/^docs\// && !/ waits only for: / { n++; if (NF != 7) bad++ } END { printf "%d:%d", n, bad }' "$out")" "$shell field counts"
 
     if ! (cd "$repo/subdir" && "$shell" "$wrap") > "$out"; then
       _fail "wrap block failed in $shell"
@@ -77,6 +79,7 @@ test_active_plan_records_and_evidence_are_visible() {
     _require_line $'Plan path\tRecorded step\tTouched\tSlug in session subject' "$out"
     _require_line $'docs/plans/committed.md\tRun tests\tyes\tno' "$out"
     _require_line $'docs/plans/subject.md\t-\tno\tyes' "$out"
+    _require_line $'docs/plans/built.md\t-\tno\tno' "$out"
     _require_line $'docs/plans/first action.md\t-\tyes\tno' "$out"
     _require_line $'docs/plans/quiet[1].md\t-\tno\tno' "$out"
     _require_line $'docs/plans/quiet1.md\t-\tyes\tno' "$out"
@@ -102,7 +105,7 @@ test_active_plan_branch_and_base_warnings_do_not_change_the_checkout() {
   printf -- '---\nbranch: skip\nstatus: completed\n---\n' > "$repo/docs/plans/done.md"
   printf -- '---\nbranch: skip\n---\n' > "$repo/docs/research/idea.md"
   printf -- '---\nbase: --help\n---\n' > "$repo/docs/plans/bad.md"
-  _cut kick-off 'for filter in active-plan' "$kickoff" || { _fail 'extract kickoff'; return; }
+  _cut kick-off 'for filter in open-plan' "$kickoff" || { _fail 'extract kickoff'; return; }
   for shell in "${SHELLS[@]}"; do
     out=$(cd "$repo/subdir" && "$shell" "$kickoff") || { _fail "kickoff in $shell"; continue; }
     assert_contains 'old plan.md names missing local branch gone' "$out"

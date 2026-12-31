@@ -359,7 +359,7 @@ loko_preview() {
   listed=$(list_loko_bullets | extract_loko_paths)
   helper="$(dirname "$0")/koji-plans-research"
   [ -x "$helper" ] || helper="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-plans-research"
-  active=$("$helper" --filter active-plan | cut -f1 | normalize_loko_paths)
+  active=$("$helper" --filter open-plan | cut -f1 | normalize_loko_paths)
   plans=$(printf '%s\n' "$active" | grep -c . || true)
   if [ "$plans" -gt 2 ]; then active=; fi
   stale_action=$(read_docs_key stale_action || true)

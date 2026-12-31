@@ -21,6 +21,7 @@ _project() {   # one listed, one changed, one quiet tagged document, three plans
   _doc notes/plans/open.md '---\nstatus: in-progress\n---\n# Open\n'
   _doc notes/plans/next.md '---\nstatus: pending\n---\n# Next\n'
   _doc notes/plans/third.md '---\nstatus: pending\n---\n# Third\n'
+  _doc notes/plans/built.md '---\nstatus: in-progress\nwalks: [A]\nwalk-A: "PASS 2026-12-30"\npending-checks: [phone]\n---\n# Built\n'
   _doc notes/plans/done.md '---\nstatus: completed\n---\n# Done\n'
   printf '## Load on Kick-Off\n<!--\n- notes/example.md\n-->\n- [API](/notes/./api.md) <!-- pin -->\n- notes/temp.md\n- ./notes/plans/done.md\n- notes/plans/open.md\n- notes/gone.md\n\n## Session: one\n' > "$LOG"
   G add -A; G commit -qm start
@@ -38,6 +39,7 @@ test_facts_show_the_list_and_each_reason_to_add() {
   assert_contains "missing" "$(_row notes/gone.md)"; assert_file_not_contains "example.md" "$TMP/out"
   assert_eq "$(printf 'notes/ui.md\t%s\tcovers 1 changed file(s)\t' "$(wc -c < "$P/notes/ui.md" | tr -d ' ')")stale" "$(_row notes/ui.md | sed 's/fresh$/stale/')" "a changed file is a reason"
   assert_contains "active plan (pending)" "$(_row notes/plans/next.md)"; assert_eq 1 "$(grep -c 'notes/plans/open.md' "$TMP/out")" "a listed plan is no candidate"
+  assert_file_not_contains "built.md" "$TMP/out" "a plan that only waits for checks is no reason"
   assert_eq "$(printf 'notes/db.md\tThe database')" "$(_row notes/db.md)" "a comment-only edit is no reason, the document is still named"
   assert_file_not_contains "notes/none.md" "$TMP/out" "covers: none stays out"
   local n; n=$(( $(wc -c < "$P/notes/api.md") + $(wc -c < "$P/notes/temp.md") ))

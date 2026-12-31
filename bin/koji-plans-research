@@ -369,6 +369,20 @@ _walks_all_pass() {
   [ "$any" = 1 ]
 }
 
+# 0 when the plan's work is done and passed, and only open checks (a person, a device) keep it
+# active: every walk passed or, in a plan without walks, what /duet-impl records when `completed`
+# is refused. Checks that cannot be read are no reason to call it done.
+_waits_only() {
+  local file="$1" open
+  _has_fm "$file" || return 1
+  if [ -n "$(_fm_walks "$file")" ]; then _walks_all_pass "$file" || return 1
+  else
+    [ -n "$(_fm_get "$file" implemented)" ] && [ -z "$(_fm_get "$file" pending)" ] || return 1
+    case "$(_fm_get "$file" final-review)" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
+  fi
+  open=$(_fm_strict_checks "$file") && [ -n "$open" ] && ! printf '%s\n' "$open" | grep -qE '^<(malformed|empty)[a-z-]*>$'
+}
+
 # Valid-status check: returns 0 if $2 is a valid status for kind $1.
 _status_valid() {
   local kind="$1" status="$2"
@@ -724,14 +738,29 @@ _filter_records() {
       ;;
     *)
       printf 'ERROR: unknown filter: %s\n' "$1" >&2
-      printf '  valid: active-plan | active-research | active | invalid\n' >&2
+      printf '  valid: active-plan | open-plan | active-research | active | invalid\n' >&2
       return 2
       ;;
   esac
 }
 
 cmd_filter() {
-  cmd_list | _filter_records "$1"
+  local record
+  if [ "$1" != open-plan ]; then cmd_list | _filter_records "$1"; return; fi
+  cmd_list | _filter_records active-plan | while IFS= read -r record; do
+    _waits_only "$PROJECT_ROOT/${record%%$'\t'*}" || printf '%s\n' "$record"
+  done
+}
+
+# --waiting: the active plans that open-plan leaves out, each with what it waits for.
+cmd_waiting() {
+  local lines
+  lines=$(cmd_list | _filter_records active-plan | while IFS=$'\t' read -r rel kind status source origin target step; do
+    _waits_only "$PROJECT_ROOT/$rel" || continue
+    printf '%s waits only for: %s%s\n' "$rel" "$(_fm_strict_checks "$PROJECT_ROOT/$rel" | paste -sd, - | sed 's/,/, /g')" \
+      "$([ "$step" = - ] || printf ' — next: %s' "$step")"
+  done)
+  [ -z "$lines" ] || printf '%s\nWhen a check has passed: koji-plans-research --clear-check <plan> <check> (a check that is a sentence: take it out of pending-checks by hand).\n' "$lines"
 }
 
 cmd_count() {
@@ -1035,12 +1064,15 @@ case "${1:-}" in
   --check-bases)
     cmd_check_bases
     ;;
+  --waiting)
+    cmd_waiting
+    ;;
   --filter)
-    [ $# -ge 2 ] || { echo "ERROR: --filter requires a name (active-plan|active-research|active|invalid)" >&2; exit 1; }
+    [ $# -ge 2 ] || { echo "ERROR: --filter requires a name (active-plan|open-plan|active-research|active|invalid)" >&2; exit 1; }
     cmd_filter "$2"
     ;;
   --count)
-    [ $# -ge 2 ] || { echo "ERROR: --count requires a name (active-plan|active-research|active|invalid)" >&2; exit 1; }
+    [ $# -ge 2 ] || { echo "ERROR: --count requires a name (active-plan|open-plan|active-research|active|invalid)" >&2; exit 1; }
     cmd_count "$2"
     ;;
   --help|-h|"")
@@ -1057,6 +1089,7 @@ Usage:
   koji-plans-research --filter <name>
   koji-plans-research --count <name>
   koji-plans-research --check-bases
+  koji-plans-research --waiting
 
 Output (--list, --get, --filter) is tab-separated:
   <path>\t<kind>\t<status>\t<status_source>\t<origin>\t<target>\t<next_step>
@@ -1081,6 +1114,8 @@ completed. --set-status <plan> completed is refused until then.
 
 Filter names:
   active-plan      plans with status ∈ {pending, in-progress}, excluding invalid
+  open-plan        active-plan without the plans whose work passed and that only wait for
+                   pending checks (--waiting lists those, with the checks)
   active-research  research with status = unvalidated, excluding invalid
   active           union of active-plan and active-research
   invalid          records with status_source = invalid (any kind)
