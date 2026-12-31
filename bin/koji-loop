@@ -155,7 +155,7 @@ for name, path in voices:
         continue
     # The last VERDICT line, in any shape koji-duet-verdict reads.
     vl = [l for l in lines if re.match(VERDICT, l, re.I)]
-    m = re.match(r'^[^:]*:[\s*_`]*(AGREE|PARTIAL|DISAGREE)\b[\s*_`]*([:\-—–(.]?)\s*(.*?)[\s*_`]*$', vl[-1] if vl else '', re.I)
+    m = re.match(r'^[^:]*:[\s*_`]*(AGREE|PARTIAL|DISAGREE)(?![A-Za-z0-9])[\s*_`]*([:\-—–(.]?)\s*(.*?)[\s*_`]*$', vl[-1] if vl else '', re.I)
     if not m:
         continue
     if m.group(1).upper() == 'AGREE':
@@ -186,9 +186,10 @@ def text_of(name):
     except OSError:
         return ''
 if text_of('decision').strip() != 'consensus':
-    prompt = text_of('round-%s-draft.prompt' % rnd)
-    added = [b.strip() for b in re.split(r'(?m)^(?=Added by the owner on \d)', text_of('topic.txt'))[1:]]
-    late = '\n\n'.join(b for b in added if b not in prompt)
+    whole = lambda text: '\n%s\n' % '\n'.join(l.rstrip() for l in text.strip('\n').split('\n'))   # whole lines: "at 1" is not in "at 10"
+    prompt = whole(text_of('round-%s-draft.prompt' % rnd))
+    added = re.split(r'(?m)^(?=Added by the owner on \d)', text_of('topic.txt'))[1:]
+    late = '\n\n'.join(b.strip() for b in added if whole(b.strip()) not in prompt)
     if late:
         notes.append('- the owner: words that this plan was not written for, see below')
         quotes.append('\n### Words of the owner that this plan was not written for\n\n%s\n'

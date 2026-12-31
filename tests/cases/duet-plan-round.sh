@@ -27,7 +27,7 @@ echo "lead \$*" >> "$TMP/calls"; cat > "$TMP/stdin-lead"
 a=\$(head -n1 "$TMP/answer-lead"); sed 1d "$TMP/answer-lead" > "$TMP/answer-lead.new"; [ ! -s "$TMP/answer-lead.new" ] || mv "$TMP/answer-lead.new" "$TMP/answer-lead"
 case "\$a" in ERROR) echo "no such model" >&2; exit 1 ;; EMPTY) echo "no vote" ;; *) printf 'lead view.\n\nVERDICT: %s\n' "\$a" ;; esac
 SH
-  mkdir -p "$TMP/sb"; printf '#!/bin/sh\necho "$1 $([ -e "%s" ] && echo promised)" >> "%s/slept"\n' "$R/round-1-critique.md.fresh" "$TMP" > "$TMP/sb/sleep"
+  mkdir -p "$TMP/sb"; printf '#!/bin/sh\necho "$1 $([ -e "%s" ] && echo promised)" >> "%s/slept"\n[ ! -e "%s/while-asleep" ] || . "%s/while-asleep"\n[ "$(wc -l < "%s/slept")" -lt 3 ] || for w in "%s"/round-*.wake.*; do echo "0 0" > "$w"; done   # the third sleep ends the wait\n' "$R/round-1-critique.md.fresh" "$TMP" "$TMP" "$TMP" "$TMP" "$R" > "$TMP/sb/sleep"
   chmod +x "$TMP/k/bin/koji-outside-exec" "$TMP/k/bin/koji-lead-exec" "$TMP/sb/sleep"
 }
 _new() {   # _new <strategy> [pair] — round 1 with a draft that agrees
@@ -35,7 +35,7 @@ _new() {   # _new <strategy> [pair] — round 1 with a draft that agrees
   ( cd "$TMP/proj" && git init -q ); [ "${2:-}" != pair ] || { mkdir -p "$R/outside2"; echo codex > "$R/outside-pair"; }
   printf '%s|high|high|inherit\n' "$1" > "$R/duet-setup"; echo topic > "$R/topic.txt"; echo "900 20" > "$R/quota"
   printf 'root=%s\ndocs=%s\n' "$TMP/proj" "$TMP/docs" > "$R/scope"
-  "$KOJI/bin/koji-loop" start "$R" plan plan; _draft 1 AGREE
+  "$KOJI/bin/koji-loop" start "$R" plan plan; : > "$R/rounds-default"; _draft 1 AGREE
 }
 _draft() { printf '# Plan\n\nSteps.\n\nVERDICT: %s\n' "$2" > "$R/round-$1-draft.md"; }
 _at() {   # _at <round> — the run is in that round, with a draft that agrees
@@ -145,7 +145,7 @@ test_the_quota_wait_is_in_the_call_itself() {
   local at; _new claude-then-codex; echo "900 20" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check
   rm -f "$TMP/slept"
   _ans main AGREE; _step call main
-  assert_exit 0 "$RC" "$OUT"; at=$(cat "$TMP/slept"); [ "${at% *}" -gt 890 ] && [ "${at#* }" = promised ]; assert_exit 0 $? "it sleeps with the retry still promised: $at"
+  assert_exit 0 "$RC" "$OUT"; at=$(sort -u "$TMP/slept"); assert_eq "60 promised" "$at" "it sleeps with the retry still promised"; assert_eq 3 "$(wc -l < "$TMP/slept" | tr -d ' ')" "until the time is over"
   _step check; assert_contains "CONSENSUS REACHED" "$OUT"
 }
 
@@ -421,13 +421,25 @@ test_no_lock_gate_is_paid_or_waited_for_after_new_words() {
   # A call that waits out the quota finds the new words when it wakes up.
   _new claude-then-codex; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check; assert_contains "BACKOFF 1/20" "$OUT"
   _add; rm "$TMP/answer-main"; _send main; assert_exit 0 "$RC"; assert_contains "no call was made" "$OUT"; assert_eq 1 "$(_calls main)"
+  # They come while it sleeps: it stops at once, and that wait does not count.
+  _new claude-then-codex; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check; rm -f "$TMP/slept"
+  printf 'also export CSV\n' > "$TMP/words"; echo "[ -e '$TMP/added' ] || { : > '$TMP/added'; '$TMP/k/bin/koji-plan' topic '$R' --add '$TMP/words' > /dev/null; }" > "$TMP/while-asleep"
+  _send main; rm "$TMP/while-asleep"; assert_contains "no call was made" "$OUT"; assert_eq "1 1" "$(_calls main) $(wc -l < "$TMP/slept" | tr -d ' ')"; [ ! -e "$R/lock-waits" ]; assert_exit 0 $?
   _step check; assert_contains "No consensus" "$OUT"; _step advance; assert_contains "DRAFTER, round 2" "$OUT"
+}
+
+test_a_second_critique_is_kept_when_words_end_the_lock_gate() {
+  _new claude-then-codex pair; echo "0 5" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _ans second ERROR; _send main second; _step check; assert_contains "second: start it now" "$OUT"
+  _ans second "PARTIAL: name the table"; _send second; _add; _step check; assert_contains "No consensus" "$OUT"; assert_contains "second-outside=PARTIAL" "$OUT"
+  assert_file_contains "name the table" "$R/outside2/round-1.md"; assert_file_contains "the owner added to the topic" "$R/round-1-critique.md"; assert_eq 1 "$(_calls main)"
+  _step advance; assert_file_contains "outside2/round-1.md" "$R/round-2-draft.prompt" "the drafter reads it"
 }
 
 test_words_never_break_a_round_limit_that_the_owner_set() {
   local who
   for who in here away; do
-    _new codex; "$KOJI/bin/koji-loop" get "$R" plan limit > /dev/null; echo 2 > "$R/loop/plan/limit"; : > "$R/rounds-asked"; [ $who = here ] || : > "$R/unattended"
+    _new codex; "$KOJI/bin/koji-loop" get "$R" plan limit > /dev/null; echo 2 > "$R/loop/plan/limit"; rm "$R/rounds-default";   # also a run that an older koji started
+    [ $who = here ] || : > "$R/unattended"
     _at 2; _step prepare; _send main; _add; _step check; _step advance; assert_contains "DEADLOCK (limit)" "$OUT" "$who"; assert_eq 2 "$(_loop limit)"
     [ $who = away ] || assert_contains "One more round" "$OUT" "the owner decides"
     _add "one more thing"; assert_contains 'advance "' "$OUT" "$who"; _step advance; assert_contains "DEADLOCK (limit)" "$OUT" "$who"; _step save; assert_exit 0 "$RC" "$OUT"
@@ -454,6 +466,9 @@ test_words_that_the_plan_was_not_written_for_are_saved_with_it() {
   _add; assert_contains 'draft "' "$OUT"; _step save; assert_exit 0 "$RC" "$OUT"
   local saved; saved=$(cat "$TMP/docs/plans/topic.md"); assert_contains "### Words of the owner that this plan was not written for" "$saved"; assert_contains "> also export CSV" "$saved"
   assert_eq 1 "$(printf '%s\n' "$saved" | grep -c '^## Open notes$')"; assert_contains "- reviewer: x" "$saved"
+  # A second correction that begins like the first is another one.
+  _new codex; _at 4; _add "Cap retries at 10"; cp "$R/topic.txt" "$R/round-4-draft.prompt"   # the drafter was asked with the first one
+  _add "Cap retries at 1"; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; _step save; assert_file_contains "> Cap retries at 1" "$TMP/docs/plans/topic.md"; assert_file_not_contains "> Cap retries at 10" "$TMP/docs/plans/topic.md"
   # The drafter had them: the plan was written for them.
   _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _add; _step check; _step advance; _step draft; _draft 5 AGREE; _step prepare; _send main; _step check; _step advance; _step save
   assert_exit 0 "$RC" "$OUT"; assert_not_contains "not written for" "$(cat "$TMP/docs/plans/topic.md")"

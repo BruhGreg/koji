@@ -230,11 +230,11 @@ test_start_records_the_run_and_asks_for_the_first_draft() {
   _start ROUNDS=3 SLUG=my-plan -- 'codex|high|high|inherit|one|auto' 'how "we" cache'
   assert_exit 0 "$RC" "$OUT"
   assert_eq 'how "we" cache' "$(cat "$R/topic.txt")"; assert_eq my-plan "$(cat "$R/slug")"; assert_eq "900 20" "$(cat "$R/quota")"
-  assert_eq 3 "$("$KOJI/bin/koji-loop" get "$R" plan limit)"
+  assert_eq 3 "$("$KOJI/bin/koji-loop" get "$R" plan limit)"; [ ! -e "$R/rounds-default" ]; assert_exit 0 $? "the owner's own limit"
   assert_contains "DRAFTER, round 1: agent general-purpose, prompt $R/round-1-draft.prompt. It writes $R/round-1-draft.md itself." "$OUT"
   assert_file_contains 'TOPIC: how "we" cache' "$R/round-1-draft.prompt"; assert_file_contains "(repo: ${KOJI##*/}; branch: " "$R/round-1-draft.prompt"
   _start CODEX_THREAD_ID=t1 -- 'codex|high|high|inherit|one|auto' topic
-  assert_contains "you write the draft yourself" "$OUT" "a Codex lead has no Agent tool"
+  assert_contains "you write the draft yourself" "$OUT" "a Codex lead has no Agent tool"; [ -e "$R/rounds-default" ]; assert_exit 0 $?
   _start -- 'codex|high|high|inherit|one|auto'; assert_exit 1 "$RC"; assert_contains "no topic" "$OUT"
 }
 

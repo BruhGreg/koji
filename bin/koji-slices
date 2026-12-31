@@ -168,7 +168,7 @@ filled_submodules() {
     [ -d "$path" ] || continue
     held=$(ls -A "$path") && [ -z "$held" ] && continue
     if [ -e "$path/.git" ] && [ "$(git -C "$path" rev-parse HEAD 2>&1)" = "$commit" ] &&
-      [ -z "$(git -C "$path" status --porcelain --ignore-submodules=none 2>&1)" ]; then held=clean; else held=changed; fi
+      [ -z "$(git -C "$path" status --porcelain --untracked-files=normal --ignore-submodules=none 2>&1)" ]; then held=clean; else held=changed; fi
     printf '%s\t%s\n' "$held" "$path"
   done
 }

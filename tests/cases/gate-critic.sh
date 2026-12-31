@@ -48,7 +48,7 @@ test_agy_makes_every_lead_call_of_a_gate() {
   _gate refresh; assert_contains "koji-gate\" call \"$R\" claude" "$OUT"
   _gate merge; assert_contains "the claude leg has no result yet, and nothing works on it — run it again now: \"$TMP/k/bin/koji-gate\" call" "$OUT"
   echo "0 $(_high bug 2)" > "$TMP/lead"; _gate call claude; assert_exit 0 "$RC" "$OUT"
-  assert_contains "$G-claude.out" "$OUT"; assert_contains "$S-claude.json.tmp" "$OUT"; assert_contains "koji-gate\" reply \"$R\" claude" "$OUT"; assert_contains "agy high claude-opus-5-5" "$OUT" "who answered"
+  assert_contains "$G-claude.out" "$OUT"; assert_contains "$S-claude.json.tmp" "$OUT"; assert_contains "koji-gate\" reply \"$R\" claude" "$OUT"; assert_contains "agy high claude-opus-5-5" "$OUT" "who answered"; sed -i.bak 's,^name=.*,name=API / UI,' "$R/gate-$(cat "$R/gate").segment"; _gate call claude; assert_contains "Gate API / UI: the claude review ran on: agy high" "$OUT"; mv "$R/gate-$(cat "$R/gate").segment.bak" "$R/gate-$(cat "$R/gate").segment"
   assert_contains "--setup $R/duet-setup" "$(cat "$TMP/lead-calls")"; assert_file_contains "Do it." "$TMP/lead-prompt"; assert_file_contains "$(awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;exit}' "$KOJI/references/reviewer-backend.md")" "$TMP/lead-prompt" "the read-only clause"
   _gate call claude; assert_contains "$G-claude.out" "$OUT"; assert_eq 1 "$(_sent)" "again: the reply that is there"
   _gate collect claude; assert_exit 0 "$RC"; assert_eq 1 "$(_sent)"
@@ -71,6 +71,8 @@ test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
   _gate call claude; assert_contains "agent koji-reviewer-high" "$OUT" "asked again: the same line"; assert_eq 1 "$(_sent)"
   _gate merge; assert_contains "wait for its notification" "$OUT"; assert_contains "call \"$R\" claude" "$OUT" "an agent that never started can be found again"
   _gate refresh; assert_contains "claude: agent koji-reviewer-high" "$OUT" "a relisting does not go back to the critic"
+  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; _gate collect claude; assert_not_contains "agent " "$OUT" "nothing is left to start"
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 no such model' > "$TMP/lead"; _gate call claude
   # It has two tries of its own, and no exit code of agy counts for it.
   echo '{}' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "make the same call once more" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   # Under a Codex lead the takeover is a koji-lead-exec call of the lead, as without a critic.
@@ -91,7 +93,11 @@ test_a_reply_to_an_older_prompt_never_counts() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; _gate call claude; _array claude
   echo "More to read." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_file_contains "More to read." "$G-claude.prompt"
   _gate reply claude; assert_exit 1 "$RC" "$OUT"; [ ! -e "$S-claude.json" ]; assert_exit 0 $?
-  _gate call claude; assert_eq 2 "$(_sent)"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  # The new reply has no array: the array of the old one is gone.
+  echo '0 no array' > "$TMP/lead"; _gate call claude; assert_eq 2 "$(_sent)"; [ ! -e "$S-claude.json.tmp" ]; assert_exit 0 $?; _gate reply claude; assert_contains MALFORMED "$OUT"
+  echo '0 []' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  # Published, and then the prompt changes: that result does not count any more either.
+  _gate call outside; echo "Still more." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; [ ! -e "$S-claude.json" ]; assert_exit 0 $?; _gate merge; assert_contains "the claude leg has no result yet, and nothing works on it" "$OUT"
   # The prompt changes while agy works.
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo "echo changed >> '$G-claude.prompt'" > "$TMP/during"; _gate call claude; rm "$TMP/during"
   assert_contains "call \"$R\" claude" "$OUT"; assert_not_contains "reply \"$R\"" "$OUT"

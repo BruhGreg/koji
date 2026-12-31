@@ -131,6 +131,7 @@ _calls() {   # _calls [cross|consult]
     # Once for each call: a relisting (X.fp is there) never changes who makes it.
     [ -e "$X.fp" ] || [ -z "$("$KB"/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic)" ] || : > "$X.critic" || exit 1
     "$KB"/koji-tree-fingerprint > "$X.fp"
+    [ ! -e "$X.critic" ] || [ ! -e "$X.sent" ] || _answered || _void "$LEG" "$KIND"
     if [ -e "$X.critic" ]; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; else _own_call "$LEG" "$KIND"; fi
   done < "$G.legs"
 }
@@ -409,19 +410,19 @@ _critic_call() {   # <'' | --collect> <leg> <kind>
   local LEG="$2" KIND="$3" NAME="$2 ${3:-review}" ARGS="\"$RUN_DIR\" $2${3:+ $3}" RESULT="$S-$2.json" E RC
   [ -z "$KIND" ] || RESULT="$X.json"
   _claim; _refused "the $NAME"
+  if [ -e "$RESULT" ] && { [ -e "$X.critic-failed" ] || _answered; }; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi
   if [ ! -e "$X.critic-failed" ]; then
-    if [ -e "$RESULT" ] && _answered; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi
     if ! _answered; then
       [ -z "$1" ] || { echo "Gate $gate_name: the $NAME has no reply to its prompt. This sends it: \"$KB/koji-gate\" call $ARGS"; return; }
       [ -s "$X.prompt" ] || { echo "ERROR: $X.prompt is not there yet. No call was made." >&2; exit 1; }
       [ "$KIND" != consult ] || "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null || _abort "cannot verify external consult scope"
       E=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || _abort "cannot read the run's duet setup — effort unresolved"
-      _critic_ask > "$X.sent" && _lead_send "$X.sent" "$E" --setup "$RUN_DIR/duet-setup" || exit 1
+      _void "$LEG" "$KIND"; _critic_ask > "$X.sent" && _lead_send "$X.sent" "$E" --setup "$RUN_DIR/duet-setup" || exit 1
       _refused "the $NAME"
     fi
     RC=$(cat "$X.out.exit")
     if [ "$RC" = 0 ]; then
-      sed -n "s/^koji-used: /Gate $gate_name: the $NAME ran on: /p" "$X.out.err" 2>/dev/null
+      sed -n 's/^koji-used: //p' "$X.out.err" 2>/dev/null | while IFS= read -r E; do echo "Gate $gate_name: the $NAME ran on: $E"; done
       if _answered; then echo "Gate $gate_name: the $NAME has its reply in $X.out — write its JSON array to $(_array_of "$LEG" "$KIND") (no array: write nothing), then: \"$KB/koji-gate\" reply $ARGS"
       else echo "Gate $gate_name: the prompt of the $NAME changed while it ran — once more: \"$KB/koji-gate\" call $ARGS"; fi
       return
@@ -436,6 +437,12 @@ _critic_call() {   # <'' | --collect> <leg> <kind>
     rm "$X.critic" || exit 1
   fi
   echo "Gate $gate_name: start it now, if it is not started yet:"; _own_call "$LEG" "$KIND"
+}
+# The prompt has changed: what the lead took out of the earlier reply counts no more, published or not.
+_void() {   # <leg> <kind>
+  rm "$(_array_of "$1" "$2")" 2>/dev/null || :
+  if [ -n "$2" ]; then rm "$X.json" 2>/dev/null || :
+  elif [ -e "$S-$1.json" ]; then _unmerge; rm "$S-$1.json" || exit 1; fi
 }
 _critic_ask() { cat "$X.prompt" && { [ ! -e "$X.retried" ] || printf '\n%s\n' "$ARRAY_AGAIN"; }; }   # what to send now
 _answered() { [ "$(cat "$X.out.exit" 2>/dev/null)" = 0 ] && _critic_ask 2>/dev/null | cmp -s - "$X.sent"; }   # X.out answers exactly that

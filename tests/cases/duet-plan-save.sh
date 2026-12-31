@@ -460,7 +460,9 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   assert_file_not_contains "The reviewer agreed" "$TMP/c/out"; assert_file_not_contains "The drafter agreed" "$TMP/c/out" "its body is the plan"
   assert_not_contains "name the file" "$(cat "$TMP/c/docs/plans/"*.md)" "the lead decides what goes into the plan"
   assert_eq 1 "$(sed -n '/left notes/,$p' "$TMP/c/out" | grep -c 'koji-plan" finish')" "before the finish line"
-  # A bare vote says nothing, and one text is named once.
+  # A bare vote says nothing, and one text is named once. Every decoration that counts as a vote counts here.
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'One note.\n\n__VERDICT: AGREE__\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_contains "The reviewer agreed and left notes" "$TMP/c/out"
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf '**VERDICT: AGREE**\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_not_contains "left notes" "$TMP/c/out"
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"

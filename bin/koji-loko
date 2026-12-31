@@ -68,6 +68,7 @@ listed() { cut -f1 <<< "$LISTED" | grep -qxF -- "$1"; }
 
 if [ -n "$LISTED" ]; then
   PINS=$("$DS" --loko-pins) || { echo "koji-loko: cannot read the pins" >&2; exit 1; }
+  WAITING=$("$PR" --waiting 2>/dev/null)
   printf 'Listed now (path, bytes, status, notes)\n'
   while IFS=$'\t' read -r path status drift _; do
     [ -n "$path" ] || continue
@@ -76,7 +77,8 @@ if [ -n "$LISTED" ]; then
     case "$status" in
       working-doc)
         IFS=$'\t' read -r _ kind pstatus _ <<< "$("$PR" --get "$path" 2>/dev/null)"
-        [ -z "${pstatus:-}" ] || add "$kind $pstatus" ;;
+        [ -z "${pstatus:-}" ] || add "$kind $pstatus"
+        ! grep -qF -- "$path waits only for: " <<< "$WAITING" || add "built, it waits only for checks" ;;
       fresh|stale|orphan) add "$drift commits behind, covers $(changed "$path") changed file(s)" ;;
     esac
     ! skipped "$status" || add "skipped by /kick-off (stale_action: skip), not in the total"

@@ -755,6 +755,13 @@ test_a_project_with_submodules_can_use_slices() {
   _from "$L" land "$ui" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
   assert_eq ui "$(cat "$L/old")"; assert_file_contains "kept the worktree: a submodule is checked out in it: vendor/up" "$TMP/out"; [ -d "$ui" ]; assert_exit 0 $?
 }
+test_a_project_with_submodules_can_build_ahead() {
+  _sub_repo aheads || { _fail setup; return; }
+  R="$TMP/aheads-run"; mkdir -p "$R"; L=$(git -C "$L" rev-parse --show-toplevel); echo segment > "$L/one"
+  ( cd "$L" && "$KOJI/bin/koji-loop" start "$R" gate-g1 gate 1 && "$KOJI/bin/koji-tree-snapshot" capture "$R/gate-g1-attempt-0.tree" ) > /dev/null; git -C "$L" add -A   # as prepare does
+  A=$(_from "$L" ahead "$R" g1 next 2> "$TMP/err") || { _fail "ahead: $(cat "$TMP/err")"; return; }
+  echo next > "$A/two"; echo 0123456789 > "$R/gate-g1-snapshot.txt"; _from "$L" land "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"; assert_eq next "$(cat "$L/two")"; [ ! -d "$A" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+}
 test_work_in_a_submodule_of_a_slice_is_never_lost() {
   _sub_repo lost || { _fail setup; return; }
   local s how
@@ -762,9 +769,10 @@ test_work_in_a_submodule_of_a_slice_is_never_lost() {
     s=$(_from "$L" start "$how" 2>/dev/null) || { _fail "start $how"; return; }
     echo "$how" > "$s/nested/file"
     [ "$how" = file ] || _sub -C "$s" submodule --quiet update --init 2>/dev/null
+    [ "$how" != edit ] || { git -C "$s/vendor/up" config status.showUntrackedFiles no; echo x > "$s/vendor/up/hidden.c"; }
     case "$how" in
       file) echo x > "$s/vendor/up/new.c" ;;
-      edit) echo x > "$s/vendor/up/old" ;;
+      edit) ;;   # one new file, and Git is told to be silent about such files
       move) echo x > "$s/vendor/up/old"; _commit "$s/vendor/up" ;;
       ignored) _sub -C "$s" config submodule.vendor/up.ignore all; echo x > "$s/vendor/up/old"; _commit "$s/vendor/up" ;;   # Git hides the move then
     esac

@@ -208,7 +208,7 @@ for filter in open-plan active-research invalid; do
 done
 ```
 
-Include the branch, uncommitted changes and any printed plan warnings in the brief. A plan that `waits only for` checks is built and passed: show its line, and never load its file. Respect optional `branch:` and `base:` fields. Never switch branches automatically.
+Include the branch, uncommitted changes and any printed plan warnings in the brief. A plan that `waits only for` checks is built and passed: show its line. Load its file only when `## Load on Kick-Off` lists it. Respect optional `branch:` and `base:` fields. Never switch branches automatically.
 
 Use the printed records in the brief. The seven tab-separated fields are `path\tkind\tstatus\tstatus_source\torigin\ttarget\tnext_step`.
 

@@ -377,7 +377,8 @@ _waits_only() {
   _has_fm "$file" || return 1
   if [ -n "$(_fm_walks "$file")" ]; then _walks_all_pass "$file" || return 1
   else
-    [ -n "$(_fm_get "$file" implemented)" ] && [ -z "$(_fm_get "$file" pending)" ] || return 1
+    [ -n "$(_fm_get "$file" implemented)" ] || return 1
+    ! awk '/^---[[:space:]]*$/ && NR > 1 { exit } /^pending[[:space:]]*:/ { found = 1; exit } END { exit !found }' "$file" || return 1   # also as a list
     case "$(_fm_get "$file" final-review)" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
   fi
   open=$(_fm_strict_checks "$file") && [ -n "$open" ] && ! printf '%s\n' "$open" | grep -qE '^<(malformed|empty)[a-z-]*>$'

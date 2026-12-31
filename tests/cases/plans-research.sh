@@ -355,13 +355,14 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-reject "status: pending" "implemented: 2026-12-31" "final-review: REJECT" "pending-checks: [phone]" > /dev/null
   _plan o-passing "status: pending" "implemented: 2026-12-31" "final-review: PASSING-SOON" "pending-checks: [phone]" > /dev/null
   _plan o-review "status: pending" "implemented: 2026-12-31" "final-review: PASS" "pending: review" "pending-checks: [phone]" > /dev/null
+  _plan o-reviews "status: pending" "implemented: 2026-12-31" "final-review: PASS" "pending:" "  - review" "pending-checks: [phone]" > /dev/null
   _plan o-new "status: pending" "pending-checks: [phone]" > /dev/null
   _plan o-cleared "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" 'check-phone: "PASS 2026-12-31"' > /dev/null
   _plan o-broken "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone" > /dev/null
   _plan o-twice "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" "pending-checks: [a]" > /dev/null
   open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
-  assert_eq "o-broken.md o-cleared.md o-new.md o-passing.md o-reject.md o-review.md o-twice.md o-walk.md " "$open"
-  assert_eq 10 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 8 "$("$PR" --count open-plan)"
+  assert_eq "o-broken.md o-cleared.md o-new.md o-passing.md o-reject.md o-review.md o-reviews.md o-twice.md o-walk.md " "$open"
+  assert_eq 11 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 9 "$("$PR" --count open-plan)"
   assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
   waiting=$("$PR" --waiting); assert_exit 0 $?
   assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"

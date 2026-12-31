@@ -40,6 +40,7 @@ test_facts_show_the_list_and_each_reason_to_add() {
   assert_eq "$(printf 'notes/ui.md\t%s\tcovers 1 changed file(s)\t' "$(wc -c < "$P/notes/ui.md" | tr -d ' ')")stale" "$(_row notes/ui.md | sed 's/fresh$/stale/')" "a changed file is a reason"
   assert_contains "active plan (pending)" "$(_row notes/plans/next.md)"; assert_eq 1 "$(grep -c 'notes/plans/open.md' "$TMP/out")" "a listed plan is no candidate"
   assert_file_not_contains "built.md" "$TMP/out" "a plan that only waits for checks is no reason"
+  printf -- '- notes/plans/built.md\n' > "$TMP/one"; sed "/^- notes.gone.md/r $TMP/one" "$TMP/log" > "$LOG"; _loko facts; assert_contains "plan in-progress; built, it waits only for checks" "$(_row notes/plans/built.md)" "a reason to take it off the list"; cp "$TMP/log" "$LOG"; _loko facts
   assert_eq "$(printf 'notes/db.md\tThe database')" "$(_row notes/db.md)" "a comment-only edit is no reason, the document is still named"
   assert_file_not_contains "notes/none.md" "$TMP/out" "covers: none stays out"
   local n; n=$(( $(wc -c < "$P/notes/api.md") + $(wc -c < "$P/notes/temp.md") ))
