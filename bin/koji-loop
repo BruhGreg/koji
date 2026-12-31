@@ -147,7 +147,16 @@ voices = [('reviewer', f'{run}/round-{rnd}-critique.md'),
           (lead_name + ' critic', f'{run}/round-{rnd}-{lead_cli}-critique.md'),
           ('second outside critic', f'{run}/outside2/round-{rnd}.md'),
           ('drafter', f'{run}/round-{rnd}-{lead_cli}.md')]
-notes, quotes, seen, told = [], [], {''}, set()
+notes, quotes, seen, told, agreed = [], [], {''}, set(), []
+def text_of(name):
+    try:
+        return open(os.path.join(run, name), encoding='utf-8', errors='replace').read()
+    except OSError:
+        return ''
+def quote_it(name, text):
+    seen.add(text)
+    quote = '\n'.join(('> ' + l).rstrip() for l in text.replace('<!--', '<\\!--').split('\n'))
+    quotes.append('\n### Open critique: %s\n\n%s\n' % (name, quote))
 def vote(l):
     """What a vote line says, without its name and the marks around it. The words keep theirs."""
     mark, closed = re.match(r'[\s>#-]*([*_`]*)[\s*_`>#-]*VERDICT\s*([*_`]*)', l, re.I).groups()
@@ -176,15 +185,18 @@ for name, path in voices:
     # The last VERDICT line, in any shape koji-duet-verdict reads.
     vl = [l for l in lines if re.match(VERDICT, l, re.I)]
     m = re.match(r'^[\s*_`]*(AGREE|PARTIAL|DISAGREE)(?![A-Za-z0-9])[\s*_`]*([:\-—–(.]?)\s*(.*)$', vote(vl[-1]) if vl else '', re.I)
-    if not m:
+    # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
+    if not m or m.group(1).upper() == 'AGREE' and not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
+        text = '\n'.join(re.sub(VERDICT, 'No vote:', l, flags=re.I) for l in lines).strip()   # without a consensus, no next round reads it
+        if name != 'drafter' and text_of('decision').strip() != 'consensus' and re.search(r'\w', text) and text not in seen:
+            notes.append('- %s: gave no verdict, see below' % name)
+            quote_it(name, text)
         continue
     if m.group(1).upper() == 'AGREE':
-        if not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
-            continue   # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
         text = said_in(lines)
         said = (text, m.group(3) if re.search(r'\w', m.group(3)) else '')
         if name != 'drafter' and said not in told and (re.search(r'\w', m.group(3)) or text not in seen):
-            print('The %s agreed and left notes: %s' % (name, path))
+            agreed.append((re.search(r'\w', m.group(3)), text, 'The %s agreed and left notes: %s' % (name, path)))
         told.add(said)
         continue
     why = m.group(3)[:-1] if m.group(2) == '(' and m.group(3).endswith(')') else m.group(3)
@@ -198,16 +210,12 @@ for name, path in voices:
     text = said_in(lines)
     if text in seen:
         continue
-    seen.add(text)
-    quote = '\n'.join(('> ' + l).rstrip() for l in text.replace('<!--', '<\\!--').split('\n'))
-    quotes.append('\n### Open critique: %s\n\n%s\n' % (name, quote))
+    quote_it(name, text)
+for reason, text, line in agreed:   # now it is known what the plan quotes in any case
+    if reason or text not in seen:
+        print(line)
 # What the owner added to the topic, when the plan is saved without a consensus and its drafter was never
 # asked for it: the prompt of that round's draft lacks the words.
-def text_of(name):
-    try:
-        return open(os.path.join(run, name), encoding='utf-8', errors='replace').read()
-    except OSError:
-        return ''
 if text_of('decision').strip() != 'consensus':
     whole = lambda text: '\n'.join(l.rstrip() for l in text.strip('\n').split('\n')) + '\n'   # to the end of its last line: "at 1" is not in "at 10"
     prompt = whole(text_of('round-%s-draft.prompt' % rnd))

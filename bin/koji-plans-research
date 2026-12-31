@@ -146,8 +146,8 @@ _fm_walks_scoped() {
       }
       return s
     }
-    function plain(t,   i, n, c, p, q) {   # without its comment. A # inside quotes is no comment; a quote opens only after a blank or a bracket
-      n = length(t); p = " "; q = ""   # one character is compared, never matched: awk can hold half of a letter there, and stops on a pattern
+    function plain(t,   i, n, c, p) {   # without its comment. A # inside quotes is no comment; a quote opens only after a blank or a bracket
+      n = length(t); p = " "   # q, an open quote, lives on into the next line. One character is compared, never matched: awk can hold half of a letter there, and stops on a pattern
       for (i = 1; i <= n; i++) {
         c = substr(t, i, 1)
         if (q != "") {
@@ -158,11 +158,10 @@ _fm_walks_scoped() {
         else if (index("\"\047", c) && index(" \t[{,(", p)) q = c
         p = c
       }
-      if (q != "") block = 1   # it goes on in the next line, which is text too
       return t
     }
     function first(s) {   # where a scope starts, behind its name or below it
-      block = s ~ /^[>|]/
+      block = s ~ /^[>|]/; bi = ind; q = ""
       if (s !~ /^["\047]/) return plain(s)
       oq = substr(s, 1, 1); return unq(substr(s, 2))
     }
@@ -175,11 +174,15 @@ _fm_walks_scoped() {
     in_fm && in_w {
       match($0, /^[[:space:]]*/); d = RLENGTH
       if (d == length($0)) next
-      text = entry && colon && d > ind && (oq != "" || block)   # a line of quoted text, or of a block of text: a # is data
+      if (block && d <= bi) block = 0
+      text = entry && colon && d > ind && (oq != "" || q != "" || block)   # a line of quoted text, or of a block of text: a # is data
       if (!text && substr($0, d + 1, 1) == "#") next
       if (entry && colon && d > ind) {
         t = substr($0, d + 1)
-        if (oq != "") t = unq(t); else if (!text) t = (sc == "" ? first(t) : plain(t))
+        if (oq != "") t = unq(t); else if (!block) {
+          t = (sc == "" ? first(t) : plain(t))
+          if (q == "" && t ~ /[-:][[:space:]]+[>|][-+0-9]*[[:space:]]*$/) { block = 1; bi = d }   # a bullet or a key with a block of text
+        }
         sub(/[[:space:]]+$/, "", t)
         sc = (sc == "" || sc ~ /^[>|][-+]?$/) ? t : sc " " t
         next

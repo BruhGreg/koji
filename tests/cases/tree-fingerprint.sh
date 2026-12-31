@@ -197,9 +197,9 @@ test_manifest_is_read_only() {
   local r="$TMP/mf2"; rm -rf "$r"; mkdir -p "$r"; cd "$r" || return
   git init -q && echo a > a.txt && git add . && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init
   echo b >> a.txt
-  local before; before=$(find .git/objects -type f | wc -l)
+  local before; before=$(find .git/objects -type f ! -name '*.lock' | wc -l)   # git's own maintenance after a commit holds a lock there for a moment
   "$KOJI/bin/koji-tree-fingerprint" --manifest >/dev/null
-  assert_eq "$before" "$(find .git/objects -type f | wc -l)" "no object written"
+  assert_eq "$before" "$(find .git/objects -type f ! -name '*.lock' | wc -l)" "no object written"
   cd "$KOJI" || return
 }
 
@@ -283,5 +283,6 @@ test_the_manifest_names_the_commit_of_a_submodule() {
   ( cd "$r" && git -c advice.addEmbeddedRepo=false add up && _commit_all base && cd up && _commit_all two ) > /dev/null 2>&1
   a=$(cd "$r" && "$KOJI/bin/koji-tree-fingerprint" --manifest); ( cd "$r/up" && _commit_all three ) > /dev/null 2>&1; b=$(cd "$r" && "$KOJI/bin/koji-tree-fingerprint" --manifest)
   assert_contains "commit:" "$a"; assert_ne "$a" "$b" "a second move shows"
+  echo x > "$r/up/f"; a=$(cd "$r" && "$KOJI/bin/koji-tree-fingerprint" --manifest); assert_contains "-dirty" "$a" "and an edit in it"
 }
 _commit_all() { echo "$1" > f; git add f && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm "$1"; }

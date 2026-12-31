@@ -66,8 +66,8 @@ _out() {   # _out [cross|consult], the legs on stdin
   while IFS= read -r LEG; do
     [ -n "$LEG" ] || continue
     _stem "$LEG" "$KIND"; NAME="the $LEG ${KIND:+$KIND }leg"; CMD="\"$RUN_DIR\" $LEG${KIND:+ $KIND}"
-    # With a claim its worker still publishes, or died before the end of that. An own call of the lead has no worker.
-    if [ ! -e "$X.claim" ] || { _is_lead "$LEG" && [ ! -e "$X.critic" ]; }; then
+    # With a claim its worker still publishes, or died before the end of that. A review of the lead is published by reply only.
+    if [ ! -e "$X.claim" ] || _is_lead "$LEG"; then
       case "$KIND" in
         '') FAM=$LEG; [ "$LEG" != outside ] || FAM=$("$KB/koji-duet-backend" provider "$X.provider")
             [ ! -f "$X.unavailable" ] || continue

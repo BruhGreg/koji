@@ -177,7 +177,8 @@ _manifest() {
         \"*|*$'\n'*) printf '%s\t%s\n' "$(git hash-object --no-filters -- "$f" 2>/dev/null || echo unreadable)" "$f" ;;
         *) printf '%s\n' "$f" >>"$reg" ;;
       esac
-    elif [ -e "$f/.git" ]; then printf 'commit:%s\t%s\n' "$(git -C "$f" rev-parse -q --verify HEAD)" "$f"   # a submodule
+    elif [ -e "$f/.git" ]; then   # a submodule
+      printf 'commit:%s%s\t%s\n' "$(git -C "$f" rev-parse -q --verify HEAD)" "$([ -z "$(git -C "$f" status --porcelain --untracked-files=no 2>/dev/null)" ] || echo -dirty)" "$f"
     elif [ -e "$f" ]; then printf 'special\t%s\n' "$f"
     else printf 'deleted\t%s\n' "$f"
     fi

@@ -176,6 +176,8 @@ test_a_walk_s_scope_can_go_on_in_the_next_line() {
   f="$(_plan wm "status: pending" "walks:" "- A: one" "    note: two" "- B")"; assert_eq "$(printf 'A%sone note: two\nB%s' "$t" "$t")" "$("$PR" --walks "$f")"
   f="$(_plan wq "status: pending" "walks:" "  A:   # the first" '    "Build the cache, fix #123' '    and its #124 invalidation"   # soon' "  B:" '    - "the # sign"  # a comment' "    - it's done # a comment" "    - 'owner''s #42 and rollback' # x" '    - "a \" #43' '      #44 b"' "  C: one 'two # three' four # five")"
   assert_eq "$(printf 'A%sBuild the cache, fix #123 and its #124 invalidation\nB%s- "the # sign" - it'"'"'s done - '"'owner''s #42 and rollback'"' - "a \\" #43 #44 b"\nC%sone '"'two # three'"' four' "$t" "$t" "$t")" "$("$PR" --walks "$f")"
+  f="$(_plan wr "status: pending" "walks:" "  A:" '    - "first line' '      #2 of it" # c' "    # Skip tests on macOS" "    - last # c" "  B:" "    - >" "      Fix #123 and add rollback" "      # not a comment" "    # a comment" "    - x # c" "  C: done")"
+  assert_eq "$(printf 'A%s- "first line #2 of it" - last\nB%s- > Fix #123 and add rollback # not a comment - x\nC%sdone' "$t" "$t" "$t")" "$("$PR" --walks "$f")"
 }
 
 test_a_doubled_quote_in_a_single_quoted_value_is_one_quote() {

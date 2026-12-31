@@ -104,6 +104,11 @@ test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; _gate call claude; _gate reply claude; _gate call claude; _gate reply claude; assert_contains "malformed twice — unavailable" "$OUT"
 }
 
+test_a_claim_that_a_dead_step_left_never_holds_the_gate() {
+  _run_with "both|high|high|inherit|one|none|$CRIT"; _gate call outside; _gate call claude; echo "999999 1" > "$G-claude.claim"
+  _gate merge; assert_contains "has its reply in" "$OUT"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate merge; assert_contains "next: decide" "$OUT"
+}
+
 test_a_reply_to_an_older_prompt_never_counts() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; _gate call claude; _array claude
   echo "More to read." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_file_contains "More to read." "$G-claude.prompt"

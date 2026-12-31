@@ -506,3 +506,12 @@ T
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'Not yet.\n\nVERDICT: AGREE is not possible until X lands\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_not_contains "agreed" "$TMP/c/out" "that is no vote"
 }
+
+test_a_critique_without_a_verdict_is_kept_when_no_round_follows() {
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"; printf 'The rollback step is missing.\n\nVERDICT: maybe\n' > "$TMP/c/run/round-2-critique.md"
+  echo limit > "$TMP/c/run/decision"; : > "$TMP/c/run/no-consensus"; _save; assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
+  local plan; plan=$(cat "$TMP/c/docs/plans/"*.md); assert_contains "- reviewer: gave no verdict, see below" "$plan"; assert_contains "> The rollback step is missing." "$plan"; assert_not_contains "VERDICT" "$plan" "no vote line in a plan"
+  # Two critics with the same text: it is quoted, so nothing is said to be missing.
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"; printf 'Same point.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"
+  printf 'Same point.\n\nVERDICT: PARTIAL\n' > "$TMP/c/run/round-2-claude-critique.md"; _save; assert_file_not_contains "left notes" "$TMP/c/out"; assert_contains "> Same point." "$(cat "$TMP/c/docs/plans/"*.md)"
+}
