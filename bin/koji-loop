@@ -46,7 +46,8 @@
 #           then each such critic's whole critique as a quote, so a lock keeps
 #           the fixes a critique names and not only its verdict line. Prints one
 #           line per critic that voted AGREE and wrote more than its vote: its
-#           notes are in no plan, and the run folder goes.
+#           notes are in no plan, and the run folder goes. Without a consensus
+#           it also quotes the words that the owner added and the draft lacks.
 #
 # State: <run-dir>/loop/<name>/{kind,limit,round,mode}.
 # Exit 3: no such loop (start it first). Exit 79: a broken call.
@@ -177,6 +178,21 @@ for name, path in voices:
     seen.add(text)
     quote = '\n'.join(('> ' + l).rstrip() for l in text.replace('<!--', '<\\!--').split('\n'))
     quotes.append('\n### Open critique: %s\n\n%s\n' % (name, quote))
+# What the owner added to the topic, when the plan is saved without a consensus and its drafter was never
+# asked for it: the prompt of that round's draft lacks the words.
+def text_of(name):
+    try:
+        return open(os.path.join(run, name), encoding='utf-8', errors='replace').read()
+    except OSError:
+        return ''
+if text_of('decision').strip() != 'consensus':
+    prompt = text_of('round-%s-draft.prompt' % rnd)
+    added = [b.strip() for b in re.split(r'(?m)^(?=Added by the owner on \d)', text_of('topic.txt'))[1:]]
+    late = '\n\n'.join(b for b in added if b not in prompt)
+    if late:
+        notes.append('- the owner: words that this plan was not written for, see below')
+        quotes.append('\n### Words of the owner that this plan was not written for\n\n%s\n'
+                      % '\n'.join(('> ' + l).rstrip() for l in late.replace('<!--', '<\\!--').split('\n')))
 if notes:
     with open(body, 'a', encoding='utf-8') as f:
         f.write('\n## Open notes\n\n')

@@ -158,6 +158,11 @@ def main():
         first = (read_file(os.path.join(run_dir, "round-%d-pair.txt" % rnd)).splitlines() or [""])[0].split()
         return first[1] if first[:1] == ["counted"] and len(first) > 1 else ""
 
+    def with_lead_critic(record):
+        """Is the lead-family critique a file of its own? As in koji-plan-draft: a round of `both`, and one
+        with a lock gate (archived before the gate, its notes are open). Else it is the slot itself."""
+        return record == "both" or record.endswith("+lock-gate")
+
     if args.mode == "draft":
         tokens = {"topic": topic, "out_file": os.path.join(run_dir, "round-%d-draft.md" % args.round)}
         if args.round == 1:
@@ -172,7 +177,7 @@ def main():
             read_file(tokens["lead_previous"], required=True, label="round-%d draft" % prev)
             read_file(before + "critique.md", required=True, label="round-%d critique" % prev)
             critics = ["outside voice or reviewer: %scritique.md" % before]
-            if read_file(before + "backend.txt").strip() == "both":
+            if with_lead_critic(read_file(before + "backend.txt").strip()):
                 critics.append("%s critic: %s%s-critique.md" % (lead_name, before, lead_cli))
             if paired(prev):
                 critics.append("outside voice 2 (%s): %s" % (paired(prev), os.path.join(run_dir, "outside2", "round-%d.md" % prev)))
@@ -198,9 +203,7 @@ def main():
         slot_txt = read_file(os.path.join(run_dir, "round-%d-critique.md" % prev)).strip()
         if slot_txt:
             crit_parts.append("### Reviewer critique (round %d)\n\n%s" % (prev, slot_txt))
-        # Match koji-plan-draft: only include the lead-family critique file when prev was `both`
-        # (on `both:codex-unavailable` it was copied into the slot; on `*+lock-gate` it was archived before the gate).
-        if prev_be == "both":
+        if with_lead_critic(prev_be):
             lead_c = read_file(os.path.join(run_dir, "round-%d-%s-critique.md" % (prev, lead_cli))).strip()
             if lead_c:
                 crit_parts.append("### %s critic (round %d)\n\n%s" % (lead_name, prev, lead_c))

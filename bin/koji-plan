@@ -11,6 +11,8 @@
 #   koji-plan check   <RUN_DIR>            after each notification: wait, a substitute, the lock gate, or the verdict
 #   koji-plan retry   <RUN_DIR>            the lock gate once more, after its quota waits ran out
 #   koji-plan advance <RUN_DIR> [--more]   the next round, the checkpoint or the limit; --more grants a round past it
+#   koji-plan topic   <RUN_DIR> --add <file>   the owner says more during the run: the plan locks when every critic read it
+#   koji-plan unattended <RUN_DIR>         the owner goes away: no more questions
 #   koji-plan save    <RUN_DIR>            the last draft as the plan, with its open notes and the report
 #   koji-plan finish  <RUN_DIR>            release keep-awake and clean up
 #
@@ -28,7 +30,7 @@
 # A call writes only its own result. check, in the foreground, waits until every call of the round
 # has one, and then writes the record first and the critique that decides second: a step that stops
 # between the two is finished by the next check. `decision` says why the run may be saved: consensus, checkpoint, or
-# the way into a deadlock (limit, gate, reviewer). The next round's prepare removes it.
+# the way into a deadlock (limit, gate, reviewer). The next round's prepare removes it. `saved` holds the path of the saved plan.
 #
 # Variables of start: ROUNDS SLUG SEED_PLAN KEEP UNATTENDED SETUP_RUN_ONLY QUOTA_BACKOFF QUOTA_MAX_WAITS.
 #
@@ -45,6 +47,18 @@ _next() { echo "Next: \"$KB/koji-plan\" $1 \"$RUN_DIR\"${2:+ $2}"; }
 _option() { echo "  $1: \"$KB/koji-plan\" $2 \"$RUN_DIR\"${3:+ $3}"; }
 _text() { grep -q '[^[:space:]]' "$1" 2>/dev/null; }   # a file of blanks is no text
 _verdict() { "$KB"/koji-duet-verdict "$1"; }
+# Words that the owner added to the topic. A prompt file is what a critic was sent, and it holds the topic
+# whole: one that lacks the topic of now is of a critic who did not read them all.
+ADDED="Added by the owner on"
+_unread() {
+  grep -q "^$ADDED " "$RUN_DIR/topic.txt" || return 1
+  local P; for P in "$SLOT.prompt" "$S2.prompt" "$C.prompt"; do
+    [ ! -e "$P" ] || "$KB"/koji-py -c 'import sys
+topic, prompt = (open(p, encoding="utf-8", errors="replace").read() for p in sys.argv[1:])
+sys.exit(topic.strip() not in prompt)' "$RUN_DIR/topic.txt" "$P" || return 0
+  done
+  return 1
+}
 # The lead critic's vote is its last line. An earlier VERDICT line, or one behind `>`, may be a quote of the draft.
 _vote() { grep -vE '^[[:space:]]*(```|~~~)?[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | grep -v '^[[:space:]]*>' | _verdict /dev/stdin; }
 
@@ -86,6 +100,7 @@ if [ "$("$KDS" field "$TUPLE" 5)" = both ]; then "$KB"/koji-plan-pair setup "$RU
 [ "${SETUP_RUN_ONLY:-}" = 1 ] || "$KB"/koji-config set duet_setup "$ASKED"   # SETUP_RUN_ONLY=1: the owner said "this run only" or "do not save"
 # koji-loop owns the round, the bar (round 3), the step back (round 4), the checkpoint and the limit.
 "$KB"/koji-loop start "$RUN_DIR" plan plan "${ROUNDS:-5}" || exit 1
+[ -z "${ROUNDS:-}" ] || : > "$RUN_DIR/rounds-asked" || exit 1   # the owner's own limit: no step goes past it by itself
 printf '%s %s\n' "${QUOTA_BACKOFF:-900}" "${QUOTA_MAX_WAITS:-20}" > "$RUN_DIR/quota" || exit 1   # only the lock gate waits for quota
 printf 'by=koji-plan\nroot=%s\ndocs=%s\n' "$PROJECT_ROOT" "$DOCS_PATH" > "$RUN_DIR/scope" && echo "$LEAD_LINE" > "$RUN_DIR/lead" || exit 1
 [ -s "$KB/../duet-plan/references/prompt-templates.md" ] || { echo "FATAL: prompt templates missing at $KB/../duet-plan/references/prompt-templates.md" >&2; exit 1; }
@@ -260,6 +275,7 @@ if ! _settled_file; then
     read -r AT FOR < "$W"; RC=$((AT + FOR - $(date +%s))); [ "$RC" -le 0 ] || sleep "$RC"
     _mark "$RUN_DIR/lock-waits" "${W##*.}"   # a wait counts when it is over
   done
+  if [ "$MODE" = gate ] && _unread; then echo "The owner added to the topic: round $ROUND cannot lock, so no call was made."; _next check; exit 0; fi
 fi
 [ "$1" = main ] || WHO=(--only "$("$KB"/koji-plan-pair pin "$RUN_DIR")")
 # The record of the second critic lies in outside2/, so its timeout marks never touch the main walk's.
@@ -362,7 +378,7 @@ _settle() {
       if [ "$STATE" = QUOTA ]; then _mark "$REC" codex-quota-substituted; else _mark "$REC" codex-error-substituted; fi
       _out new; exit 0 ;;
     claude:*|codex-*-substituted:*)
-      [ -s "$C.md" ] || _no_reviewer
+      [ -s "$C.md" ] || { _no_reviewer; return; }
       _put "$C.md" "$SLOT" ;;
     both:*)
       if [ -s "$C.md" ]; then
@@ -385,6 +401,7 @@ _to_gate() {
 }
 _no_reviewer() {
   _disagree "reviewer returned no VERDICT after retry"
+  ! _unread || return 0   # the owner's new words need a round anyway
   case "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" in
     ok|counted*) _deadlock reviewer "only the second outside critic of round $ROUND gave a verdict: $CRITIC3_V" ;;
     *) _deadlock reviewer "no critic of round $ROUND gave a verdict" ;;
@@ -392,6 +409,7 @@ _no_reviewer() {
 }
 _gate_quota() {
   local WAITS BACKOFF MAX
+  if _unread; then _disagree "the owner added to the topic — not waiting out the quota for a round that cannot lock"; return; fi
   if ! "$KB"/koji-loop lockable "$RUN_DIR" plan "$CRITIC3_V"; then   # it counted and blocks: this draft cannot lock
     _disagree "the second outside critic disagrees — not waiting out the main slot's quota"; return
   fi
@@ -407,6 +425,12 @@ step_check() {
 X="$SLOT"; _refused "the outside voice"; X="$S2"; _refused "the second outside critic"; X="$C"; _refused "the lead critic"
 [ ! -e "$GATE" ] || { _to_gate; exit 0; }
 if [ "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" = pending ] && _settled "$S2"; then _quiet "$KB"/koji-plan-pair collect "$RUN_DIR" "$ROUND" || exit $?; fi
+case "$(head -n1 "$REC")" in *+lock-gate)   # its answer, or its quota wait, would decide nothing any more
+  if ! _settled "$SLOT" && ! _quiet "$KB"/koji-run-record running "$SLOT.provider" && _unread; then
+    _disagree "the owner added to the topic before the lock gate answered"
+    echo "The owner added to the topic: the lock gate is not asked."; echo "No consensus at round $ROUND."; _next advance; exit 0
+  fi ;;
+esac
 if _out; then exit 0; fi
 local RC=0
 CRITIC3_V=$("$KB"/koji-plan-pair verdict "$RUN_DIR" "$ROUND") || RC=$?   # AGREE when there is no second outside critic that counts
@@ -429,6 +453,7 @@ echo "Round $ROUND verdicts: drafter=$LEAD_V reviewer=$CRITIQUE_V$MORE (reviewer
 # `## Open notes`, and no block. The drafter must AGREE.
 LOCKABLE=1; [ "$LEAD_V" = AGREE ] || LOCKABLE=0
 for V in "$CRITIQUE_V" "$CRITIC2_V" "$CRITIC3_V"; do "$KB"/koji-loop lockable "$RUN_DIR" plan "$V" || LOCKABLE=0; done
+if _unread; then LOCKABLE=0; echo "The owner added to the topic after a critic of this round was asked: the next round has the words."; fi
 if [ "$LOCKABLE" = 0 ]; then echo "No consensus at round $ROUND."; _next advance; exit 0; fi
 case "$B:$STRATEGY" in
   # An outside verdict is in the slot, of the round or of its lock gate.
@@ -457,6 +482,8 @@ if [ "${1:-}" = --more ]; then   # the round past the limit is entered already; 
 fi
 if _text "$DRAFT"; then   # else this round was entered by an earlier call, and has no reviewed draft yet
   _text "$SLOT" || { echo "ERROR: round $ROUND has no critique that decides — run check first" >&2; exit 1; }
+  # The owner's new words get a round past koji's own limit, never past one that the owner set.
+  [ "$ROUND" -lt "$LIMIT" ] || [ -e "$RUN_DIR/rounds-asked" ] || ! _unread || "$KB"/koji-loop grant "$RUN_DIR" plan > /dev/null || exit 1
   ROUND=$("$KB"/koji-loop next "$RUN_DIR" plan) || case "$?" in 1|2) ;; *) exit 1 ;; esac
   NEW="$RUN_DIR/round-$ROUND-draft.md"; MODE=$("$KB"/koji-loop get "$RUN_DIR" plan mode) || exit 1
 fi
@@ -471,6 +498,56 @@ case "$RC" in
      _option "Lock now" save; _option "The last round" draft ;;
   1) _deadlock limit "round $((ROUND-1)) was the last" ;;
   *) exit 1 ;;
+esac
+}
+
+# --- The owner, during the run ----------------------------------------------------------
+
+_saved_already() { [ ! -s "$RUN_DIR/saved" ] || { echo "The plan is saved already: $(cat "$RUN_DIR/saved"). To change it, start a run from it (SEED_PLAN)."; exit "$1"; }; }
+_slug() {   # the file name of a new plan, from the topic as it is now
+  local S; S=$(tr '[:upper:]\n' '[:lower:] ' < "$RUN_DIR/topic.txt" | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-60)
+  echo "${S:-untitled-plan}"
+}
+
+step_topic() {   # step_topic --add <file>
+local OLD WORDS T="$RUN_DIR/topic.txt"
+_saved_already 1 >&2
+_text "$2" && WORDS=$(cat "$2") || { echo "ERROR: no words of the owner in $2" >&2; exit 1; }
+OLD=$(cat "$T") || exit 1
+case "$OLD" in
+  *$'\n'"$WORDS") echo "The topic ends with these words already." ;;
+  *) [ -s "$RUN_DIR/slug" ] || [ -f "$RUN_DIR/seed.path" ] || _mark "$RUN_DIR/slug" "$(_slug)"
+     _mark "$T" "$OLD"$'\n\n'"$ADDED $(date +%Y-%m-%d) (the plan has to cover this too):"$'\n'"$WORDS"
+     echo "Added to the topic." ;;
+esac
+# The run goes on: a consensus without these words is none, and an unattended deadlock is not the end.
+if [ -e "$RUN_DIR/no-consensus" ] || [ "$(cat "$RUN_DIR/decision" 2>/dev/null)" = consensus ]; then rm -f "$RUN_DIR/no-consensus" "$RUN_DIR/decision" || exit 1; fi
+if [ "$ROUND" -gt "$LIMIT" ] && [ -e "$RUN_DIR/rounds-asked" ]; then
+  echo "No round is left for them, and the owner set the limit. Without one more round, the plan is saved with these words under its open notes."; _next advance
+elif [ "$ROUND" -gt "$LIMIT" ]; then
+  "$KB"/koji-loop grant "$RUN_DIR" plan > /dev/null || exit 1
+  echo "One more round for them, round $ROUND."; _next draft
+elif [ -s "$REC" ]; then
+  if _unread; then echo "A critic of round $ROUND was asked before: this round cannot lock, and the next one has the words."
+  else echo "The critics of round $ROUND get them: no prompt is written yet."; fi
+  _next check
+elif _text "$NEW"; then echo "The critics of round $ROUND get them, with the draft that is there."; _next prepare
+elif [ -e "$RUN_DIR/round-$ROUND-draft.prompt" ]; then
+  echo "The drafter of round $ROUND was asked before: send it these words too, when it still works. The critics get them in any case. When its file is there:"; _next prepare
+else echo "The draft of round $ROUND gets them. A step back that is at work goes on, its reply comes first."; _next draft; fi
+}
+
+step_unattended() {
+: > "$RUN_DIR/unattended" || exit 1   # koji-loop and a deadlock read it
+_saved_already 0
+echo "Unattended from now on: no checkpoint question, and a deadlock saves the last plan with its open notes."
+# A decision that is still open. The files say so: an answered one has a draft, a round more, or no reviewer record.
+case "$(cat "$RUN_DIR/decision" 2>/dev/null)" in
+  consensus) _next save ;;
+  checkpoint) [ -e "$RUN_DIR/round-$ROUND-draft.prompt" ] || [ -e "$RUN_DIR/round-$ROUND-stepback.prompt" ] || [ -e "$NEW" ] || { echo "The checkpoint: round $ROUND, the last."; _next draft; } ;;
+  limit) [ "$ROUND" -le "$LIMIT" ] || _deadlock limit "round $((ROUND-1)) was the last" ;;
+  gate) [ ! -s "$REC" ] || if _unread; then _next check; else _deadlock gate "outside-voice quota at the lock gate"; fi ;;
+  reviewer) [ ! -s "$REC" ] || if _unread; then _next check; else _deadlock reviewer "no critic of round $ROUND decides"; fi ;;
 esac
 }
 
@@ -577,11 +654,12 @@ if [ "$SEEDED" = 1 ]; then
 else
   PLANS_DIR="$(_scope docs)/plans"; mkdir -p "$PLANS_DIR"
   SLUG=$(cat "$RUN_DIR/slug" 2>/dev/null)
-  [ -n "$SLUG" ] || SLUG=$(tr '[:upper:]\n' '[:lower:] ' < "$RUN_DIR/topic.txt" | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-60)
-  OUT="$PLANS_DIR/${SLUG:=untitled-plan}.md"; N=2
+  [ -n "$SLUG" ] || SLUG=$(_slug)
+  OUT="$PLANS_DIR/$SLUG.md"; N=2
   while [ -e "$OUT" ]; do OUT="$PLANS_DIR/$SLUG-$N.md"; N=$((N + 1)); done   # never over another plan
   { printf -- '---\n'; cat "$FM"; printf -- '---\n'; cat "$BODY_FILE"; } > "$OUT" || _save_failed "could not write $OUT"
 fi
+_mark "$RUN_DIR/saved" "$OUT"
 echo "SAVED: $OUT$WHERE"
 
 # The report: finish deletes the run folder, so these lines are what the lead shows.
@@ -614,9 +692,10 @@ step_finish() {
 STEP="${1:-}"; [ "$#" = 0 ] || shift
 case "$STEP:$#:${2:-}" in
   start:*) step_start "$@"; exit $? ;;
-  draft:1:|prepare:1:|call:2:*|reply:1:|reply:3:--failed|check:1:|retry:1:|advance:1:|advance:2:--more|save:1:|finish:1:) ;;
+  draft:1:|prepare:1:|call:2:*|reply:1:|reply:3:--failed|check:1:|retry:1:|advance:1:|advance:2:--more|topic:3:--add|unattended:1:|save:1:|finish:1:) ;;
   *) usage ;;
 esac
+[ "$STEP" != topic ] || case "$3" in /*|[A-Za-z]:*) ;; *) set -- "$1" "$2" "$PWD/$3" ;; esac   # before the step goes to the project
 _open_run "koji-plan $STEP" "$1"; shift
 ROUND=$("$KB"/koji-loop get "$RUN_DIR" plan round) && MODE=$("$KB"/koji-loop get "$RUN_DIR" plan mode) \
   && LIMIT=$("$KB"/koji-loop get "$RUN_DIR" plan limit) || exit 1

@@ -31,7 +31,7 @@ SH
   chmod +x "$TMP/k/bin/koji-outside-exec" "$TMP/k/bin/koji-lead-exec" "$TMP/sb/sleep"
 }
 _new() {   # _new <strategy> [pair] — round 1 with a draft that agrees
-  _tree; rm -rf "$R" "$TMP"/answer-* "$TMP/calls" "$TMP/proj"; mkdir -p "$R" "$TMP/proj"; : > "$TMP/calls"
+  _tree; rm -rf "$R" "$TMP"/answer-* "$TMP/calls" "$TMP/proj" "$TMP/docs"; mkdir -p "$R" "$TMP/proj"; : > "$TMP/calls"
   ( cd "$TMP/proj" && git init -q ); [ "${2:-}" != pair ] || { mkdir -p "$R/outside2"; echo codex > "$R/outside-pair"; }
   printf '%s|high|high|inherit\n' "$1" > "$R/duet-setup"; echo topic > "$R/topic.txt"; echo "900 20" > "$R/quota"
   printf 'root=%s\ndocs=%s\n' "$TMP/proj" "$TMP/docs" > "$R/scope"
@@ -39,7 +39,7 @@ _new() {   # _new <strategy> [pair] — round 1 with a draft that agrees
 }
 _draft() { printf '# Plan\n\nSteps.\n\nVERDICT: %s\n' "$2" > "$R/round-$1-draft.md"; }
 _at() {   # _at <round> — the run is in that round, with a draft that agrees
-  local i=1; while [ "$i" -lt "$1" ]; do "$KOJI/bin/koji-loop" next "$R" plan > /dev/null 2>&1; i=$((i+1)); done; _draft "$1" AGREE
+  local i=1; while [ "$i" -lt "$1" ]; do echo codex > "$R/round-$i-backend.txt"; "$KOJI/bin/koji-loop" next "$R" plan > /dev/null 2>&1; i=$((i+1)); done; _draft "$1" AGREE
 }
 _ans() { echo "$2" > "$TMP/answer-$1"; }
 _step() { RC=0; OUT=$(PATH="$TMP/sb:$PATH" "$TMP/k/bin/koji-plan" "$1" "$R" ${2:+"$2"} ${3:+"$3"} 2>&1) || RC=$?; }
@@ -370,4 +370,112 @@ test_a_pair_at_the_gate_and_its_quota() {
   _new claude-then-codex pair; echo "0 5" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _ans second ERROR; _send main second; _step check
   assert_contains "main: start it now" "$OUT"; assert_contains "second: start it now" "$OUT"
   _step check; assert_contains "main: start it now" "$OUT"; assert_contains "second: start it now" "$OUT"
+}
+
+# --- 0.22.2: the owner adds to the topic, or goes away, during the run -----------------------------
+
+_add() { printf '%s\n' "${1-also export CSV}" > "$TMP/words"; _step topic --add "$TMP/words"; }
+_loop() { "$KOJI/bin/koji-loop" get "$R" plan "$1"; }
+
+test_words_that_every_critic_reads_change_nothing_else() {
+  _new codex; _add; assert_exit 0 "$RC" "$OUT"; assert_contains 'prepare "' "$OUT" "the draft is there, no critic was asked"
+  _step prepare; _add "and import it"; assert_contains 'check "' "$OUT"; assert_not_contains "cannot lock" "$OUT" "its prompt is not written yet"
+  _send main; assert_file_contains "also export CSV" "$TMP/stdin-main"; assert_file_contains "and import it" "$TMP/stdin-main"
+  _step check; assert_contains "CONSENSUS REACHED at round 1" "$OUT"
+  _step save; assert_exit 0 "$RC" "$OUT"; assert_contains "SAVED: $TMP/docs/plans/topic.md" "$OUT" "the first topic names the file"
+  assert_file_not_contains "Open notes" "$TMP/docs/plans/topic.md"
+  _add late; assert_exit 1 "$RC"; assert_contains "saved already: $TMP/docs/plans/topic.md" "$OUT"
+}
+
+test_a_round_whose_critic_was_asked_before_never_locks() {
+  local how
+  for how in answered consensus; do
+    _new codex; _step prepare; _send main; [ $how = answered ] || { _step check; assert_contains CONSENSUS "$OUT"; }
+    _add; assert_exit 0 "$RC" "$OUT"; assert_contains "cannot lock" "$OUT" "$how"; assert_contains 'check "' "$OUT"
+    _step save; assert_exit 1 "$RC" "$how: that consensus is taken back"
+    _step check; assert_contains "No consensus at round 1" "$OUT" "$how"; assert_contains "added to the topic" "$OUT"; assert_eq 1 "$(_calls main)" "$how: nothing is paid twice"
+    _step advance; assert_contains "DRAFTER, round 2" "$OUT" "$how"; assert_file_contains "also export CSV" "$R/round-2-draft.prompt"
+    _draft 2 AGREE; _step prepare; _send main; _step check; assert_contains "CONSENSUS REACHED at round 2" "$OUT" "$how"
+  done
+  # Both critics count, and no lock gate is paid for a round that cannot lock.
+  _new both; _step prepare; _add; _lead 1 AGREE; _send main; _step check; assert_contains "No consensus" "$OUT" "the lead critic's prompt is older"
+  _new claude-then-codex; _step prepare; _add; _lead 1 AGREE; _step check; assert_contains "No consensus" "$OUT"; assert_eq 0 "$(_calls main)"
+  # Under a pair the second outside critic counts too.
+  _new codex pair; _step prepare; _send main second; _add; _step check; assert_contains "No consensus" "$OUT"
+}
+
+test_words_at_the_lock_gate_or_with_no_reviewer_go_to_the_next_round() {
+  _new claude-then-codex; echo "0 0" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check; assert_contains "DEADLOCK (gate)" "$OUT"
+  _add; assert_contains 'check "' "$OUT"; _step check; assert_contains "No consensus" "$OUT" "no quota wait for a round that cannot lock"
+  _step advance; assert_contains "DRAFTER, round 2" "$OUT"
+  _new claude; _step prepare; _step reply --failed x; _step reply --failed x; _step check; assert_contains "DEADLOCK (reviewer)" "$OUT"
+  _add; _step check; assert_exit 0 "$RC" "$OUT"; assert_contains "No consensus" "$OUT"; _step advance; assert_contains "DRAFTER, round 2" "$OUT"
+}
+
+test_no_lock_gate_is_paid_or_waited_for_after_new_words() {
+  _new claude-then-codex; _step prepare; _lead 1 "PARTIAL: name the owner"; _step check; assert_contains "No consensus" "$OUT"
+  _new claude-then-codex; _at 3; _step prepare; _lead 3 "PARTIAL: name the owner"; _step check; assert_contains "lock gate" "$OUT"
+  _add; _step check; assert_contains "No consensus at round 3" "$OUT" "the gate was not asked yet"; _step check; assert_contains "No consensus at round 3" "$OUT" "again: the same"; _send main; assert_eq 0 "$(_calls main)" "$OUT"
+  "$KOJI/bin/koji-loop" grant "$R" plan > /dev/null; _step advance; : > "$R/round-4-stepback.md"; _step draft; assert_file_contains "$R/round-3-claude-critique.md" "$R/round-4-draft.prompt" "the drafter reads the notes of the lead critic too"
+  assert_file_contains "name the owner" "$R/round-4-stepback.prompt"
+  # A call that waits out the quota finds the new words when it wakes up.
+  _new claude-then-codex; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check; assert_contains "BACKOFF 1/20" "$OUT"
+  _add; rm "$TMP/answer-main"; _send main; assert_exit 0 "$RC"; assert_contains "no call was made" "$OUT"; assert_eq 1 "$(_calls main)"
+  _step check; assert_contains "No consensus" "$OUT"; _step advance; assert_contains "DRAFTER, round 2" "$OUT"
+}
+
+test_words_never_break_a_round_limit_that_the_owner_set() {
+  local who
+  for who in here away; do
+    _new codex; "$KOJI/bin/koji-loop" get "$R" plan limit > /dev/null; echo 2 > "$R/loop/plan/limit"; : > "$R/rounds-asked"; [ $who = here ] || : > "$R/unattended"
+    _at 2; _step prepare; _send main; _add; _step check; _step advance; assert_contains "DEADLOCK (limit)" "$OUT" "$who"; assert_eq 2 "$(_loop limit)"
+    [ $who = away ] || assert_contains "One more round" "$OUT" "the owner decides"
+    _add "one more thing"; assert_contains 'advance "' "$OUT" "$who"; _step advance; assert_contains "DEADLOCK (limit)" "$OUT" "$who"; _step save; assert_exit 0 "$RC" "$OUT"
+    assert_eq 2 "$(cat "$TMP/docs/plans/"topic*.md | grep -cE '^> (also export CSV|one more thing)$')" "$who"
+  done
+}
+
+test_words_are_compared_as_text() {
+  _new codex; printf 'topic  \r\nwith two spaces  \r\n' > "$R/topic.txt"; printf 'line one  \r\n\r\n- line *two*  \r\n' > "$TMP/words"; _step topic --add "$TMP/words"
+  _step prepare; _send main; _step check; assert_contains "CONSENSUS REACHED" "$OUT" "$(cat "$R/topic.txt")"
+}
+
+test_words_in_the_last_round_or_past_it_get_a_round() {
+  _new codex; : > "$R/unattended"; _at 5; _step prepare; _send main; _add; _step check; _step check; assert_contains "No consensus" "$OUT"
+  _step advance; assert_contains "DRAFTER, round 6" "$OUT"; _step advance; assert_eq "6 6" "$(_loop round) $(_loop limit)" "granted once"
+  _new codex; : > "$R/unattended"; _at 5; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; assert_contains "DEADLOCK (limit)" "$OUT"
+  _add; assert_contains 'draft "' "$OUT"; assert_eq "6 6" "$(_loop round) $(_loop limit)"; _step save; assert_exit 1 "$RC" "the run goes on"
+  _step draft; assert_contains "DRAFTER, round 6" "$OUT"; assert_file_contains "also export CSV" "$R/round-6-draft.prompt"; rm "$TMP/answer-main"
+  _draft 6 AGREE; _step prepare; _send main; _step check; _step save; assert_contains "duet-plan: locked" "$OUT"; assert_not_contains "without consensus" "$OUT"
+}
+
+test_words_that_the_plan_was_not_written_for_are_saved_with_it() {
+  _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; assert_contains CHECKPOINT "$OUT"
+  _add; assert_contains 'draft "' "$OUT"; _step save; assert_exit 0 "$RC" "$OUT"
+  local saved; saved=$(cat "$TMP/docs/plans/topic.md"); assert_contains "### Words of the owner that this plan was not written for" "$saved"; assert_contains "> also export CSV" "$saved"
+  assert_eq 1 "$(printf '%s\n' "$saved" | grep -c '^## Open notes$')"; assert_contains "- reviewer: x" "$saved"
+  # The drafter had them: the plan was written for them.
+  _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _add; _step check; _step advance; _step draft; _draft 5 AGREE; _step prepare; _send main; _step check; _step advance; _step save
+  assert_exit 0 "$RC" "$OUT"; assert_not_contains "not written for" "$(cat "$TMP/docs/plans/topic.md")"
+}
+
+test_the_topic_step_takes_the_words_once_and_whole() {
+  _new codex; rm "$R/round-1-draft.md"; _add; assert_contains 'draft "' "$OUT" "no drafter was asked yet"; _add; assert_contains "already" "$OUT"
+  assert_eq 1 "$(grep -c 'also export CSV' "$R/topic.txt")"; assert_eq topic "$(head -n1 "$R/topic.txt")"; assert_eq topic "$(cat "$R/slug")"
+  _step draft; _add "a third thing"; assert_contains "drafter" "$OUT"; assert_contains "send it" "$OUT"; assert_contains 'prepare "' "$OUT"
+  _add " "; assert_exit 1 "$RC"; assert_eq 0 "$(grep -c '^ $' "$R/topic.txt")"; _step topic --add "$TMP/none"; assert_exit 1 "$RC"; _step topic; assert_exit 79 "$RC"; _step topic --drop x; assert_exit 79 "$RC"
+  _new codex; printf '缓存计划\n' > "$R/topic.txt"; _add; assert_eq untitled-plan "$(cat "$R/slug")" "the words never name the file"
+  ( cd "$TMP" && echo relative > w2 && "$TMP/k/bin/koji-plan" topic "$R" --add w2 ) > /dev/null; assert_file_contains relative "$R/topic.txt" "a path from where the lead stands"
+}
+
+test_the_owner_goes_away_during_the_run() {
+  _new codex; _step prepare; _step unattended; assert_exit 0 "$RC" "$OUT"; [ -e "$R/unattended" ]; assert_exit 0 $?; assert_not_contains Next "$OUT" "the round goes on as it is"
+  _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; assert_contains CHECKPOINT "$OUT"
+  _step unattended; assert_contains 'draft "' "$OUT" "the checkpoint is not asked"; _step draft; _step unattended; assert_not_contains 'draft "' "$OUT" "it was answered: no second drafter"
+  _draft 5 AGREE; _step prepare; _send main; _step check; rm "$R/unattended"; _step advance; assert_contains "Ask the owner once" "$OUT"
+  _step unattended; assert_contains "do not ask" "$OUT"; assert_contains 'save "' "$OUT"; _step save; assert_contains "locked without consensus" "$OUT"
+  _step unattended; assert_contains "saved already" "$OUT"
+  _new claude-then-codex; echo "0 0" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check; _step unattended; assert_contains "do not ask" "$OUT"
+  # The question was answered, and the run is a round further: an old decision says nothing.
+  _new claude; _step prepare; _step reply --failed x; _step reply --failed x; _step check; _add; _step check; _step advance; _step unattended; assert_not_contains DEADLOCK "$OUT"
 }

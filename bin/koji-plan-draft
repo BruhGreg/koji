@@ -42,7 +42,7 @@ for E in "outside voice or reviewer|$RUN_DIR/round-$P-critique.md" \
   L="${E%%|*}"; F="${E#*|}"
   [ -s "$F" ] || continue
   case "$L" in
-    "$LEAD_NAME critic") case "$(cat "$RUN_DIR/round-$P-backend.txt" 2>/dev/null)" in both) ;; *) continue ;; esac ;;
+    "$LEAD_NAME critic") case "$(cat "$RUN_DIR/round-$P-backend.txt" 2>/dev/null)" in both|*+lock-gate) ;; *) continue ;; esac ;;
     "outside voice 2") case "$(head -n1 "$RUN_DIR/round-$P-pair.txt" 2>/dev/null)" in counted*) ;; *) continue ;; esac ;;
   esac
   CRIT="$CRIT
