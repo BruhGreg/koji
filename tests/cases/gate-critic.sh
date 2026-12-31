@@ -98,9 +98,17 @@ test_a_reply_to_an_older_prompt_never_counts() {
   echo '0 []' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   # Published, and then the prompt changes: that result does not count any more either.
   _gate call outside; echo "Still more." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; [ ! -e "$S-claude.json" ]; assert_exit 0 $?; _gate merge; assert_contains "the claude leg has no result yet, and nothing works on it" "$OUT"
-  # The prompt changes while agy works.
-  _run_with "both|high|high|inherit|one|none|$CRIT"; echo "echo changed >> '$G-claude.prompt'" > "$TMP/during"; _gate call claude; rm "$TMP/during"
-  assert_contains "call \"$R\" claude" "$OUT"; assert_not_contains "reply \"$R\"" "$OUT"
+  [ ! -e "$S-codex.json" ]; assert_exit 0 $? "the outside review neither"; assert_contains "the outside leg has no result yet" "$OUT"
+  # The new prompt has two tries of its own, and nothing merges while its reply is not published.
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; for i in 1 2; do _gate call claude; _gate reply claude; done; assert_contains "malformed twice" "$OUT"
+  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; echo "0 $(_high bug 2)" > "$TMP/lead"; _gate call claude; _gate call outside; _gate merge; assert_contains "the claude leg has no result yet" "$OUT"
+  # So does the lead's own reviewer, after a takeover or without a critic.
+  _run_with "both|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate refresh; _gate merge; assert_contains "next: decide" "$OUT" "the same prompt keeps its reviews"
+  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; _gate merge; assert_contains "the claude leg has no result yet" "$OUT"; assert_contains "the outside leg has no result yet" "$OUT"; _gate decide; assert_exit 1 "$RC" "the old merge is void too"
+  # The prompt changes while a call runs: its reply is about the earlier one.
+  _run_with "both|high|high|inherit|one|none|$CRIT"; _gate call outside; echo "echo More. >> '$R/gate-$(cat "$R/gate")-phase.md'; '$TMP/k/bin/koji-gate' refresh '$R' > '$TMP/refreshed' 2>&1" > "$TMP/during"; _gate call claude; rm "$TMP/during"
+  assert_file_contains "the claude review still works on an earlier question" "$TMP/refreshed"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  _gate merge; assert_contains "the claude leg answered an earlier prompt — run \"$TMP/k/bin/koji-gate\" refresh" "$OUT"; _gate refresh; _gate call claude; assert_eq 2 "$(_sent)"; assert_file_contains "More." "$TMP/lead-prompt"
 }
 
 test_refused_and_interrupted_calls_of_the_critic() {

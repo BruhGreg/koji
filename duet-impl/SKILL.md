@@ -187,7 +187,7 @@ Under a Codex or agy lead, `koji-lead-exec` reads the same file: [`../references
 
 It prints the one next step: wait, a substitute of your own family, the cross legs, `defer`, or `decide`.
 
-**Cross legs**: each family checks the solo findings that the step gave it. Start every printed call as in 3, with `cross` as the last argument (a lead's: **Call the `Agent` tool**, a **fresh Agent context, never a fork**), then merge again. One pass, no loop. A failed cross leg checked nothing: its findings stay solo.
+**Cross legs**: each family checks the solo findings that the step gave it. Start every printed call as in 3, with `cross` as the last argument (an `agent` line: **Call the `Agent` tool**, a **fresh Agent context, never a fork**), then merge again. One pass, no loop. A failed cross leg checked nothing: its findings stay solo.
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate call "$RUN_DIR" "$LEG" cross
@@ -209,7 +209,7 @@ It prints the one next step: wait, a substitute of your own family, the cross le
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate consult-ask "$RUN_DIR"
 ```
 
-Write your planned fix for each fingerprint to the printed `…-consult-fixes.json`, then write the prompts. The step lists the calls: start them as in 3, with `consult` as the last argument (a lead's: **Call the `Agent` tool**, a **fresh Agent context, never a fork**; a lead call that failed for good: `reply … consult --failed <reason>`).
+Write your planned fix for each fingerprint to the printed `…-consult-fixes.json`, then write the prompts. The step lists the calls: start them as in 3, with `consult` as the last argument (an `agent` line: **Call the `Agent` tool**, a **fresh Agent context, never a fork**; a lead call that failed for good: `reply … consult --failed <reason>`).
 
 ```bash
 "${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate consult-prompts "$RUN_DIR"

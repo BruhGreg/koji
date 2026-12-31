@@ -468,4 +468,6 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'One note.\n\nVERDICT: AGREE\n' | tee "$TMP/c/run/round-2-critique.md" > "$TMP/c/run/round-2-claude-critique.md"
   _save; assert_eq 1 "$(grep -c 'left notes' "$TMP/c/out")"
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'Not yet.\n\nVERDICT: AGREE is not possible until X lands\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_not_contains "agreed" "$TMP/c/out" "that is no vote"
 }

@@ -352,6 +352,8 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan w-walks "status: in-progress" "walks: [A, B]" 'walk-A: "PASS 2026-12-30"' 'walk-B: "PASS-WITH-NOTES 2026-12-31"' "pending-checks: [phone, windows]" 'check-phone: "PASS 2026-12-31"' "next-step: ask for a Windows run" > /dev/null
   _plan w-plain "status: pending" "implemented: 2026-12-31" 'final-review: "PASS after 1 fix round(s)"' "pending-checks:" "  - try it on a real phone" > /dev/null
   _plan o-walk "status: in-progress" "walks: [A, B]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
+  _plan o-wrapped "status: in-progress" "walks:" "  A: the parts" "    one to four" "  B: the rest" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
+  _plan o-revised "status: pending" "implemented: 2026-12-31" "final-review: PASS" "duet-changed-after-build: yes" "pending-checks: [phone]" > /dev/null
   _plan o-reject "status: pending" "implemented: 2026-12-31" "final-review: REJECT" "pending-checks: [phone]" > /dev/null
   _plan o-passing "status: pending" "implemented: 2026-12-31" "final-review: PASSING-SOON" "pending-checks: [phone]" > /dev/null
   _plan o-review "status: pending" "implemented: 2026-12-31" "final-review: PASS" "pending: review" "pending-checks: [phone]" > /dev/null
@@ -361,12 +363,15 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-broken "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone" > /dev/null
   _plan o-twice "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" "pending-checks: [a]" > /dev/null
   open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
-  assert_eq "o-broken.md o-cleared.md o-new.md o-passing.md o-reject.md o-review.md o-reviews.md o-twice.md o-walk.md " "$open"
-  assert_eq 11 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 9 "$("$PR" --count open-plan)"
+  assert_eq "o-broken.md o-cleared.md o-new.md o-passing.md o-reject.md o-review.md o-reviews.md o-revised.md o-twice.md o-walk.md o-wrapped.md " "$open"
+  assert_eq 13 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 11 "$("$PR" --count open-plan)"
   assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
   waiting=$("$PR" --waiting); assert_exit 0 $?
   assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"
   assert_contains ".koji/plans/w-plain.md waits only for: try it on a real phone" "$waiting"
   assert_eq 3 "$(printf '%s\n' "$waiting" | wc -l | tr -d ' ')"; assert_contains "--clear-check" "$(printf '%s\n' "$waiting" | tail -n 1)"
+  # The path is printed as the curated list has it, and --clear-check takes it.
+  waiting=$(PLANS_DIR="$PROJECT_ROOT/./.koji//plans" "$PR" --waiting); assert_contains "$(printf '\n').koji/plans/w-walks.md waits" "$(printf '\n')$waiting"; assert_not_contains "/./" "$waiting"
+  PLANS_DIR="$PROJECT_ROOT/./.koji//plans" "$PR" --clear-check .koji/plans/w-walks.md windows > /dev/null; assert_exit 0 $?
   rm "$PLANS_DIR"/w-*.md; assert_eq "" "$("$PR" --waiting)" "nothing waits: silent"
 }

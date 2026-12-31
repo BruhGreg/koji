@@ -162,13 +162,13 @@ is_closed() { grep -qxF -- "$slice" "$group/.landed" 2>/dev/null || { [ -n "$run
 submodules() { git ls-tree -rz "$1" | tr '\0' '\n' | sed -n 's/^160000 commit //p'; }
 # Each submodule folder of the slice that holds something, as "<clean|changed><tab><path>". Git says
 # nothing of a file in a folder that has no checkout, and can be told to be silent about a checkout.
-filled_submodules() {
+filled_submodules() {   # [<checkout> <commit>], for the submodules of a submodule
   local commit path held
-  submodules "$tree" | while IFS=$'\t' read -r commit path; do
-    [ -d "$path" ] || continue
+  { cd "${1:-.}" && submodules "${2:-$tree}"; } | while IFS=$'\t' read -r commit path; do
+    path="${1:+$1/}$path"; [ -d "$path" ] || continue
     held=$(ls -A "$path") && [ -z "$held" ] && continue
     if [ -e "$path/.git" ] && [ "$(git -C "$path" rev-parse HEAD 2>&1)" = "$commit" ] &&
-      [ -z "$(git -C "$path" status --porcelain --untracked-files=normal --ignore-submodules=none 2>&1)" ]; then held=clean; else held=changed; fi
+      [ -z "$(git -C "$path" status --porcelain --untracked-files=normal --ignore-submodules=none 2>&1)" ]; then held=clean; filled_submodules "$path" "$commit"; else held=changed; fi
     printf '%s\t%s\n' "$held" "$path"
   done
 }

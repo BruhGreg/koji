@@ -159,6 +159,8 @@ for name, path in voices:
     if not m:
         continue
     if m.group(1).upper() == 'AGREE':
+        if not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
+            continue   # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
         text = '\n'.join(l for l in lines if not re.match(VERDICT, l, re.I)).strip()
         if name != 'drafter' and (re.search(r'\w', m.group(3)) or text not in seen):
             print('The %s agreed and left notes: %s' % (name, path))
@@ -186,10 +188,12 @@ def text_of(name):
     except OSError:
         return ''
 if text_of('decision').strip() != 'consensus':
-    whole = lambda text: '\n%s\n' % '\n'.join(l.rstrip() for l in text.strip('\n').split('\n'))   # whole lines: "at 1" is not in "at 10"
+    whole = lambda text: '\n'.join(l.rstrip() for l in text.strip('\n').split('\n')) + '\n'   # to the end of its last line: "at 1" is not in "at 10"
     prompt = whole(text_of('round-%s-draft.prompt' % rnd))
-    added = re.split(r'(?m)^(?=Added by the owner on \d)', text_of('topic.txt'))[1:]
-    late = '\n\n'.join(b.strip() for b in added if whole(b.strip()) not in prompt)
+    parts = re.split(r'(?m)^(?=Added by the owner on \d)', text_of('topic.txt'))
+    # The drafter had the topic up to some point: one text that the owner added twice is two additions.
+    had = next((n for n in range(len(parts), 0, -1) if whole(''.join(parts[:n]).strip()) in prompt), 1)
+    late = ''.join(parts[had:]).strip()
     if late:
         notes.append('- the owner: words that this plan was not written for, see below')
         quotes.append('\n### Words of the owner that this plan was not written for\n\n%s\n'

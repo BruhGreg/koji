@@ -469,6 +469,9 @@ test_words_that_the_plan_was_not_written_for_are_saved_with_it() {
   # A second correction that begins like the first is another one.
   _new codex; _at 4; _add "Cap retries at 10"; cp "$R/topic.txt" "$R/round-4-draft.prompt"   # the drafter was asked with the first one
   _add "Cap retries at 1"; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; _step save; assert_file_contains "> Cap retries at 1" "$TMP/docs/plans/topic.md"; assert_file_not_contains "> Cap retries at 10" "$TMP/docs/plans/topic.md"
+  # The owner goes back to an earlier word: the last addition counts, though the drafter knew its text.
+  _new codex; _at 4; _add "Ship Friday"; _add "Ship Monday"; cp "$R/topic.txt" "$R/round-4-draft.prompt"
+  _add "Ship Friday"; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; _step save; assert_file_contains "> Ship Friday" "$TMP/docs/plans/topic.md"; assert_file_not_contains "> Ship Monday" "$TMP/docs/plans/topic.md"
   # The drafter had them: the plan was written for them.
   _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _add; _step check; _step advance; _step draft; _draft 5 AGREE; _step prepare; _send main; _step check; _step advance; _step save
   assert_exit 0 "$RC" "$OUT"; assert_not_contains "not written for" "$(cat "$TMP/docs/plans/topic.md")"

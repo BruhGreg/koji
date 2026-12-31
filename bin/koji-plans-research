@@ -11,6 +11,9 @@ set -euo pipefail
 if [ -z "${PLANS_DIR:-}" ] || [ -z "${RESEARCH_DIR:-}" ]; then
   _kd="$(dirname "$0")/koji-detect"; [ -x "$_kd" ] || _kd="${KOJI_SKILLS:-$HOME/.claude/skills/koji}/bin/koji-detect"; eval "$("$_kd")"
 fi
+# One spelling of a printed path, whatever docs_dir looks like (./notes/): the one of the curated list.
+_tidy() { printf '%s/%s' "$PROJECT_ROOT" "$(printf '%s' "${1#"$PROJECT_ROOT/"}" | sed -E 's#/+#/#g; s#(^|/)(\./)+#\1#g')"; }
+PLANS_DIR=$(_tidy "$PLANS_DIR"); RESEARCH_DIR=$(_tidy "$RESEARCH_DIR")
 
 # --- frontmatter primitives ---
 
@@ -157,6 +160,7 @@ _fm_walks_scoped() {
         if (line ~ /^[A-Za-z0-9_-]+$/) print line "\t" sc
         next
       }
+      if ($0 ~ /^[[:space:]]/) next   # a scope that goes on in the next line
       in_w = 0
     }
     in_fm && /^walks[[:space:]]*:/ {
@@ -375,6 +379,7 @@ _walks_all_pass() {
 _waits_only() {
   local file="$1" open
   _has_fm "$file" || return 1
+  [ -z "$(_fm_get "$file" duet-changed-after-build)" ] || return 1
   if [ -n "$(_fm_walks "$file")" ]; then _walks_all_pass "$file" || return 1
   else
     [ -n "$(_fm_get "$file" implemented)" ] || return 1
