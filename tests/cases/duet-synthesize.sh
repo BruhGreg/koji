@@ -118,6 +118,19 @@ test_family_cross_promotion_names_the_checker() {
   assert_eq "claude=medium codex=high" "$(_field "$TMP/v.json" '" ".join("%s=%s" % kv for kv in d["high_consensus"][0]["severities"].items())')"
 }
 
+test_family_two_answers_on_one_finding_keep_it_highest() {
+  local pair want verdict; while read -r pair want verdict; do
+    printf '[%s]\n' "$(_fd a.py 1 race high 'claude solo')" > "$TMP/c.json"; printf '[]\n' > "$TMP/x.json"
+    printf '[{"fingerprint": "a.py:1:race", "verdict": "%s", "rationale": "r"}, {"fingerprint": "a.py:1:race", "verdict": "%s", "rationale": "r"}]\n' "${pair%,*}" "${pair#*,}" > "$TMP/xc.json"
+    _nf "$TMP/v.json" --slot "claude=$TMP/c.json" --slot "codex=$TMP/x.json" --cross "codex=$TMP/xc.json" --cross-review-done; assert_eq "$verdict" "$(cat "$TMP/nf.out")" "$pair"
+    assert_eq "$want" "$(_field "$TMP/v.json" '(d["high_consensus"] + d["high_contested"])[0]["cross_review"]["verdict"]')" "$pair"
+  done <<'T'
+AGREE-HIGH,AGREE-LOW AGREE-HIGH REJECT
+AGREE-LOW,AGREE-HIGH AGREE-HIGH REJECT
+DISAGREE,AGREE-LOW DISAGREE CONTESTED
+T
+}
+
 test_family_a_disagree_stays_contested() {
   printf '[%s]\n' "$(_fd a.py 1 race high 'claude solo')" > "$TMP/c.json"
   printf '[]\n' > "$TMP/g.json"

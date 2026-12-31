@@ -152,10 +152,10 @@ _fm_walks_scoped() {
       return s
     }
     function flush() { if (id != "") put(id, more ? sc : trim(value(sc))); id = "" }
-    function name(x, whole,   y) {   # an id without its quotes. A quote of its own has to close
+    function name(x,   y) {   # an id without its quotes, which have to close
       y = x; gsub(/^["\047]|["\047]$/, "", y)
       if (y !~ /^[A-Za-z0-9_-]+$/) { bad(); return "" }
-      if (whole && x != y && x != "\"" y "\"" && x != "\047" y "\047") bad()
+      if (x != y && x != "\"" y "\"" && x != "\047" y "\047") bad()
       return y
     }
     END { flush() }
@@ -169,17 +169,18 @@ _fm_walks_scoped() {
       dash = $0 ~ /^[[:space:]]*-([[:space:]]|$)/
       if (colon && d == ind && dash && !more && value(sc) == "") { seq = 1; sc = "" }
       if (colon && (d > ind || (seq && d == ind && dash))) {
+        if (!more && value(sc) == "") { if (substr($0, d + 1, 1) == "#") next; sc = "" }   # a comment, and nothing of the scope yet
         sc = (sc == "" ? "" : sc " ⏎ ") trim($0); more = 1
         next
       }
       if (substr($0, d + 1, 1) == "#") next
       if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
         flush(); ind = d; colon = 0; more = 0; seq = 0; sc = ""
-        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = substr($0, RLENGTH + 1) } else { line = trim($0) }
+        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = trim(substr($0, RLENGTH + 1)); if (line ~ /^["\047]/) line = value(line) } else { line = trim($0) }   # - "A: Build" is quoted as a whole
         if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
           colon = 1; sc = trim(substr(line, RLENGTH + 1)); line = substr(line, 1, RLENGTH - 1)
         } else { sub(/[[:space:]]+#.*$/, "", line) }
-        id = name(trim(line), !colon)
+        id = name(trim(line))
         next
       }
       if ($0 ~ /^-/ || d > 0) { bad(); next }
@@ -191,7 +192,7 @@ _fm_walks_scoped() {
         if (rest !~ /\]$/) bad()
         gsub(/^\[|\]$/, "", rest)
         n = split(rest, a, ",")
-        for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] == "" && i == n) continue; x = name(a[i], 1); if (x != "") put(x, "") }
+        for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] == "" && i == n) continue; x = name(a[i]); if (x != "") put(x, "") }
       } else if (rest == "") { in_w = 1; colon = 0 } else bad()
     }
   ' "$file" 2>/dev/null

@@ -306,6 +306,7 @@ echo "Write the plan text of this gate to $RUN_DIR/gate-$gate_id-phase.md. Optio
 step_extra() { "$KB"/koji-extra-paths start "$RUN_DIR/gate-$gate_id" || exit 1; }
 
 step_prepare() {
+! "$KB"/koji-slices closed "$RUN_DIR" "$gate_id" || { echo "ERROR: the gate '$gate_name' is closed: nothing to prepare. New work needs a gate of its own." >&2; exit 1; }
 # The attempt number lives on disk (koji-loop); decide advances it.
 "$KB"/koji-loop start "$RUN_DIR" "gate-$gate_id" gate "$(cat "$RUN_DIR/retries" 2>/dev/null || echo 1)" || exit 1
 _attempt

@@ -361,7 +361,7 @@ _settle() {
     { STATE=$("$KB"/koji-leg "$SLOT" --expect verdict --root "$PROJECT_ROOT" --setup "$RUN_DIR/duet-setup" --collect 2>&3); RC=$?; } 3>&1
     [ "$RC" = 0 ] || exit "$RC" ;;
   esac
-  case "$B:$STATE" in *+lock-gate:OK) ;; *+lock-gate:*)
+  case "$B:$STATE" in *+lock-gate:OK|*+lock-gate:EMPTY) ;; *+lock-gate:*)
     ! _unread || { _disagree "the owner added to the topic, and the lock gate gave no verdict before"; return; } ;;
   esac
   case "$B:$STATE" in

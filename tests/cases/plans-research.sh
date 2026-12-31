@@ -179,6 +179,8 @@ test_a_walk_s_scope_can_go_on_in_the_next_line() {
   _scopes $'A|"#123": add rollback ⏎ - \'owner\'\'s #42\' ⏎ note: x\nB|' "  - A:" '      "#123": add rollback' "      - 'owner''s #42'" "      note: x" "  - B"
   # A list right below the name, no deeper: YAML allows it.
   _scopes $'API|- Build the API ⏎ - Write unit ⏎ tests\nUI|- Draw' "  API:" "  - Build the API" "  - Write unit" "    tests" "  UI:   # c" "  - Draw"
+  _scopes $'API|- Build ⏎ # c ⏎ - Test\nUI|- Draw' "  API:" "  # first" "    # second" "  - Build" "    # c" "  - Test" "  UI: # c" "    # third" "    - Draw"
+  _scopes $'A|Build it\nB|x' '- "A: Build it"   # c' '- "B": x'
   _scopes $'A|- one ⏎ - two\nB|' "- A:" "  - one" "  - two" "- B"
 }
 
@@ -201,6 +203,7 @@ A|  - A: Build\n    and more
 A,A|  - A: Build\n  - A: Ship
 A,B|  A: Build\n  words\n  B: Ship
 A,B|- A\n-\n- B
+A,B|  A: Build\n  "B: Ship
 T
   f="$(_plan wp "status: in-progress" 'walks: [A, "C]' 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "a quote that never closes"; f="$(_plan wp "status: in-progress" "walks: [A, 'C']" 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > /dev/null 2>&1; assert_exit 0 $?
   assert_file_contains "<unreadable>" "$TMP/o"; f="$(_plan wo "status: in-progress" "walks: [A, A]" 'walk-A: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $?; assert_file_contains "<A twice>" "$TMP/o"

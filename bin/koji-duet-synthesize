@@ -147,9 +147,11 @@ def _load_cross(path: str) -> dict:
     except (OSError, ValueError) as e:
         print(f"WARN: {path} not loadable ({e}); cross-review ignored", file=sys.stderr)
         return {}
-    labels = tuple(CROSS_AGREE_SEV) + ("DISAGREE", "NEEDS-MORE-CONTEXT")
-    return {e["fingerprint"]: e["verdict"] for e in (data if isinstance(data, list) else [])
-            if isinstance(e, dict) and _nonempty(e.get("fingerprint")) and e.get("verdict") in labels}
+    # Two answers on one finding: the one that keeps it highest counts, in any order of the file.
+    labels = ("AGREE-LOW", "AGREE-MEDIUM", "DISAGREE", "NEEDS-MORE-CONTEXT", "AGREE-HIGH")
+    votes = [(labels.index(e["verdict"]), e["fingerprint"]) for e in (data if isinstance(data, list) else [])
+             if isinstance(e, dict) and _nonempty(e.get("fingerprint")) and e.get("verdict") in labels]
+    return {fp: labels[n] for n, fp in sorted(votes)}
 
 
 def _parse_new(argv: list) -> dict:

@@ -122,6 +122,7 @@ test_the_gate_s_own_failures_never_lock() {
     assert_contains "No consensus" "$OUT" "$how"; assert_file_contains "VERDICT: DISAGREE" "$R/round-1-critique.md"
     if [ $how = EMPTY ]; then assert_file_contains "a critique with no vote" "$R/round-1-critique.md"; else assert_file_contains "outside voice $how at the lock gate" "$R/round-1-critique.md"; fi
     assert_eq claude+lock-gate "$(_rec)" "never a substitute"
+    _add; _step check; assert_contains "No consensus" "$OUT" "$how"; [ $how != EMPTY ] || assert_file_contains "a critique with no vote" "$R/round-1-critique.md" "also after new words"
   done
 }
 
