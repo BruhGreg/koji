@@ -400,7 +400,7 @@ _calls
 step_receipt() { "$KB"/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" "$@" || exit 1; }
 
 step_refresh() {
-  [ "$(head -n1 "$REC")" != claude+codex-confirm ] || { echo "A confirm reads the prompt that the lead read: nothing to refresh."; exit 0; }
+  case "$(head -n1 "$REC")" in claude+codex-*) echo "A confirm reads the prompt that the lead read: nothing to refresh. Other evidence for the review: prepare."; exit 0 ;; esac
   "$KB"/koji-tree-snapshot same "$TREE_REC" && "$KB"/koji-extra-paths same "$RUN_DIR/gate-$gate_id" "$attempt" \
     || { echo "ERROR: the files are not the frozen ones any more — run prepare again, then the checks" >&2; exit 1; }
   _prompt
@@ -429,6 +429,7 @@ _critic_call() {   # <'' | --collect> <leg> <kind>
       [ -s "$X.prompt" ] || { echo "ERROR: $X.prompt is not there yet. No call was made." >&2; exit 1; }
       [ "$KIND" != consult ] || "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null || _abort "cannot verify external consult scope"
       E=$("$KB"/koji-duet-setup field "$(head -n1 "$RUN_DIR/duet-setup")" 3) || _abort "cannot read the run's duet setup — effort unresolved"
+      rm "$(_array_of "$LEG" "$KIND")" 2>/dev/null || :   # of an earlier reply
       { cat "$X.prompt" && { [ ! -e "$X.retried" ] || printf '\n%s\n' "$ARRAY_AGAIN"; }; } > "$X.sent" && _lead_send "$X.sent" "$E" --setup "$RUN_DIR/duet-setup" || exit 1
       _refused "the $NAME"
     fi

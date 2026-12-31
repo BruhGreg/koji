@@ -490,6 +490,9 @@ test_the_topic_step_takes_the_words_once_and_whole() {
   _new codex; rm "$R/round-1-draft.md"; _add; assert_contains 'draft "' "$OUT" "no drafter was asked yet"; _add; assert_contains "already" "$OUT"
   assert_eq 1 "$(grep -c 'also export CSV' "$R/topic.txt")"; assert_eq topic "$(head -n1 "$R/topic.txt")"; assert_eq topic "$(cat "$R/slug")"
   _step draft; _add "a third thing"; assert_contains "drafter" "$OUT"; assert_contains "send it" "$OUT"; assert_contains 'prepare "' "$OUT"
+  # Words that the critics had, said again: the consensus stays, and no round is granted.
+  _new codex; _add; _step prepare; _send main; _step check; assert_contains CONSENSUS "$OUT"; _add; assert_contains "Nothing changes" "$OUT"; _step save; assert_exit 0 "$RC" "$OUT"
+  _new codex; _at 5; _add; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; assert_contains "DEADLOCK" "$OUT"; _add; assert_contains "Nothing changes" "$OUT"; assert_eq 5 "$(_loop limit)"; _step save; assert_exit 0 "$RC" "$OUT"
   # The last line of an addition is not that addition.
   _new codex; _add "$(printf 'Cancel this requirement:\nShip Friday')"; _add "Ship Friday"; assert_contains "Added to the topic" "$OUT"; _add "Ship Friday"; assert_contains "already" "$OUT"
   _add " "; assert_exit 1 "$RC"; assert_eq 0 "$(grep -c '^ $' "$R/topic.txt")"; _step topic --add "$TMP/none"; assert_exit 1 "$RC"; _step topic; assert_exit 79 "$RC"; _step topic --drop x; assert_exit 79 "$RC"

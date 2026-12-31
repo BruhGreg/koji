@@ -162,9 +162,10 @@ for name, path in voices:
         if not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
             continue   # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
         text = '\n'.join(l for l in lines if not re.match(VERDICT, l, re.I)).strip()
-        if name != 'drafter' and (re.search(r'\w', m.group(3)) or text not in seen | told):
+        said = (text, m.group(3))
+        if name != 'drafter' and said not in told and (re.search(r'\w', m.group(3)) or text not in seen):
             print('The %s agreed and left notes: %s' % (name, path))
-        told.add(text)
+        told.add(said)
         continue
     why = m.group(3)[:-1] if m.group(2) == '(' and m.group(3).endswith(')') else m.group(3)
     why = why.strip() if re.search(r'\w', why) else ''

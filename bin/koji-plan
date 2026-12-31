@@ -50,9 +50,9 @@ _verdict() { "$KB"/koji-duet-verdict "$1"; }
 # Words that the owner added to the topic. A prompt file is what a critic was sent, and it holds the topic
 # whole: one that lacks the topic of now is of a critic who did not read them all.
 ADDED="Added by the owner on"
-_unread() {
+_unread() {   # [<round>]
   grep -q "^$ADDED " "$RUN_DIR/topic.txt" || return 1
-  local P; for P in "$SLOT.prompt" "$S2.prompt" "$C.prompt"; do
+  local P N="${1:-$ROUND}"; for P in "$RUN_DIR/round-$N-critique.md.prompt" "$RUN_DIR/outside2/round-$N.md.prompt" "$RUN_DIR/round-$N-lead.prompt"; do
     [ ! -e "$P" ] || "$KB"/koji-py -c 'import sys
 topic, prompt = (open(p, encoding="utf-8", errors="replace").read() for p in sys.argv[1:])
 sys.exit(topic.strip() not in prompt)' "$RUN_DIR/topic.txt" "$P" || return 0
@@ -520,7 +520,8 @@ _saved_already 1 >&2
 _text "$2" && WORDS=$(cat "$2") || { echo "ERROR: no words of the owner in $2" >&2; exit 1; }
 OLD=$(cat "$T") || exit 1
 case "$OLD" in
-  *$'\n'"$ADDED "????-??-??"$SAY"$'\n'"$WORDS") echo "The topic ends with these words already." ;;
+  *$'\n'"$ADDED "????-??-??"$SAY"$'\n'"$WORDS") echo "The topic ends with these words already."
+     _unread "$((ROUND > LIMIT ? ROUND - 1 : ROUND))" || { echo "Nothing changes: every critic that was asked has them. Go on as before."; exit 0; } ;;
   *) [ -s "$RUN_DIR/slug" ] || [ -f "$RUN_DIR/seed.path" ] || _mark "$RUN_DIR/slug" "$(_slug)"
      _mark "$T" "$OLD"$'\n\n'"$ADDED $(date +%Y-%m-%d)$SAY"$'\n'"$WORDS"
      echo "Added to the topic." ;;

@@ -478,6 +478,8 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   printf 'One note.\n\nVERDICT: AGREE\n' | tee "$TMP/c/run/round-2-critique.md" > "$TMP/c/run/round-2-claude-critique.md"
   _save; assert_eq 1 "$(grep -c 'left notes' "$TMP/c/out")"
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'VERDICT: AGREE: rename x\n' | tee "$TMP/c/run/round-2-critique.md" > "$TMP/c/run/round-2-claude-critique.md"; _save; assert_eq 1 "$(grep -c 'left notes' "$TMP/c/out")" "a copy is named once, with its reason"
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   # The same words under another vote are an open point all the same.
   printf 'Use UTC for timestamps.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; printf 'Use UTC for timestamps.\n\nVERDICT: PARTIAL: see above\n' > "$TMP/c/run/round-2-claude-critique.md"
   _save; assert_contains "> Use UTC for timestamps." "$(cat "$TMP/c/docs/plans/"*.md)"

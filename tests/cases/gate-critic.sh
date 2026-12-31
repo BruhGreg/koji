@@ -85,6 +85,9 @@ test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; printf '0 [{}]\n0 []\n' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude
   assert_contains "MALFORMED" "$OUT"; assert_contains "koji-gate\" call \"$R\" claude" "$OUT"
   echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_exit 1 "$RC" "no second call was made"; [ ! -e "$S-claude.json" ] && [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $?
+  # Only the array of the reply to come counts: one that was written meanwhile is of an earlier reply.
+  echo '0 no array' > "$TMP/lead"; _gate call claude; [ ! -e "$S-claude.json.tmp" ]; assert_exit 0 $?; _gate reply claude; assert_contains "malformed twice" "$OUT"
+  _run_with "both|high|high|inherit|one|none|$CRIT"; printf '0 [{}]\n0 []\n' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude
   _gate call claude; assert_eq 2 "$(_sent)"; assert_file_contains "re-output ONLY the array" "$TMP/lead-prompt"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; _gate call claude; _gate reply claude; _gate call claude; _gate reply claude; assert_contains "malformed twice — unavailable" "$OUT"
 }
@@ -108,6 +111,10 @@ test_a_reply_to_an_older_prompt_never_counts() {
   # A substitute reads the new prompt; the outside voice that failed before has no review to void.
   _run_with "codex|high|high|inherit|one|none"; : > "$TMP/outside-down"; _gate call outside; assert_contains unavailable "$OUT"; rm "$TMP/outside-down"; _gate merge; assert_contains "claude: agent" "$OUT"
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate merge; assert_contains "next: decide" "$OUT"
+  # After a confirm that failed there is nothing to refresh, and the pass on the lead's verdict stays.
+  _run_with "claude-then-codex|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate merge; _gate decide; _gate prepare; assert_contains "legs = outside" "$OUT"
+  : > "$TMP/outside-down"; _gate call outside; _gate merge; assert_contains "passes on the lead's verdict alone" "$OUT"; echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_exit 0 "$RC"; assert_contains "nothing to refresh" "$OUT"; assert_not_contains "call" "$OUT"
+  _gate merge; assert_contains "next: decide" "$OUT"
   # The prompt changes while a call runs: its reply is about the earlier one.
   _run_with "both|high|high|inherit|one|none|$CRIT"; _gate call outside; echo "echo More. >> '$R/gate-$(cat "$R/gate")-phase.md'; '$TMP/k/bin/koji-gate' refresh '$R' > '$TMP/refreshed' 2>&1" > "$TMP/during"; _gate call claude; rm "$TMP/during"
   assert_file_contains "the claude review still works on an earlier question" "$TMP/refreshed"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"

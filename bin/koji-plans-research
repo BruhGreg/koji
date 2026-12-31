@@ -126,11 +126,12 @@ _fm_put() {
 # The walks a plan lists under `walks:` in its frontmatter, one `<id>\t<scope>`
 # line each: an inline list (`walks: [A, B]`), a block list (`- A`) or a map
 # (`A: Parts 1-4`). The scope is empty for a list. A line that is indented deeper than
-# its entry goes on with the scope, also when it holds a colon; one with a dash never does.
+# its entry goes on with the scope, also when it holds a colon. After a bare name (`- A`) a dash
+# starts an entry of its own. With `strict`, an entry that cannot be read is a line `?`.
 _fm_walks_scoped() {
   local file="$1"
   [ -f "$file" ] || return 0
-  awk '
+  awk -v strict="${2:-}" '
     function flush() { if (id != "") print id "\t" sc; id = "" }
     END { flush() }
     { sub(/\r$/, "") }
@@ -140,7 +141,7 @@ _fm_walks_scoped() {
     in_fm && in_w {
       if ($0 ~ /^[[:space:]]*(#.*)?$/) next
       match($0, /^[[:space:]]*/); d = RLENGTH
-      if (entry && d > ind && $0 !~ /^[[:space:]]*-[[:space:]]/) {
+      if (entry && d > ind && (colon || $0 !~ /^[[:space:]]*-[[:space:]]/)) {
         t = substr($0, d + 1)
         if (oq == "") sub(/[[:space:]]+#.*$/, "", t)
         sub(/[[:space:]]+$/, "", t)
@@ -149,12 +150,12 @@ _fm_walks_scoped() {
         next
       }
       if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
-        flush(); entry = 1; ind = d; oq = ""
+        flush(); entry = 1; ind = d; oq = ""; colon = 0
         if (match($0, /^[[:space:]]*-[[:space:]]+/)) { line = substr($0, RLENGTH + 1) } else { line = $0 }
         sub(/^[[:space:]]+/, "", line)
         sc = ""
         if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
-          sc = substr(line, RLENGTH + 1); line = substr(line, 1, RLENGTH - 1)
+          colon = 1; sc = substr(line, RLENGTH + 1); line = substr(line, 1, RLENGTH - 1)
           sub(/^[[:space:]]+/, "", sc)
           q = substr(sc, 1, 1)
           if (q == "\"" || q == "\047") {   # a quoted scope runs to its closing quote: a # inside is data
@@ -171,8 +172,10 @@ _fm_walks_scoped() {
         gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc)
         if (line ~ /^[A-Za-z0-9_-]+$/) id = line
+        else if (strict) print "?"
         next
       }
+      if (strict && d > 0) print "?"
       in_w = 0
     }
     in_fm && /^walks[[:space:]]*:/ {
@@ -392,7 +395,8 @@ _waits_only() {
   local file="$1" open
   _has_fm "$file" || return 1
   [ -z "$(_fm_get "$file" duet-planned-after-build)" ] || return 1
-  if [ -n "$(_fm_walks "$file")" ]; then _walks_all_pass "$file" || return 1
+  if [ -n "$(_fm_walks_scoped "$file" strict)" ]; then
+    ! _fm_walks_scoped "$file" strict | grep -qxF '?' && _walks_all_pass "$file" || return 1
   else
     [ -n "$(_fm_get "$file" implemented)" ] || return 1
     ! awk '/^---[[:space:]]*$/ && NR > 1 { exit } /^pending[[:space:]]*:/ { found = 1; exit } END { exit !found }' "$file" || return 1   # also as a list
@@ -775,7 +779,7 @@ cmd_waiting() {
   local lines
   lines=$(cmd_list | _filter_records active-plan | while IFS=$'\t' read -r rel kind status source origin target step; do
     _waits_only "$PROJECT_ROOT/$rel" || continue
-    printf '%s waits only for: %s%s\n' "$rel" "$(_fm_strict_checks "$PROJECT_ROOT/$rel" | paste -sd, - | sed 's/,/, /g')" \
+    printf '%s waits only for: %s%s\n' "$rel" "$(_fm_strict_checks "$PROJECT_ROOT/$rel" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')" \
       "$([ "$step" = - ] || printf ' — next: %s' "$step")"
   done)
   [ -z "$lines" ] || printf '%s\nWhen a check has passed: koji-plans-research --clear-check <plan> <check> (a check that is a sentence: take it out of pending-checks by hand).\n' "$lines"
