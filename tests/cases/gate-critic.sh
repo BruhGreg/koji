@@ -52,7 +52,7 @@ test_agy_makes_every_lead_call_of_a_gate() {
   assert_contains "--setup $R/duet-setup" "$(cat "$TMP/lead-calls")"; assert_file_contains "Do it." "$TMP/lead-prompt"; assert_file_contains "$(awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;exit}' "$KOJI/references/reviewer-backend.md")" "$TMP/lead-prompt" "the read-only clause"
   _gate call claude; assert_contains "$G-claude.out" "$OUT"; assert_eq 1 "$(_sent)" "again: the reply that is there"
   _gate collect claude; assert_exit 0 "$RC"; assert_eq 1 "$(_sent)"
-  _gate call outside; assert_contains OK "$OUT"; _gate merge; assert_contains "the claude leg has no result yet" "$OUT" "nobody published it"
+  _gate call outside; assert_contains OK "$OUT"; _gate merge; assert_contains "the claude review has its reply in $G-claude.out" "$OUT" "nobody published it"; assert_not_contains "run it again" "$OUT"
   _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; assert_eq 1 "$(_sent)"
   # The cross leg and the consult go the same way.
   _high race 1 > "$TMP/outside-findings"; rm "$S-codex.json"; rm -f "$G-outside.exit" "$G-outside".provider*; _gate call outside; assert_contains OK "$OUT"
@@ -62,7 +62,7 @@ test_agy_makes_every_lead_call_of_a_gate() {
   _gate merge; assert_contains "next: decide" "$OUT"; echo 0 > "$R/loop/gate-$(cat "$R/gate")/limit"; _gate decide; _gate consult-ask; assert_contains "claude (lead)" "$OUT"
   echo '{"a.txt:2:bug":"x","a.txt:1:race":"y"}' > "$G-consult-fixes.json"; _gate consult-prompts; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude consult" "$OUT"
   _gate call claude consult; assert_exit 0 "$RC" "$OUT"; assert_contains "$G-consult-claude.json.tmp" "$OUT"; assert_eq 3 "$(_sent)"
-  _gate after-consult; assert_contains "the claude consult leg has no result yet" "$OUT"
+  _gate after-consult; assert_contains "the claude consult has its reply in" "$OUT"
 }
 
 test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
@@ -116,7 +116,7 @@ test_a_reply_to_an_older_prompt_never_counts() {
   [ ! -e "$S-codex.json" ]; assert_exit 0 $? "the outside review neither"; assert_contains "the outside leg has no result yet" "$OUT"
   # The new prompt has two tries of its own, and nothing merges while its reply is not published.
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; for i in 1 2; do _gate call claude; _gate reply claude; done; assert_contains "malformed twice" "$OUT"
-  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; echo "0 $(_high bug 2)" > "$TMP/lead"; _gate call claude; _gate call outside; _gate merge; assert_contains "the claude leg has no result yet" "$OUT"
+  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; echo "0 $(_high bug 2)" > "$TMP/lead"; _gate call claude; _gate call outside; _gate merge; assert_contains "the claude review has its reply in" "$OUT"; assert_not_contains "next: decide" "$OUT"
   # So does the lead's own reviewer, after a takeover or without a critic.
   _run_with "both|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate refresh; _gate merge; assert_contains "next: decide" "$OUT" "the same prompt keeps its reviews"
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; _gate merge; assert_contains "the claude leg has no result yet" "$OUT"; assert_contains "the outside leg has no result yet" "$OUT"; _gate decide; assert_exit 1 "$RC" "the old merge is void too"

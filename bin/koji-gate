@@ -81,9 +81,9 @@ _out() {   # _out [cross|consult], the legs on stdin
     OUT=0
     if [ "$KIND" = consult ] && [ ! -s "$X.prompt" ]; then
       echo "Gate $gate_name: $NAME was never started — write the planned fixes to $G-consult-fixes.json, then run \"$KB/koji-gate\" consult-prompts \"$RUN_DIR\", which lists it"
+    elif _is_lead "$LEG" && _ended "$LEG" "$KIND"; then :
     elif _is_lead "$LEG" && [ ! -e "$X.critic" ]; then
-      if [ -e "$X.out.exit" ]; then _ended "$LEG" "$KIND"
-      elif [ -z "$KIND" ] && [ ! -s "$X.prompt" ]; then echo "Gate $gate_name: $NAME was never started — run \"$KB/koji-gate\" refresh \"$RUN_DIR\", which lists it"
+      if [ -z "$KIND" ] && [ ! -s "$X.prompt" ]; then echo "Gate $gate_name: $NAME was never started — run \"$KB/koji-gate\" refresh \"$RUN_DIR\", which lists it"
       else echo "Gate $gate_name: $NAME has no result yet — wait for its notification$([ ! -e "$X.critic-failed" ] || echo ". Never started? \"$KB/koji-gate\" call $CMD prints its call")"; fi
     elif _idle; then echo "Gate $gate_name: $NAME has no result yet, and nothing works on it — run it again now: \"$KB/koji-gate\" call $CMD"
     else echo "Gate $gate_name: $NAME has no result yet — wait for its notification"; fi

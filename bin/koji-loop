@@ -152,9 +152,9 @@ def vote(l):
     """What a vote line says, without its name and the marks around it. The words keep theirs."""
     mark, closed = re.match(r'[\s>#-]*([*_`]*)[\s*_`>#-]*VERDICT\s*([*_`]*)', l, re.I).groups()
     l = l.split(':', 1)[1].strip()
-    if mark and not closed and not re.match(r'\w+' + re.escape(mark), l):   # **VERDICT:** x, or **VERDICT: x**, but not **VERDICT: PARTIAL** — x**
+    if mark and not closed and not re.match(r'[A-Za-z]+' + re.escape(mark), l):   # **VERDICT:** x, or **VERDICT: x**, but not **VERDICT: PARTIAL** — x**
         l = l[len(mark):] if l.startswith(mark) else l[:-len(mark)] if l.endswith(mark) else l
-    m = re.match(r'\s*([*_`]+)\w+([*_`]*)', l)   # **PARTIAL: x**, but not **PARTIAL** — x**
+    m = re.match(r'\s*([*_`]+)[A-Za-z]+([*_`]*)', l)   # **PARTIAL: x**, but not **PARTIAL** — x**
     if m and not m.group(2) and l.endswith(m.group(1)):
         l = l.strip()[len(m.group(1)):-len(m.group(1))]
     return l.strip()

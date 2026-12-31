@@ -277,3 +277,11 @@ test_the_usual_memory_homes_never_move_a_fingerprint() {
   assert_ne "$base" "$(_all_fp "$d")" "code edit moves it"
   export KOJI_MEMORY_EXCLUDE="docs/memory"
 }
+
+test_the_manifest_names_the_commit_of_a_submodule() {
+  local r="$TMP/subm" a b; mkdir -p "$r"; ( cd "$r" && git init -q && git init -q up && cd up && _commit_all one ) > /dev/null 2>&1
+  ( cd "$r" && git -c advice.addEmbeddedRepo=false add up && _commit_all base && cd up && _commit_all two ) > /dev/null 2>&1
+  a=$(cd "$r" && "$KOJI/bin/koji-tree-fingerprint" --manifest); ( cd "$r/up" && _commit_all three ) > /dev/null 2>&1; b=$(cd "$r" && "$KOJI/bin/koji-tree-fingerprint" --manifest)
+  assert_contains "commit:" "$a"; assert_ne "$a" "$b" "a second move shows"
+}
+_commit_all() { echo "$1" > f; git add f && git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm "$1"; }

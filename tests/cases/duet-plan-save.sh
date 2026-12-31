@@ -497,6 +497,7 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
 VERDICT: **PARTIAL: name the zone**|name the zone
 VERDICT: `PARTIAL` (keep src/**)|keep src/**
 **VERDICT: PARTIAL** — keep src/**|keep src/**
+VERDICT: __PARTIAL__ — rename __init__|rename __init__
 T
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   # The same words under another vote are an open point all the same.

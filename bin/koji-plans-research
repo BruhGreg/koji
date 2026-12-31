@@ -146,15 +146,19 @@ _fm_walks_scoped() {
       }
       return s
     }
-    function plain(t,   i, n, c, p, q) {   # without its comment. A # inside quotes is no comment; a quote opens only after a blank or a bracket, and with one that does not close all of it stays
+    function plain(t,   i, n, c, p, q) {   # without its comment. A # inside quotes is no comment; a quote opens only after a blank or a bracket
       n = length(t); p = " "; q = ""   # one character is compared, never matched: awk can hold half of a letter there, and stops on a pattern
       for (i = 1; i <= n; i++) {
         c = substr(t, i, 1)
-        if (q != "") { if (c == q) q = "" }
+        if (q != "") {
+          if ((q == "\"" && c == "\\") || (q == "\047" && c == q && substr(t, i + 1, 1) == q)) i++
+          else if (c == q) q = ""
+        }
         else if (c == "#" && index(" \t", p)) return substr(t, 1, i - 1)
-        else if (index("\"\047", c) && index(" \t[{,(", p)) { if (!index(substr(t, i + 1), c)) return t; q = c }
+        else if (index("\"\047", c) && index(" \t[{,(", p)) q = c
         p = c
       }
+      if (q != "") block = 1   # it goes on in the next line, which is text too
       return t
     }
     function first(s) {   # where a scope starts, behind its name or below it
@@ -363,6 +367,8 @@ for ln in fm:
             if parts is None:
                 pending_items.append("<malformed-inline-pending-checks>")
             elif inner:
+                if len(parts) > 1 and not parts[-1].strip():
+                    parts.pop()   # a comma at the end of a list is no item
                 for part in parts:
                     item = unquote(part)
                     pending_items.append(item if item else "<empty-pending-check>")

@@ -85,7 +85,7 @@ Put the variables of the request in front of the command, on the same line: `ROU
 
 ## Step 2 — Dialogue loop (every call in the background)
 
-**The owner says more about the topic during the run** → write the words to a file (Write tool) and run `koji-plan topic "$RUN_DIR" --add <file>` at once, then do what it prints: no consensus counts until every critic has read them. **The owner goes away** → `koji-plan unattended "$RUN_DIR"`: no question from then on.
+**The owner says more about the topic during the run** (not the changed rule of a checkpoint or a deadlock: it has its own steps, below) → write the words to a file (Write tool) and run `koji-plan topic "$RUN_DIR" --add <file>` at once, then do what it prints: no consensus counts until every critic has read them. **The owner goes away** → `koji-plan unattended "$RUN_DIR"`: no question from then on.
 
 Each round: the drafter writes the plan, then the critics read it. Every call is a **background task**, so the user can go on with other work. After each launch, briefly tell the user what is running and **return control**. Go on only when a completion notification re-invokes you.
 

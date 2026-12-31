@@ -675,7 +675,7 @@ fi
 _mark "$RUN_DIR/saved" "$OUT"
 echo "SAVED: $OUT$WHERE"
 # Above the report: its lines are shown again when finish has deleted these files.
-[ -z "$AGREED" ] || printf '%s\nRead each one now: they are not in the plan, and finish deletes them. Bring a point worth keeping into the plan by hand.\n' "$AGREED"
+[ -z "$AGREED" ] || printf '%s\nRead each one now: they are not in the plan%s. Bring a point worth keeping into the plan by hand.\n' "$AGREED" "$([ -f "$RUN_DIR/keep" ] || echo ", and finish deletes them")"
 
 # The report: finish deletes the run folder, so these lines are what the lead shows.
 if [ -f "$RUN_DIR/no-consensus" ]; then echo "duet-plan: locked without consensus (unattended: no question asked)"; else echo "duet-plan: locked"; fi
