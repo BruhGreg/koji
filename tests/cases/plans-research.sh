@@ -160,6 +160,7 @@ test owner's iPhone, phone, verify user's settings|test owner's iPhone, verify u
 "say \"hi, you\"", phone|say "hi,  you"
 'it''s # one', phone|it's # one
 owner's iPhone, phone|owner's iPhone
+"review iOS, phone|<malformed-inline-pending-checks>
 T
   f="$(_plan wd "status: in-progress" "walks: [A, B, ]" 'walk-A: "PASS"')"; "$PR" --set-walk "$f" B PASS > /dev/null; assert_eq completed "$(_status "$f")" "a comma at the end of a list is no entry"
 }
@@ -168,7 +169,26 @@ test_a_walk_s_scope_can_go_on_in_the_next_line() {
   local f t; t=$(printf '\t')
   f="$(_plan wl "status: pending" "walks:" "  A: Parts 1–4, see" "    https://example.org/docs   # a comment" '  B: "Parts 5–7: the # rest,' '    and more"' "  C: >" "    - Part 8" "    - Part 9" "  - D" "next-step: x")"
   assert_eq "$(printf 'A%sParts 1–4, see https://example.org/docs\nB%sParts 5–7: the # rest, and more\nC%s- Part 8 - Part 9\nD%s' "$t" "$t" "$t" "$t")" "$("$PR" --walks "$f")"
-  f="$(_plan wm "status: pending" "walks:" "- A: one" "  note: two" "- B")"; assert_eq "$(printf 'A%sone note: two\nB%s' "$t" "$t")" "$("$PR" --walks "$f")"
+  f="$(_plan wm "status: pending" "walks:" "- A: one" "    note: two" "- B")"; assert_eq "$(printf 'A%sone note: two\nB%s' "$t" "$t")" "$("$PR" --walks "$f")"
+}
+
+# Every line of the list is an entry, more of a scope, or stops the completion.
+test_no_walk_of_a_list_is_left_out_in_silence() {
+  local f lines walks; while IFS='|' read -r walks lines; do
+    f="$(_plan wn "status: in-progress" "walks:" "$(printf -- "$lines")" 'walk-A: "PASS"' 'walk-B: "REJECT"')"
+    assert_eq "$walks" "$("$PR" --walks "$f" | cut -f1 | paste -sd, -)" "$lines"
+    "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "$lines"; "$PR" --check-complete "$f" > /dev/null 2>&1; assert_exit 1 $? "$lines"
+  done <<'T'
+A,B|  - A: Build\n    B: Ship
+A,B|  - A\n    B: Ship
+A,B|  - A\n      - B
+A|  - A\n    and more
+A|  - A: Build\n    and more
+A,A|  - A: Build\n  - A: Ship
+A,B|  A: Build\n  words\n  B: Ship
+A,B|- A\n-\n- B
+T
+  assert_file_contains "<unreadable>" "$TMP/o"; f="$(_plan wo "status: in-progress" "walks: [A, A]" 'walk-A: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $?; assert_file_contains "<A twice>" "$TMP/o"
 }
 
 test_set_walk_quotes_the_outcome_and_refuses_bad_input() {

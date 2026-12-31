@@ -78,6 +78,10 @@ test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
   # Its two tries are used up: no more calls, and nothing to publish.
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 down' > "$TMP/lead"; _gate call claude; for i in 1 2; do echo '{}' > "$S-claude.json.tmp"; _gate reply claude; done; assert_contains "malformed twice" "$OUT"
   for i in collect call; do _gate $i claude; assert_exit 0 "$RC"; assert_contains "without a usable reply: MALFORMED" "$OUT"; assert_not_contains "agent " "$OUT"; done; assert_eq 1 "$(_sent)"
+  _gate refresh; assert_contains "ended without a usable reply (MALFORMED)" "$OUT"; assert_not_contains "agent " "$OUT"
+  # The step died after it handed the call over, with its claim: the reply of the lead's reviewer counts.
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 down' > "$TMP/lead"; _gate call claude; echo "999999 1" > "$G-claude.claim"; _gate refresh
+  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate merge; assert_not_contains "the claude leg has no result" "$OUT"
   # Under a Codex lead the takeover is a koji-lead-exec call of the lead, as without a critic.
   _run_with "both|high|high|inherit|one|none|critic=agy:gpt-6-astra:high" CODEX_THREAD_ID=t1; assert_contains "koji-gate\" call \"$R\" codex" "$OUT"
   echo '1 down' > "$TMP/lead"; _gate call codex; assert_contains "codex: effort high, prompt $G-codex.prompt" "$OUT"

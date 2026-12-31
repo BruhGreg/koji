@@ -211,17 +211,17 @@ if chk.returncode != 0:
 raw_paths = [p for p in (rec.get("touched_paths") or []) if isinstance(p, str) and p != ""]
 # Exclude the plan file itself: 2b --add-author-family and Step 4 always mutate it after code finishes.
 cmp_paths = [p for p in raw_paths if p != plan_rel]
-if not cmp_paths:
-    sys.exit(1)
 base_sha = (rec.get("base_sha") or "").strip()
 # A record of an older koji can lack a submodule that moved: Git's ignore settings hid it.
 if base_sha:
-    raw = subprocess.run(["git", "-C", repo, "diff-tree", "-r", "--raw", "--no-renames", "--ignore-submodules=none", "-z", base_sha, ft],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if raw.returncode != 0:
+    r = subprocess.run(["git", "-C", repo, "diff-tree", "-r", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", base_sha, ft],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
         sys.exit(1)
-    f = raw.stdout.split(b"\x00")
-    cmp_paths += [p.decode("utf-8", "surrogateescape") for m, p in zip(f[::2], f[1::2]) if b"160000" in m[:14]]   # its two modes
+    now = [p.decode("utf-8", "surrogateescape") for p in r.stdout.split(b"\x00") if p]
+    cmp_paths += [p for p in now if p != plan_rel and p not in cmp_paths]
+if not cmp_paths:
+    sys.exit(1)
 # Require every path to exist in at least one of (final_tree, def_ref) so phantom paths cannot pass diff --quiet.
 def tree_paths(ref, paths):
     r = subprocess.run(

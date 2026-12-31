@@ -125,14 +125,17 @@ _fm_put() {
 
 # The walks a plan lists under `walks:` in its frontmatter, one `<id>\t<scope>`
 # line each: an inline list (`walks: [A, B]`), a block list (`- A`) or a map
-# (`A: Parts 1-4`). The scope is empty for a list. A line that is indented deeper than
-# its entry goes on with the scope, also when it holds a colon. After a bare name (`- A`) a dash
-# starts an entry of its own. With `strict`, an entry that cannot be read is a line `<unreadable>`.
+# (`A: Parts 1-4`). The scope is empty for a list. A line that starts deeper than the name of
+# its entry goes on with the scope, also when it holds a colon or starts with a dash. So each line of
+# the list is an entry, more of a scope, or neither: with `strict` that is a line `<unreadable>`,
+# and a second walk of one name is `<A twice>`. No walk is ever left out in silence.
 _fm_walks_scoped() {
   local file="$1"
   [ -f "$file" ] || return 0
   awk -v strict="${2:-}" '
-    function flush() { if (id != "") print id "\t" sc; id = "" }
+    function put(x, s) { print x "\t" s; if (strict && (x in had)) print "<" x " twice>"; had[x] = 1 }
+    function bad() { if (strict) print "<unreadable>" }
+    function flush() { if (id != "") put(id, sc); id = "" }
     END { flush() }
     { sub(/\r$/, "") }
     NR == 1 { if ($0 != "---") exit 0; in_fm = 1; next }
@@ -141,7 +144,7 @@ _fm_walks_scoped() {
     in_fm && in_w {
       if ($0 ~ /^[[:space:]]*(#.*)?$/) next
       match($0, /^[[:space:]]*/); d = RLENGTH
-      if (entry && d > ind && (colon || $0 !~ /^[[:space:]]*-([[:space:]]|$)/)) {
+      if (entry && colon && d > ind) {
         t = substr($0, d + 1)
         if (oq == "") sub(/[[:space:]]+#.*$/, "", t)
         sub(/[[:space:]]+$/, "", t)
@@ -151,7 +154,7 @@ _fm_walks_scoped() {
       }
       if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
         flush(); entry = 1; ind = d; oq = ""; colon = 0
-        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { line = substr($0, RLENGTH + 1) } else { line = $0 }
+        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = substr($0, RLENGTH + 1) } else { line = $0 }
         sub(/^[[:space:]]+/, "", line)
         sc = ""
         if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
@@ -171,21 +174,20 @@ _fm_walks_scoped() {
         } else { sub(/[[:space:]]+#.*$/, "", line) }
         gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc)
-        if (line ~ /^[A-Za-z0-9_-]+$/) id = line
-        else if (strict) print "<unreadable>"
+        if (line ~ /^[A-Za-z0-9_-]+$/) id = line; else bad()
         next
       }
-      if (strict && ($0 ~ /^-/ || d > 0)) print "<unreadable>"
+      if ($0 ~ /^-/ || d > 0) { bad(); next }
       in_w = 0
     }
     in_fm && /^walks[[:space:]]*:/ {
       rest = $0; sub(/^walks[[:space:]]*:/, "", rest); sub(/[[:space:]]+#.*$/, "", rest); sub(/^[[:space:]]+/, "", rest)
       if (rest ~ /^\[/) {
-        if (strict && rest !~ /\][[:space:]]*$/) print "<unreadable>"
+        if (rest !~ /\][[:space:]]*$/) bad()
         gsub(/^\[|\][[:space:]]*$/, "", rest)
         n = split(rest, a, ",")
-        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) print x "\t"; else if (strict && (i < n || a[i] ~ /[^[:space:]]/)) print "<unreadable>" }
-      } else if (rest == "") { in_w = 1 } else if (strict) print "<unreadable>"
+        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) put(x, ""); else if (i < n || a[i] ~ /[^[:space:]]/) bad() }
+      } else if (rest == "") { in_w = 1 } else bad()
     }
   ' "$file" 2>/dev/null
 }
@@ -267,7 +269,7 @@ def unquote(s):
         return inner.strip()
     return s
 
-def split_items(s):   # a comma inside a quoted item is data, and a quote opens only at the start of an item
+def split_items(s):   # a comma inside a quoted item is data, and a quote opens only at the start of an item; None: one never closes
     out, cur, q, i = [], "", None, 0
     while i < len(s):
         n = 1
@@ -283,7 +285,7 @@ def split_items(s):   # a comma inside a quoted item is data, and a quote opens 
             continue
         cur += s[i:i + n]
         i += n
-    return out + [cur]
+    return None if q else out + [cur]
 
 for ln in fm:
     if not ln.strip() or ln.lstrip().startswith("#"):
@@ -330,7 +332,7 @@ for ln in fm:
         if val_raw == "":
             in_pending = True
         elif val_raw.startswith("["):
-            if not val_raw.endswith("]"):
+            if not val_raw.endswith("]") or split_items(val_raw[1:-1].strip()) is None:
                 pending_items.append("<malformed-inline-pending-checks>")
             else:
                 inner = val_raw[1:-1].strip()
@@ -401,10 +403,11 @@ PY
 _walks_all_pass() {
   local file="$1" ids id any=0
   ids=$(_fm_walks "$file" strict)
-  for id in $ids; do
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
     any=1
     case "$(_fm_get "$file" "walk-$id")" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
-  done
+  done <<< "$ids"
   [ "$any" = 1 ]
 }
 

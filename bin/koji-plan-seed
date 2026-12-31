@@ -140,7 +140,7 @@ if os.path.exists(seed_fm_p):
         kept[-1] += eol
     REPLANNED = "duet-planned-after-build"   # a built plan that comes back here has work again: --waiting never lists it
     new = [l.encode() + eol for l in run_lines if (top_key(l) or "").startswith("duet-") and top_key(l) != REPLANNED]
-    if re.search(rb"""^(implemented[ \t]*:[ \t]*[^\s#]|walk-[\w-]+[ \t]*:[ \t]*["']?PASS(-WITH-NOTES)?(?![\w-]))""", seed_fm, re.M):
+    if re.search(rb"""^(implemented[ \t]*:(?![ \t]*(""|''|null|~)?[ \t\r]*(#|$))|walk-[\w-]+[ \t]*:[ \t]*["']?PASS(-WITH-NOTES)?(?![\w-]))""", seed_fm, re.M):
         new.append((REPLANNED + ": yes").encode() + eol)
     out = b"---" + eol + b"".join(kept) + b"".join(new) + b"---" + eol + body
 else:
