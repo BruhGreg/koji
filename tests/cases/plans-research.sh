@@ -150,7 +150,7 @@ test_a_walk_that_cannot_be_read_never_completes_a_plan() {
 test_a_list_of_checks_on_one_line_is_split_at_its_commas() {
   local f list want
   while IFS='|' read -r list want; do
-    f="$(_plan wc "status: pending" "pending-checks: [$list]" 'check-phone: "PASS 2026-12-30"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "$list"
+    f="$(_plan wc "status: pending" "pending-checks: [$list] # by hand, 'today" 'check-phone: "PASS 2026-12-30"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "$list"
     assert_file_contains "malformed frontmatter ($want);" "$TMP/o" "$list"
   done <<'T'
 , phone|<empty-pending-check>
@@ -158,6 +158,8 @@ phone,,windows|<empty-pending-check>, windows
 test owner's iPhone, phone, verify user's settings|test owner's iPhone, verify user's settings
 'it''s, still, one', phone|it's,  still,  one
 "say \"hi, you\"", phone|say "hi,  you"
+'it''s # one', phone|it's # one
+owner's iPhone, phone|owner's iPhone
 T
   f="$(_plan wd "status: in-progress" "walks: [A, B, ]" 'walk-A: "PASS"')"; "$PR" --set-walk "$f" B PASS > /dev/null; assert_eq completed "$(_status "$f")" "a comma at the end of a list is no entry"
 }
@@ -389,6 +391,8 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-inline "status: in-progress" "walks: [A, B.v2]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-blank "status: in-progress" "walks:" "- A" "-" "- B" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-quotes "status: in-progress" 'walks: [A, ""]' 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
+  _plan o-cut "status: in-progress" "walks: [A," 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
+  _plan o-dash "status: in-progress" "walks:" "- A" "  -" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-remark "status: in-progress" "walks: # release order" "  A: Setup" "  B: deploy" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-named "status: in-progress" "walks:" "  - A" "  - the second one" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-revised "status: pending" "implemented: 2026-12-31" "final-review: PASS" "duet-planned-after-build: yes" "pending-checks: [phone]" > /dev/null
@@ -401,8 +405,8 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-broken "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone" > /dev/null
   _plan o-twice "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" "pending-checks: [a]" > /dev/null
   open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
-  assert_eq "o-blank.md o-broken.md o-cleared.md o-inline.md o-named.md o-new.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
-  assert_eq 19 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 17 "$("$PR" --count open-plan)"
+  assert_eq "o-blank.md o-broken.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
+  assert_eq 21 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 19 "$("$PR" --count open-plan)"
   assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
   waiting=$("$PR" --waiting); assert_exit 0 $?
   assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"

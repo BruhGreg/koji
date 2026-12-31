@@ -311,10 +311,10 @@ _call_lead() {
       tail -n 3 "$C.out.err"
       if [ -e "$C.agent" ] || [ -z "$("$KB"/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic)" ]; then
         if [ -e "$C.asked" ]; then _lead_failed "exit $RC"; break; fi
-        echo "the lead critic ended with exit $RC — the same call once more"; echo failed > "$C.asked"; mv "$C.out.exit" "$C.retried"; continue
+        echo "the lead critic ended with exit $RC — the same call once more"; mv "$C.out.exit" "$C.asked"; continue
       fi
       echo "⚠ the critic of the setup ended with exit $RC — this round has the lead's own reviewer"
-      : > "$C.agent"; mv "$C.out.exit" "$C.retried"; rm "$C.out" "$C.asked" 2>/dev/null   # the other reviewer has its own two tries
+      rm "$C.out" "$C.asked" 2>/dev/null; mv "$C.out.exit" "$C.agent" || exit 1   # in one move: the other reviewer has its own two tries
       ! _by_agent || { _release; _out new; return; }
     elif [ "$(_vote "$C.out")" != UNKNOWN ]; then _lead_put; break
     elif [ -e "$C.asked" ]; then _lead_failed "no VERDICT line after a retry"; break

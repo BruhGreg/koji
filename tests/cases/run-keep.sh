@@ -292,6 +292,12 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
   printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-treematch-old/.koji-keep-complete"
   printf '{"plan":".koji/plans/treematch.md","final_result":"PASS","final_tree":"%s","touched_paths":["src/app.txt"]}\n' "$INIT_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-treematch-old/run-record.json"
 
+  # 6b. A record that does not name a submodule that moved, and main lacks the move -> KEPT
+  local moved; moved=$(cd "$P" && GIT_INDEX_FILE="$TMP/moved.index" && export GIT_INDEX_FILE && git read-tree "$MAIN_TREE" && git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),vendor/up" && git write-tree)
+  assert_eq 40 "${#moved}" "the tree of the run"; mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-gitlink"
+  printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-gitlink/.koji-keep-complete"
+  printf '{"plan":".koji/plans/treematch.md","final_result":"PASS","base_sha":"%s","final_tree":"%s","touched_paths":["src/app.txt"]}\n' "$(git -C "$P" rev-parse HEAD)" "$moved" > "$P/.koji/runs/2026-12-16-duet-impl-gitlink/run-record.json"
+
   # 7. Tracked file inside an otherwise eligible dir -> refused by pre-delete safety check!
   mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-tracked"
   printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-tracked/.koji-keep-complete"
@@ -320,6 +326,7 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-unmerged" ] && _ok || _fail "unmerged run was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-opencheck" ] && _ok || _fail "open pending-check run was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-treematch-old" ] && _ok || _fail "ambiguous older re-run was deleted"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-gitlink" ] && _ok || _fail "a run whose submodule move is not on main was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-tracked" ] && _ok || _fail "tracked dir was deleted despite safety check"
 }
 

@@ -423,6 +423,7 @@ _critic_call() {   # <'' | --collect> <leg> <kind>
   [ -z "$KIND" ] || RESULT="$X.json"
   _claim; _refused "the $NAME"
   if [ -e "$RESULT" ]; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi
+  for E in "$X.unavailable" "$X.failed"; do [ ! -e "$E" ] || { echo "Gate $gate_name: the $NAME has ended without a usable reply: $(cat "$E")"; return; }; done
   if [ ! -e "$X.critic-failed" ]; then
     if [ ! -e "$X.out.exit" ]; then
       [ -z "$1" ] || { echo "Gate $gate_name: the $NAME has no reply. This sends it: \"$KB/koji-gate\" call $ARGS"; return; }

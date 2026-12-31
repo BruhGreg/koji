@@ -289,6 +289,11 @@ test_a_codex_lead_and_the_agy_critic_run_as_a_call() {
   _step prepare; printf 'EMPTY\nERROR\nAGREE\n' > "$TMP/answer-lead"; _step call lead; assert_contains "the lead's own reviewer" "$OUT"; assert_contains "lead: OK" "$OUT"
   assert_eq 2 "$(grep '^lead ' "$TMP/calls" | grep -c -- --setup)" "the last call names no setup"
   assert_file_not_contains "missing the VERDICT" "$TMP/stdin-lead" "the reminder was for the other reviewer"
+  # Cut off while it hands the round over: agy's failure is not one of the two tries of the other reviewer.
+  _new claude; echo 'claude|high|high|inherit|one|auto|critic=agy:gpt-6-neon:max' > "$R/duet-setup"; _step prepare
+  printf '#!/bin/sh\ncase "$*" in *lead.agent|*lead.retried) kill -9 $PPID; exit 1 ;; esac\nexec /bin/mv "$@"\n' > "$TMP/sb/mv"; chmod +x "$TMP/sb/mv"
+  printf 'EMPTY\nERROR\nERROR\nAGREE\n' > "$TMP/answer-lead"; _step call lead; rm "$TMP/sb/mv"; assert_ne 0 "$RC" "it was cut off"
+  _step prepare; _step call lead; assert_contains "lead: OK" "$OUT" "the second try of the other reviewer"
   # A call that never began because the setup could not be read: prepare lets it start anew.
   _new claude; _step prepare; cp "$R/duet-setup" "$TMP/setup"; : > "$R/duet-setup"; echo AGREE > "$TMP/answer-lead"
   : > "$TMP/calls"; _step call lead; assert_exit 79 "$RC"; cp "$TMP/setup" "$R/duet-setup"; _step call lead; assert_exit 79 "$RC"; assert_eq 0 "$(_calls lead)" "no call before prepare says so"

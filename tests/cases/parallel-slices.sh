@@ -763,13 +763,24 @@ test_a_project_with_submodules_can_build_ahead() {
   echo next > "$A/two"; echo 0123456789 > "$R/gate-g1-snapshot.txt"; _from "$L" land "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"; assert_eq next "$(cat "$L/two")"; [ ! -d "$A" ]; assert_exit 0 $? "$(cat "$TMP/out")"
 }
 test_a_review_shows_a_submodule_that_moved() {
-  _sub_repo moved || { _fail setup; return; }
-  echo two > "$TMP/moved/up/old"; _commit "$TMP/moved/up"; _sub -C "$L/vendor/up" pull -q; _sub -C "$L" add vendor/up; git -C "$L" config diff.ignoreSubmodules all
+  _sub_repo shown || { _fail setup; return; }
+  echo two > "$TMP/shown/up/old"; _commit "$TMP/shown/up"; _sub -C "$L/vendor/up" pull -q; _sub -C "$L" add vendor/up; git -C "$L" config diff.ignoreSubmodules all
   assert_contains "Subproject commit" "$("$KOJI/bin/koji-review-diff" -C "$L" --cached)" "whatever the user's own setting says"
   local a b; a=$( cd "$L" && "$KOJI/bin/koji-tree-fingerprint"; "$KOJI/bin/koji-tree-fingerprint" --cached )
   git -C "$L/vendor/up" checkout -q HEAD~1; b=$( cd "$L" && "$KOJI/bin/koji-tree-fingerprint" ); assert_ne "${a%%$'\n'*}" "$b" "the fingerprint of the files"
   git -C "$L" add vendor/up; b=$( cd "$L" && "$KOJI/bin/koji-tree-fingerprint" --cached ); assert_ne "${a##*$'\n'}" "$b" "and of the index"
   echo stray > "$L/vendor/up/stray"; assert_not_contains dirty "$("$KOJI/bin/koji-review-diff" -C "$L" HEAD)" "a stray file in it is no change"
+}
+test_a_submodule_that_git_ignores_never_gives_a_slice_the_old_commit() {
+  _sub_repo unseen || { _fail setup; return; }
+  local s; git -C "$L" config -f .gitmodules submodule.vendor/up.ignore all; _sub -C "$L" commit -qam ignore
+  s=$(_from "$L" start before 2>/dev/null); echo x > "$s/nested/file"
+  echo two > "$L/vendor/up/old"; _commit "$L/vendor/up"; _from "$L" patch "$s" > "$TMP/out" 2>&1
+  cp "$L/.git/index" "$TMP/index"; GIT_INDEX_FILE="$TMP/index" git -C "$L" add -A
+  [ "$(GIT_INDEX_FILE="$TMP/index" git -C "$L" rev-parse :vendor/up)" != "$(git -C "$L/vendor/up" rev-parse HEAD)" ] || return 0   # an older Git stages the move
+  assert_file_contains "the lead changed" "$TMP/out"
+  _from "$L" start after > "$TMP/out" 2>&1; assert_exit 1 $?; assert_file_contains "this submodule moved: vendor/up" "$TMP/out"
+  git -C "$L" add -f vendor/up; _from "$L" start after > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
 }
 test_work_in_a_submodule_of_a_slice_is_never_lost() {
   _sub_repo lost || { _fail setup; return; }

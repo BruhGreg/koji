@@ -141,7 +141,7 @@ _fm_walks_scoped() {
     in_fm && in_w {
       if ($0 ~ /^[[:space:]]*(#.*)?$/) next
       match($0, /^[[:space:]]*/); d = RLENGTH
-      if (entry && d > ind && (colon || $0 !~ /^[[:space:]]*-[[:space:]]/)) {
+      if (entry && d > ind && (colon || $0 !~ /^[[:space:]]*-([[:space:]]|$)/)) {
         t = substr($0, d + 1)
         if (oq == "") sub(/[[:space:]]+#.*$/, "", t)
         sub(/[[:space:]]+$/, "", t)
@@ -181,6 +181,7 @@ _fm_walks_scoped() {
     in_fm && /^walks[[:space:]]*:/ {
       rest = $0; sub(/^walks[[:space:]]*:/, "", rest); sub(/[[:space:]]+#.*$/, "", rest); sub(/^[[:space:]]+/, "", rest)
       if (rest ~ /^\[/) {
+        if (strict && rest !~ /\][[:space:]]*$/) print "<unreadable>"
         gsub(/^\[|\][[:space:]]*$/, "", rest)
         n = split(rest, a, ",")
         for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) print x "\t"; else if (strict && (i < n || a[i] ~ /[^[:space:]]/)) print "<unreadable>" }
@@ -239,13 +240,13 @@ def strip_comment(s):
         ch = s[i]
         if q:
             out.append(ch)
-            if q == '"' and ch == "\\" and i + 1 < len(s):
+            if (q == '"' and ch == "\\" and i + 1 < len(s)) or (q == "'" and s[i:i + 2] == "''"):
                 i += 1
                 out.append(s[i])
             elif ch == q:
                 q = None
         else:
-            if ch in ('"', "'"):
+            if ch in ('"', "'") and "".join(out).rstrip()[-1:] in "[{,":   # at the start of an item: not in "owner's"
                 q = ch
                 out.append(ch)
             elif ch == "#" and (i == 0 or s[i - 1].isspace()):

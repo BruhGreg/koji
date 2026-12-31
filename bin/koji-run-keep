@@ -213,6 +213,15 @@ raw_paths = [p for p in (rec.get("touched_paths") or []) if isinstance(p, str) a
 cmp_paths = [p for p in raw_paths if p != plan_rel]
 if not cmp_paths:
     sys.exit(1)
+base_sha = (rec.get("base_sha") or "").strip()
+# A record of an older koji can lack a submodule that moved: Git's ignore settings hid it.
+if base_sha:
+    raw = subprocess.run(["git", "-C", repo, "diff-tree", "-r", "--raw", "--no-renames", "--ignore-submodules=none", "-z", base_sha, ft],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if raw.returncode != 0:
+        sys.exit(1)
+    f = raw.stdout.split(b"\x00")
+    cmp_paths += [p.decode("utf-8", "surrogateescape") for m, p in zip(f[::2], f[1::2]) if b"160000" in m[:14]]   # its two modes
 # Require every path to exist in at least one of (final_tree, def_ref) so phantom paths cannot pass diff --quiet.
 def tree_paths(ref, paths):
     r = subprocess.run(
@@ -222,7 +231,6 @@ def tree_paths(ref, paths):
     if r.returncode != 0:
         return set()
     return set(x.decode("utf-8", "surrogateescape") for x in r.stdout.split(b"\x00") if x)
-base_sha = (rec.get("base_sha") or "").strip()
 present = tree_paths(ft, cmp_paths) | tree_paths(def_ref, cmp_paths)
 if base_sha:
     present |= tree_paths(base_sha, cmp_paths)

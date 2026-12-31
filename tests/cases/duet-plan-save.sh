@@ -482,6 +482,9 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'Verdict: AGREE — specify UTC for exports.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_contains "The reviewer agreed and left notes" "$TMP/c/out" "a note on an earlier vote line"
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  # An open point on an earlier vote line is quoted, without the vote: a later run reads the plan's lines.
+  printf 'Verdict: PARTIAL — specify UTC for exports.\n\nVERDICT: PARTIAL\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_contains "> PARTIAL — specify UTC for exports." "$(cat "$TMP/c/docs/plans/"*.md)"; assert_not_contains "erdict: P" "$(cat "$TMP/c/docs/plans/"*.md)"
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   # The same words under another vote are an open point all the same.
   printf 'Use UTC for timestamps.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; printf 'Use UTC for timestamps.\n\nVERDICT: PARTIAL: see above\n' > "$TMP/c/run/round-2-claude-critique.md"
   _save; assert_contains "> Use UTC for timestamps." "$(cat "$TMP/c/docs/plans/"*.md)"

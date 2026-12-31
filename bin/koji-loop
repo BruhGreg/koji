@@ -148,6 +148,11 @@ voices = [('reviewer', f'{run}/round-{rnd}-critique.md'),
           ('second outside critic', f'{run}/outside2/round-{rnd}.md'),
           ('drafter', f'{run}/round-{rnd}-{lead_cli}.md')]
 notes, quotes, seen, told = [], [], {''}, set()
+def said_in(lines):
+    """The critique without its vote: the last vote line goes, an earlier one stays with its reason only."""
+    at = [i for i, l in enumerate(lines) if re.match(VERDICT, l, re.I)]
+    out = [l.split(':', 1)[1].strip(' \t*_`') if i in at else l for i, l in enumerate(lines) if i != at[-1]]
+    return '\n'.join(l for l in out if not re.match(r'(AGREE|PARTIAL|DISAGREE)[\W_]*$', l, re.I)).strip()
 for name, path in voices:
     try:
         lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
@@ -161,8 +166,7 @@ for name, path in voices:
     if m.group(1).upper() == 'AGREE':
         if not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
             continue   # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
-        at = max(i for i, l in enumerate(lines) if re.match(VERDICT, l, re.I))
-        text = '\n'.join(lines[:at] + lines[at + 1:]).strip()   # an earlier vote line can hold a note
+        text = said_in(lines)
         said = (text, m.group(3))
         if name != 'drafter' and said not in told and (re.search(r'\w', m.group(3)) or text not in seen):
             print('The %s agreed and left notes: %s' % (name, path))
@@ -176,7 +180,7 @@ for name, path in voices:
         continue   # its body is the plan
     # The critique whole, as a quote: no vote line, no live `<!--`. A slot that holds
     # only a vote, or a copy of a critique already quoted, adds nothing.
-    text = '\n'.join(l for l in lines if not re.match(VERDICT, l, re.I)).strip()
+    text = said_in(lines)
     if text in seen:
         continue
     seen.add(text)

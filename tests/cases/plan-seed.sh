@@ -89,6 +89,9 @@ implemented=2026-12-31 new 1
 walk-A="PASS new 1
 walk-A=PASS-WITH-NOTES same 1
 walk-A="REJECT new 0
+walk-A=PASS-WITH-NOTES-PRELIMINARY new 0
+implemented= new 0
+implemented-by=me new 0
 implemented=2026-12-31 same 1
 none new 0
 T
