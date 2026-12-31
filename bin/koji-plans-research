@@ -142,11 +142,11 @@ _fm_walks_scoped() {
     NR > 200 { exit 0 }
     in_fm && /^---[[:space:]]*$/ { exit 0 }
     in_fm && in_w {
-      if ($0 ~ /^[[:space:]]*(#.*)?$/) next
-      match($0, /^[[:space:]]*/); d = RLENGTH
+      match($0, /^[[:space:]]*/); d = RLENGTH; block = entry && colon && sc0 ~ /^[>|]/   # in a block of text a # is data
+      if ($0 ~ /^[[:space:]]*(#.*)?$/ && !(block && d > ind && d < length($0))) next
       if (entry && colon && d > ind) {
         t = substr($0, d + 1)
-        if (oq == "") sub(/[[:space:]]+#.*$/, "", t)
+        if (oq == "" && !block) sub(/[[:space:]]+#.*$/, "", t)
         sub(/[[:space:]]+$/, "", t)
         if (oq != "" && substr(t, length(t)) == oq) { t = substr(t, 1, length(t) - 1); oq = "" }
         sc = (sc == "" || sc ~ /^[>|][-+]?$/) ? t : sc " " t
@@ -173,7 +173,7 @@ _fm_walks_scoped() {
           } else { sub(/[[:space:]]+#.*$/, "", sc) }
         } else { sub(/[[:space:]]+#.*$/, "", line) }
         gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc); sc0 = (q ~ /["\047]/ ? "" : sc)
         if (line ~ /^[A-Za-z0-9_-]+$/) id = line; else bad()
         next
       }
@@ -287,6 +287,9 @@ def split_items(s):   # a comma inside a quoted item is data, and a quote opens 
         i += n
     return None if q else out + [cur]
 
+def unclosed(s):
+    return s[:1] in ('"', "'") and split_items(s) is None
+
 for ln in fm:
     if not ln.strip() or ln.lstrip().startswith("#"):
         continue
@@ -295,7 +298,9 @@ for ln in fm:
             m = re.match(r"^\s*-\s*(.*)$", ln)
             if m:
                 val = unquote(strip_comment(m.group(1)))
-                if val:
+                if unclosed(strip_comment(m.group(1))):
+                    pending_items.append("<malformed-pending-check>")
+                elif val:
                     pending_items.append(val)
                 else:
                     pending_items.append("<empty-pending-check>")
@@ -332,14 +337,16 @@ for ln in fm:
         if val_raw == "":
             in_pending = True
         elif val_raw.startswith("["):
-            if not val_raw.endswith("]") or split_items(val_raw[1:-1].strip()) is None:
+            inner = val_raw[1:-1].strip()
+            parts = split_items(inner) if val_raw.endswith("]") else None
+            if parts is None:
                 pending_items.append("<malformed-inline-pending-checks>")
-            else:
-                inner = val_raw[1:-1].strip()
-                if inner:
-                    for part in split_items(inner):
-                        item = unquote(part)
-                        pending_items.append(item if item else "<empty-pending-check>")
+            elif inner:
+                for part in parts:
+                    item = unquote(part)
+                    pending_items.append(item if item else "<empty-pending-check>")
+        elif unclosed(val_raw):
+            pending_items.append("<malformed-pending-check>")
         else:
             pending_items.append(unquote(val_raw))
 
@@ -420,7 +427,7 @@ _waits_only() {
   [ -z "$(_fm_get "$file" duet-planned-after-build)" ] || return 1
   if [ -n "$(_fm_walks "$file" strict)" ]; then _walks_all_pass "$file" || return 1
   else
-    [ -n "$(_fm_get "$file" implemented)" ] || return 1
+    case "$(_fm_get "$file" implemented)" in ''|null|'~'|'#'*) return 1 ;; esac   # as koji-plan-seed reads it
     ! awk '/^---[[:space:]]*$/ && NR > 1 { exit } /^pending[[:space:]]*:/ { found = 1; exit } END { exit !found }' "$file" || return 1   # also as a list
     case "$(_fm_get "$file" final-review)" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
   fi

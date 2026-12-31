@@ -71,7 +71,7 @@ test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
   _gate call claude; assert_contains "agent koji-reviewer-high" "$OUT" "asked again: the same line"; assert_eq 1 "$(_sent)"
   _gate merge; assert_contains "wait for its notification" "$OUT"; assert_contains "call \"$R\" claude" "$OUT" "an agent that never started can be found again"
   _gate refresh; assert_contains "claude: agent koji-reviewer-high" "$OUT" "a relisting does not go back to the critic"
-  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; _gate collect claude; assert_not_contains "agent " "$OUT" "nothing is left to start"
+  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; _gate collect claude; assert_not_contains "agent " "$OUT" "nothing is left to start"; _gate refresh; assert_contains "its reply is there" "$OUT"; assert_not_contains "agent " "$OUT"
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 no such model' > "$TMP/lead"; _gate call claude
   # It has two tries of its own, and no exit code of agy counts for it.
   echo '{}' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "make the same call once more" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"

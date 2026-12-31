@@ -56,7 +56,8 @@ A fresh reader stepped back from the whole loop; its proposal follows. Decide fi
 --- step back ---
 $(cat "$RUN_DIR/round-$ROUND-stepback.md")
 "
-PROMPT_TXT="$RUN_DIR/round-$ROUND-draft.prompt"
+PROMPT_TXT="$RUN_DIR/round-$ROUND-draft.prompt"; KEPT="$PROMPT_TXT"
+[ ! -e "$OUT_FILE" ] || PROMPT_TXT="$KEPT.again"   # the draft that is there keeps its prompt until this call has a better one
 printf '%s\n' "You own this plan (your draft, or a saved plan this run started from); the reviewer critiqued it. Update your plan to address the reviewer's points where you agree, and push back where you disagree (with reasons). You cannot read or write files: everything you need is below, and your reply is saved as the round file.
 
 TOPIC: $TOPIC
@@ -85,6 +86,7 @@ esac
 # An empty reply is refused, never written over a round file.
 grep -q '[^[:space:]]' "$RAW" 2>/dev/null || { echo "FATAL: the drafter returned an empty reply — the drafter wrote no file" >&2; exit 1; }
 cp "$RAW" "$OUT_FILE.tmp" && mv "$OUT_FILE.tmp" "$OUT_FILE" || exit 1   # the raw reply stays: koji-loop split takes the responses out of the draft
+[ "$PROMPT_TXT" = "$KEPT" ] || mv "$PROMPT_TXT" "$KEPT" || exit 1
 echo "Round $ROUND draft saved: $OUT_FILE ($("$KOJI_BIN/koji-duet-verdict" "$OUT_FILE"))"
 exit $?
 }

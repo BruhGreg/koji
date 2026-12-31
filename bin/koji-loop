@@ -153,8 +153,9 @@ def said_in(lines):
     out, at = [], [i for i, l in enumerate(lines) if re.match(VERDICT, l, re.I)]
     for i, l in enumerate(lines):
         if i in at:
-            mark = re.match(r'[\s>#-]*([*_`]*)', l).group(1)   # **VERDICT: x** or **VERDICT:** x
+            mark, closed = re.match(r'[\s>#-]*([*_`]*)[\s*_`>#-]*VERDICT\s*([*_`]*)', l, re.I).groups()
             l = l.split(':', 1)[1].strip()
+            mark = '' if closed else mark   # **VERDICT**: x, or **VERDICT:** x, or **VERDICT: x**
             if mark and l.startswith(mark):
                 l = l[len(mark):].strip()
             elif mark and l.endswith(mark):
@@ -177,7 +178,7 @@ for name, path in voices:
         if not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
             continue   # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
         text = said_in(lines)
-        said = (text, m.group(3))
+        said = (text, vl[-1].split(':', 1)[1].strip() if re.search(r'\w', m.group(3)) else '')
         if name != 'drafter' and said not in told and (re.search(r'\w', m.group(3)) or text not in seen):
             print('The %s agreed and left notes: %s' % (name, path))
         told.add(said)

@@ -365,13 +365,13 @@ test_prune_boundary_match_and_literal_paths_and_plan_exclusion() {
   printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-literal/.koji-keep-complete"
   printf '{"plan":".koji/plans/api.md","final_result":"PASS","final_tree":"%s","touched_paths":[".koji/plans/api.md","src/report "]}\n' "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-literal/run-record.json"
 
-  # A record without paths: the trees say what the run changed.
+  # A record without paths comes from an older koji, with no list of its files either: a person looks at it.
   mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-nopaths"; printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-nopaths/.koji-keep-complete"
   printf '{"plan":".koji/plans/api.md","final_result":"PASS","base_sha":"%s","final_tree":"%s","touched_paths":[]}\n' "$(git -C "$P" rev-parse HEAD~2)" "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-nopaths/run-record.json"
 
   RC=0; ( cd "$P" && "$RK" prune --apply ) > "$TMP/out" 2>"$TMP/err" || RC=$?
   assert_exit 0 "$RC" "$(cat "$TMP/err")"
-  assert_file_contains "retired 3" "$TMP/out"; [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-nopaths" ] && _ok || _fail "a run without recorded paths was not retired"
+  assert_file_contains "retired 2" "$TMP/out"; [ -d "$P/.koji/runs/2026-12-16-duet-impl-nopaths" ] && _ok || _fail "a run without recorded paths was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-api" ] && _ok || _fail "api was falsely deleted by api-2 citation"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-phantom" ] && _ok || _fail "phantom path falsely authorized deletion"
   [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-api-2" ] && _ok || _fail "exact-boundary api-2 was not retired"

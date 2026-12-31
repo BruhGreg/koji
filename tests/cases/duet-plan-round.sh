@@ -23,7 +23,7 @@ esac
 SH
   cat > "$TMP/k/bin/koji-lead-exec" <<SH
 #!/usr/bin/env bash
-echo "lead \$*" >> "$TMP/calls"; cat > "$TMP/stdin-lead"
+echo "lead \$*" >> "$TMP/calls"; cat > "$TMP/stdin-lead"; [ ! -e "$TMP/while-lead" ] || { mv "$TMP/while-lead" "$TMP/while-lead.sh"; . "$TMP/while-lead.sh"; } > /dev/null 2>&1
 a=\$(head -n1 "$TMP/answer-lead"); sed 1d "$TMP/answer-lead" > "$TMP/answer-lead.new"; [ ! -s "$TMP/answer-lead.new" ] || mv "$TMP/answer-lead.new" "$TMP/answer-lead"
 case "\$a" in ERROR) echo "no such model" >&2; exit 1 ;; EMPTY) echo "no vote" ;; *) printf 'lead view.\n\nVERDICT: %s\n' "\$a" ;; esac
 SH
@@ -486,6 +486,12 @@ test_words_that_the_plan_was_not_written_for_are_saved_with_it() {
   # The owner goes back to an earlier word: the last addition counts, though the drafter knew its text.
   _new codex; _at 4; _add "Ship Friday"; _add "Ship Monday"; cp "$R/topic.txt" "$R/round-4-draft.prompt"
   _add "Ship Friday"; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; _step save; assert_file_contains "> Ship Friday" "$TMP/docs/plans/topic.md"; assert_file_not_contains "> Ship Monday" "$TMP/docs/plans/topic.md"
+  # The words came while the first draft was written, and the second call, which had them, failed: the first draft stays.
+  _new codex; export CODEX_THREAD_ID=t1; : > "$R/unattended"; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; rm -f "$R/round-5-draft.md"
+  echo "also export CSV" > "$TMP/words"; printf '"%s" topic "%s" --add "%s"\n' "$TMP/k/bin/koji-plan" "$R" "$TMP/words" > "$TMP/while-lead"
+  printf 'EMPTY\nERROR\n' > "$TMP/answer-lead"; _step draft; assert_contains "the first draft stays" "$OUT"; assert_file_contains "also export CSV" "$TMP/stdin-lead"; assert_file_contains "also export CSV" "$R/topic.txt"
+  assert_file_not_contains "also export CSV" "$R/round-5-draft.prompt" "the prompt of the draft that counts"
+  printf 'AGREE\n' > "$TMP/answer-lead"; rm "$R/round-5-draft.md"; _step draft; assert_file_contains "also export CSV" "$R/round-5-draft.prompt"; unset CODEX_THREAD_ID
   # The drafter had them: the plan was written for them.
   _new codex; _at 4; _step prepare; _ans main "DISAGREE: x"; _send main; _add; _step check; _step advance; _step draft; _draft 5 AGREE; _step prepare; _send main; _step check; _step advance; _step save
   assert_exit 0 "$RC" "$OUT"; assert_not_contains "not written for" "$(cat "$TMP/docs/plans/topic.md")"
