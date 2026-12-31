@@ -147,7 +147,7 @@ voices = [('reviewer', f'{run}/round-{rnd}-critique.md'),
           (lead_name + ' critic', f'{run}/round-{rnd}-{lead_cli}-critique.md'),
           ('second outside critic', f'{run}/outside2/round-{rnd}.md'),
           ('drafter', f'{run}/round-{rnd}-{lead_cli}.md')]
-notes, quotes, seen = [], [], {''}
+notes, quotes, seen, told = [], [], {''}, set()
 for name, path in voices:
     try:
         lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
@@ -162,9 +162,9 @@ for name, path in voices:
         if not re.match(r'^[^:]*:[\s*_`]*AGREE[*_`~.,;!]*\s*($|[:(—–]|-(\s|$))', vl[-1], re.I):
             continue   # "AGREE is not possible until X" is no vote, as in koji-duet-verdict
         text = '\n'.join(l for l in lines if not re.match(VERDICT, l, re.I)).strip()
-        if name != 'drafter' and (re.search(r'\w', m.group(3)) or text not in seen):
+        if name != 'drafter' and (re.search(r'\w', m.group(3)) or text not in seen | told):
             print('The %s agreed and left notes: %s' % (name, path))
-        seen.add(text)
+        told.add(text)
         continue
     why = m.group(3)[:-1] if m.group(2) == '(' and m.group(3).endswith(')') else m.group(3)
     why = why.strip() if re.search(r'\w', why) else ''

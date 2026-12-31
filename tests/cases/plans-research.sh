@@ -137,6 +137,13 @@ test_set_walk_reads_an_inline_list_and_a_map_and_an_empty_list() {
   assert_file_contains 'walk-A: "PASS ' "$f"
 }
 
+test_a_walk_s_scope_can_go_on_in_the_next_line() {
+  local f t; t=$(printf '\t')
+  f="$(_plan wl "status: pending" "walks:" "  A: Parts 1–4, see" "    https://example.org/docs   # a comment" '  B: "Parts 5–7: the # rest,' '    and more"' "  C: >" "    Part 8" "  - D" "next-step: x")"
+  assert_eq "$(printf 'A%sParts 1–4, see https://example.org/docs\nB%sParts 5–7: the # rest, and more\nC%sPart 8\nD%s' "$t" "$t" "$t" "$t")" "$("$PR" --walks "$f")"
+  f="$(_plan wm "status: pending" "walks:" "- A: one" "  note: two" "- B")"; assert_eq "$(printf 'A%sone note: two\nB%s' "$t" "$t")" "$("$PR" --walks "$f")"
+}
+
 test_set_walk_quotes_the_outcome_and_refuses_bad_input() {
   local f rc=0 v; f="$(_plan w5 "status: pending" "walks: [A]")"
   v='PASS "x" C:\p # not a comment'
@@ -353,7 +360,7 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan w-plain "status: pending" "implemented: 2026-12-31" 'final-review: "PASS after 1 fix round(s)"' "pending-checks:" "  - try it on a real phone" > /dev/null
   _plan o-walk "status: in-progress" "walks: [A, B]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-wrapped "status: in-progress" "walks:" "  A: the parts" "    one to four" "  B: the rest" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
-  _plan o-revised "status: pending" "implemented: 2026-12-31" "final-review: PASS" "duet-changed-after-build: yes" "pending-checks: [phone]" > /dev/null
+  _plan o-revised "status: pending" "implemented: 2026-12-31" "final-review: PASS" "duet-planned-after-build: yes" "pending-checks: [phone]" > /dev/null
   _plan o-reject "status: pending" "implemented: 2026-12-31" "final-review: REJECT" "pending-checks: [phone]" > /dev/null
   _plan o-passing "status: pending" "implemented: 2026-12-31" "final-review: PASSING-SOON" "pending-checks: [phone]" > /dev/null
   _plan o-review "status: pending" "implemented: 2026-12-31" "final-review: PASS" "pending: review" "pending-checks: [phone]" > /dev/null

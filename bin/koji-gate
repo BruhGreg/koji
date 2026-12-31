@@ -69,7 +69,8 @@ _out() {   # _out [cross|consult], the legs on stdin
     if [ ! -e "$X.claim" ]; then   # with one, its worker still publishes, or died before the end of that
       case "$KIND" in
         '') FAM=$LEG; [ "$LEG" != outside ] || FAM=$("$KB/koji-duet-backend" provider "$X.provider")
-            if [ -f "$S-$FAM.json" ] || [ -f "$X.unavailable" ]; then
+            [ ! -f "$X.unavailable" ] || continue
+            if [ -f "$S-$FAM.json" ]; then
               _same_question || { OUT=0; echo "Gate $gate_name: $NAME answered an earlier prompt — run \"$KB/koji-gate\" refresh \"$RUN_DIR\", which lists it again"; }
               continue
             fi ;;

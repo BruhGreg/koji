@@ -168,7 +168,8 @@ filled_submodules() {   # [<checkout> <commit>], for the submodules of a submodu
     path="${1:+$1/}$path"; [ -d "$path" ] || continue
     held=$(ls -A "$path") && [ -z "$held" ] && continue
     if [ -e "$path/.git" ] && [ "$(git -C "$path" rev-parse HEAD 2>&1)" = "$commit" ] &&
-      [ -z "$(git -C "$path" status --porcelain --untracked-files=normal --ignore-submodules=none 2>&1)" ]; then held=clean; filled_submodules "$path" "$commit"; else held=changed; fi
+      [ -z "$(git -C "$path" status --porcelain --untracked-files=normal --ignore-submodules=none 2>&1)" ] &&
+      ( cd "$path" && check_index ) 2>/dev/null; then held=clean; filled_submodules "$path" "$commit"; else held=changed; fi
     printf '%s\t%s\n' "$held" "$path"
   done
 }

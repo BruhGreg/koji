@@ -427,13 +427,15 @@ step_check() {
 [ -s "$REC" ] || { echo "ERROR: $REC is missing or empty — run prepare; a missing record never counts as a reviewed round" >&2; exit 1; }
 X="$SLOT"; _refused "the outside voice"; X="$S2"; _refused "the second outside critic"; X="$C"; _refused "the lead critic"
 [ ! -e "$GATE" ] || { _to_gate; exit 0; }
-if [ "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" = pending ] && _settled "$S2"; then _quiet "$KB"/koji-plan-pair collect "$RUN_DIR" "$ROUND" || exit $?; fi
-case "$(head -n1 "$REC")" in *+lock-gate)   # its answer would decide nothing any more: its call ends here, with no verdict
-  if ! _settled "$SLOT" && ! _quiet "$KB"/koji-run-record running "$SLOT.provider" && _unread; then
-    [ -e "$SLOT.exit" ] || _mark "$SLOT.exit" 1
-    rm -f "$SLOT.fresh" "$SLOT".wake.* || exit 1
-  fi ;;
+case "$(head -n1 "$REC")" in *+lock-gate)   # its answer would decide nothing any more: a call that nobody works on ends here, with no verdict
+  if _unread; then for X in "$SLOT" "$S2"; do
+    [ "$X" = "$SLOT" ] || [ "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" = pending ] || continue
+    ! _settled "$X" && ! _quiet "$KB"/koji-run-record running "$X.provider" || continue
+    [ -e "$X.exit" ] || _mark "$X.exit" 1
+    rm -f "$X.fresh" "$X".wake.* || exit 1
+  done; fi ;;
 esac
+if [ "$(head -n1 "$RUN_DIR/round-$ROUND-pair.txt" 2>/dev/null)" = pending ] && _settled "$S2"; then _quiet "$KB"/koji-plan-pair collect "$RUN_DIR" "$ROUND" || exit $?; fi
 if _out; then exit 0; fi
 local RC=0
 CRITIC3_V=$("$KB"/koji-plan-pair verdict "$RUN_DIR" "$ROUND") || RC=$?   # AGREE when there is no second outside critic that counts
@@ -513,14 +515,14 @@ _slug() {   # the file name of a new plan, from the topic as it is now
 }
 
 step_topic() {   # step_topic --add <file>
-local OLD WORDS T="$RUN_DIR/topic.txt"
+local OLD WORDS T="$RUN_DIR/topic.txt" SAY=" (the plan has to cover this too):"
 _saved_already 1 >&2
 _text "$2" && WORDS=$(cat "$2") || { echo "ERROR: no words of the owner in $2" >&2; exit 1; }
 OLD=$(cat "$T") || exit 1
 case "$OLD" in
-  *$'\n'"$WORDS") echo "The topic ends with these words already." ;;
+  *$'\n'"$ADDED "????-??-??"$SAY"$'\n'"$WORDS") echo "The topic ends with these words already." ;;
   *) [ -s "$RUN_DIR/slug" ] || [ -f "$RUN_DIR/seed.path" ] || _mark "$RUN_DIR/slug" "$(_slug)"
-     _mark "$T" "$OLD"$'\n\n'"$ADDED $(date +%Y-%m-%d) (the plan has to cover this too):"$'\n'"$WORDS"
+     _mark "$T" "$OLD"$'\n\n'"$ADDED $(date +%Y-%m-%d)$SAY"$'\n'"$WORDS"
      echo "Added to the topic." ;;
 esac
 # The run goes on: a consensus without these words is none, and an unattended deadlock is not the end.

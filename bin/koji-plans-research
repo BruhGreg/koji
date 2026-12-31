@@ -125,18 +125,31 @@ _fm_put() {
 
 # The walks a plan lists under `walks:` in its frontmatter, one `<id>\t<scope>`
 # line each: an inline list (`walks: [A, B]`), a block list (`- A`) or a map
-# (`A: Parts 1-4`). The scope is empty for a list.
+# (`A: Parts 1-4`). The scope is empty for a list. A line that is indented deeper than
+# its entry goes on with the scope, also when it holds a colon; one with a dash never does.
 _fm_walks_scoped() {
   local file="$1"
   [ -f "$file" ] || return 0
   awk '
+    function flush() { if (id != "") print id "\t" sc; id = "" }
+    END { flush() }
     { sub(/\r$/, "") }
     NR == 1 { if ($0 != "---") exit 0; in_fm = 1; next }
     NR > 200 { exit 0 }
     in_fm && /^---[[:space:]]*$/ { exit 0 }
     in_fm && in_w {
       if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+      match($0, /^[[:space:]]*/); d = RLENGTH
+      if (entry && d > ind && $0 !~ /^[[:space:]]*-[[:space:]]/) {
+        t = substr($0, d + 1)
+        if (oq == "") sub(/[[:space:]]+#.*$/, "", t)
+        sub(/[[:space:]]+$/, "", t)
+        if (oq != "" && substr(t, length(t)) == oq) { t = substr(t, 1, length(t) - 1); oq = "" }
+        sc = (sc == "" || sc ~ /^[>|][-+]?$/) ? t : sc " " t
+        next
+      }
       if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
+        flush(); entry = 1; ind = d; oq = ""
         if (match($0, /^[[:space:]]*-[[:space:]]+/)) { line = substr($0, RLENGTH + 1) } else { line = $0 }
         sub(/^[[:space:]]+/, "", line)
         sc = ""
@@ -145,22 +158,21 @@ _fm_walks_scoped() {
           sub(/^[[:space:]]+/, "", sc)
           q = substr(sc, 1, 1)
           if (q == "\"" || q == "\047") {   # a quoted scope runs to its closing quote: a # inside is data
-            r = substr(sc, 2); sc = ""; L = length(r); i = 1
+            r = substr(sc, 2); sc = ""; L = length(r); i = 1; oq = q
             while (i <= L) {   # YAML quoting: a doubled quote in single quotes, backslash-quote and double backslash in double quotes
               ch = substr(r, i, 1); nx = substr(r, i + 1, 1)
               if (q == "\047" && ch == q && nx == q) { sc = sc q; i += 2; continue }
               if (q == "\"" && ch == "\\" && (nx == "\"" || nx == "\\")) { sc = sc nx; i += 2; continue }
-              if (ch == q) break
+              if (ch == q) { oq = ""; break }
               sc = sc ch; i++
             }
           } else { sub(/[[:space:]]+#.*$/, "", sc) }
         } else { sub(/[[:space:]]+#.*$/, "", line) }
         gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc)
-        if (line ~ /^[A-Za-z0-9_-]+$/) print line "\t" sc
+        if (line ~ /^[A-Za-z0-9_-]+$/) id = line
         next
       }
-      if ($0 ~ /^[[:space:]]/) next   # a scope that goes on in the next line
       in_w = 0
     }
     in_fm && /^walks[[:space:]]*:/ {
@@ -379,7 +391,7 @@ _walks_all_pass() {
 _waits_only() {
   local file="$1" open
   _has_fm "$file" || return 1
-  [ -z "$(_fm_get "$file" duet-changed-after-build)" ] || return 1
+  [ -z "$(_fm_get "$file" duet-planned-after-build)" ] || return 1
   if [ -n "$(_fm_walks "$file")" ]; then _walks_all_pass "$file" || return 1
   else
     [ -n "$(_fm_get "$file" implemented)" ] || return 1

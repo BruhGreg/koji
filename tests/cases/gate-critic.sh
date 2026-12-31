@@ -105,6 +105,9 @@ test_a_reply_to_an_older_prompt_never_counts() {
   # So does the lead's own reviewer, after a takeover or without a critic.
   _run_with "both|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate refresh; _gate merge; assert_contains "next: decide" "$OUT" "the same prompt keeps its reviews"
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; _gate merge; assert_contains "the claude leg has no result yet" "$OUT"; assert_contains "the outside leg has no result yet" "$OUT"; _gate decide; assert_exit 1 "$RC" "the old merge is void too"
+  # A substitute reads the new prompt; the outside voice that failed before has no review to void.
+  _run_with "codex|high|high|inherit|one|none"; : > "$TMP/outside-down"; _gate call outside; assert_contains unavailable "$OUT"; rm "$TMP/outside-down"; _gate merge; assert_contains "claude: agent" "$OUT"
+  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate merge; assert_contains "next: decide" "$OUT"
   # The prompt changes while a call runs: its reply is about the earlier one.
   _run_with "both|high|high|inherit|one|none|$CRIT"; _gate call outside; echo "echo More. >> '$R/gate-$(cat "$R/gate")-phase.md'; '$TMP/k/bin/koji-gate' refresh '$R' > '$TMP/refreshed' 2>&1" > "$TMP/during"; _gate call claude; rm "$TMP/during"
   assert_file_contains "the claude review still works on an earlier question" "$TMP/refreshed"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"

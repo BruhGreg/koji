@@ -77,19 +77,18 @@ test_writeback_keeps_the_seed_s_keys_and_replaces_duet_keys() {
   if ls -a "$TMP/repo/plans" | grep -q '\.tmp$'; then _fail "a temp file was left"; else _ok; fi
 }
 
-test_a_built_plan_with_a_new_body_is_work_again() {
+test_a_built_plan_that_was_planned_again_is_work_again() {
   local p="$TMP/repo/plans/cache.md" key body want
   while read -r key body want; do
     _repo; [ "$key" = none ] || { { echo ---; echo "$key: x"; tail -n +2 "$p"; } > "$TMP/n"; cp "$TMP/n" "$p"; }; _fm
     "$SEED" init "$p" "$TMP/run" > /dev/null; cp "$TMP/run/seed-body.md" "$TMP/run/body"; [ $body = same ] || echo "Step three." >> "$TMP/run/body"
     "$SEED" writeback "$TMP/run" "$TMP/run/body" "$TMP/run/fm" > /dev/null; assert_exit 0 $? "$key $body"
-    assert_eq "$want" "$(grep -c '^duet-changed-after-build: yes$' "$p")" "$key $body"
+    assert_eq "$want" "$(grep -c '^duet-planned-after-build: yes$' "$p")" "$key $body"
   done <<'T'
 implemented new 1
 walk-A new 1
-implemented same 0
+implemented same 1
 none new 0
-duet-changed-after-build same 1
 T
 }
 

@@ -138,12 +138,10 @@ if os.path.exists(seed_fm_p):
             kept.append(line)
     if kept and not kept[-1].endswith(b"\n"):
         kept[-1] += eol
-    new = [l.encode() + eol for l in run_lines if (top_key(l) or "").startswith("duet-")]
-    # A plan that was built and now says something else has work again: --waiting never lists it.
-    keys = [top_key(l) or "" for l in seed_fm.decode("utf-8", "replace").splitlines()]
-    if "duet-changed-after-build" in keys or (body.split() != read(os.path.join(run, "seed-body.md")).split()
-                                              and any(k == "implemented" or k.startswith("walk-") for k in keys)):
-        new.append(b"duet-changed-after-build: yes" + eol)
+    REPLANNED = "duet-planned-after-build"   # a built plan that comes back here has work again: --waiting never lists it
+    new = [l.encode() + eol for l in run_lines if (top_key(l) or "").startswith("duet-") and top_key(l) != REPLANNED]
+    if any(k == "implemented" or k.startswith("walk-") for k in (top_key(l) or "" for l in seed_fm.decode("utf-8", "replace").splitlines())):
+        new.append((REPLANNED + ": yes").encode() + eol)
     out = b"---" + eol + b"".join(kept) + b"".join(new) + b"---" + eol + body
 else:
     out = b"---\n" + b"".join(l.encode() + b"\n" for l in run_lines) + b"---\n" + body

@@ -435,6 +435,15 @@ test_a_second_critique_is_kept_when_words_end_the_lock_gate() {
   _step advance; assert_file_contains "outside2/round-1.md" "$R/round-2-draft.prompt" "the drafter reads it"
 }
 
+test_words_before_the_lock_gate_s_calls_start_end_both() {
+  local sent
+  for sent in none main; do
+    _new claude-then-codex pair; _step prepare; _lead 1 AGREE; _step check; assert_contains "second: start it now" "$OUT"
+    [ $sent = none ] || { _ans main AGREE; _send main; }; _add; _step check; assert_contains "No consensus" "$OUT" "$sent"; assert_not_contains "start it now" "$OUT" "$sent"
+    assert_eq 0 "$(_calls second)"; _step advance; assert_exit 0 "$RC" "$OUT"; assert_contains 'round-2-draft' "$OUT"
+  done
+}
+
 test_words_never_break_a_round_limit_that_the_owner_set() {
   local who
   for who in here away; do
@@ -481,6 +490,8 @@ test_the_topic_step_takes_the_words_once_and_whole() {
   _new codex; rm "$R/round-1-draft.md"; _add; assert_contains 'draft "' "$OUT" "no drafter was asked yet"; _add; assert_contains "already" "$OUT"
   assert_eq 1 "$(grep -c 'also export CSV' "$R/topic.txt")"; assert_eq topic "$(head -n1 "$R/topic.txt")"; assert_eq topic "$(cat "$R/slug")"
   _step draft; _add "a third thing"; assert_contains "drafter" "$OUT"; assert_contains "send it" "$OUT"; assert_contains 'prepare "' "$OUT"
+  # The last line of an addition is not that addition.
+  _new codex; _add "$(printf 'Cancel this requirement:\nShip Friday')"; _add "Ship Friday"; assert_contains "Added to the topic" "$OUT"; _add "Ship Friday"; assert_contains "already" "$OUT"
   _add " "; assert_exit 1 "$RC"; assert_eq 0 "$(grep -c '^ $' "$R/topic.txt")"; _step topic --add "$TMP/none"; assert_exit 1 "$RC"; _step topic; assert_exit 79 "$RC"; _step topic --drop x; assert_exit 79 "$RC"
   _new codex; printf '缓存计划\n' > "$R/topic.txt"; _add; assert_eq untitled-plan "$(cat "$R/slug")" "the words never name the file"
   ( cd "$TMP" && echo relative > w2 && "$TMP/k/bin/koji-plan" topic "$R" --add w2 ) > /dev/null; assert_file_contains relative "$R/topic.txt" "a path from where the lead stands"

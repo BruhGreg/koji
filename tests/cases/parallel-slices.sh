@@ -781,6 +781,9 @@ test_work_in_a_submodule_of_a_slice_is_never_lost() {
     _from "$L" drop "$s" > "$TMP/out" 2>&1; assert_file_contains "kept the worktree" "$TMP/out" "$how"; [ -d "$s/vendor/up" ]; assert_exit 0 $? "$how"
   done
   _sub -C "$L" config --unset submodule.vendor/up.ignore
+  # An edit that the submodule's index hides.
+  s=$(_from "$L" start hidden 2>/dev/null); echo hidden > "$s/nested/file"; _sub -C "$s" submodule --quiet update --init 2>/dev/null
+  git -C "$s/vendor/up" update-index --assume-unchanged old; echo x > "$s/vendor/up/old"; _from "$L" land "$s" > "$TMP/out" 2>&1; assert_exit 1 $? "$(cat "$TMP/out")"; assert_eq original "$(cat "$L/nested/file")"
   # A submodule in the submodule, not checked out: Git says nothing of a file in its folder.
   _slice_repo "$TMP/lost/deep" && _sub -C "$TMP/lost/up" submodule --quiet add "$TMP/lost/deep" deep && _sub -C "$TMP/lost/up" commit -qm deep && _sub -C "$L/vendor/up" pull -q && _sub -C "$L" add vendor/up && _sub -C "$L" commit -qm "move it" || { _fail "nested setup"; return; }
   s=$(_from "$L" start deep 2>/dev/null); echo deep > "$s/nested/file"; _sub -C "$s" submodule --quiet update --init 2>/dev/null; echo x > "$s/vendor/up/deep/new.c"

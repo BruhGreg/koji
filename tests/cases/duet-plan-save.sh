@@ -381,6 +381,15 @@ test_a_changed_rule_rewrites_the_saved_plan_with_an_erratum() {
   _rule save "$d/run"; assert_exit 3 "$RC"; cmp -s "$d/edited" "$p"; assert_exit 0 $? "untouched"; [ -s "$d/plan.duet.md" ] && _ok || _fail "no result beside it"
 }
 
+test_a_changed_rule_marks_a_built_plan_once() {
+  local d="$TMP/rule2" out i; rm -rf "$d"; mkdir -p "$d/run"; echo 'Use files.' > "$d/run/owner-rule.md"
+  printf -- '---\nstatus: pending\nimplemented: 2026-12-31\nduet-rounds: 2\n---\n\n# Plan\n\n1. Old\n' > "$d/plan.md"
+  for i in 1 2; do
+    _rule ask "$d/run" "$d/plan.md"; assert_exit 0 "$RC" "$out"; printf '# Plan\n\n%s. New\n\n---POINTS---\n- none\n' $i > "$(ls "$d"/run/rule.prompt.* | tail -n1 | sed 's/prompt/reply/').md"
+    _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_eq 1 "$(grep -c '^duet-planned-after-build: yes$' "$d/plan.md")" "$i"
+  done
+}
+
 _rule_plan() {   # _rule_plan <dir> — a saved plan with a blocking gate and a review history
   rm -rf "$1"; mkdir -p "$1/run"
   printf -- '---\nduet-setup: codex|max|max|opus|both|none\n---\n\n# Plan\n\n1. Schema\n<!-- gate: schema blocking -->\n\n## Open notes\n\n- reviewer: first gap\n\n## Arbiter ruling — 2026-01-01, after round 2\n\n| one |\n\n## Open notes\n\n- reviewer: second gap\n' > "$1/plan.md"
@@ -468,6 +477,10 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'One note.\n\nVERDICT: AGREE\n' | tee "$TMP/c/run/round-2-critique.md" > "$TMP/c/run/round-2-claude-critique.md"
   _save; assert_eq 1 "$(grep -c 'left notes' "$TMP/c/out")"
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  # The same words under another vote are an open point all the same.
+  printf 'Use UTC for timestamps.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; printf 'Use UTC for timestamps.\n\nVERDICT: PARTIAL: see above\n' > "$TMP/c/run/round-2-claude-critique.md"
+  _save; assert_contains "> Use UTC for timestamps." "$(cat "$TMP/c/docs/plans/"*.md)"
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'Not yet.\n\nVERDICT: AGREE is not possible until X lands\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_not_contains "agreed" "$TMP/c/out" "that is no vote"
 }
