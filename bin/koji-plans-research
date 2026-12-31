@@ -176,10 +176,10 @@ _fm_walks_scoped() {
       if (substr($0, d + 1, 1) == "#") next
       if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
         flush(); ind = d; colon = 0; more = 0; seq = 0; sc = ""
-        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = trim(substr($0, RLENGTH + 1)); if (line ~ /^["\047]/) line = value(line) } else { line = trim($0) }   # - "A: Build" is quoted as a whole
+        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = trim(substr($0, RLENGTH + 1)); whole = value(line); if (line ~ /^["\047]/ && whole != line) { line = whole; whole = 1 } else whole = 0 } else { line = trim($0); whole = 0 }   # - "A: Build #1" is quoted as a whole: no comment in it
         if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
-          colon = 1; sc = trim(substr(line, RLENGTH + 1)); line = substr(line, 1, RLENGTH - 1)
-        } else { sub(/[[:space:]]+#.*$/, "", line) }
+          colon = 1; sc = trim(substr(line, RLENGTH + 1)); line = substr(line, 1, RLENGTH - 1); more = whole && sc != ""
+        } else if (!whole) { sub(/[[:space:]]+#.*$/, "", line) }
         id = name(trim(line))
         next
       }
@@ -337,7 +337,7 @@ for ln in fm:
         sys.exit(3)
     seen_keys.add(key)
     val_raw = strip_comment(rest)
-    if re.match(r"walk-|(final-review|implemented)$", key) and unclosed(val_raw):
+    if re.match(r"walk-|check-|(final-review|implemented)$", key) and unclosed(val_raw):
         print("MALFORMED_FRONTMATTER: the quote of %s never closes" % key)
         sys.exit(3)
     scalars[key] = unquote(val_raw)

@@ -181,6 +181,7 @@ test_a_walk_s_scope_can_go_on_in_the_next_line() {
   _scopes $'API|- Build the API ⏎ - Write unit ⏎ tests\nUI|- Draw' "  API:" "  - Build the API" "  - Write unit" "    tests" "  UI:   # c" "  - Draw"
   _scopes $'API|- Build ⏎ # c ⏎ - Test\nUI|- Draw' "  API:" "  # first" "    # second" "  - Build" "    # c" "  - Test" "  UI: # c" "    # third" "    - Draw"
   _scopes $'A|Build it\nB|x' '- "A: Build it"   # c' '- "B": x'
+  _scopes $'A|#778 Split the store # and CI\nB|one #2\nC|' '  - "A: #778 Split the store # and CI"   # c' "  - 'B: one #2'" '  - "C"  # c'
   _scopes $'A|- one ⏎ - two\nB|' "- A:" "  - one" "  - two" "- B"
 }
 
@@ -434,6 +435,7 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-null "status: in-progress" "implemented: null" "final-review: PASS" "pending-checks: [phone]" > /dev/null
   _plan o-open "status: in-progress" "implemented: 2026-12-30" 'final-review: "PASS' "pending-checks: [phone]" > /dev/null
   _plan o-opened "status: in-progress" "walks: [A]" 'walk-A: "PASS' "pending-checks: [phone]" > /dev/null
+  _plan o-checked "status: in-progress" "walks: [A]" 'walk-A: "PASS"' "pending-checks: [phone, windows]" 'check-phone: "PASS 2026-12-31' > /dev/null
   _plan o-remark "status: in-progress" "walks: # release order" "  A: Setup" "  B: deploy" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-named "status: in-progress" "walks:" "  - A" "  - the second one" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" > /dev/null
   _plan o-revised "status: pending" "implemented: 2026-12-31" "final-review: PASS" "duet-planned-after-build: yes" "pending-checks: [phone]" > /dev/null
@@ -446,8 +448,8 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-broken "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone" > /dev/null
   _plan o-twice "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" "pending-checks: [a]" > /dev/null
   open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
-  assert_eq "o-blank.md o-broken.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-open.md o-opened.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
-  assert_eq 24 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 22 "$("$PR" --count open-plan)"
+  assert_eq "o-blank.md o-broken.md o-checked.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-open.md o-opened.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
+  assert_eq 25 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 23 "$("$PR" --count open-plan)"
   assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
   waiting=$("$PR" --waiting); assert_exit 0 $?
   assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"

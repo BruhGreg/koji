@@ -108,6 +108,7 @@ test_a_closed_gate_is_not_refreshed() {
   _run_with "both|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge; _gate decide; assert_contains PASS "$OUT"
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_exit 1 "$RC"; assert_contains "is closed: nothing to refresh" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $? "its review stays"
   _gate prepare; assert_exit 1 "$RC"; assert_contains "is closed: nothing to prepare" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $?
+  _gate decide; assert_exit 0 "$RC"; assert_contains "closed already, and its result stands" "$OUT"; assert_contains "Next: segment" "$OUT"; assert_eq 0 "$("$KOJI/bin/koji-loop" get "$R" "gate-$(cat "$R/gate")" round)" "no retry is spent"
 }
 
 test_a_claim_that_a_dead_step_left_never_holds_the_gate() {
