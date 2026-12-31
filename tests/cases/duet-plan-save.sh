@@ -447,3 +447,23 @@ test_a_claude_lead_without_markers_tells_the_drafter_to_write_the_reply() {
     KOJI_LEAD_FAMILY=claude "$KOJI/bin/koji-plan-rule" ask "$d/run" "$d/plan.md" 2>&1) || RC=$?
   assert_exit 0 "$RC" "$out"; assert_file_contains "Write exactly this to $d/run/rule.reply.1.md" "$d/run/rule.prompt.1"
 }
+
+test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
+  _case; mkdir -p "$TMP/c/run/outside2"
+  printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'Step 2 drops data.\n\nVERDICT: PARTIAL: fix step 2\n' > "$TMP/c/run/round-2-critique.md"
+  printf 'Ready to lock. One small note: name the file.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude-critique.md"
+  printf 'VERDICT: AGREE (rename the flag)\n' > "$TMP/c/run/outside2/round-2.md"; echo both > "$TMP/c/run/round-2-backend.txt"
+  _save; assert_exit 0 "$RC" "$(cat "$TMP/c/out")"
+  assert_file_contains "The Claude critic agreed and left notes: $TMP/c/run/round-2-claude-critique.md" "$TMP/c/out"
+  assert_file_contains "The second outside critic agreed and left notes: $TMP/c/run/outside2/round-2.md" "$TMP/c/out" "a reason on the vote line is a note"
+  assert_file_not_contains "The reviewer agreed" "$TMP/c/out"; assert_file_not_contains "The drafter agreed" "$TMP/c/out" "its body is the plan"
+  assert_not_contains "name the file" "$(cat "$TMP/c/docs/plans/"*.md)" "the lead decides what goes into the plan"
+  assert_eq 1 "$(sed -n '/left notes/,$p' "$TMP/c/out" | grep -c 'koji-plan" finish')" "before the finish line"
+  # A bare vote says nothing, and one text is named once.
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf '**VERDICT: AGREE**\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_not_contains "left notes" "$TMP/c/out"
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'One note.\n\nVERDICT: AGREE\n' | tee "$TMP/c/run/round-2-critique.md" > "$TMP/c/run/round-2-claude-critique.md"
+  _save; assert_eq 1 "$(grep -c 'left notes' "$TMP/c/out")"
+}

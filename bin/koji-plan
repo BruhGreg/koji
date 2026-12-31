@@ -506,7 +506,7 @@ fi
 _text "$BODY_FILE" || _save_failed "no plan body to save"   # least of all over a saved plan
 # The PARTIAL and DISAGREE points of the saved draft's round, each open critique quoted whole:
 # finish deletes the run folder.
-"$KB"/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE" || _save_failed "could not add the open notes"
+AGREED=$("$KB"/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE") || _save_failed "could not add the open notes"
 
 DUET_SETUP=$(head -n1 "$RUN_DIR/duet-setup" 2>/dev/null)
 [ -n "$DUET_SETUP" ] || _save_failed "$RUN_DIR/duet-setup is missing, run state lost"
@@ -600,6 +600,7 @@ if [ "$SEEDED" = 1 ]; then
   ! git ls-files --error-unmatch -- "$OUT" > /dev/null 2>&1 || printf 'See the changes: git diff -- %q\n' "$OUT"
   [ ! -f "$RUN_DIR/keep" ] || echo "Original: $RUN_DIR/seed-original.md"
 fi
+[ -z "$AGREED" ] || printf '%s\nRead each one now: they are not in the plan, and finish deletes them. Bring a point worth keeping into the plan by hand.\n' "$AGREED"
 # Not before the rest is done: finish deletes the run folder, and an arbiter or a changed rule reads it.
 echo "First what the owner asked for after the lock (a changed rule, the arbiter), then Step 4. Last: \"$KB/koji-plan\" finish \"$RUN_DIR\""
 }

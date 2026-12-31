@@ -44,7 +44,9 @@
 # notes     /duet-plan Step 3: append `## Open notes` to <body-file> — one line
 #           per voice whose last verdict in <round> is PARTIAL or DISAGREE,
 #           then each such critic's whole critique as a quote, so a lock keeps
-#           the fixes a critique names and not only its verdict line.
+#           the fixes a critique names and not only its verdict line. Prints one
+#           line per critic that voted AGREE and wrote more than its vote: its
+#           notes are in no plan, and the run folder goes.
 #
 # State: <run-dir>/loop/<name>/{kind,limit,round,mode}.
 # Exit 3: no such loop (start it first). Exit 79: a broken call.
@@ -152,8 +154,14 @@ for name, path in voices:
         continue
     # The last VERDICT line, in any shape koji-duet-verdict reads.
     vl = [l for l in lines if re.match(VERDICT, l, re.I)]
-    m = re.match(r'^[^:]*:[\s*_`]*(PARTIAL|DISAGREE)\b[\s*_`]*([:\-—–(.]?)\s*(.*?)[\s*_`]*$', vl[-1] if vl else '', re.I)
+    m = re.match(r'^[^:]*:[\s*_`]*(AGREE|PARTIAL|DISAGREE)\b[\s*_`]*([:\-—–(.]?)\s*(.*?)[\s*_`]*$', vl[-1] if vl else '', re.I)
     if not m:
+        continue
+    if m.group(1).upper() == 'AGREE':
+        text = '\n'.join(l for l in lines if not re.match(VERDICT, l, re.I)).strip()
+        if name != 'drafter' and (re.search(r'\w', m.group(3)) or text not in seen):
+            print('The %s agreed and left notes: %s' % (name, path))
+        seen.add(text)
         continue
     why = m.group(3)[:-1] if m.group(2) == '(' and m.group(3).endswith(')') else m.group(3)
     why = why.strip() if re.search(r'\w', why) else ''
