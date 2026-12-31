@@ -111,3 +111,9 @@ sys.stdout.buffer.write("".join(rows).encode())' > "$LESSONS"
   assert_file_contains '> 10 lessons in full, 5 as one line. Open' "$PAYLOAD"
   assert_file_contains 'Record each one as `lesson:<line>` with its bytes' "$KOJI/kick-off/SKILL.md"
 }
+
+test_it_runs_without_a_kick_off_before_it() {
+  printf '# Lessons\n\n2026-01-01 — [ui] one\n' > "$LESSONS"; rm -rf "${TALLY%/*}"
+  ( cd "$TMP/project" && bash "$BLOCK" ) > "$PAYLOAD" 2> "$WARN"; assert_exit 0 $? "no session folder yet"
+  assert_eq "" "$(cat "$WARN")"; assert_file_contains 'lessons ' "$TALLY"
+}

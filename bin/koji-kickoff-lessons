@@ -5,7 +5,7 @@
 # other lesson: its line number and the start of its text. When that does not fit, the
 # full lessons take at most two thirds of the bytes, and the last lines are left out.
 # The lead opens the ones that matter. Adds the exact size to the
-# session's tally. The kick-off preamble has already created SESSION_DIR.
+# session's tally, also when no kick-off made the session's folder before.
 set -euo pipefail
 
 bin=$(dirname "$0")
@@ -105,4 +105,5 @@ if [ -f "$file" ] && [ -r "$file" ]; then
 elif [ "$HAS_LESSONS" = true ] || [ -e "$file" ] || [ -L "$file" ]; then
   echo 'koji: could not read lessons.md. Lessons omitted.' >&2
 fi
+mkdir -p "$SESSION_DIR"
 printf 'lessons %d\n' "$((bytes))" >> "$SESSION_DIR/context-sizes"
