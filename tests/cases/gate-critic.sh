@@ -130,6 +130,9 @@ test_refused_and_interrupted_calls_of_the_critic() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; _gate collect claude; assert_exit 0 "$RC"; assert_eq 0 "$(_sent)" "collect never sends"
   "$KOJI/bin/koji-run-record" claim "$G-claude" $$; _gate call claude; assert_exit 2 "$RC" "one worker for a call"; _gate merge; assert_contains "wait for its notification" "$OUT"
   rm "$G-claude.claim"
+  # A failure that was recorded just before the step stopped is not paid for again.
+  echo 1 > "$G-claude.out.exit"; : > "$G-claude.out"; _gate collect claude; assert_contains "agent koji-reviewer-high" "$OUT"; assert_eq 0 "$(_sent)"
+  _run_with "both|high|high|inherit|one|none|$CRIT"
   # A takeover that stopped halfway is finished by the next call.
   echo '1 x' > "$TMP/lead"; _gate call claude; : > "$G-claude.critic"; echo 0 > "$G-claude.out.exit"; _gate call claude; assert_contains "agent koji-reviewer-high" "$OUT"; [ ! -e "$G-claude.critic" ] && [ ! -e "$G-claude.out.exit" ]; assert_exit 0 $?
 }

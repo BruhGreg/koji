@@ -127,7 +127,7 @@ _fm_put() {
 # line each: an inline list (`walks: [A, B]`), a block list (`- A`) or a map
 # (`A: Parts 1-4`). The scope is empty for a list. A line that is indented deeper than
 # its entry goes on with the scope, also when it holds a colon. After a bare name (`- A`) a dash
-# starts an entry of its own. With `strict`, an entry that cannot be read is a line `?`.
+# starts an entry of its own. With `strict`, an entry that cannot be read is a line `<unreadable>`.
 _fm_walks_scoped() {
   local file="$1"
   [ -f "$file" ] || return 0
@@ -172,24 +172,24 @@ _fm_walks_scoped() {
         gsub(/^["\047]|["\047]?[[:space:]]*$/, "", line)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", sc)
         if (line ~ /^[A-Za-z0-9_-]+$/) id = line
-        else if (strict) print "?"
+        else if (strict) print "<unreadable>"
         next
       }
-      if (strict && d > 0) print "?"
+      if (strict && d > 0) print "<unreadable>"
       in_w = 0
     }
     in_fm && /^walks[[:space:]]*:/ {
-      rest = $0; sub(/^walks[[:space:]]*:[[:space:]]*/, "", rest); sub(/[[:space:]]+#.*$/, "", rest)
+      rest = $0; sub(/^walks[[:space:]]*:/, "", rest); sub(/[[:space:]]+#.*$/, "", rest); sub(/^[[:space:]]+/, "", rest)
       if (rest ~ /^\[/) {
         gsub(/^\[|\][[:space:]]*$/, "", rest)
         n = split(rest, a, ",")
-        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) print x "\t" }
-      } else if (rest == "") { in_w = 1 }
+        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) print x "\t"; else if (strict && x != "") print "<unreadable>" }
+      } else if (rest == "") { in_w = 1 } else if (strict) print "<unreadable>"
     }
   ' "$file" 2>/dev/null
 }
 
-_fm_walks() { _fm_walks_scoped "$1" | cut -f1; }
+_fm_walks() { _fm_walks_scoped "$@" | cut -f1; }
 
 # Strict frontmatter validator + pending-checks / author-families parser.
 # Uses koji-py so YAML edge cases (duplicate keys, unclosed/overlong >200-line
@@ -316,7 +316,7 @@ for ln in fm:
             else:
                 inner = val_raw[1:-1].strip()
                 if inner:
-                    for part in inner.split(","):
+                    for part in re.findall(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,])+|(?<=,)(?=,|$)""", inner):   # a comma in quotes is data
                         item = unquote(part)
                         pending_items.append(item if item else "<empty-pending-check>")
         else:
@@ -377,10 +377,11 @@ PY
 }
 
 # 0 when the plan lists walks and every one's `walk-<id>` value is a PASS or a
-# PASS-WITH-NOTES (koji-duet-synthesize's verdicts). A -PRELIMINARY one is not.
+# PASS-WITH-NOTES (koji-duet-synthesize's verdicts). A -PRELIMINARY one is not, and an
+# entry that cannot be read has none.
 _walks_all_pass() {
   local file="$1" ids id any=0
-  ids=$(_fm_walks "$file")
+  ids=$(_fm_walks "$file" strict)
   for id in $ids; do
     any=1
     case "$(_fm_get "$file" "walk-$id")" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
@@ -395,8 +396,7 @@ _waits_only() {
   local file="$1" open
   _has_fm "$file" || return 1
   [ -z "$(_fm_get "$file" duet-planned-after-build)" ] || return 1
-  if [ -n "$(_fm_walks_scoped "$file" strict)" ]; then
-    ! _fm_walks_scoped "$file" strict | grep -qxF '?' && _walks_all_pass "$file" || return 1
+  if [ -n "$(_fm_walks "$file" strict)" ]; then _walks_all_pass "$file" || return 1
   else
     [ -n "$(_fm_get "$file" implemented)" ] || return 1
     ! awk '/^---[[:space:]]*$/ && NR > 1 { exit } /^pending[[:space:]]*:/ { found = 1; exit } END { exit !found }' "$file" || return 1   # also as a list
@@ -628,7 +628,7 @@ cmd_set_status() {
   # A plan walked in parts is completed only when every listed walk passed.
   if [ "$kind" = plan ] && [ "$new_status" = completed ] && [ -n "$(_fm_walks "$abs")" ] && ! _walks_all_pass "$abs"; then
     printf 'ERROR: %s is walked in parts (walks: %s) and not every walk has a PASS or PASS-WITH-NOTES — record each walk with --set-walk\n' \
-      "${abs#"$PROJECT_ROOT/"}" "$(_fm_walks "$abs" | paste -sd, - | sed 's/,/, /g')" >&2
+      "${abs#"$PROJECT_ROOT/"}" "$(_fm_walks "$abs" strict | paste -sd, - | sed 's/,/, /g')" >&2
     return 2
   fi
 

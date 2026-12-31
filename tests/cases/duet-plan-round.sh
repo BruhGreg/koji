@@ -493,6 +493,9 @@ test_the_topic_step_takes_the_words_once_and_whole() {
   # Words that the critics had, said again: the consensus stays, and no round is granted.
   _new codex; _add; _step prepare; _send main; _step check; assert_contains CONSENSUS "$OUT"; _add; assert_contains "Nothing changes" "$OUT"; _step save; assert_exit 0 "$RC" "$OUT"
   _new codex; _at 5; _add; _step prepare; _ans main "DISAGREE: x"; _send main; _step check; _step advance; assert_contains "DEADLOCK" "$OUT"; _add; assert_contains "Nothing changes" "$OUT"; assert_eq 5 "$(_loop limit)"; _step save; assert_exit 0 "$RC" "$OUT"
+  # Cut off before the words are written: no consensus is left that does not know of them.
+  _new codex; _step prepare; _send main; _step check; assert_contains CONSENSUS "$OUT"; mkdir "$R/topic.txt.tmp"; _add; assert_exit 1 "$RC"; [ ! -e "$R/decision" ]; assert_exit 0 $?; rmdir "$R/topic.txt.tmp"
+  _add; assert_contains "Added" "$OUT"; _step check; assert_contains "No consensus" "$OUT"
   # The last line of an addition is not that addition.
   _new codex; _add "$(printf 'Cancel this requirement:\nShip Friday')"; _add "Ship Friday"; assert_contains "Added to the topic" "$OUT"; _add "Ship Friday"; assert_contains "already" "$OUT"
   _add " "; assert_exit 1 "$RC"; assert_eq 0 "$(grep -c '^ $' "$R/topic.txt")"; _step topic --add "$TMP/none"; assert_exit 1 "$RC"; _step topic; assert_exit 79 "$RC"; _step topic --drop x; assert_exit 79 "$RC"

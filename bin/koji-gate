@@ -400,7 +400,7 @@ _calls
 step_receipt() { "$KB"/koji-run-record receipt "$RUN_DIR" "$gate_id" --attempt "$attempt" --tree "$TREE_REC" "$@" || exit 1; }
 
 step_refresh() {
-  case "$(head -n1 "$REC")" in claude+codex-*) echo "A confirm reads the prompt that the lead read: nothing to refresh. Other evidence for the review: prepare."; exit 0 ;; esac
+  case "$(head -n1 "$REC")" in claude+codex-*) echo "A confirm reads the prompt that the lead read: nothing to refresh."; exit 0 ;; esac
   "$KB"/koji-tree-snapshot same "$TREE_REC" && "$KB"/koji-extra-paths same "$RUN_DIR/gate-$gate_id" "$attempt" \
     || { echo "ERROR: the files are not the frozen ones any more — run prepare again, then the checks" >&2; exit 1; }
   _prompt
@@ -424,7 +424,7 @@ _critic_call() {   # <'' | --collect> <leg> <kind>
   _claim; _refused "the $NAME"
   if [ -e "$RESULT" ]; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi
   if [ ! -e "$X.critic-failed" ]; then
-    if [ "$(cat "$X.out.exit" 2>/dev/null)" != 0 ]; then
+    if [ ! -e "$X.out.exit" ]; then
       [ -z "$1" ] || { echo "Gate $gate_name: the $NAME has no reply. This sends it: \"$KB/koji-gate\" call $ARGS"; return; }
       [ -s "$X.prompt" ] || { echo "ERROR: $X.prompt is not there yet. No call was made." >&2; exit 1; }
       [ "$KIND" != consult ] || "$KB"/koji-run-record consult-scope "$RUN_DIR" "$gate_id" "$attempt" > /dev/null || _abort "cannot verify external consult scope"

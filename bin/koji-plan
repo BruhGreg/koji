@@ -515,19 +515,21 @@ _slug() {   # the file name of a new plan, from the topic as it is now
 }
 
 step_topic() {   # step_topic --add <file>
-local OLD WORDS T="$RUN_DIR/topic.txt" SAY=" (the plan has to cover this too):"
+local OLD WORDS NEW_WORDS=1 T="$RUN_DIR/topic.txt" SAY=" (the plan has to cover this too):"
 _saved_already 1 >&2
 _text "$2" && WORDS=$(cat "$2") || { echo "ERROR: no words of the owner in $2" >&2; exit 1; }
 OLD=$(cat "$T") || exit 1
 case "$OLD" in
-  *$'\n'"$ADDED "????-??-??"$SAY"$'\n'"$WORDS") echo "The topic ends with these words already."
+  *$'\n'"$ADDED "????-??-??"$SAY"$'\n'"$WORDS") NEW_WORDS=0; echo "The topic ends with these words already."
      _unread "$((ROUND > LIMIT ? ROUND - 1 : ROUND))" || { echo "Nothing changes: every critic that was asked has them. Go on as before."; exit 0; } ;;
-  *) [ -s "$RUN_DIR/slug" ] || [ -f "$RUN_DIR/seed.path" ] || _mark "$RUN_DIR/slug" "$(_slug)"
-     _mark "$T" "$OLD"$'\n\n'"$ADDED $(date +%Y-%m-%d)$SAY"$'\n'"$WORDS"
-     echo "Added to the topic." ;;
 esac
 # The run goes on: a consensus without these words is none, and an unattended deadlock is not the end.
 if [ -e "$RUN_DIR/no-consensus" ] || [ "$(cat "$RUN_DIR/decision" 2>/dev/null)" = consensus ]; then rm -f "$RUN_DIR/no-consensus" "$RUN_DIR/decision" || exit 1; fi
+if [ "$NEW_WORDS" = 1 ]; then   # after that: a step cut off between the two leaves no consensus that lacks them
+  [ -s "$RUN_DIR/slug" ] || [ -f "$RUN_DIR/seed.path" ] || _mark "$RUN_DIR/slug" "$(_slug)"
+  _mark "$T" "$OLD"$'\n\n'"$ADDED $(date +%Y-%m-%d)$SAY"$'\n'"$WORDS"
+  echo "Added to the topic."
+fi
 if [ "$ROUND" -gt "$LIMIT" ] && [ ! -e "$RUN_DIR/rounds-default" ]; then
   echo "No round is left for them, and the limit is the owner's. Without one more round, the plan is saved with these words under its open notes."; _next advance
 elif [ "$ROUND" -gt "$LIMIT" ]; then
