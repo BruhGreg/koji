@@ -11,7 +11,7 @@ _run_with() {   # _run_with <setup tuple> [VAR=value]: a run with one gate, prep
 #!/usr/bin/env bash
 echo "\$*" >> "$TMP/lead-calls"; cat > "$TMP/lead-prompt"; [ ! -e "$TMP/during" ] || bash "$TMP/during"
 a=\$(head -n1 "$TMP/lead"); sed 1d "$TMP/lead" > "$TMP/lead.new"; [ ! -s "$TMP/lead.new" ] || mv "$TMP/lead.new" "$TMP/lead"
-echo "koji-used: agy high claude-opus-5-5" >&2; echo "\${a#* }"; exit "\${a%% *}"
+echo "koji-used: high claude-opus-5-5" >&2; echo "\${a#* }"; exit "\${a%% *}"
 SH
     cat > "$TMP/k/bin/koji-outside-exec" <<SH
 #!/usr/bin/env bash

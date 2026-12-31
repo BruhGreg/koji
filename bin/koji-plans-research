@@ -175,7 +175,7 @@ _fm_walks_scoped() {
         else if (strict) print "<unreadable>"
         next
       }
-      if (strict && d > 0) print "<unreadable>"
+      if (strict && ($0 ~ /^-/ || d > 0)) print "<unreadable>"
       in_w = 0
     }
     in_fm && /^walks[[:space:]]*:/ {
@@ -183,7 +183,7 @@ _fm_walks_scoped() {
       if (rest ~ /^\[/) {
         gsub(/^\[|\][[:space:]]*$/, "", rest)
         n = split(rest, a, ",")
-        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) print x "\t"; else if (strict && x != "") print "<unreadable>" }
+        for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[[:space:]"\047]+|[[:space:]"\047]+$/, "", x); if (x ~ /^[A-Za-z0-9_-]+$/) print x "\t"; else if (strict && (i < n || a[i] ~ /[^[:space:]]/)) print "<unreadable>" }
       } else if (rest == "") { in_w = 1 } else if (strict) print "<unreadable>"
     }
   ' "$file" 2>/dev/null
@@ -266,6 +266,24 @@ def unquote(s):
         return inner.strip()
     return s
 
+def split_items(s):   # a comma inside a quoted item is data, and a quote opens only at the start of an item
+    out, cur, q, i = [], "", None, 0
+    while i < len(s):
+        n = 1
+        if q and ((q == '"' and s[i] == "\\") or (q == "'" and s[i:i + 2] == "''")):
+            n = 2
+        elif q:
+            q = None if s[i] == q else q
+        elif s[i] in "\"'" and not cur.strip():
+            q = s[i]
+        elif s[i] == ",":
+            out.append(cur)
+            cur, i = "", i + 1
+            continue
+        cur += s[i:i + n]
+        i += n
+    return out + [cur]
+
 for ln in fm:
     if not ln.strip() or ln.lstrip().startswith("#"):
         continue
@@ -316,7 +334,7 @@ for ln in fm:
             else:
                 inner = val_raw[1:-1].strip()
                 if inner:
-                    for part in re.findall(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,])+|(?<=,)(?=,|$)""", inner):   # a comma in quotes is data
+                    for part in split_items(inner):
                         item = unquote(part)
                         pending_items.append(item if item else "<empty-pending-check>")
         else:
@@ -389,8 +407,8 @@ _walks_all_pass() {
   [ "$any" = 1 ]
 }
 
-# 0 when the plan's work is done and passed, and only open checks (a person, a device) keep it
-# active: every walk passed or, in a plan without walks, what /duet-impl records when `completed`
+# Prints the open checks when the plan's work is done and passed, and only they (a person, a device)
+# keep it active; else exit 1: every walk passed or, in a plan without walks, what /duet-impl records when `completed`
 # is refused. Checks that cannot be read are no reason to call it done.
 _waits_only() {
   local file="$1" open
@@ -402,7 +420,7 @@ _waits_only() {
     ! awk '/^---[[:space:]]*$/ && NR > 1 { exit } /^pending[[:space:]]*:/ { found = 1; exit } END { exit !found }' "$file" || return 1   # also as a list
     case "$(_fm_get "$file" final-review)" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
   fi
-  open=$(_fm_strict_checks "$file") && [ -n "$open" ] && ! printf '%s\n' "$open" | grep -qE '^<(malformed|empty)[a-z-]*>$'
+  open=$(_fm_strict_checks "$file") && [ -n "$open" ] && ! printf '%s\n' "$open" | grep -qE '^<(malformed|empty)[a-z-]*>$' && printf '%s\n' "$open"
 }
 
 # Valid-status check: returns 0 if $2 is a valid status for kind $1.
@@ -770,16 +788,16 @@ cmd_filter() {
   local record
   if [ "$1" != open-plan ]; then cmd_list | _filter_records "$1"; return; fi
   cmd_list | _filter_records active-plan | while IFS= read -r record; do
-    _waits_only "$PROJECT_ROOT/${record%%$'\t'*}" || printf '%s\n' "$record"
+    _waits_only "$PROJECT_ROOT/${record%%$'\t'*}" > /dev/null || printf '%s\n' "$record"
   done
 }
 
 # --waiting: the active plans that open-plan leaves out, each with what it waits for.
 cmd_waiting() {
-  local lines
+  local lines open
   lines=$(cmd_list | _filter_records active-plan | while IFS=$'\t' read -r rel kind status source origin target step; do
-    _waits_only "$PROJECT_ROOT/$rel" || continue
-    printf '%s waits only for: %s%s\n' "$rel" "$(_fm_strict_checks "$PROJECT_ROOT/$rel" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')" \
+    open=$(_waits_only "$PROJECT_ROOT/$rel") || continue
+    printf '%s waits only for: %s%s\n' "$rel" "$(printf '%s\n' "$open" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')" \
       "$([ "$step" = - ] || printf ' — next: %s' "$step")"
   done)
   [ -z "$lines" ] || printf '%s\nWhen a check has passed: koji-plans-research --clear-check <plan> <check> (a check that is a sentence: take it out of pending-checks by hand).\n' "$lines"

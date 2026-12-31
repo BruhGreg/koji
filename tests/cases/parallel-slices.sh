@@ -766,6 +766,10 @@ test_a_review_shows_a_submodule_that_moved() {
   _sub_repo moved || { _fail setup; return; }
   echo two > "$TMP/moved/up/old"; _commit "$TMP/moved/up"; _sub -C "$L/vendor/up" pull -q; _sub -C "$L" add vendor/up; git -C "$L" config diff.ignoreSubmodules all
   assert_contains "Subproject commit" "$("$KOJI/bin/koji-review-diff" -C "$L" --cached)" "whatever the user's own setting says"
+  local a b; a=$( cd "$L" && "$KOJI/bin/koji-tree-fingerprint"; "$KOJI/bin/koji-tree-fingerprint" --cached )
+  git -C "$L/vendor/up" checkout -q HEAD~1; b=$( cd "$L" && "$KOJI/bin/koji-tree-fingerprint" ); assert_ne "${a%%$'\n'*}" "$b" "the fingerprint of the files"
+  git -C "$L" add vendor/up; b=$( cd "$L" && "$KOJI/bin/koji-tree-fingerprint" --cached ); assert_ne "${a##*$'\n'}" "$b" "and of the index"
+  echo stray > "$L/vendor/up/stray"; assert_not_contains dirty "$("$KOJI/bin/koji-review-diff" -C "$L" HEAD)" "a stray file in it is no change"
 }
 test_work_in_a_submodule_of_a_slice_is_never_lost() {
   _sub_repo lost || { _fail setup; return; }

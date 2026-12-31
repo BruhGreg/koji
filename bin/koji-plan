@@ -299,7 +299,7 @@ _call_lead() {
   while :; do
     # A call that was cut off after its reply: the reply is there. The critic of the setup (critic=…) gets
     # one try; C.agent says that it failed, and the lead's own reviewer takes this round.
-    if [ "$(cat "$C.out.exit" 2>/dev/null)" != 0 ]; then
+    if [ ! -e "$C.out.exit" ]; then
       WHO=(--setup "$RUN_DIR/duet-setup"); [ ! -e "$C.agent" ] || WHO=()
       ASK="$C.prompt"; [ ! -e "$C.asked" ] || [ -s "$C.asked" ] || { ASK="$C.again"; { cat "$C.prompt"; printf '\n%s\n' "$VERDICT_AGAIN"; } > "$ASK" || exit 1; }
       _lead_send "$ASK" "$E" ${WHO[@]+"${WHO[@]}"}
@@ -669,6 +669,8 @@ else
 fi
 _mark "$RUN_DIR/saved" "$OUT"
 echo "SAVED: $OUT$WHERE"
+# Above the report: its lines are shown again when finish has deleted these files.
+[ -z "$AGREED" ] || printf '%s\nRead each one now: they are not in the plan, and finish deletes them. Bring a point worth keeping into the plan by hand.\n' "$AGREED"
 
 # The report: finish deletes the run folder, so these lines are what the lead shows.
 if [ -f "$RUN_DIR/no-consensus" ]; then echo "duet-plan: locked without consensus (unattended: no question asked)"; else echo "duet-plan: locked"; fi
@@ -686,7 +688,6 @@ if [ "$SEEDED" = 1 ]; then
   ! git ls-files --error-unmatch -- "$OUT" > /dev/null 2>&1 || printf 'See the changes: git diff -- %q\n' "$OUT"
   [ ! -f "$RUN_DIR/keep" ] || echo "Original: $RUN_DIR/seed-original.md"
 fi
-[ -z "$AGREED" ] || printf '%s\nRead each one now: they are not in the plan, and finish deletes them. Bring a point worth keeping into the plan by hand.\n' "$AGREED"
 # Not before the rest is done: finish deletes the run folder, and an arbiter or a changed rule reads it.
 echo "First what the owner asked for after the lock (a changed rule, the arbiter), then Step 4. Last: \"$KB/koji-plan\" finish \"$RUN_DIR\""
 }

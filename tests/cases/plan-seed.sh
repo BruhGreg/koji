@@ -80,14 +80,16 @@ test_writeback_keeps_the_seed_s_keys_and_replaces_duet_keys() {
 test_a_built_plan_that_was_planned_again_is_work_again() {
   local p="$TMP/repo/plans/cache.md" key body want
   while read -r key body want; do
-    _repo; [ "$key" = none ] || { { echo ---; echo "$key: x"; tail -n +2 "$p"; } > "$TMP/n"; cp "$TMP/n" "$p"; }; _fm
+    _repo; [ "$key" = none ] || { { echo ---; echo "${key//=/: }"; tail -n +2 "$p"; } > "$TMP/n"; cp "$TMP/n" "$p"; }; _fm
     "$SEED" init "$p" "$TMP/run" > /dev/null; cp "$TMP/run/seed-body.md" "$TMP/run/body"; [ $body = same ] || echo "Step three." >> "$TMP/run/body"
     "$SEED" writeback "$TMP/run" "$TMP/run/body" "$TMP/run/fm" > /dev/null; assert_exit 0 $? "$key $body"
     assert_eq "$want" "$(grep -c '^duet-planned-after-build: yes$' "$p")" "$key $body"
   done <<'T'
-implemented new 1
-walk-A new 1
-implemented same 1
+implemented=2026-12-31 new 1
+walk-A="PASS new 1
+walk-A=PASS-WITH-NOTES same 1
+walk-A="REJECT new 0
+implemented=2026-12-31 same 1
 none new 0
 T
 }

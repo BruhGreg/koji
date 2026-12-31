@@ -435,7 +435,7 @@ _critic_call() {   # <'' | --collect> <leg> <kind>
     fi
     RC=$(cat "$X.out.exit")
     if [ "$RC" = 0 ]; then
-      sed -n 's/^koji-used: //p' "$X.out.err" 2>/dev/null | while IFS= read -r E; do echo "Gate $gate_name: the $NAME ran on: $E"; done
+      sed -n 's/^koji-used: //p' "$X.out.err" 2>/dev/null | while IFS= read -r E; do echo "Gate $gate_name: the $NAME ran on: agy $E"; done
       echo "Gate $gate_name: the $NAME has its reply in $X.out — write its JSON array to $(_array_of "$LEG" "$KIND") (no array: write nothing), then: \"$KB/koji-gate\" reply $ARGS"
       return
     fi

@@ -229,7 +229,7 @@ if base_sha:
 if not all(p in present for p in cmp_paths):
     sys.exit(1)
 diff_r = subprocess.run(
-    ["git", "-C", repo, "diff", "--quiet", ft, def_ref, "--"] + cmp_paths,
+    ["git", "-C", repo, "diff", "--quiet", "--ignore-submodules=none", ft, def_ref, "--"] + cmp_paths,
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
 sys.exit(0 if diff_r.returncode == 0 else 1)

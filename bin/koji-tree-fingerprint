@@ -100,18 +100,19 @@ _hash() {
 #
 # --binary makes the diff cover binary files too; without it git prints
 # "Binary files differ" and a changed .png would be invisible to the digest.
+SUB=--ignore-submodules=untracked   # what Git does without a setting: a submodule that moved is a change
 _stream() {
   if [ "$MODE" = "cached" ]; then
-    git diff --cached --binary -- "${X[@]}"
+    git diff $SUB --cached --binary -- "${X[@]}"
     return 0
   fi
 
   # Unborn HEAD (a repo with no commits): `git diff HEAD` errors out. The
   # staged set is then the whole of the tracked content, so use it.
   if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
-    git diff HEAD --binary -- "${X[@]}"
+    git diff $SUB HEAD --binary -- "${X[@]}"
   else
-    git diff --cached --binary -- "${X[@]}"
+    git diff $SUB --cached --binary -- "${X[@]}"
   fi
 
   # Untracked-but-not-ignored files, contents concatenated in a stable order.
@@ -143,7 +144,7 @@ _stream() {
     # Modes + full blob ids pin the staged state exactly, without generating
     # the whole cumulative patch a second time.
     printf '\n--koji-state: index--\n'
-    git diff --cached --raw --no-abbrev -z -- "${X[@]}"
+    git diff $SUB --cached --raw --no-abbrev -z -- "${X[@]}"
     printf '\n--koji-state: head--\n'
     git rev-parse --verify -q HEAD 2>/dev/null || printf 'unborn\n'
     git symbolic-ref -q HEAD 2>/dev/null || printf 'detached\n'
@@ -161,9 +162,9 @@ _manifest() {
   local list f h
   list="$(mktemp "${TMPDIR:-/tmp}/koji-fp.XXXXXX")"
   if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
-    git diff HEAD --name-only -z -- "${X[@]}" >"$list"
+    git diff $SUB HEAD --name-only -z -- "${X[@]}" >"$list"
   else
-    git diff --cached --name-only -z -- "${X[@]}" >"$list"
+    git diff $SUB --cached --name-only -z -- "${X[@]}" >"$list"
   fi
   git ls-files --others --exclude-standard -z -- "${X[@]}" >>"$list"
   # Regular files are hashed in ONE git process (a process per file costs

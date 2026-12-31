@@ -529,7 +529,7 @@ def cmd_finish(args):
         if base_sha and final_tree:
             try:
                 r = subprocess.run(
-                    ["git", "-C", worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", base_sha, final_tree],
+                    ["git", "-C", worktree, "diff-tree", "--no-commit-id", "--name-only", "--ignore-submodules=none", "-r", "-z", base_sha, final_tree],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL,

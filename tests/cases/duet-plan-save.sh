@@ -468,7 +468,7 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   assert_file_contains "The second outside critic agreed and left notes: $TMP/c/run/outside2/round-2.md" "$TMP/c/out" "a reason on the vote line is a note"
   assert_file_not_contains "The reviewer agreed" "$TMP/c/out"; assert_file_not_contains "The drafter agreed" "$TMP/c/out" "its body is the plan"
   assert_not_contains "name the file" "$(cat "$TMP/c/docs/plans/"*.md)" "the lead decides what goes into the plan"
-  assert_eq 1 "$(sed -n '/left notes/,$p' "$TMP/c/out" | grep -c 'koji-plan" finish')" "before the finish line"
+  assert_eq 1 "$(sed -n '/left notes/,$p' "$TMP/c/out" | grep -c '^duet-plan: locked')" "before the report, which is shown again after finish"
   # A bare vote says nothing, and one text is named once. Every decoration that counts as a vote counts here.
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'One note.\n\n__VERDICT: AGREE__\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_contains "The reviewer agreed and left notes" "$TMP/c/out"
@@ -479,6 +479,8 @@ test_the_notes_of_a_critic_that_agrees_are_named_before_the_folder_goes() {
   _save; assert_eq 1 "$(grep -c 'left notes' "$TMP/c/out")"
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   printf 'VERDICT: AGREE: rename x\n' | tee "$TMP/c/run/round-2-critique.md" > "$TMP/c/run/round-2-claude-critique.md"; _save; assert_eq 1 "$(grep -c 'left notes' "$TMP/c/out")" "a copy is named once, with its reason"
+  _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  printf 'Verdict: AGREE — specify UTC for exports.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; _save; assert_file_contains "The reviewer agreed and left notes" "$TMP/c/out" "a note on an earlier vote line"
   _case; printf '# New plan\n\nStep one.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   # The same words under another vote are an open point all the same.
   printf 'Use UTC for timestamps.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-critique.md"; printf 'Use UTC for timestamps.\n\nVERDICT: PARTIAL: see above\n' > "$TMP/c/run/round-2-claude-critique.md"
