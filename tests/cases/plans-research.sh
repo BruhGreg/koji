@@ -173,6 +173,12 @@ test_a_walk_s_scope_can_go_on_in_the_next_line() {
   f="$(_plan wl "status: pending" "walks:" "  A: Parts 1–4, see" "    https://example.org/docs   # a comment" '  B: "Parts 5–7: the # rest,' '    #124 and CI" # Skip tests on macOS' "  C: >" "    - Part 8 of #124 and rollback" "    # Part 9" "" "  # a comment" "  - D" "next-step: x")"
   assert_eq "$(printf 'A%sParts 1–4, see https://example.org/docs\nB%sParts 5–7: the # rest, #124 and CI\nC%s- Part 8 of #124 and rollback # Part 9\nD%s' "$t" "$t" "$t" "$t")" "$("$PR" --walks "$f")"
   f="$(_plan wm "status: pending" "walks:" "- A: one" "    note: two" "- B")"; assert_eq "$(printf 'A%sone note: two\nB%s' "$t" "$t")" "$("$PR" --walks "$f")"
+  f="$(_plan wq "status: pending" "walks:" "  A:   # the first" '    "Build the cache, fix #123' '    and its #124 invalidation"   # soon' "  B:" '    - "the # sign"  # a comment' "    - it's done # a comment" "  C: one 'two # three' four # five")"
+  assert_eq "$(printf 'A%sBuild the cache, fix #123 and its #124 invalidation\nB%s- "the # sign" - it'"'"'s done\nC%sone '"'two # three'"' four' "$t" "$t" "$t")" "$("$PR" --walks "$f")"
+}
+
+test_a_doubled_quote_in_a_single_quoted_value_is_one_quote() {
+  local f; f="$(_plan nq "status: in-progress" "next-step: 'Don''t ship until rollback passes'   # soon")"; assert_contains "Don't ship until rollback passes" "$("$PR" --filter open-plan)"
 }
 
 # Every line of the list is an entry, more of a scope, or stops the completion.

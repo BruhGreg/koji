@@ -82,7 +82,7 @@ _out() {   # _out [cross|consult], the legs on stdin
     if [ "$KIND" = consult ] && [ ! -s "$X.prompt" ]; then
       echo "Gate $gate_name: $NAME was never started — write the planned fixes to $G-consult-fixes.json, then run \"$KB/koji-gate\" consult-prompts \"$RUN_DIR\", which lists it"
     elif _is_lead "$LEG" && [ ! -e "$X.critic" ]; then
-      if [ -e "$X.out.exit" ]; then echo "Gate $gate_name: $NAME has ended and its reply is not published — do that now: \"$KB/koji-gate\" reply $CMD"
+      if [ -e "$X.out.exit" ]; then _ended "$LEG" "$KIND"
       elif [ -z "$KIND" ] && [ ! -s "$X.prompt" ]; then echo "Gate $gate_name: $NAME was never started — run \"$KB/koji-gate\" refresh \"$RUN_DIR\", which lists it"
       else echo "Gate $gate_name: $NAME has no result yet — wait for its notification$([ ! -e "$X.critic-failed" ] || echo ". Never started? \"$KB/koji-gate\" call $CMD prints its call")"; fi
     elif _idle; then echo "Gate $gate_name: $NAME has no result yet, and nothing works on it — run it again now: \"$KB/koji-gate\" call $CMD"
@@ -132,9 +132,7 @@ _calls() {   # _calls [cross|consult]
     _stem "$LEG" "$KIND"
     [ -n "$KIND" ] || _same_question || _renew "$LEG"
     if ! _is_lead "$LEG"; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; fi
-    [ -n "$KIND" ] || [ ! -e "$S-$LEG.json" ] || { echo "  $LEG: its reply is there — nothing to start"; continue; }
-    [ -e "$X.critic" ] || [ ! -e "$X.out.exit" ] || { echo "  $LEG: it has ended and its reply is not published — do that now: \"$KB/koji-gate\" reply \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; continue; }
-    [ -n "$KIND" ] || [ ! -e "$X.unavailable" ] || { echo "  $LEG: it has ended without a usable reply ($(cat "$X.unavailable")) — nothing to start"; continue; }
+    ! _ended "$LEG" "$KIND" || continue
     [ -n "$KIND" ] || cp "$PROMPT_TXT" "$X.prompt" || exit 1
     grep -qF "$(_clause | head -n1)" "$X.prompt" || { echo; _clause; } >> "$X.prompt" || exit 1
     # Once for each call: a relisting (X.fp is there) never changes who makes it.
@@ -150,6 +148,17 @@ _renew() {   # <leg> — it is not: its reply counts no more, published or not. 
   _forget "the $1 review" || exit 0
   _unmerge; rm "$S-$FAM.json" "$S-$FAM.json.tmp" "$X.unavailable" 2>/dev/null || :
   rm "$X.prompt" || exit 1
+}
+# A call of the lead that has ended: say what is left to do for it. Exit 1: it has to run, or still does.
+_ended() {   # <leg> <kind>
+  local E R="$S-$1.json"; [ -z "$2" ] || R="$X.json"
+  E="Gate $gate_name: the $1 ${2:-review}"
+  if [ -e "$R" ]; then echo "$E has its reply there already"
+  elif [ -e "$X.unavailable" ] || [ -e "$X.failed" ]; then echo "$E has ended without a usable reply: $(cat "$X.unavailable" "$X.failed" 2>/dev/null)"
+  elif [ -e "$X.critic-failed" ] && [ -e "$X.critic" ] || [ ! -e "$X.out.exit" ]; then return 1   # agy failed, and its files are not aside yet
+  elif [ "$(cat "$X.out.exit")" = 0 ]; then echo "$E has its reply in $X.out — write its JSON array to $(_array_of "$1" "$2") (no array: write nothing), then: \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"
+  elif [ -e "$X.critic" ]; then return 1   # agy failed: call hands it over
+  else echo "$E has ended and its result is not published — do that now: \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"; fi
 }
 _array_of() { [ -n "$2" ] && echo "$X.json.tmp" || echo "$S-$1.json.tmp"; }   # <leg> <kind> — where the lead writes the array of a reply
 _own_call() {   # <leg> <kind> — the line of a call that the lead's own reviewer makes
@@ -421,13 +430,12 @@ _leg_prompt() {   # the leg's own copy of the gate's prompt; `again` asks for th
 }
 step_call() { _outside "" "$@"; }
 step_collect() { _outside --collect "$@"; }
+_ran_on() { local E; [ ! -e "$X.critic" ] || sed -n 's/^koji-used: //p' "$X.out.err" 2>/dev/null | while IFS= read -r E; do echo "Gate $gate_name: the $NAME ran on: agy $E"; done; }
 # A call of the lead that agy makes. The lead takes the array out of the reply, as for each call of its own.
 _critic_call() {   # <'' | --collect> <leg> <kind>
-  local LEG="$2" KIND="$3" NAME="$2 ${3:-review}" ARGS="\"$RUN_DIR\" $2${3:+ $3}" RESULT="$S-$2.json" E RC
-  [ -z "$KIND" ] || RESULT="$X.json"
+  local LEG="$2" KIND="$3" NAME="$2 ${3:-review}" ARGS="\"$RUN_DIR\" $2${3:+ $3}" E RC
   _claim; _refused "the $NAME"
-  if [ -e "$RESULT" ]; then echo "Gate $gate_name: the reply of $LEG is there already"; return; fi
-  for E in "$X.unavailable" "$X.failed"; do [ ! -e "$E" ] || { echo "Gate $gate_name: the $NAME has ended without a usable reply: $(cat "$E")"; return; }; done
+  ! _ended "$LEG" "$KIND" || { _ran_on; return; }
   if [ ! -e "$X.critic-failed" ]; then
     if [ ! -e "$X.out.exit" ]; then
       [ -z "$1" ] || { echo "Gate $gate_name: the $NAME has no reply. This sends it: \"$KB/koji-gate\" call $ARGS"; return; }
@@ -439,11 +447,7 @@ _critic_call() {   # <'' | --collect> <leg> <kind>
       _refused "the $NAME"
     fi
     RC=$(cat "$X.out.exit")
-    if [ "$RC" = 0 ]; then
-      sed -n 's/^koji-used: //p' "$X.out.err" 2>/dev/null | while IFS= read -r E; do echo "Gate $gate_name: the $NAME ran on: agy $E"; done
-      echo "Gate $gate_name: the $NAME has its reply in $X.out — write its JSON array to $(_array_of "$LEG" "$KIND") (no array: write nothing), then: \"$KB/koji-gate\" reply $ARGS"
-      return
-    fi
+    if [ "$RC" = 0 ]; then _ran_on; _ended "$LEG" "$KIND"; return; fi
     tail -n 3 "$X.out.err"
     echo "⚠ the critic of the setup ended with exit $RC — the lead's own reviewer makes this call"
     _mark "$X.critic-failed" "$RC"
