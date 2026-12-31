@@ -683,6 +683,8 @@ cmd_set_status() {
     local open_checks="" chk_rc=0
     open_checks="$(_fm_strict_checks "$abs")" || chk_rc=$?
     if [ "$chk_rc" -ne 0 ] || [ -n "$open_checks" ]; then
+      # Only its checks are open: a plan that was planned again is built again, and --waiting may list it.
+      if [ "$chk_rc" = 0 ] && [ -n "$(_fm_get "$abs" duet-planned-after-build)" ] && [ -z "$(_fm_walks "$abs")" ]; then _fm_put "$abs" duet-planned-after-build ""; fi
       printf 'ERROR: %s cannot move to %s — open pending checks or malformed frontmatter (%s); clear slug checks with --clear-check <id>, or edit free-text items / fix frontmatter\n' \
         "${abs#"$PROJECT_ROOT/"}" "$new_status" "$(printf '%s\n' "$open_checks" | paste -sd, - | sed 's/,/, /g')" >&2
       return 2

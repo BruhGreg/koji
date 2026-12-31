@@ -73,7 +73,7 @@ _refused() {   # _refused <the call, in words>
 # only 0 has a reply.
 _lead_exit() {   # _lead_exit <the call, in words> [--failed <reason>]
   _refused "$1"; STATE=""
-  if [ "${2:-}" = --failed ]; then STATE="${3:?the reason is missing}"; return; fi
+  if [ "${2:-}" = --failed ]; then STATE="${3:?the reason is missing}"; [ "$STATE" = MALFORMED ] || return 0; fi   # only a reply can be malformed
   case "$(cat "$X.out.exit" 2>/dev/null)" in
     0) ;;
     '') { [ "$LEAD_CLI" = claude ] && [ ! -e "$X.critic" ]; } || { echo "ERROR: $1 has recorded no exit code ($X.out.exit): it still runs, or it was cut off. Wait for its job. When that has ended, make the same call again." >&2; exit 1; } ;;

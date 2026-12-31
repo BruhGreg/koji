@@ -453,14 +453,18 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   _plan o-cleared "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" 'check-phone: "PASS 2026-12-31"' > /dev/null
   _plan o-broken "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone" > /dev/null
   _plan o-twice "status: in-progress" "walks: [A]" 'walk-A: "PASS 2026-12-30"' "pending-checks: [phone]" "pending-checks: [a]" > /dev/null
+  # Built again after that: only its check is open now. A plan in walks keeps its mark, because an old PASS can be there.
+  _plan w-again "status: pending" "duet-planned-after-build: yes" "implemented: 2026-12-31" "final-review: PASS" "pending-checks: [phone]" > /dev/null
+  _plan o-rewalk "status: pending" "duet-planned-after-build: yes" "walks: [A]" 'walk-A: "PASS"' "pending-checks: [phone]" > /dev/null
+  for open in w-again o-rewalk; do "$PR" --set-status "$PLANS_DIR/$open.md" completed > /dev/null 2>&1; assert_exit 2 $? "$open"; done
   open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
-  assert_eq "o-blank.md o-broken.md o-checked.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-open.md o-opened.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
-  assert_eq 25 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 23 "$("$PR" --count open-plan)"
+  assert_eq "o-blank.md o-broken.md o-checked.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-open.md o-opened.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-rewalk.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
+  assert_eq 27 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 24 "$("$PR" --count open-plan)"
   assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
   waiting=$("$PR" --waiting); assert_exit 0 $?
   assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"
   assert_contains ".koji/plans/w-plain.md waits only for: try it on a real phone, read the 1,000-row export" "$waiting"
-  assert_eq 3 "$(printf '%s\n' "$waiting" | wc -l | tr -d ' ')"; assert_contains "--clear-check" "$(printf '%s\n' "$waiting" | tail -n 1)"
+  assert_contains "w-again.md waits only for: phone" "$waiting"; assert_eq 4 "$(printf '%s\n' "$waiting" | wc -l | tr -d ' ')"; assert_contains "--clear-check" "$(printf '%s\n' "$waiting" | tail -n 1)"
   # The path is printed as the curated list has it, and --clear-check takes it.
   waiting=$(PLANS_DIR="$PROJECT_ROOT/./.koji//plans" "$PR" --waiting); assert_contains "$(printf '\n').koji/plans/w-walks.md waits" "$(printf '\n')$waiting"; assert_not_contains "/./" "$waiting"
   PLANS_DIR="$PROJECT_ROOT/./.koji//plans" "$PR" --clear-check .koji/plans/w-walks.md windows > /dev/null; assert_exit 0 $?

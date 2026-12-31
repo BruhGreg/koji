@@ -294,7 +294,7 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
 
   # 6b. A record that does not name a submodule that moved, and main lacks the move -> KEPT
   local moved; moved=$(cd "$P" && GIT_INDEX_FILE="$TMP/moved.index" && export GIT_INDEX_FILE && git read-tree "$MAIN_TREE" && git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),vendor/up" && git write-tree)
-  assert_eq 40 "${#moved}" "the tree of the run"; mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-gitlink"
+  assert_eq "${#MAIN_TREE}" "${#moved}" "the tree of the run"; mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-gitlink"
   printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-gitlink/.koji-keep-complete"
   printf '{"plan":".koji/plans/treematch.md","final_result":"PASS","base_sha":"%s","final_tree":"%s","touched_paths":["src/app.txt"]}\n' "$(git -C "$P" rev-parse HEAD)" "$moved" > "$P/.koji/runs/2026-12-16-duet-impl-gitlink/run-record.json"
 

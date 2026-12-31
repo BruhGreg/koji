@@ -101,7 +101,8 @@ test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
   echo '0 no array' > "$TMP/lead"; _gate call claude; [ ! -e "$S-claude.json.tmp" ]; assert_exit 0 $?; _gate reply claude; assert_contains "malformed twice" "$OUT"
   _run_with "both|high|high|inherit|one|none|$CRIT"; printf '0 [{}]\n0 []\n' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude
   _gate call claude; assert_eq 2 "$(_sent)"; assert_file_contains "re-output ONLY the array" "$TMP/lead-prompt"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
-  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; _gate call claude; _gate reply claude; _gate call claude; _gate reply claude; assert_contains "malformed twice — unavailable" "$OUT"
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; _gate call claude; _gate reply claude --failed MALFORMED; assert_contains "MALFORMED — once more" "$OUT"
+  _gate reply claude --failed MALFORMED; assert_exit 1 "$RC" "the second call was not made"; [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $?; _gate call claude; _gate reply claude; assert_contains "malformed twice — unavailable" "$OUT"
 }
 
 test_a_closed_gate_is_not_refreshed() {
@@ -110,7 +111,7 @@ test_a_closed_gate_is_not_refreshed() {
   _gate prepare; assert_exit 1 "$RC"; assert_contains "is closed: nothing to prepare" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $?
   _gate decide; assert_exit 0 "$RC"; assert_contains "closed already, and its result stands" "$OUT"; assert_contains "Next: segment" "$OUT"; assert_eq 0 "$("$KOJI/bin/koji-loop" get "$R" "gate-$(cat "$R/gate")" round)" "no retry is spent"
   # A gate that ended the run is closed too, and has no next segment.
-  _run_with "both|high|high|inherit|one|none"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; echo '[]' > "$TMP/outside-findings"; _gate call outside; _gate merge
+  _run_with "both|high|high|inherit|one|none"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge
   echo '[{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call codex cross; _gate merge; assert_contains "next: decide" "$OUT"
   printf '## Gate: g\n' > "$R/deferred-findings.md"; echo "BLOCKED (gate g: 1 unresolved HIGH)" > "$R/final-result"; _gate decide; assert_exit 0 "$RC" "$OUT"; assert_not_contains "closed already" "$OUT"; assert_not_contains "Next: segment" "$OUT"
 }
@@ -156,7 +157,7 @@ test_refused_and_interrupted_calls_of_the_critic() {
     _gate prepare; echo '0 []' > "$TMP/lead"; _gate call claude; assert_exit 0 "$RC" "$OUT"
   done
   _run_with "both|high|high|inherit|one|none|$CRIT"; _gate collect claude; assert_exit 0 "$RC"; assert_eq 0 "$(_sent)" "collect never sends"
-  "$KOJI/bin/koji-run-record" claim "$G-claude" $$; _gate call claude; assert_exit 2 "$RC" "one worker for a call"; _gate merge; assert_contains "wait for its notification" "$OUT"
+  "$KOJI/bin/koji-run-record" claim "$G-claude" $$; _gate call claude; assert_exit 2 "$RC" "one worker for a call"; _do "$TMP/k/bin/koji-run-record" progress "$R"; assert_contains "Active process: pid $$ (the lead's review, by agy)" "$OUT"; _gate merge; assert_contains "wait for its notification" "$OUT"
   rm "$G-claude.claim"
   # A failure that was recorded just before the step stopped is not paid for again.
   echo 1 > "$G-claude.out.exit"; : > "$G-claude.out"; _gate collect claude; assert_contains "agent koji-reviewer-high" "$OUT"; assert_eq 0 "$(_sent)"

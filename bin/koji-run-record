@@ -1806,6 +1806,10 @@ def activity(d):
         try:
             if p.name.endswith((".events", ".exit", ".stderr", ".provider", ".dispatch.json", "-receipts.json")):
                 recent.append((p.stat().st_mtime, p.name))
+            if p.name.endswith(".critic"):   # agy makes this call of the lead: a claim, and no journal of a provider
+                live = live_claim(str(p)[:-len(".critic")])
+                if live:
+                    active.append("pid %s (the lead's review, by agy)" % live[0])
             if not p.name.endswith(".provider.dispatch.json"):
                 continue
             live = live_dispatch(p)
