@@ -456,7 +456,11 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   # Built again after that: only its check is open now. A plan in walks keeps its mark, because an old PASS can be there.
   _plan w-again "status: pending" "duet-planned-after-build: yes" "implemented: 2026-12-31" "final-review: PASS" "pending-checks: [phone]" > /dev/null
   _plan o-rewalk "status: pending" "duet-planned-after-build: yes" "walks: [A]" 'walk-A: "PASS"' "pending-checks: [phone]" > /dev/null
-  for open in w-again o-rewalk; do "$PR" --set-status "$PLANS_DIR/$open.md" completed > /dev/null 2>&1; assert_exit 2 $? "$open"; done
+  for open in w-again o-rewalk; do cp "$PLANS_DIR/$open.md" "$TMP/before"
+    "$PR" --set-status "$PLANS_DIR/$open.md" completed > /dev/null 2>&1; assert_exit 2 $? "$open"; cmp -s "$PLANS_DIR/$open.md" "$TMP/before"; assert_exit 0 $? "$open: a refusal writes nothing"
+    "$PR" --set-status "$PLANS_DIR/$open.md" completed --built > /dev/null 2>&1; assert_exit 2 $? "$open"
+  done
+  assert_file_contains planned-after "$PLANS_DIR/o-rewalk.md"; assert_file_not_contains planned-after "$PLANS_DIR/w-again.md"; assert_file_contains "final-review: PASS" "$PLANS_DIR/w-again.md"
   open=$("$PR" --filter open-plan | cut -f1 | sed 's,.*/,,' | sort | tr '\n' ' ')
   assert_eq "o-blank.md o-broken.md o-checked.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-open.md o-opened.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-rewalk.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
   assert_eq 27 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 24 "$("$PR" --count open-plan)"

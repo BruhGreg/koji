@@ -124,6 +124,13 @@ _fm_put() {
   mv "$tmp" "$abs"
 }
 
+# Take a key of one line out of the frontmatter; every other byte stays.
+_fm_drop() {
+  [ -n "$(_fm_get "$1" "$2")" ] || return 0
+  local tmp; tmp=$(mktemp "${1}.XXXXXX")
+  awk -v BINMODE=3 -v key="$2:" 'NR > 1 && /^---[[:space:]]*$/ { past = 1 } past || index($0, key) != 1' "$1" > "$tmp" && mv "$tmp" "$1"
+}
+
 # The walks a plan lists under `walks:` in its frontmatter, one `<id>\t<scope>`
 # line each: an inline list (`walks: [A, B]`), a block list (`- A`) or a map
 # (`A: Parts 1-4`). The scope is empty for a list. A scope of one line is a value, without its quotes
@@ -641,7 +648,7 @@ cmd_get() {
 #   3. No frontmatter                                → prepend minimal block
 # All bytes outside the touched line(s) are preserved verbatim.
 cmd_set_status() {
-  local input="$1" new_status="$2"
+  local input="$1" new_status="$2" built="${3:-}"
 
   local result rc=0
   if result=$(_resolve_kind "$input"); then
@@ -671,6 +678,9 @@ cmd_set_status() {
     return 2
   fi
 
+  # Built after it was planned again: also when its checks still block completed. In a plan with walks, an old PASS can be there.
+  if [ "$kind" = plan ] && [ "$built" = --built ] && [ -z "$(_fm_walks "$abs")" ]; then _fm_drop "$abs" duet-planned-after-build; fi
+
   # A plan walked in parts is completed only when every listed walk passed.
   if [ "$kind" = plan ] && [ "$new_status" = completed ] && [ -n "$(_fm_walks "$abs")" ] && ! _walks_all_pass "$abs"; then
     printf 'ERROR: %s is walked in parts (walks: %s) and not every walk has a PASS or PASS-WITH-NOTES — record each walk with --set-walk\n' \
@@ -683,8 +693,6 @@ cmd_set_status() {
     local open_checks="" chk_rc=0
     open_checks="$(_fm_strict_checks "$abs")" || chk_rc=$?
     if [ "$chk_rc" -ne 0 ] || [ -n "$open_checks" ]; then
-      # Only its checks are open: a plan that was planned again is built again, and --waiting may list it.
-      if [ "$chk_rc" = 0 ] && [ -n "$(_fm_get "$abs" duet-planned-after-build)" ] && [ -z "$(_fm_walks "$abs")" ]; then _fm_put "$abs" duet-planned-after-build ""; fi
       printf 'ERROR: %s cannot move to %s — open pending checks or malformed frontmatter (%s); clear slug checks with --clear-check <id>, or edit free-text items / fix frontmatter\n' \
         "${abs#"$PROJECT_ROOT/"}" "$new_status" "$(printf '%s\n' "$open_checks" | paste -sd, - | sed 's/,/, /g')" >&2
       return 2
@@ -1094,7 +1102,8 @@ case "${1:-}" in
     ;;
   --set-status)
     [ $# -ge 3 ] || { echo "ERROR: --set-status requires <path> <new-status>" >&2; exit 1; }
-    cmd_set_status "$2" "$3"
+    case "${4:-}" in ''|--built) ;; *) echo "ERROR: --set-status takes <path> <new-status> [--built]" >&2; exit 1 ;; esac
+    cmd_set_status "$2" "$3" "${4:-}"
     ;;
   --set-next-step)
     [ $# -ge 3 ] || { echo "ERROR: --set-next-step requires <path> <text>" >&2; exit 1; }
@@ -1152,7 +1161,7 @@ koji-plans-research — read/write status for plans and research working docs.
 Usage:
   koji-plans-research --list
   koji-plans-research --get <path>
-  koji-plans-research --set-status <path> <new-status>
+  koji-plans-research --set-status <path> <new-status> [--built]
   koji-plans-research --set-next-step <path> "<one-line text>"
   koji-plans-research --walks <path>
   koji-plans-research --set-walk <path> <walk-id> "<outcome>"
@@ -1180,7 +1189,9 @@ frontmatter block are refused (exit 3) — this flag never invents one.
 --set-walk records one walk of a plan that is walked in parts (its frontmatter
 has `walks:`) as `walk-<id>: "<outcome> <date>"`, then derives `status`:
 completed when every listed walk has a PASS or PASS-WITH-NOTES, else pending if it was
-completed. --set-status <plan> completed is refused until then.
+completed. --set-status <plan> completed is refused until then. --built says that
+the plan as it is now was built and passed: a revision after an earlier build no
+longer keeps it out of --waiting, also when its checks still block completed.
 
 Filter names:
   active-plan      plans with status ∈ {pending, in-progress}, excluding invalid

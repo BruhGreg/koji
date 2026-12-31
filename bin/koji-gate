@@ -531,6 +531,7 @@ _consult_result() {
 
 _unmerge() {   # a call has another result than the one that was merged: the consult about those findings is void too
   local F
+  ! "$KB"/koji-slices closed "$RUN_DIR" "$gate_id" || { echo "ERROR: the gate '$gate_name' is closed, on the results it had. This other result of $LEG is not used: take what it found into a gate of its own." >&2; exit 1; }
   rm "$V" "$S.json" "$G-cross.legs" 2>/dev/null || :
   for F in claude claude-b agy agy-b codex codex-b; do rm "$G-consult-ask-$F.json" "$G-consult-$F".{json,failed} 2>/dev/null || :; done
 }

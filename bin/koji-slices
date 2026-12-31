@@ -404,7 +404,7 @@ case "${1:-}" in
     [ "$head" != unborn ] || die "the lead needs a commit"
     check_tree "$tree"
     moved=$(unseen_moves "$tree")
-    [ -z "$moved" ] || die "Git ignores that this submodule moved: ${moved}— stage it with git add -f (the next commit then has the move), or check its old commit out again. Then run this again"
+    [ -z "$moved" ] || die "Git ignores that this submodule moved: ${moved}— check its old commit out again, or, when no gate is open, stage it with git add -f (the next commit then has the move). Then run this again"
     base="$head"
     if [ "$tree" != "$(git rev-parse "$head^{tree}")" ]; then
       # A parent diff would print the contents of omitted, tracked notes.

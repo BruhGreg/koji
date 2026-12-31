@@ -110,6 +110,10 @@ test_a_closed_gate_is_not_refreshed() {
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_exit 1 "$RC"; assert_contains "is closed: nothing to refresh" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $? "its review stays"
   _gate prepare; assert_exit 1 "$RC"; assert_contains "is closed: nothing to prepare" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $?
   _gate decide; assert_exit 0 "$RC"; assert_contains "closed already, and its result stands" "$OUT"; assert_contains "Next: segment" "$OUT"; assert_eq 0 "$("$KOJI/bin/koji-loop" get "$R" "gate-$(cat "$R/gate")" round)" "no retry is spent"
+  # Another result that comes late takes nothing away, and is not passed over in silence. The same one again is fine.
+  _gate reply claude; assert_exit 0 "$RC" "$OUT"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; assert_exit 1 "$RC"; assert_contains "This other result of claude is not used" "$OUT"; assert_eq '[]' "$(cat "$S-claude.json")"; [ -s "$G-verdict.json" ] && [ -s "$S-claude.json.tmp" ]; assert_exit 0 $?
+  _gate reply claude --failed ERROR; assert_exit 1 "$RC"; [ ! -e "$G-claude.unavailable" ] && [ -s "$S-claude.json" ]; assert_exit 0 $?
+  _high race 1 > "$TMP/outside-findings"; rm -f "$G-outside.exit" "$G-outside".provider*; _gate call outside; assert_exit 1 "$RC"; assert_contains "is closed" "$OUT"; [ -s "$G-verdict.json" ]; assert_exit 0 $?
   # A gate that ended the run is closed too, and has no next segment.
   _run_with "both|high|high|inherit|one|none"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge
   echo '[{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call codex cross; _gate merge; assert_contains "next: decide" "$OUT"
