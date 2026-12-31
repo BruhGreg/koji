@@ -530,7 +530,7 @@ test_the_owner_goes_away_during_the_run() {
   _step unattended; assert_contains 'draft "' "$OUT" "the checkpoint is not asked"; _step draft; _step unattended; assert_not_contains 'draft "' "$OUT" "it was answered: no second drafter"
   _draft 5 AGREE; _step prepare; _send main; _step check; rm "$R/unattended"; _step advance; assert_contains "Ask the owner once" "$OUT"
   _step unattended; assert_contains "do not ask" "$OUT"; assert_contains 'save "' "$OUT"; _step save; assert_contains "locked without consensus" "$OUT"
-  _step unattended; assert_contains "saved already" "$OUT"
+  rm "$R/unattended"; _step unattended; assert_contains "saved already" "$OUT"; [ ! -e "$R/unattended" ]; assert_exit 0 $? "nothing is left to decide"
   _new claude-then-codex; echo "0 0" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main; _step check; _step unattended; assert_contains "do not ask" "$OUT"
   # The question was answered, and the run is a round further: an old decision says nothing.
   _new claude; _step prepare; _step reply --failed x; _step reply --failed x; _step check; _add; _step check; _step advance; _step unattended; assert_not_contains DEADLOCK "$OUT"

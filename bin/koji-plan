@@ -552,8 +552,8 @@ else echo "The draft of round $ROUND gets them. A step back that is at work goes
 }
 
 step_unattended() {
-: > "$RUN_DIR/unattended" || exit 1   # koji-loop and a deadlock read it
 _saved_already 0
+: > "$RUN_DIR/unattended" || exit 1   # koji-loop and a deadlock read it
 echo "Unattended from now on: no checkpoint question, and a deadlock saves the last plan with its open notes."
 # A decision that is still open. The files say so: an answered one has a draft, a round more, or no reviewer record.
 case "$(cat "$RUN_DIR/decision" 2>/dev/null)" in

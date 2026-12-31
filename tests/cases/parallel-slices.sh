@@ -755,6 +755,13 @@ test_a_project_with_submodules_can_use_slices() {
   _from "$L" land "$ui" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"
   assert_eq ui "$(cat "$L/old")"; assert_file_contains "kept the worktree: a submodule is checked out in it: vendor/up" "$TMP/out"; [ -d "$ui" ]; assert_exit 0 $?
 }
+test_a_submodule_can_hold_the_local_settings() {
+  _sub_repo settings || { _fail setup; return; }
+  _sub -C "$L" submodule --quiet add "$TMP/settings/up" .claude && _sub -C "$L" commit -qm "share the settings" || { _fail add; return; }
+  echo '{"mine": 1}' > "$L/.claude/settings.local.json"
+  local s; s=$(_from "$L" start one 2> "$TMP/err") || { _fail "start: $(cat "$TMP/err")"; return; }
+  echo one > "$s/old"; _from "$L" land "$s" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"; assert_eq one "$(cat "$L/old")"; assert_eq '{"mine": 1}' "$(cat "$L/.claude/settings.local.json")"
+}
 test_a_project_with_submodules_can_build_ahead() {
   _sub_repo aheads || { _fail setup; return; }
   R="$TMP/aheads-run"; mkdir -p "$R"; L=$(git -C "$L" rev-parse --show-toplevel); echo segment > "$L/one"

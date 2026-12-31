@@ -182,6 +182,7 @@ test_a_walk_s_scope_can_go_on_in_the_next_line() {
   _scopes $'API|- Build ⏎ # c ⏎ - Test\nUI|- Draw' "  API:" "  # first" "    # second" "  - Build" "    # c" "  - Test" "  UI: # c" "    # third" "    - Draw"
   _scopes $'A|Build it\nB|x' '- "A: Build it"   # c' '- "B": x'
   _scopes $'A|#778 Split the store # and CI\nB|one #2\nC|' '  - "A: #778 Split the store # and CI"   # c' "  - 'B: one #2'" '  - "C"  # c'
+  _scopes $'A|Build #123 and ⏎ ship #124" # c\nB|x ⏎ y\'' '  - "A: Build #123 and' '    ship #124" # c' "  - 'B: x" "   y'"
   _scopes $'A|- one ⏎ - two\nB|' "- A:" "  - one" "  - two" "- B"
 }
 
@@ -205,6 +206,7 @@ A,A|  - A: Build\n  - A: Ship
 A,B|  A: Build\n  words\n  B: Ship
 A,B|- A\n-\n- B
 A,B|  A: Build\n  "B: Ship
+A,B|- "A: Build\n  and ship\n- B
 T
   f="$(_plan wp "status: in-progress" 'walks: [A, "C]' 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "a quote that never closes"; f="$(_plan wp "status: in-progress" "walks: [A, 'C']" 'walk-A: "PASS"' 'walk-C: "PASS"')"; "$PR" --set-status "$f" completed > /dev/null 2>&1; assert_exit 0 $?
   assert_file_contains "<unreadable>" "$TMP/o"; f="$(_plan wo "status: in-progress" "walks: [A, A]" 'walk-A: "PASS"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $?; assert_file_contains "<A twice>" "$TMP/o"

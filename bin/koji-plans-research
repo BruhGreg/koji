@@ -151,7 +151,10 @@ _fm_walks_scoped() {
       }
       return s
     }
-    function flush() { if (id != "") put(id, more ? sc : trim(value(sc))); id = "" }
+    function flush() {
+      if (id != "" && open != "" && sc !~ (open "[[:space:]]*(#.*)?$")) bad()
+      if (id != "") put(id, more ? sc : trim(value(sc))); id = ""
+    }
     function name(x,   y) {   # an id without its quotes, which have to close
       y = x; gsub(/^["\047]|["\047]$/, "", y)
       if (y !~ /^[A-Za-z0-9_-]+$/) { bad(); return "" }
@@ -175,8 +178,10 @@ _fm_walks_scoped() {
       }
       if (substr($0, d + 1, 1) == "#") next
       if ($0 ~ /^[[:space:]]+["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/ || $0 ~ /^[[:space:]]*-[[:space:]]+/) {
-        flush(); ind = d; colon = 0; more = 0; seq = 0; sc = ""
-        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = trim(substr($0, RLENGTH + 1)); whole = value(line); if (line ~ /^["\047]/ && whole != line) { line = whole; whole = 1 } else whole = 0 } else { line = trim($0); whole = 0 }   # - "A: Build #1" is quoted as a whole: no comment in it
+        flush(); ind = d; colon = 0; more = 0; seq = 0; sc = ""; open = ""
+        if (match($0, /^[[:space:]]*-[[:space:]]+/)) { ind = RLENGTH; line = trim(substr($0, RLENGTH + 1)); whole = value(line); if (line ~ /^["\047]/ && whole != line) { line = whole; whole = 1 } else whole = 0
+          if (!whole && line ~ /^["\047][A-Za-z0-9_-]+[[:space:]]*:/) { open = substr(line, 1, 1); line = substr(line, 2); whole = 1; ind = d }   # its quote closes in a later line, deeper than the dash
+        } else { line = trim($0); whole = 0 }   # - "A: Build #1" is quoted as a whole: no comment in it
         if (match(line, /^["\047]?[A-Za-z0-9_-]+["\047]?[[:space:]]*:/)) {
           colon = 1; sc = trim(substr(line, RLENGTH + 1)); line = substr(line, 1, RLENGTH - 1); more = whole && sc != ""
         } else if (!whole) { sub(/[[:space:]]+#.*$/, "", line) }

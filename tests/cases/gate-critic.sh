@@ -58,7 +58,7 @@ test_agy_makes_every_lead_call_of_a_gate() {
   _high race 1 > "$TMP/outside-findings"; rm "$S-codex.json"; rm -f "$G-outside.exit" "$G-outside".provider*; _gate call outside; assert_contains OK "$OUT"
   _gate merge; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude cross" "$OUT"
   echo '0 [{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/lead"; _gate call claude cross; _array claude.cross "$G-claude.cross.json.tmp"; _gate reply claude cross; assert_contains "cross leg = OK" "$OUT"
-  echo '[{"fingerprint":"a.txt:2:bug","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call outside cross; [ -e "$G-codex.cross.json" ] || _gate call codex cross
+  echo '[{"fingerprint":"a.txt:2:bug","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call codex cross; assert_exit 0 "$RC" "$OUT"
   _gate merge; assert_contains "next: decide" "$OUT"; echo 0 > "$R/loop/gate-$(cat "$R/gate")/limit"; _gate decide; _gate consult-ask; assert_contains "claude (lead)" "$OUT"
   echo '{"a.txt:2:bug":"x","a.txt:1:race":"y"}' > "$G-consult-fixes.json"; _gate consult-prompts; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude consult" "$OUT"
   _gate call claude consult; assert_exit 0 "$RC" "$OUT"; assert_contains "$G-consult-claude.json.tmp" "$OUT"; assert_eq 3 "$(_sent)"
@@ -109,6 +109,9 @@ test_a_closed_gate_is_not_refreshed() {
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_exit 1 "$RC"; assert_contains "is closed: nothing to refresh" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $? "its review stays"
   _gate prepare; assert_exit 1 "$RC"; assert_contains "is closed: nothing to prepare" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $?
   _gate decide; assert_exit 0 "$RC"; assert_contains "closed already, and its result stands" "$OUT"; assert_contains "Next: segment" "$OUT"; assert_eq 0 "$("$KOJI/bin/koji-loop" get "$R" "gate-$(cat "$R/gate")" round)" "no retry is spent"
+  # A gate that ended the run is closed too, and has no next segment.
+  _run_with "both|high|high|inherit|one|none"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge; _gate merge
+  printf '## Gate: g\n' > "$R/deferred-findings.md"; echo "BLOCKED (gate g: 1 unresolved HIGH)" > "$R/final-result"; _gate decide; assert_not_contains "Next: segment" "$OUT"
 }
 
 test_a_claim_that_a_dead_step_left_never_holds_the_gate() {

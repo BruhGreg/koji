@@ -663,13 +663,11 @@ else
 fi
 }
 
-_after_gate() {
-  case "$gate_id" in final-fixes-*) echo "Next: \"$KB/koji-final\" open \"$RUN_DIR\"" ;; *) echo "Next: segment, for the next part of the plan" ;; esac
-}
-
 step_decide() {
-# A repeated call spends no retry on the edits that came after the gate.
-if "$KB"/koji-slices closed "$RUN_DIR" "$gate_id"; then echo "Gate $gate_name: closed already, and its result stands"; _after_gate; exit 0; fi
+# A repeated call spends no retry on the edits that came after a segment's gate. A gate that ended the run has no snapshot.
+case "$gate_id" in final-fixes-*) ;; *) if [ -s "$RUN_DIR/gate-$gate_id-snapshot.txt" ]; then
+  echo "Gate $gate_name: closed already, and its result stands"; echo "Next: segment, for the next part of the plan"; exit 0; fi ;;
+esac
 FINDINGS="$S.json"         # the HIGHs (merge writes them; the consult rewrites them)
 A_SLOT="$S-$LEAD_CLI.json"   # the lead's slot: its archive under a confirm
 ( "$KB"/koji-final-bound "$RUN_DIR" outside "$gate_id" ) || exit 1   # Step 3c's gates only
@@ -747,7 +745,7 @@ PY
       read -r TREE _ < "$TREE_REC"
       PREV_GATE_SHA=$(git -C "$PROJECT_ROOT" commit-tree "$TREE" -p "$SEGMENT_START_SHA" -m "duet-impl: gate $gate_name snapshot")
       printf '%s\n' "$PREV_GATE_SHA" > "$RUN_DIR/gate-${gate_id}-snapshot.txt"   # durable: the next gate's SEGMENT_START_SHA
-      _after_gate
+      case "$gate_id" in final-fixes-*) echo "Next: \"$KB/koji-final\" open \"$RUN_DIR\"" ;; *) echo "Next: segment, for the next part of the plan" ;; esac
       exit 0
     elif "$KB"/koji-loop next "$RUN_DIR" "gate-$gate_id" >/dev/null; then
       # Spend one attempt on a re-review of the same kind: a fix review keeps its
