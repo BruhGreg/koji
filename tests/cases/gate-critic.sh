@@ -17,12 +17,12 @@ SH
 #!/usr/bin/env bash
 case " \$* " in *" --replay "*) exit 80 ;; esac
 kind=""; p=""; for a in "\$@"; do [ "\$p" = --expect ] && kind="\$a"; p="\$a"; done; cat > /dev/null
-echo "codex high — ok" > "\$4"; [ ! -e "$TMP/outside-down" ] || { echo "none - — down" > "\$4"; echo boom >&2; exit 1; }
+[ ! -e "$TMP/during-outside" ] || bash "$TMP/during-outside"; echo "codex high — ok" > "\$4"; [ ! -e "$TMP/outside-down" ] || { echo "none - — down" > "\$4"; echo boom >&2; exit 1; }
 cat "$TMP/outside-\$kind"
 SH
     chmod +x "$TMP/k/bin/"*
   fi
-  P="$TMP/proj"; rm -rf "$P" "$TMP/t" "$TMP"/lead* "$TMP"/outside-* "$TMP/during"; mkdir -p "$P/.koji/plans" "$TMP/t" "$TMP/clis"; : > "$TMP/lead-calls"
+  P="$TMP/proj"; rm -rf "$P" "$TMP/t" "$TMP"/lead* "$TMP"/outside-* "$TMP"/during*; mkdir -p "$P/.koji/plans" "$TMP/t" "$TMP/clis"; : > "$TMP/lead-calls"
   local c; for c in codex agy claude; do printf '#!/bin/sh\n' > "$TMP/clis/$c"; chmod +x "$TMP/clis/$c"; done
   ( cd "$P" && git init -q -b main && git config user.name t && git config user.email t@example.invalid && git config commit.gpgsign false
     printf 'docs_dir: .koji\n' > .koji.yaml; printf 'one\n' > a.txt; printf -- '---\nstatus: pending\n---\n\n# P\n<!-- gate: g -->\n' > .koji/plans/p.md; git add -A && git commit -qm init )
@@ -39,7 +39,9 @@ _do() { RC=0; OUT=$( cd "$P" && "${LEAD[@]}" "$@" 2>&1 ) || RC=$?; }
 _gate() { local s="$1"; shift; _do "$TMP/k/bin/koji-gate" "$s" "$R" "$@"; }
 _sent() { wc -l < "$TMP/lead-calls" | tr -d ' '; }
 _high() { printf '[{"severity":"high","category":"%s","file":"a.txt","line":%s,"description":"bad","suggested_fix":{"kind":"code","details":"fix"},"confidence":0.9,"likelihood":"likely"}]' "$1" "$2"; }
-_array() { cp "$G-$1.out" "${2:-$S-$1.json.tmp}"; }   # the lead takes the array out of the reply
+# Where the array of a lead's call goes: the digest of its prompt is in the name.
+_to() { local d; d=$(cksum < "$G-$1.prompt" | cut -d' ' -f1); case "$1" in *.cross|consult-*) echo "$G-$1.$d.json.tmp" ;; *) echo "$S-$1.$d.json.tmp" ;; esac; }
+_array() { cp "$G-$1.out" "$(_to "$1")"; }   # the lead takes the array out of the reply
 CRIT='critic=agy:claude-opus-5-5:high'
 
 test_agy_makes_every_lead_call_of_a_gate() {
@@ -48,7 +50,7 @@ test_agy_makes_every_lead_call_of_a_gate() {
   _gate refresh; assert_contains "koji-gate\" call \"$R\" claude" "$OUT"
   _gate merge; assert_contains "the claude leg has no result yet, and nothing works on it — run it again now: \"$TMP/k/bin/koji-gate\" call" "$OUT"
   echo "0 $(_high bug 2)" > "$TMP/lead"; _gate call claude; assert_exit 0 "$RC" "$OUT"
-  assert_contains "$G-claude.out" "$OUT"; assert_contains "$S-claude.json.tmp" "$OUT"; assert_contains "koji-gate\" reply \"$R\" claude" "$OUT"; assert_contains "agy high claude-opus-5-5" "$OUT" "who answered"; sed -i.bak 's,^name=.*,name=API / UI,' "$R/gate-$(cat "$R/gate").segment"; _gate call claude; assert_contains "Gate API / UI: the claude review ran on: agy high" "$OUT"; mv "$R/gate-$(cat "$R/gate").segment.bak" "$R/gate-$(cat "$R/gate").segment"
+  assert_contains "$G-claude.out" "$OUT"; assert_contains "$(_to claude)" "$OUT"; assert_contains "koji-gate\" reply \"$R\" claude" "$OUT"; assert_contains "agy high claude-opus-5-5" "$OUT" "who answered"; sed -i.bak 's,^name=.*,name=API / UI,' "$R/gate-$(cat "$R/gate").segment"; _gate call claude; assert_contains "Gate API / UI: the claude review ran on: agy high" "$OUT"; mv "$R/gate-$(cat "$R/gate").segment.bak" "$R/gate-$(cat "$R/gate").segment"
   assert_contains "--setup $R/duet-setup" "$(cat "$TMP/lead-calls")"; assert_file_contains "Do it." "$TMP/lead-prompt"; assert_file_contains "$(awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;exit}' "$KOJI/references/reviewer-backend.md")" "$TMP/lead-prompt" "the read-only clause"
   _gate call claude; assert_contains "$G-claude.out" "$OUT"; assert_eq 1 "$(_sent)" "again: the reply that is there"
   _gate collect claude; assert_exit 0 "$RC"; assert_eq 1 "$(_sent)"; assert_contains "ran on: agy high" "$OUT"; assert_contains "reply \"$R\" claude" "$(printf '%s\n' "$OUT" | tail -n1)" "the last line is the next step"
@@ -57,36 +59,36 @@ test_agy_makes_every_lead_call_of_a_gate() {
   # The cross leg and the consult go the same way.
   _high race 1 > "$TMP/outside-findings"; rm "$S-codex.json"; rm -f "$G-outside.exit" "$G-outside".provider*; _gate call outside; assert_contains OK "$OUT"
   _gate merge; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude cross" "$OUT"
-  echo '0 [{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/lead"; _gate call claude cross; _array claude.cross "$G-claude.cross.json.tmp"; _gate reply claude cross; assert_contains "cross leg = OK" "$OUT"
+  echo '0 [{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/lead"; _gate call claude cross; _array claude.cross; _gate reply claude cross; assert_contains "cross leg = OK" "$OUT"
   echo '[{"fingerprint":"a.txt:2:bug","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call codex cross; assert_exit 0 "$RC" "$OUT"
   _gate merge; assert_contains "next: decide" "$OUT"; echo 0 > "$R/loop/gate-$(cat "$R/gate")/limit"; _gate decide; _gate consult-ask; assert_contains "claude (lead)" "$OUT"
   echo '{"a.txt:2:bug":"x","a.txt:1:race":"y"}' > "$G-consult-fixes.json"; _gate consult-prompts; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude consult" "$OUT"
-  _gate call claude consult; assert_exit 0 "$RC" "$OUT"; assert_contains "$G-consult-claude.json.tmp" "$OUT"; assert_eq 3 "$(_sent)"
+  _gate call claude consult; assert_exit 0 "$RC" "$OUT"; assert_contains "$(_to consult-claude)" "$OUT"; assert_eq 3 "$(_sent)"
   _gate after-consult; assert_contains "the claude consult has its reply in" "$OUT"
 }
 
 test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 no such model' > "$TMP/lead"; _gate call claude
-  assert_exit 0 "$RC" "$OUT"; assert_contains "ended with exit 1" "$OUT"; assert_contains "claude: agent koji-reviewer-high, model inherit, prompt $G-claude.prompt; its array goes to $S-claude.json.tmp" "$OUT"
+  assert_exit 0 "$RC" "$OUT"; assert_contains "ended with exit 1" "$OUT"; assert_contains "claude: agent koji-reviewer-high, model inherit, prompt $G-claude.prompt; its array goes to $(_to claude)" "$OUT"
   _gate call claude; assert_contains "agent koji-reviewer-high" "$OUT" "asked again: the same line"; assert_eq 1 "$(_sent)"
   _gate merge; assert_contains "wait for its notification" "$OUT"; assert_contains "call \"$R\" claude" "$OUT" "an agent that never started can be found again"
   _gate refresh; assert_contains "claude: agent koji-reviewer-high" "$OUT" "a relisting does not go back to the critic"
-  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; _gate collect claude; assert_not_contains "agent " "$OUT" "nothing is left to start"; _gate refresh; assert_contains "has its reply there already" "$OUT"; assert_not_contains "agent " "$OUT"
+  echo '[]' > "$(_to claude)"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate call claude; assert_contains "there already" "$OUT"; _gate collect claude; assert_not_contains "agent " "$OUT" "nothing is left to start"; _gate refresh; assert_contains "has its reply there already" "$OUT"; assert_not_contains "agent " "$OUT"
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 no such model' > "$TMP/lead"; _gate call claude
   # It has two tries of its own, and no exit code of agy counts for it.
-  echo '{}' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "make the same call once more" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  echo '{}' > "$(_to claude)"; _gate reply claude; assert_contains "make the call once more" "$OUT"; echo '[]' > "$(_to claude)"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   # Its two tries are used up: no more calls, and nothing to publish.
-  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 down' > "$TMP/lead"; _gate call claude; for i in 1 2; do echo '{}' > "$S-claude.json.tmp"; _gate reply claude; done; assert_contains "malformed twice" "$OUT"
+  _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 down' > "$TMP/lead"; _gate call claude; for i in 1 2; do echo '{}' > "$(_to claude)"; _gate reply claude; done; assert_contains "malformed twice" "$OUT"
   for i in collect call; do _gate $i claude; assert_exit 0 "$RC"; assert_contains "without a usable reply: MALFORMED" "$OUT"; assert_not_contains "agent " "$OUT"; done; assert_eq 1 "$(_sent)"
   _gate refresh; assert_contains "has ended without a usable reply: MALFORMED" "$OUT"; assert_not_contains "agent " "$OUT"
   # The step died after it handed the call over, with its claim: the reply of the lead's reviewer counts.
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '1 down' > "$TMP/lead"; _gate call claude; echo "999999 1" > "$G-claude.claim"; _gate refresh
-  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate merge; assert_not_contains "the claude leg has no result" "$OUT"
+  echo '[]' > "$(_to claude)"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"; _gate merge; assert_not_contains "the claude leg has no result" "$OUT"
   # Under a Codex lead the takeover is a koji-lead-exec call of the lead, as without a critic.
   _run_with "both|high|high|inherit|one|none|critic=agy:gpt-6-astra:high" CODEX_THREAD_ID=t1; assert_contains "koji-gate\" call \"$R\" codex" "$OUT"
   echo '1 down' > "$TMP/lead"; _gate call codex; assert_contains "codex: effort high, prompt $G-codex.prompt" "$OUT"
-  echo '[]' > "$S-codex.json.tmp"; _gate reply codex; assert_exit 1 "$RC" "that call has recorded nothing yet"; echo 0 > "$G-codex.out.exit"
-  cp "$S-codex.json.tmp" "$TMP/array"; for i in refresh "call codex" merge; do _gate $i; assert_contains "has its reply in $G-codex.out — write its JSON array to $S-codex.json.tmp" "$OUT" "$i"; assert_not_contains "effort high, prompt" "$OUT"; done; cp "$TMP/array" "$S-codex.json.tmp"; _gate reply codex; assert_contains "codex leg = OK" "$OUT"
+  echo '[]' > "$(_to codex)"; _gate reply codex; assert_exit 1 "$RC" "that call has recorded nothing yet"; echo 0 > "$G-codex.out.exit"
+  cp "$(_to codex)" "$TMP/array"; for i in refresh "call codex" merge; do _gate $i; assert_contains "has its reply in $G-codex.out — write its JSON array to $(_to codex)" "$OUT" "$i"; assert_not_contains "effort high, prompt" "$OUT"; done; cp "$TMP/array" "$(_to codex)"; _gate reply codex; assert_contains "codex leg = OK" "$OUT"
   # It timed out, and that is published: nothing to publish again.
   _run_with "both|high|high|inherit|one|none|critic=agy:gpt-6-astra:high" CODEX_THREAD_ID=t1; echo '1 down' > "$TMP/lead"; _gate call codex; echo 124 > "$G-codex.out.exit"
   _gate refresh; assert_contains "its result is not published — do that now: \"$TMP/k/bin/koji-gate\" reply \"$R\" codex" "$OUT"; _gate reply codex; assert_contains "TIMEOUT — unavailable" "$OUT"
@@ -96,9 +98,9 @@ test_a_failed_critic_hands_the_call_to_the_lead_s_own_reviewer() {
 test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; printf '0 [{}]\n0 []\n' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude
   assert_contains "MALFORMED" "$OUT"; assert_contains "koji-gate\" call \"$R\" claude" "$OUT"
-  echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_exit 1 "$RC" "no second call was made"; [ ! -e "$S-claude.json" ] && [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $?
+  echo '[]' > "$(_to claude)"; _gate reply claude; assert_exit 1 "$RC" "no second call was made"; [ ! -e "$S-claude.json" ] && [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $?
   # Only the array of the reply to come counts: one that was written meanwhile is of an earlier reply.
-  echo '0 no array' > "$TMP/lead"; _gate call claude; [ ! -e "$S-claude.json.tmp" ]; assert_exit 0 $?; _gate reply claude; assert_contains "malformed twice" "$OUT"
+  echo '0 no array' > "$TMP/lead"; _gate call claude; [ ! -e "$(_to claude)" ]; assert_exit 0 $?; _gate reply claude; assert_contains "malformed twice" "$OUT"
   _run_with "both|high|high|inherit|one|none|$CRIT"; printf '0 [{}]\n0 []\n' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude
   _gate call claude; assert_eq 2 "$(_sent)"; assert_file_contains "re-output ONLY the array" "$TMP/lead-prompt"; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; _gate call claude; _gate reply claude --failed MALFORMED; assert_contains "MALFORMED — once more" "$OUT"
@@ -106,16 +108,16 @@ test_a_malformed_reply_of_the_critic_is_asked_for_once_more() {
 }
 
 test_a_closed_gate_is_not_refreshed() {
-  _run_with "both|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge; _gate decide; assert_contains PASS "$OUT"
+  _run_with "both|high|high|inherit|one|none"; echo '[]' > "$(_to claude)"; _gate reply claude; _gate call outside; _gate merge; _gate decide; assert_contains PASS "$OUT"
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_exit 1 "$RC"; assert_contains "is closed: nothing to refresh" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $? "its review stays"
   _gate prepare; assert_exit 1 "$RC"; assert_contains "is closed: nothing to prepare" "$OUT"; [ -e "$S-claude.json" ]; assert_exit 0 $?
   _gate decide; assert_exit 0 "$RC"; assert_contains "closed already, and its result stands" "$OUT"; assert_contains "Next: segment" "$OUT"; assert_eq 0 "$("$KOJI/bin/koji-loop" get "$R" "gate-$(cat "$R/gate")" round)" "no retry is spent"
   # Another result that comes late takes nothing away, and is not passed over in silence. The same one again is fine.
-  _gate reply claude; assert_exit 0 "$RC" "$OUT"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; assert_exit 1 "$RC"; assert_contains "This other result of claude is not used" "$OUT"; assert_eq '[]' "$(cat "$S-claude.json")"; [ -s "$G-verdict.json" ] && [ -s "$S-claude.json.tmp" ]; assert_exit 0 $?
+  _gate reply claude; assert_exit 0 "$RC" "$OUT"; _high race 1 > "$(_to claude)"; _gate reply claude; assert_exit 1 "$RC"; assert_contains "This other result of claude is not used" "$OUT"; assert_eq '[]' "$(cat "$S-claude.json")"; [ -s "$G-verdict.json" ] && [ -s "$(_to claude)" ]; assert_exit 0 $?
   _gate reply claude --failed ERROR; assert_exit 1 "$RC"; [ ! -e "$G-claude.unavailable" ] && [ -s "$S-claude.json" ]; assert_exit 0 $?
   _high race 1 > "$TMP/outside-findings"; rm -f "$G-outside.exit" "$G-outside".provider*; _gate call outside; assert_exit 1 "$RC"; assert_contains "is closed" "$OUT"; [ -s "$G-verdict.json" ]; assert_exit 0 $?
   # A gate that ended the run is closed too, and has no next segment.
-  _run_with "both|high|high|inherit|one|none"; _high race 1 > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate merge
+  _run_with "both|high|high|inherit|one|none"; _high race 1 > "$(_to claude)"; _gate reply claude; _gate call outside; _gate merge
   echo '[{"fingerprint":"a.txt:1:race","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call codex cross; _gate merge; assert_contains "next: decide" "$OUT"
   printf '## Gate: g\n' > "$R/deferred-findings.md"; echo "BLOCKED (gate g: 1 unresolved HIGH)" > "$R/final-result"; _gate decide; assert_exit 0 "$RC" "$OUT"; assert_not_contains "closed already" "$OUT"; assert_not_contains "Next: segment" "$OUT"
 }
@@ -130,7 +132,7 @@ test_a_reply_to_an_older_prompt_never_counts() {
   echo "More to read." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_file_contains "More to read." "$G-claude.prompt"
   _gate reply claude; assert_exit 1 "$RC" "$OUT"; [ ! -e "$S-claude.json" ]; assert_exit 0 $?
   # The new reply has no array: the array of the old one is gone.
-  echo '0 no array' > "$TMP/lead"; _gate call claude; assert_eq 2 "$(_sent)"; [ ! -e "$S-claude.json.tmp" ]; assert_exit 0 $?; _gate reply claude; assert_contains MALFORMED "$OUT"
+  echo '0 no array' > "$TMP/lead"; _gate call claude; assert_eq 2 "$(_sent)"; [ ! -e "$(_to claude)" ]; assert_exit 0 $?; _gate reply claude; assert_contains MALFORMED "$OUT"
   echo '0 []' > "$TMP/lead"; _gate call claude; _array claude; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   # Published, and then the prompt changes: that result does not count any more either.
   _gate call outside; echo "Still more." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; [ ! -e "$S-claude.json" ]; assert_exit 0 $?; _gate merge; assert_contains "the claude leg has no result yet, and nothing works on it" "$OUT"
@@ -139,13 +141,13 @@ test_a_reply_to_an_older_prompt_never_counts() {
   _run_with "both|high|high|inherit|one|none|$CRIT"; echo '0 no array' > "$TMP/lead"; for i in 1 2; do _gate call claude; _gate reply claude; done; assert_contains "malformed twice" "$OUT"
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; echo "0 $(_high bug 2)" > "$TMP/lead"; _gate call claude; _gate call outside; _gate merge; assert_contains "the claude review has its reply in" "$OUT"; assert_not_contains "next: decide" "$OUT"
   # So does the lead's own reviewer, after a takeover or without a critic.
-  _run_with "both|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate call outside; _gate refresh; _gate merge; assert_contains "next: decide" "$OUT" "the same prompt keeps its reviews"
+  _run_with "both|high|high|inherit|one|none"; echo '[]' > "$(_to claude)"; _gate reply claude; _gate call outside; _gate refresh; _gate merge; assert_contains "next: decide" "$OUT" "the same prompt keeps its reviews"
   echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; _gate merge; assert_contains "the claude leg has no result yet" "$OUT"; assert_contains "the outside leg has no result yet" "$OUT"; _gate decide; assert_exit 1 "$RC" "the old merge is void too"
   # A substitute reads the new prompt; the outside voice that failed before has no review to void.
   _run_with "codex|high|high|inherit|one|none"; : > "$TMP/outside-down"; _gate call outside; assert_contains unavailable "$OUT"; rm "$TMP/outside-down"; _gate merge; assert_contains "claude: agent" "$OUT"
-  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate merge; assert_contains "next: decide" "$OUT"
+  echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_contains "claude: agent" "$OUT"; echo '[]' > "$(_to claude)"; _gate reply claude; _gate merge; assert_contains "next: decide" "$OUT"
   # After a confirm that failed there is nothing to refresh, and the pass on the lead's verdict stays.
-  _run_with "claude-then-codex|high|high|inherit|one|none"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; _gate merge; _gate decide; _gate prepare; assert_contains "legs = outside" "$OUT"
+  _run_with "claude-then-codex|high|high|inherit|one|none"; echo '[]' > "$(_to claude)"; _gate reply claude; _gate merge; _gate decide; _gate prepare; assert_contains "legs = outside" "$OUT"
   : > "$TMP/outside-down"; _gate call outside; _gate merge; assert_contains "passes on the lead's verdict alone" "$OUT"; echo "More." >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; assert_exit 0 "$RC"; assert_contains "nothing to refresh" "$OUT"; assert_not_contains "call" "$OUT"
   _gate merge; assert_contains "next: decide" "$OUT"
   # The prompt changes while a call runs: its reply is about the earlier one.
@@ -173,8 +175,59 @@ test_refused_and_interrupted_calls_of_the_critic() {
 test_who_makes_a_call_that_began_before_or_without_a_critic() {
   _run_with "both|high|high|inherit|one|none"; assert_contains "claude: agent koji-reviewer-high" "$OUT"; _gate call claude; assert_exit 79 "$RC"; assert_contains "never an outside voice" "$OUT"
   # The same files as an open run of 0.22.1 whose setup has a critic: its agent works already.
-  echo "both|high|high|inherit|one|none|$CRIT" > "$R/duet-setup"; _gate refresh; assert_contains "claude: agent koji-reviewer-high" "$OUT"; echo '[]' > "$S-claude.json.tmp"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  echo "both|high|high|inherit|one|none|$CRIT" > "$R/duet-setup"; _gate refresh; assert_contains "claude: agent koji-reviewer-high" "$OUT"; echo '[]' > "$(_to claude)"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
   # A substitute for an outside voice that is down.
   _run_with "codex|high|high|inherit|one|none|$CRIT"; assert_not_contains "claude:" "$OUT"; : > "$TMP/outside-down"; _gate call outside; _gate merge; assert_contains "claude: \"$TMP/k/bin/koji-gate\" call \"$R\" claude" "$OUT"
   _gate call claude; _array claude; _gate reply claude; _gate merge; assert_contains "next: decide" "$OUT"; assert_eq "['claude']" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["reviewers"])' "$G-verdict.json")"
+}
+
+_more() { echo "$1" >> "$R/gate-$(cat "$R/gate")-phase.md"; _gate refresh; }   # the gate's prompt changes
+_two_highs() {   # the lead has bug at 2, the outside voice race at 1, and both have checked the other's
+  _run_with "both|high|high|inherit|one|none"; _high bug 2 > "$(_to claude)"; _gate reply claude; _high race 1 > "$TMP/outside-findings"; _gate call outside; _gate merge
+  _cross race AGREE-HIGH; echo '[{"fingerprint":"a.txt:2:bug","verdict":"AGREE-HIGH","rationale":"yes"}]' > "$TMP/outside-cross"; _gate call codex cross; _gate merge; assert_contains "next: decide" "$OUT"
+}
+_cross() { printf '[{"fingerprint":"a.txt:1:%s","verdict":"%s","rationale":"so"}]' "$1" "$2" > "$(_to claude.cross)"; _gate reply claude cross; assert_contains "cross leg = OK" "$OUT"; }
+_kind_of() { python3 -c 'import json,sys
+v = json.load(open(sys.argv[1]))
+print(" ".join(k for k in ("high_consensus", "high_contested", "medium", "low") for f in v.get(k) or [] if f["category"] == sys.argv[2]))' "$G-verdict.json" "$1"; }
+
+test_an_array_that_answers_an_earlier_prompt_is_not_used() {
+  local old; _run_with "both|high|high|inherit|one|none"; old=$(_to claude); _more "More to read."; [ "$old" != "$(_to claude)" ]; assert_exit 0 $?; assert_contains "$(_to claude)" "$OUT"
+  _high bug 2 > "$old"; _gate reply claude; assert_exit 1 "$RC"; assert_contains "an answer to an earlier prompt of claude is not used" "$OUT"; assert_contains "$(_to claude)" "$OUT"
+  [ ! -e "$S-claude.json" ] && [ ! -e "$G-claude.retried" ] && [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $? "nothing changed"
+  echo '[]' > "$(_to claude)"; _gate reply claude; assert_contains "claude leg = OK" "$OUT"
+  # The second try of a malformed reply has a path of its own, and its prompt asks for the array.
+  _run_with "both|high|high|inherit|one|none"; old=$(_to claude); echo '{}' > "$old"; _gate reply claude; assert_contains "$(_to claude)" "$OUT"; [ "$old" != "$(_to claude)" ]; assert_exit 0 $?
+  assert_file_contains "re-output ONLY the array" "$G-claude.prompt"; _gate refresh; assert_eq 1 "$(grep -c 're-output ONLY the array' "$G-claude.prompt")"; assert_contains "$(_to claude)" "$OUT" "listed again: the same path"
+  echo '[]' > "$old"; _gate reply claude; assert_exit 1 "$RC" "a second report of the first try"
+  _gate reply claude; assert_exit 1 "$RC"; assert_contains "reply \"$R\" claude --failed MALFORMED" "$OUT"; [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $? "the step that ran twice does not end the call"
+  _gate reply claude --failed MALFORMED; assert_contains "malformed twice — unavailable" "$OUT"
+}
+
+test_a_malformed_reply_to_an_earlier_prompt_spends_no_try_of_the_new_one() {
+  _run_with "both|high|high|inherit|one|none"; echo "no array" > "$TMP/outside-findings"; echo "echo More. >> '$R/gate-$(cat "$R/gate")-phase.md'; '$TMP/k/bin/koji-gate' refresh '$R'" > "$TMP/during-outside"
+  _gate call outside; assert_contains MALFORMED "$OUT"; rm "$TMP/during-outside"; _gate refresh
+  _gate call outside; assert_contains "run this call once more" "$OUT" "the new prompt has two tries"; [ ! -e "$G-outside.unavailable" ]; assert_exit 0 $?
+  echo '[]' > "$TMP/outside-findings"; _gate call outside; assert_contains "outside leg = OK" "$OUT"
+}
+
+test_another_cross_answer_after_the_merge_counts() {
+  _two_highs; assert_eq high_consensus "$(_kind_of race)"
+  _cross race AGREE-HIGH; [ -s "$G-verdict.json" ]; assert_exit 0 $? "the same answer changes nothing"
+  _cross race DISAGREE; [ ! -e "$G-verdict.json" ]; assert_exit 0 $?; _gate decide; assert_exit 1 "$RC"
+  _gate merge; assert_contains "next: decide" "$OUT"; [ "$(_kind_of race)" != high_consensus ]; assert_exit 0 $? "$(_kind_of race)"; assert_eq high_consensus "$(_kind_of bug)" "the other answer stays"
+  _gate reply claude cross --failed TIMEOUT; [ ! -e "$G-verdict.json" ]; assert_exit 0 $?; _gate merge; assert_contains "next: decide" "$OUT"
+}
+
+test_a_merge_after_a_consult_keeps_what_the_consult_withdrew() {
+  _two_highs; echo 0 > "$R/loop/gate-$(cat "$R/gate")/limit"; _gate decide; _gate consult-ask; echo '{"a.txt:2:bug":"x","a.txt:1:race":"y"}' > "$G-consult-fixes.json"; _gate consult-prompts
+  echo '[{"fingerprint":"a.txt:2:bug","verdict":"WITHDRAW","guidance":""},{"fingerprint":"a.txt:1:race","verdict":"WITHDRAW","guidance":""}]' | tee "$TMP/outside-consult" > "$(_to consult-claude)"
+  _gate reply claude consult; assert_contains "consult = OK" "$OUT"; _gate call codex consult; _gate after-consult; assert_contains "every HIGH withdrawn" "$OUT"
+  assert_eq '[]' "$(tr -d ' \n' < "$S.json")"; _gate merge; assert_exit 0 "$RC"; assert_contains "merged already" "$OUT"; assert_eq '[]' "$(tr -d ' \n' < "$S.json")" "they do not come back"
+}
+
+test_an_unattended_gate_that_ended_the_run_says_so_again() {
+  _two_highs; : > "$R/unattended"; echo "BLOCKED (gate g: 1 unresolved HIGH)" > "$R/final-result"; _gate decide
+  assert_exit 0 "$RC"; assert_contains "BLOCKED already" "$OUT"; assert_contains "Steps 4 & 6" "$OUT"; assert_not_contains "attempt 2" "$OUT"
+  echo "BLOCKED (gate other: x)" > "$R/final-result"; _gate decide; assert_not_contains "BLOCKED already" "$OUT"
 }

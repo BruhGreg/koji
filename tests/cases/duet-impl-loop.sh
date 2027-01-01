@@ -694,6 +694,9 @@ PY
 # --- the family model (0.13.0): legs, slots, one verdict, consult by agreed_by --------
 _g() { printf '%s' "$TMP/run/gate-g1-attempt-0-$1"; }       # a leg's file of attempt 0
 _s() { printf '%s' "$TMP/run/findings-g1-attempt-0-$1"; }   # a family's slot of attempt 0
+_a() {   # where the array of a lead's call goes: the digest of its prompt is in the name
+  printf '%s' "$(_s "$1.$(cksum < "$(_g "$1.prompt")" | cut -d' ' -f1).json.tmp")"
+}
 _f() {   # _f <sev> <line> <category> [agreed_by,...] — one finding on a.txt
   printf '{"severity":"%s","file":"a.txt","line":%s,"category":"%s","description":"%s at %s"%s}' "$1" "$2" "$3" "$3" "$2" \
     "$([ -n "${4:-}" ] && printf ',"agreed_by":["%s"]' "$(printf '%s' "$4" | sed 's/,/","/g')")"
@@ -838,8 +841,8 @@ test_another_result_of_a_call_takes_the_merge_away() {
   _gate_step "$TMP/prep.sh" prepare; _gate_step "$TMP/ok.sh" reply claude; _gate_step "$TMP/no.sh" reply claude --failed ERROR; _gate_step "$TMP/merge.sh" merge; _gate_step "$TMP/dec.sh" decide
   _run "$TMP/prep.sh"; assert_exit 0 "$RC" "$(cat "$TMP/out")"; v="$(_g claude.x)"; v="${v%-claude.x}-verdict.json"
   _run "$TMP/prep.sh"; assert_file_contains "the earlier claude call has no reply yet" "$TMP/out" "prepared again with that call still out"
-  echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; _run "$TMP/merge.sh"; [ -s "$v" ]; assert_exit 0 $? "$(cat "$TMP/out")"
-  echo '[]' > "$(_s claude.json.tmp)"; _run "$TMP/ok.sh" attempt=0; [ -s "$v" ]; assert_exit 0 $? "the same reply again changes nothing"
+  echo '[]' > "$(_a claude)"; _run "$TMP/ok.sh" attempt=0; _run "$TMP/merge.sh"; [ -s "$v" ]; assert_exit 0 $? "$(cat "$TMP/out")"
+  echo '[]' > "$(_a claude)"; _run "$TMP/ok.sh" attempt=0; [ -s "$v" ]; assert_exit 0 $? "the same reply again changes nothing"
   _run "$TMP/no.sh" attempt=0; [ ! -e "$v" ]; assert_exit 0 $? "a clean merge of a review that has failed since"
   _run "$TMP/merge.sh"; assert_file_contains 'prepare "' "$TMP/out" "there is nothing to decide on"; assert_file_not_contains "decide \"" "$TMP/out"
   _run "$TMP/dec.sh"; assert_exit 1 "$RC"; assert_file_contains "has no merged review" "$TMP/out"
@@ -956,9 +959,9 @@ test_an_empty_record_reviews_nothing() {
 
 test_a_retry_of_the_lead_records_an_exit_of_its_own() {
   _repo; _gate_step "$TMP/reply.sh" reply codex; "$KL" start "$TMP/run" gate-g1 gate 1
-  echo x > "$(_g codex.prompt)"; echo '{}' > "$(_s codex.json.tmp)"; echo 0 > "$(_g codex.out.exit)"
-  _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0; assert_file_contains "make the same call once more" "$TMP/out"
-  echo '[]' > "$(_s codex.json.tmp)"; _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0
+  echo x > "$(_g codex.prompt)"; echo '{}' > "$(_a codex)"; echo 0 > "$(_g codex.out.exit)"
+  _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0; assert_file_contains "make the call once more" "$TMP/out"
+  echo '[]' > "$(_a codex)"; _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0
   assert_exit 1 "$RC"; assert_file_contains "has recorded no exit code" "$TMP/out"; [ ! -e "$(_s codex.json)" ]; assert_exit 0 $? "the exit of the first call does not count"
   echo 0 > "$(_g codex.out.exit)"; _run "$TMP/reply.sh" CODEX_THREAD_ID=t1 attempt=0; [ -e "$(_s codex.json)" ]; assert_exit 0 $? "$(cat "$TMP/out")"
 }

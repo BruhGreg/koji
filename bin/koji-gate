@@ -137,10 +137,13 @@ _calls() {   # _calls [cross|consult]
     grep -qF "$(_clause | head -n1)" "$X.prompt" || { echo; _clause; } >> "$X.prompt" || exit 1
     # Once for each call: a relisting (X.fp is there) never changes who makes it.
     [ -e "$X.fp" ] || [ -z "$("$KB"/koji-duet-setup resolve "$(head -n1 "$RUN_DIR/duet-setup")" critic)" ] || : > "$X.critic" || exit 1
+    _ask_again
     "$KB"/koji-tree-fingerprint > "$X.fp"
     if [ -e "$X.critic" ]; then echo "  $LEG: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG${KIND:+ $KIND}"; else _own_call "$LEG" "$KIND"; fi
   done < "$G.legs"
 }
+# The second try of a malformed reply: its prompt says so, and its array has a path of its own. agy's call adds the line itself.
+_ask_again() { [ ! -e "$X.retried" ] || [ -e "$X.critic" ] || grep -qxF "$ARRAY_AGAIN" "$X.prompt" || printf '\n%s\n' "$ARRAY_AGAIN" >> "$X.prompt" || exit 1; }
 # Is the review X about the prompt of now? Each leg keeps the copy that it was sent, with a line or two after it.
 _same_question() { [ ! -e "$X.prompt" ] || head -c "$(($(wc -c < "$PROMPT_TXT")))" "$X.prompt" | cmp -s - "$PROMPT_TXT"; }
 _renew() {   # <leg> — it is not: its reply counts no more, published or not. The copy goes last: a step that is cut off here starts here again.
@@ -160,7 +163,12 @@ _ended() {   # <leg> <kind>
   elif [ -e "$X.critic" ]; then return 1   # agy failed: call hands it over
   else echo "$E has ended and its result is not published — do that now: \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"; fi
 }
-_array_of() { [ -n "$2" ] && echo "$X.json.tmp" || echo "$S-$1.json.tmp"; }   # <leg> <kind> — where the lead writes the array of a reply
+# Where the lead writes the array of a reply. An Agent call leaves no process to look at, so the digest of its
+# prompt is in the name: an answer to an earlier prompt never counts for the one of now.
+_array_of() {   # <leg> <kind>
+  local D=""; [ ! -s "$X.prompt" ] || D=".$(cksum < "$X.prompt" | cut -d' ' -f1)"
+  if [ -n "$2" ]; then echo "$X$D.json.tmp"; else echo "$S-$1$D.json.tmp"; fi
+}
 _own_call() {   # <leg> <kind> — the line of a call that the lead's own reviewer makes
   local WHO; WHO=$(_lead_who "$RUN_DIR") || exit 1
   echo "  $1: $WHO, prompt $X.prompt; its array goes to $(_array_of "$1" "$2"), then \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"
@@ -473,6 +481,7 @@ _outside() {
     case "$KIND" in
       '') grep -q '[^[:space:]]' "$PROMPT_TXT" 2>/dev/null \
           || _abort "gate prompt missing or empty — not dispatching a review of nothing, and not substituting either"
+        [ ! -e "$X.retried" ] || _same_question || rm "$X.retried" || exit 1   # that try was spent on an earlier prompt
         if [ -e "$X.retried" ]; then _leg_prompt again; else _leg_prompt; fi ;;
       consult) [ -s "$X.prompt" ] || { echo "ERROR: $X.prompt is not there yet — write the planned fixes, then run consult-prompts. No call was made." >&2; exit 1; } ;;
       cross) [ -s "$X.prompt" ] \
@@ -500,7 +509,9 @@ _outside() {
       esac
       if [ "$STATE" = MALFORMED ] && [ ! -e "$X.retried" ]; then
         # First the new prompt: the journal of this answer belongs to the old one, so no replay finds it again.
-        _leg_prompt again; mv "$X.exit" "$X.retried" || exit 1; STATE="MALFORMED — run this call once more: it asks for the array again"
+        # A prompt that changed during the call keeps its old copy: that is how the next step sees the change.
+        ! _same_question || _leg_prompt again
+        mv "$X.exit" "$X.retried" || exit 1; STATE="MALFORMED — run this call once more: it asks for the array again"
       elif [ "$STATE" != OK ]; then
         _mark "$X.unavailable" "$STATE"; STATE="$STATE — unavailable"
       fi
@@ -509,30 +520,34 @@ _outside() {
     consult) _consult_result "$LEG" "$STATE" ;;
   esac
 }
-_cross_result() {   # _cross_result <leg> <state> — X.json.tmp holds a checked array under OK
+_cross_result() {   # _cross_result <leg> <state> [<array>] — X.json.tmp, or that file, holds a checked array under OK
+  local ARRAY="${3:-$X.json.tmp}"
+  # Merged already: another answer than the one in that verdict takes it away. The other cross legs keep theirs.
+  [ ! -s "$S.json" ] || if [ "$2" = OK ]; then cmp -s "$ARRAY" "$X.json"; else [ "$(cat "$X.failed" 2>/dev/null)" = "$2" ]; fi || _unmerge cross
   rm "$X.failed" "$X.json" 2>/dev/null || :
-  if [ "$2" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; echo "Gate $gate_name attempt $((attempt+1)): $1 cross leg = OK"
+  if [ "$2" = OK ]; then mv "$ARRAY" "$X.json" || exit 1; echo "Gate $gate_name attempt $((attempt+1)): $1 cross leg = OK"
   else
-    rm "$X.json.tmp" 2>/dev/null || :; _mark "$X.failed" "$2"
+    rm "$ARRAY" 2>/dev/null || :; _mark "$X.failed" "$2"
     echo "⚠ $1 cross leg $2 at gate $gate_name — it checked nothing: the solo findings that it was asked about stay solo"
   fi
 }
-_consult_result() {
-  local RESULT="$X.json"
+_consult_result() {   # <leg> <state> [<array>]
+  local RESULT="$X.json" ARRAY="${3:-$X.json.tmp}"
   rm "$X.failed" 2>/dev/null || :
-  if [ "$2" = OK ]; then mv "$X.json.tmp" "$X.json" || exit 1; echo "Gate $gate_name: $1 consult = OK"
+  if [ "$2" = OK ]; then mv "$ARRAY" "$X.json" || exit 1; echo "Gate $gate_name: $1 consult = OK"
   else
-    rm "$X.json.tmp" "$X.json" 2>/dev/null || :
+    rm "$ARRAY" "$X.json" 2>/dev/null || :
     _mark "$X.failed" "$2"; RESULT="$X.failed"
     echo "Gate $gate_name: $1 consult $2 — it reconfirms every HIGH it was asked about"
   fi
   "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: consult result not checkpointed" >&2
 }
 
-_unmerge() {   # a call has another result than the one that was merged: the consult about those findings is void too
+_unmerge() {   # [cross: the list of cross legs stays] — a call has another result than the one that was merged: the consult about those findings is void too
   local F
   ! "$KB"/koji-slices closed "$RUN_DIR" "$gate_id" || { echo "ERROR: the gate '$gate_name' is closed, on the results it had. This other result of $LEG is not used: take what it found into a gate of its own." >&2; exit 1; }
-  rm "$V" "$S.json" "$G-cross.legs" 2>/dev/null || :
+  rm "$V" "$S.json" 2>/dev/null || :
+  [ "${1:-}" = cross ] || rm "$G-cross.legs" 2>/dev/null || :
   for F in claude claude-b agy agy-b codex codex-b; do rm "$G-consult-ask-$F.json" "$G-consult-$F".{json,failed} 2>/dev/null || :; done
 }
 
@@ -552,6 +567,17 @@ step_reply() {
     [ "$KIND" != consult ] || "$KB"/koji-run-record collected "$RUN_DIR" "$RESULT" || echo "WARNING: consult result not checkpointed" >&2
     echo "Gate $gate_name: the reply of $LEG is there already"; return
   fi
+  if [ "$#" = 0 ] && [ ! -e "$ARRAY" ]; then
+    local OLD="$X"; [ -n "$KIND" ] || OLD="$S-$LEG"
+    for OLD in "$OLD".[0-9]*.json.tmp "$OLD.json.tmp"; do
+      [ -e "$OLD" ] || continue
+      mv "$OLD" "$X.earlier" || exit 1
+      echo "ERROR: $OLD is not where the array of this call goes: an answer to an earlier prompt of $LEG is not used (kept as $X.earlier). The call of now: $ARRAY" >&2; exit 1
+    done
+    # This step ran twice, or the second try has no array either: only the lead knows, and only the second one ends the call.
+    [ -n "$KIND" ] || [ ! -e "$X.retried" ] || [ -e "$X.out.exit" ] || [ "$LEAD_CLI" != claude ] \
+      || { echo "ERROR: no array in $ARRAY. When the reply of the second try holds none: \"$KB/koji-gate\" reply \"$RUN_DIR\" $LEG --failed MALFORMED" >&2; exit 1; }
+  fi
   _lead_exit "$LEG ${KIND:-review}" "$@"
   [ "$KIND" != consult ] || { [ -f "$G-consult-ask-$LEG.json" ] && [ ! -e "$X.json" ]; } || { echo "FATAL: $LEG was not asked, or its reply is there already" >&2; exit 1; }
   if [ -z "$STATE" ]; then
@@ -566,7 +592,7 @@ step_reply() {
       if [ "$STATE" != MALFORMED ]; then _mark "$X.unavailable" "$STATE"; STATE="$STATE — unavailable"
       elif [ -e "$X.retried" ]; then _mark "$X.unavailable" MALFORMED; STATE="malformed twice — unavailable"
       else
-        _retry; STATE="MALFORMED — make the same call once more, with this line added to its prompt: $ARRAY_AGAIN"
+        _retry; _ask_again; STATE="MALFORMED — make the call once more, its prompt asks for the array again:"$'\n'"$(_own_call "$LEG" "")"
         [ ! -e "$X.critic" ] || STATE="MALFORMED — once more, it asks for the array again: \"$KB/koji-gate\" call \"$RUN_DIR\" $LEG"
       fi
     fi
@@ -574,8 +600,8 @@ step_reply() {
   [ "$("$KB"/koji-tree-fingerprint)" = "$(cat "$X.fp" 2>/dev/null)" ] \
     || echo "⚠ working tree changed while a read-only reviewer was in flight (reviewer or concurrent work) — review snapshot may be stale"
   case "$KIND" in
-    cross) _cross_result "$LEG" "$STATE" ;;
-    consult) _consult_result "$LEG" "$STATE" ;;
+    cross) _cross_result "$LEG" "$STATE" "$ARRAY" ;;
+    consult) _consult_result "$LEG" "$STATE" "$ARRAY" ;;
     *) echo "Gate $gate_name attempt $((attempt+1)): $LEG leg = $STATE" ;;
   esac
 }
@@ -591,6 +617,10 @@ case "$RECORD" in
 esac
 [ ! -f "$G-cross.legs" ] || _none_refused cross < "$G-cross.legs"
 if _out <<< "$LEGS"; then exit 0; fi
+# A consult took HIGHs out of this merge. To build it again would bring them back.
+if [ -s "$V" ] && [ -s "$S.json" ] && [ -e "$RUN_DIR/verdict-history/findings-$gate_id-attempt-$attempt.consult-1.json" ]; then
+  echo "Gate $gate_name: merged already, and nothing new came since: next: decide"; exit 0
+fi
 ARGS=(); N=0; WHY=""
 while IFS= read -r LEG; do
   FAM=$LEG; [ "$LEG" = outside ] && FAM=$("$KB/koji-duet-backend" provider "$G-outside.provider")
@@ -668,6 +698,9 @@ step_decide() {
 # A repeated call spends no retry on the edits that came after a segment's gate. A gate that ended the run has no snapshot.
 case "$gate_id" in final-fixes-*) ;; *) if [ -s "$RUN_DIR/gate-$gate_id-snapshot.txt" ]; then
   echo "Gate $gate_name: closed already, and its result stands"; echo "Next: segment, for the next part of the plan"; exit 0; fi ;;
+esac
+[ ! -f "$RUN_DIR/unattended" ] || case "$(head -n1 "$RUN_DIR/final-result" 2>/dev/null)" in "BLOCKED (gate $gate_name: "*)
+  echo "Gate $gate_name: BLOCKED already, and its result stands: skip Step 3, and finish via Steps 4 & 6."; exit 0 ;;
 esac
 FINDINGS="$S.json"         # the HIGHs (merge writes them; the consult rewrites them)
 A_SLOT="$S-$LEAD_CLI.json"   # the lead's slot: its archive under a confirm
