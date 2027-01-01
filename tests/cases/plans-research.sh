@@ -162,6 +162,10 @@ test owner's iPhone, phone, verify user's settings|test owner's iPhone, verify u
 owner's iPhone, phone|owner's iPhone
 "review iOS, phone|<malformed-inline-pending-checks>
 T
+  for list in '""' "''" '[""]'; do   # one that says nothing blocks in every form; a list with nothing in it does not
+    f="$(_plan wb "status: pending" "pending-checks: $list")"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $? "$list"; assert_file_contains "(<empty-pending-check>);" "$TMP/o" "$list"
+  done
+  for list in '[]' ''; do f="$(_plan wb "status: pending" "pending-checks: $list")"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 0 $? "[$list] $(cat "$TMP/o")"; done
   f="$(_plan wg "status: pending" "pending-checks: [phone, ]" 'check-phone: "PASS 2026-12-30"')"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 0 $? "$(cat "$TMP/o")"
   for list in 'pending-checks: "by hand' "$(printf 'pending-checks:\n  - "by hand')"; do
     f="$(_plan we "status: pending" "$list")"; "$PR" --set-status "$f" completed > "$TMP/o" 2>&1; assert_exit 2 $?; assert_file_contains "malformed frontmatter (<malformed-pending-check>);" "$TMP/o" "$list"

@@ -8,7 +8,7 @@
 # Copies the run's record files (deferred-findings.md, final-fixes.md,
 # final-result, promise-audit.json, promise-audit.orig.json, arbiter-note.md,
 # known-issues.md, rules.md, duet-setup, duet-setup.final, exclude-families,
-# run-record.json, applied.json, run-notes.md, walk, final-open-*.json,
+# run-record.json, applied.json, run-notes.md, walk, later-fixes.md, final-open-*.json,
 # arbiter-*.json, final-lows-*.txt, gate-*-verdict.json, gate-*-backend.txt,
 # gate-*-receipts.json, work-*.md, verdict-history/*, work/*.md), the embedded
 # review dir's records into review/ (when --review-dir is given; of several, the last one,
@@ -29,7 +29,7 @@
 # $DOCS_PATH/runs/* and treats a kept run as eligible ONLY when:
 #   - .koji-keep-complete and run-record.json exist, and the run outcome is PASS;
 #   - it was never refreshed: these proofs describe one finish, not two;
-#   - it holds only what koji wrote there (when it has a .koji-keep-files);
+#   - it holds only what koji wrote there. A folder without a .koji-keep-files is to clean by hand;
 #   - the default integration branch's copy of the plan passes
 #     `koji-plans-research --check-complete`;
 #   - the default branch proves THIS run landed (its plan copy cites this kept
@@ -92,8 +92,7 @@ if [ "${1:-}" = prune ]; then
   _dev() { (stat -c %d "$1" 2>/dev/null || stat -f %d "$1" 2>/dev/null) || true; }
   _ino() { (ls -di -- "$1" 2>/dev/null | awk '{ print $1 }') || true; }
 
-  _touched() {   # there is a list of koji's files, and the folder holds something else too
-    [ -e "$1/.koji-keep-files" ] || [ -L "$1/.koji-keep-files" ] || return 1
+  _touched() {   # the folder holds something else than koji's own files, or has no list of them (from before 0.22)
     ! "$BIN/koji-py" -I -X utf8 - "$1" <<'PY'
 import hashlib, json, os, sys
 d, found = sys.argv[1], {}
@@ -277,7 +276,8 @@ PY
         if [ -e "$D" ] || [ -L "$D" ] || ! mv "$GONE" "$D" 2>/dev/null; then echo "koji-run-keep: kept in $GONE" >&2; fi
         SKIP_N=$((SKIP_N + 1)); continue
       fi
-      if rm -rf -- "$GONE" 2>/dev/null && [ ! -e "$GONE" ]; then
+      # A plan can name this folder: no later run gets the name.
+      if basename "$D" >> "$RUNS/.pruned-names" && rm -rf -- "$GONE" 2>/dev/null && [ ! -e "$GONE" ]; then
         RET_N=$((RET_N + 1)); RET_KB=$((RET_KB + KB))
       else
         SKIP_N=$((SKIP_N + 1))
@@ -369,7 +369,7 @@ done
 mkdir "$DEST" && : > "$DEST/.koji-keep-files" || skip "cannot create $DEST"
 NAMED=(deferred-findings.md final-fixes.md final-result promise-audit.json promise-audit.orig.json
        arbiter-note.md known-issues.md rules.md duet-setup duet-setup.final exclude-families
-       run-record.json applied.json run-notes.md walk)
+       run-record.json applied.json run-notes.md walk later-fixes.md)
 
 COUNT=0; FAILED=0
 keep_into() {   # keep_into <src-file> <dest-dir>: regular non-symlink file copied by basename
@@ -612,8 +612,13 @@ if old:
     print("koji-run-keep: %s stays as it is: someone changed a record in it. This finish gets a folder of its own"
           % os.path.basename(old), file=sys.stderr)
 seal(new, mine, extras)   # before it gets its name: there is never an unlisted folder under one
+try:
+    with open(os.path.join(runs, ".pruned-names"), encoding="utf-8", errors="replace") as fh:
+        gone = set(fh.read().split("\n"))
+except OSError:
+    gone = set()
 for name in [base] + ["%s-%d" % (base, k) for k in range(2, 1000)]:
-    if os.path.lexists(name):
+    if os.path.lexists(name) or os.path.basename(name) in gone:
         continue
     if not ignored(name):
         sys.exit("koji-run-keep: git does not ignore %s" % name)

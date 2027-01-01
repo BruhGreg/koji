@@ -372,7 +372,7 @@ for ln in fm:
         elif unclosed(val_raw):
             pending_items.append("<malformed-pending-check>")
         else:
-            pending_items.append(unquote(val_raw))
+            pending_items.append(unquote(val_raw) or "<empty-pending-check>")
 
 slug_re = re.compile(r"^[A-Za-z0-9_-]+$")
 for item in pending_items:

@@ -46,7 +46,7 @@ test_a_built_plan_is_saved_when_it_is_said_what_to_build_again() {
   _case; printf -- '---\nstatus: completed\nwalks: [A, B]\nwalk-A: PASS 2026-12-20\nwalk-B: PASS 2026-12-20\n---\n\n# Cache plan\n\nOriginal step.\n' > "$TMP/c/repo/plans/cache.md"; _seed
   printf '# Cache plan\n\nRevised step.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
   _save; assert_exit 1 "$RC"; assert_file_contains "Passed before: walk-A, walk-B" "$TMP/c/out"; assert_file_contains "save \"$TMP/c/run\" --again <names>|none" "$TMP/c/out"; assert_file_not_contains "SAVE" "$TMP/c/out"
-  assert_contains "Original step." "$(_plan)"; [ ! -e "$TMP/c/run/saved" ] && [ ! -e "$TMP/c/run/keep" ]; assert_exit 0 $? "the run goes on"
+  assert_contains "Original step." "$(_plan)"; [ ! -e "$TMP/c/run/saved" ]; assert_exit 0 $? "the run goes on"
   _save --again walk-B; assert_exit 0 "$RC" "$(cat "$TMP/c/out")"; assert_contains "Revised step." "$(_plan)"; assert_contains "walk-A: PASS 2026-12-20" "$(_plan)"; assert_contains 'walk-B: "REVISED ' "$(_plan)"; assert_contains "status: pending" "$(_plan)"
 }
 

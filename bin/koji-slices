@@ -331,8 +331,6 @@ would_lose() {
   now=$(git write-tree) || { echo "its index cannot be read"; return; }
   [ -z "$(LC_ALL=C comm -23 <(git diff-tree -r --raw --no-renames "$base" "$now" | LC_ALL=C sort) <(git diff-tree -r --raw --no-renames "$base" "$tree" | LC_ALL=C sort))" ] ||
     { echo "its index holds other staged changes"; return; }
-  now=$(git ls-files -o -i --exclude-standard --directory | head -n 3 | tr '\n' ' ')
-  [ -z "$now" ] || { echo "it holds files that Git ignores: $now"; return; }
   now=$(filled_submodules | cut -f 2- | tr '\n' ' ')
   [ -z "$now" ] || { echo "a submodule is checked out in it: $now"; return; }
   # A submodule that was taken out again: its stash and its commits are still in the worktree's Git folder.
@@ -341,6 +339,10 @@ would_lose() {
   while IFS= read -r path; do
     [ -z "$path" ] || [ ! -e "$path" ] || { echo "it holds a private path: $path"; return; }
   done <<< "$omit"
+  # Last, because then the command is all that is left to do. A link to installed packages holds nothing. A folder of them can hold a hand edit.
+  now=$(git ls-files -o -i --exclude-standard --directory | while IFS= read -r path; do
+    case "/$path" in (*/node_modules) [ ! -L "$path" ] || continue ;; esac; printf '%s\n' "$path"; done | sed -n 1,3p | tr '\n' ' ')
+  [ -z "$now" ] || echo "it holds files that Git ignores: $now($(du -sh . 2>/dev/null | awk '{ print $1 }') in all). When you need none of them: git worktree remove --force $(printf %q "$slice")"
 }
 
 case "${1:-}" in

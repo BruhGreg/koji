@@ -19,6 +19,16 @@ _proj() {   # a koji project (.koji.yaml, docs in .koji) with one commit; a run 
 }
 _rk() { RC=0; ( cd "$P" && "$RK" "$R" "$@" ) > "$TMP/out" 2>"$TMP/err" || RC=$?; }
 
+_listed() {   # the list of koji's files, for a kept folder that a test wrote by hand
+  local d; for d in "$@"; do python3 - "$d" <<'PY'
+import hashlib, json, os, sys
+d = sys.argv[1]
+files = {n: hashlib.sha256(open(os.path.join(d, n), "rb").read()).hexdigest() for n in os.listdir(d) if not n.startswith(".koji-keep-")}
+json.dump({"files": files, "extras": []}, open(os.path.join(d, ".koji-keep-files"), "w"))
+PY
+  done
+}
+
 test_keeps_the_record_files_and_nothing_else() {
   _proj
   printf '{"verdict":"PASS"}\n' > "$TMP/verdict.json"
@@ -305,11 +315,16 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
   ( cd "$P" && git add -f .koji/runs/2026-12-16-duet-impl-tracked/.koji-keep-complete \
     && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm tracked )
 
+  _listed "$P"/.koji/runs/2026-12-1*; rm "$P/.koji/runs/2026-12-16-duet-impl-opencheck/.koji-keep-files"
+  # 8. Landed, but there is no list of koji's files: nobody can tell whose they are -> by hand
+  cp -R "$P/.koji/runs/2026-12-16-duet-impl-cited" "$P/.koji/runs/2026-12-16-duet-impl-unlisted"; rm "$P/.koji/runs/2026-12-16-duet-impl-unlisted/.koji-keep-files"
+  printf 'Kept: .koji/runs/2026-12-16-duet-impl-unlisted\n' >> "$P/.koji/plans/cited.md"; ( cd "$P" && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm cite )
+
   # List-only prune: reports 3 eligible (cited, treematch, tracked) + 1 pre-0.17, deletes NOTHING!
   RC=0; ( cd "$P" && "$RK" prune ) > "$TMP/out" 2>"$TMP/err" || RC=$?
   assert_exit 0 "$RC" "$(cat "$TMP/err")"
   assert_file_contains "3 completed+merged run(s) ready to retire" "$TMP/out"
-  assert_file_contains "2 to clean by hand" "$TMP/out"
+  assert_file_contains "3 to clean by hand" "$TMP/out"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-cited" ] && _ok || _fail "list-only prune deleted cited"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-treematch" ] && _ok || _fail "list-only prune deleted treematch"
 
@@ -318,10 +333,12 @@ test_prune_lists_and_retires_only_provably_landed_runs() {
   assert_exit 0 "$RC" "$(cat "$TMP/err")"
   assert_file_contains "retired 2" "$TMP/out"
   assert_file_contains "1 skipped (safety check)" "$TMP/out"
-  assert_file_contains "2 to clean by hand" "$TMP/out"
+  assert_file_contains "3 to clean by hand" "$TMP/out"
   [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-cited" ] && _ok || _fail "cited was not retired"
   [ ! -e "$P/.koji/runs/2026-12-16-duet-impl-treematch" ] && _ok || _fail "treematch was not retired"
   [ -d "$P/.koji/runs/2026-01-01-duet-impl-legacy" ] && _ok || _fail "pre-0.17 legacy was deleted"
+  [ -d "$P/.koji/runs/2026-12-16-duet-impl-unlisted" ] && _ok || _fail "a folder without a list was deleted"
+  assert_eq "2026-12-16-duet-impl-cited 2026-12-16-duet-impl-treematch" "$(sort "$P/.koji/runs/.pruned-names" | tr '\n' ' ' | sed 's/ $//')" "their names"
   [ -d "$P/.koji/runs/2026-12-17-duet-impl-refreshed" ] && _ok || _fail "a refreshed run was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-unmerged" ] && _ok || _fail "unmerged run was deleted"
   [ -d "$P/.koji/runs/2026-12-16-duet-impl-opencheck" ] && _ok || _fail "open pending-check run was deleted"
@@ -365,6 +382,7 @@ test_prune_boundary_match_and_literal_paths_and_plan_exclusion() {
   printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-literal/.koji-keep-complete"
   printf '{"plan":".koji/plans/api.md","final_result":"PASS","final_tree":"%s","touched_paths":[".koji/plans/api.md","src/report "]}\n' "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-literal/run-record.json"
 
+  _listed "$P"/.koji/runs/2026-12-16-duet-impl-{api,api-2,phantom,literal}
   # A record without paths comes from an older koji, with no list of its files either: a person looks at it.
   mkdir -p "$P/.koji/runs/2026-12-16-duet-impl-nopaths"; printf 'ok\n' > "$P/.koji/runs/2026-12-16-duet-impl-nopaths/.koji-keep-complete"
   printf '{"plan":".koji/plans/api.md","final_result":"PASS","base_sha":"%s","final_tree":"%s","touched_paths":[]}\n' "$(git -C "$P" rev-parse HEAD~2)" "$MAIN_TREE" > "$P/.koji/runs/2026-12-16-duet-impl-nopaths/run-record.json"
@@ -475,13 +493,18 @@ test_prune_never_nests_a_folder_it_puts_back() {
     && printf -- '---\nstatus: completed\n---\n# Done\n\nKept: 2026-01-01-duet-impl-x\n' > .koji/plans/x.md && git add -A \
     && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm plan )
   local d="$P/.koji/runs/2026-01-01-duet-impl-x"; mkdir -p "$d"; printf '*\n' > "$P/.koji/runs/.gitignore"
-  : > "$d/.koji-keep-complete"; printf '{"plan":".koji/plans/x.md","final_result":"PASS"}\n' > "$d/run-record.json"
+  : > "$d/.koji-keep-complete"; printf '{"plan":".koji/plans/x.md","final_result":"PASS"}\n' > "$d/run-record.json"; _listed "$d"
   # A second finish replaced the folder as prune moves it, and the name is taken again.
   _shim mv '"$REAL" "$@" || exit 1
 case "$2" in (*.retired-*) : > "$2/.koji-keep-refreshed"; mkdir "$1" ;; esac'
   ( cd "$P" && PATH="$TMP/shim:$PATH" "$RK" prune --apply ) > "$TMP/out" 2>&1
   assert_eq "" "$(ls -A "$d")" "nothing moved into the new folder"
   assert_file_contains "kept in" "$TMP/out"
+}
+
+test_the_name_of_a_pruned_folder_is_never_given_again() {
+  local d; _proj; _rk x; d=$(cat "$TMP/out"); rm -rf "${P:?}/$d"; basename "$d" > "$P/.koji/runs/.pruned-names"
+  _rk x; assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq "$d-2" "$(cat "$TMP/out")" "a plan names the first one"
 }
 
 test_prune_takes_no_file_that_koji_did_not_write() {

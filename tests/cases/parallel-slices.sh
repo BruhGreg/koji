@@ -553,6 +553,18 @@ test_a_new_run_names_the_slices_of_an_earlier_one_and_leaves_them_there() {
   rm -rf "$old"; _from "$L" earlier "$R" > "$TMP/out"; assert_file_contains "$B (gate g1" "$TMP/out" "also when the run folder is gone"
 }
 
+test_land_removes_a_worktree_with_a_link_to_installed_packages() {
+  local real="$TMP/packages"; mkdir -p "$real/x"; echo keep > "$real/x/f"
+  _ahead linked || { _fail setup; return; }
+  echo node_modules >> "$L/.git/info/exclude"; mkdir -p "$A/nested"; ln -s "$real" "$A/nested/node_modules"; echo x > "$A/added"
+  _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ ! -d "$A" ]; assert_exit 0 $? "$(cat "$TMP/out")"; assert_eq keep "$(cat "$real/x/f")" "the packages themselves stay"
+  # A folder of its own can hold a hand edit: it stays, and the line has the command.
+  _ahead installed || { _fail setup; return; }
+  echo node_modules >> "$L/.git/info/exclude"; mkdir -p "$A/node_modules/x"; echo edited > "$A/node_modules/x/f"; echo x > "$A/added"
+  _close; _land; [ -d "$A" ]; assert_exit 0 $?; assert_file_contains "Git ignores: node_modules/" "$TMP/out"; assert_file_contains "in all). When you need none of them: git worktree remove --force $A" "$TMP/out"
+  eval "$(sed -n 's/.*\(git worktree remove --force .*\)$/cd "$L" \&\& \1/p' "$TMP/out")"; [ ! -d "$A" ]; assert_exit 0 $? "the command works"
+}
+
 test_land_keeps_a_worktree_that_holds_more() {
   local c
   local why
