@@ -17,7 +17,7 @@ _case() {   # _case — a fresh repo with a committed saved plan, and a run dir 
   printf 'root=%s\ndocs=%s\n' "$TMP/c/repo" "$TMP/c/docs" > "$TMP/c/run/scope"
 }
 _seed() { "$SEED" init "$TMP/c/repo/plans/cache.md" "$TMP/c/run" >/dev/null && cp "$TMP/c/run/round-1-draft.md" "$TMP/c/run/round-1-claude.md"; }   # as prepare does
-_save() {   # _save → RC, $TMP/c/out
+_save() {   # _save [--again <names>] → RC, $TMP/c/out
   RC=0
   local f n m=0   # every round up to the last draft has the backend record 2b writes, unless the case withholds them
   for f in "$TMP"/c/run/round-*-claude.md "$TMP"/c/run/round-*-codex.md "$TMP"/c/run/round-*-agy.md; do
@@ -26,7 +26,7 @@ _save() {   # _save → RC, $TMP/c/out
   n=1; while [ -z "${NO_FILL:-}" ] && [ "$n" -le "$m" ]; do
     [ -s "$TMP/c/run/round-$n-backend.txt" ] || printf 'claude\n' > "$TMP/c/run/round-$n-backend.txt"; n=$((n + 1))
   done
-  "$KOJI/bin/koji-plan" save "$TMP/c/run" > "$TMP/c/out" 2>&1 || RC=$?
+  "$KOJI/bin/koji-plan" save "$TMP/c/run" "$@" > "$TMP/c/out" 2>&1 || RC=$?
 }
 _plan() { cat "$TMP/c/repo/plans/cache.md"; }
 
@@ -40,6 +40,14 @@ test_a_seed_locked_unchanged_keeps_its_bytes_and_keys() {
   assert_contains "duet-note: revised from a saved plan" "$(_plan)"
   python3 -I -c 'import sys; sys.exit(0 if open(sys.argv[1],"rb").read().endswith(open(sys.argv[2],"rb").read()) else 1)' \
     "$TMP/c/repo/plans/cache.md" "$TMP/c/body.orig" && _ok || _fail "the unchanged body was rewritten"
+}
+
+test_a_built_plan_is_saved_when_it_is_said_what_to_build_again() {
+  _case; printf -- '---\nstatus: completed\nwalks: [A, B]\nwalk-A: PASS 2026-12-20\nwalk-B: PASS 2026-12-20\n---\n\n# Cache plan\n\nOriginal step.\n' > "$TMP/c/repo/plans/cache.md"; _seed
+  printf '# Cache plan\n\nRevised step.\n\nVERDICT: AGREE\n' > "$TMP/c/run/round-2-claude.md"
+  _save; assert_exit 1 "$RC"; assert_file_contains "Passed before: walk-A, walk-B" "$TMP/c/out"; assert_file_contains "save \"$TMP/c/run\" --again <names>|none" "$TMP/c/out"; assert_file_not_contains "SAVE" "$TMP/c/out"
+  assert_contains "Original step." "$(_plan)"; [ ! -e "$TMP/c/run/saved" ] && [ ! -e "$TMP/c/run/keep" ]; assert_exit 0 $? "the run goes on"
+  _save --again walk-B; assert_exit 0 "$RC" "$(cat "$TMP/c/out")"; assert_contains "Revised step." "$(_plan)"; assert_contains "walk-A: PASS 2026-12-20" "$(_plan)"; assert_contains 'walk-B: "REVISED ' "$(_plan)"; assert_contains "status: pending" "$(_plan)"
 }
 
 test_a_deadlock_saves_the_last_real_draft_not_an_empty_body() {
@@ -388,6 +396,15 @@ test_a_changed_rule_marks_a_built_plan_once() {
     _rule ask "$d/run" "$d/plan.md"; assert_exit 0 "$RC" "$out"; printf '# Plan\n\n%s. New\n\n---POINTS---\n- none\n' $i > "$(ls "$d"/run/rule.prompt.* | tail -n1 | sed 's/prompt/reply/').md"
     _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_eq 1 "$(grep -c '^duet-planned-after-build: yes$' "$d/plan.md")" "$i"
   done
+}
+
+test_a_changed_rule_asks_what_has_to_be_built_again() {
+  local d="$TMP/rule3" out; rm -rf "$d"; mkdir -p "$d/run"; echo 'Use files.' > "$d/run/owner-rule.md"
+  printf -- '---\nstatus: completed\nwalks: [A]\nwalk-A: PASS 2026-12-31\nduet-rounds: 2\n---\n\n# Plan\n\n1. Old\n<!-- gate: a blocking -->\n' > "$d/plan.md"; cp "$d/plan.md" "$d/before"
+  _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n\n1. New\n\n---POINTS---\n- none\n' > "$(ls "$d"/run/rule.prompt.* | tail -n1 | sed 's/prompt/reply/').md"
+  _rule save "$d/run" --gates-checked; assert_exit 4 "$RC" "$out"; assert_contains "save \"$d/run\" --gates-checked --again <names>|none" "$out"; cmp -s "$d/before" "$d/plan.md"; assert_exit 0 $?
+  _rule save "$d/run" --gates-checked --again walk-A; assert_exit 0 "$RC" "$out"; assert_file_contains 'walk-A: "REVISED ' "$d/plan.md"; assert_file_contains "status: pending" "$d/plan.md"
+  _rule save "$d/run" --again; assert_exit 2 "$RC" "no names"
 }
 
 _rule_plan() {   # _rule_plan <dir> — a saved plan with a blocking gate and a review history

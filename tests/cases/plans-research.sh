@@ -465,6 +465,10 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   assert_eq "o-blank.md o-broken.md o-checked.md o-cleared.md o-cut.md o-dash.md o-inline.md o-named.md o-new.md o-null.md o-open.md o-opened.md o-passing.md o-quotes.md o-reject.md o-remark.md o-review.md o-reviews.md o-revised.md o-rewalk.md o-twice.md o-unread.md o-walk.md o-wrapped.md " "$open"
   assert_eq 27 "$("$PR" --count active-plan)" "/wrap still sees all of them"; assert_eq 24 "$("$PR" --count open-plan)"
   assert_eq 7 "$("$PR" --filter open-plan | awk -F'\t' '{ print NF }' | sort -u)"
+  assert_eq "o-revised.md o-rewalk.md " "$("$PR" --filter open-plan | awk -F'\t' '$3 == "pending (revised)" { print $1 }' | sed 's,.*/,,' | tr '\n' ' ')" "a built plan with work again"
+  assert_not_contains "(revised)" "$("$PR" --filter active-plan)"
+  "$PR" --set-walk "$PLANS_DIR/o-rewalk.md" A REJECT > /dev/null; assert_file_contains planned-after "$PLANS_DIR/o-rewalk.md"
+  "$PR" --set-walk "$PLANS_DIR/o-rewalk.md" A PASS > /dev/null 2>&1; assert_file_not_contains planned-after "$PLANS_DIR/o-rewalk.md" "every walk passed again"; rm "$PLANS_DIR/o-rewalk.md"
   waiting=$("$PR" --waiting); assert_exit 0 $?
   assert_contains ".koji/plans/w-walks.md waits only for: windows — next: ask for a Windows run" "$waiting"
   assert_contains ".koji/plans/w-plain.md waits only for: try it on a real phone, read the 1,000-row export" "$waiting"

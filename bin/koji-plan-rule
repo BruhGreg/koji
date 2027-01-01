@@ -5,7 +5,7 @@
 #   koji-plan-rule ask  <run-dir> <plan>    reads <run-dir>/owner-rule.md (the owner's own
 #       words), keeps a copy of them, copies the plan (koji-plan-seed init, in <run-dir>/rule) and writes the
 #       drafter's prompt. Prints the paths of the prompt and of the reply
-#   koji-plan-rule save <run-dir> [--gates-checked]   reads the drafter's reply:
+#   koji-plan-rule save <run-dir> [--gates-checked] [--again <names>|none]   reads the drafter's reply:
 #       the whole new body, a line `---POINTS---`, then one line for each open point. Writes
 #       the plan back: the new body, a dated erratum with the rule and those lines, and the
 #       review history as it was. Prints the saved path. It refuses a rule that changed
@@ -14,13 +14,14 @@
 #
 # save exits 1 for a reply that cannot be used, 2 for a bad call or a changed rule, and
 # like koji-plan-seed writeback: 3 when the plan was edited in between (the result goes
-# beside it), 125 when the write failed.
+# beside it), 4 when a built plan changed and --again does not say what has to be built again,
+# 125 when the write failed.
 # Parse the full command before waiting. An in-place edit must not change a running script.
 {
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)" || exit 125
 die() { echo "koji-plan-rule: $1" >&2; exit "${2:-2}"; }
-usage() { die "usage: koji-plan-rule ask <run-dir> <plan> | save <run-dir> [--gates-checked]"; }
+usage() { die "usage: koji-plan-rule ask <run-dir> <plan> | save <run-dir> [--gates-checked] [--again <names>|none]"; }
 [ $# -ge 2 ] || usage
 RUN="$2"; D="$RUN/rule"
 [ -d "$RUN" ] || die "no run dir: $RUN"
@@ -61,9 +62,9 @@ TEXT
       cat "$D/seed-body.md"
     } > "$PROMPT" || exit 125
     printf 'Prompt: %s\nReply file: %s\n' "$PROMPT" "$REPLY" ;;
-  save:2|save:3)
-    CHECKED="${3:-}"
-    [ -z "$CHECKED" ] || [ "$CHECKED" = --gates-checked ] || usage
+  save:[2345])
+    shift 2; CHECKED=""; [ "${1:-}" != --gates-checked ] || { CHECKED="$1"; shift; }
+    case "$#:${1:-}" in 0:|2:--again) ;; *) usage ;; esac
     REPLY=$(cat "$D/reply.path" 2>/dev/null) && [ -s "$D/seed.path" ] || die "run ask first"
     cmp -s "$RUN/owner-rule.md" "$D/owner-rule.md" || die "owner-rule.md changed since ask. Run ask again. Nothing was written"
     "$BIN/koji-py" - "$REPLY" "$D" "$CHECKED" <<'PY' || exit $?
@@ -145,10 +146,11 @@ else:
 with open(os.path.join(d, "frontmatter"), "w", encoding="utf-8", newline="") as fh:
     fh.write("\n".join(rows) + "\n")
 PY
-    "$BIN/koji-plan-seed" writeback "$D" "$D/body.md" "$D/frontmatter"; RC=$?
+    "$BIN/koji-plan-seed" writeback "$D" "$D/body.md" "$D/frontmatter" "$@"; RC=$?
     case "$RC" in
       0) echo "Saved on the owner's rule" ;;
       3) echo "koji-plan-rule: the plan was edited after the lock. The result is beside it, the plan is untouched: stop and tell the owner, no arbiter yet" >&2 ;;
+      4) echo "You decide it, nobody is asked. Then: \"$BIN/koji-plan-rule\" save \"$RUN\"${CHECKED:+ $CHECKED} --again <names>|none" >&2 ;;
     esac
     exit "$RC" ;;
   *) usage ;;

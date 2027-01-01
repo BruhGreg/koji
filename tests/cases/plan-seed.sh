@@ -86,17 +86,57 @@ test_a_built_plan_that_was_planned_again_is_work_again() {
     assert_eq "$want" "$(grep -c '^duet-planned-after-build: yes$' "$p")" "$key $body"
   done <<'T'
 implemented=2026-12-31 new 1
-walk-A="PASS new 1
-walk-A=PASS-WITH-NOTES same 1
+walk-A=PASS-WITH-NOTES same 0
 walk-A="REJECT new 0
 walk-A=PASS-WITH-NOTES-PRELIMINARY new 0
 implemented= new 0
 implemented="" new 0
 implemented=null new 0
 implemented-by=me new 0
-implemented=2026-12-31 same 1
+implemented=2026-12-31 same 0
 none new 0
 T
+}
+
+_built() {   # _built <body change, sed> <front matter line>... — a built plan whose body a run changed
+  local change="$1"; shift; _repo; _fm
+  { echo ---; printf '%s\n' "$@"; printf -- '---\n\n# Cache\n\n## Store\n\nFiles.\n\n## Clean up\n\n```\n# a comment\n```\n\nDaily.\n'; } > "$TMP/repo/plans/cache.md"
+  "$SEED" init "$TMP/repo/plans/cache.md" "$TMP/run" > /dev/null; sed "$change" "$TMP/run/seed-body.md" > "$TMP/run/body"; cp "$TMP/repo/plans/cache.md" "$TMP/before"
+}
+_write() { RC=0; OUT=$("$SEED" writeback "$TMP/run" "$TMP/run/body" "$TMP/run/fm" "$@" 2>&1) || RC=$?; }
+
+test_a_built_plan_that_is_revised_says_what_to_build_again() {
+  local p="$TMP/repo/plans/cache.md" today; today=$(date +%Y-%m-%d)
+  _built 's/Files/One table/' "status: completed # all done" "walks: [A, B]" "walk-A: \"PASS after 1 \\\"fix\\\" 2026-12-20\"" "walk-B: PASS 2026-12-21" "pending-checks: [phone, tablet]" "check-phone: 'PASS 2026-12-22, Ana''s'" "check-tablet: \"PASS 2026-12-22\""
+  _write; assert_exit 4 "$RC"; cmp -s "$TMP/before" "$p"; assert_exit 0 $? "nothing is written yet"
+  assert_contains "- changed: Store" "$OUT"; assert_not_contains "Clean up" "$OUT"; assert_contains "Passed before: walk-A, walk-B, check-phone, check-tablet" "$OUT"
+  _write --again walk-C; assert_exit 4 "$RC"; assert_contains "walk-C did not pass before" "$OUT"; cmp -s "$TMP/before" "$p"; assert_exit 0 $?
+  _write --again walk-A,check-phone; assert_exit 0 "$RC" "$OUT"
+  assert_file_contains "walk-A: \"REVISED $today, was: PASS after 1 \\\"fix\\\" 2026-12-20\"" "$p"; assert_file_contains "walk-B: PASS 2026-12-21" "$p"
+  assert_file_contains "check-phone: \"REVISED $today, was: PASS 2026-12-22, Ana's\"" "$p"; assert_file_contains 'check-tablet: "PASS 2026-12-22"' "$p"
+  assert_file_contains "status: pending" "$p"; assert_file_not_contains "completed" "$p"; assert_file_contains "duet-planned-after-build: yes" "$p"
+  assert_file_contains "## Erratum — $today, revised after it was built" "$p"; assert_file_contains "To build or to check again: walk-A, check-phone." "$p"
+  # Revised once more before it was built again: the mark stays, and only what still has its PASS is asked for.
+  rm -rf "$TMP/run"; mkdir "$TMP/run"; _fm; "$SEED" init "$p" "$TMP/run" > /dev/null; sed 's/Daily/Weekly/' "$TMP/run/seed-body.md" > "$TMP/run/body"
+  _write; assert_exit 4 "$RC"; assert_contains "Passed before: walk-B, check-tablet" "$OUT"; assert_not_contains "Erratum" "$OUT" "koji's own section is no change of the plan"
+  _write --again none; assert_exit 0 "$RC" "$OUT"; assert_file_contains "walk-B: PASS 2026-12-21" "$p"; assert_eq 1 "$(grep -c '^duet-planned-after-build: yes$' "$p")"; assert_eq 2 "$(grep -c '^## Erratum' "$p")"
+}
+
+test_a_revision_that_touches_nothing_built_reopens_nothing() {
+  local p="$TMP/repo/plans/cache.md"
+  _built 's/Daily/Each day/' "status: completed" "walks: [A]" "walk-A: PASS 2026-12-20"; _write --again none
+  assert_exit 0 "$RC" "$OUT"; assert_file_contains "status: completed" "$p"; assert_file_not_contains planned-after "$p"; assert_file_contains "walk-A: PASS 2026-12-20" "$p"; assert_file_contains "To build or to check again: nothing that passed before." "$p"
+  # The same text, with other blanks at the end of its lines: nothing at all.
+  _built 's/$/  /' "status: completed" "walks: [A]" "walk-A: PASS 2026-12-20"; _write; assert_exit 0 "$RC" "$OUT"; assert_file_contains "status: completed" "$p"; assert_file_not_contains Erratum "$p"
+  _built 's/x/x/' "status: pending" "implemented: 2026-12-20" "duet-planned-after-build: yes"; _write; assert_exit 0 "$RC"; assert_file_contains "duet-planned-after-build: yes" "$p" "an older revision is still to be built"; assert_file_not_contains Erratum "$p"
+}
+
+test_a_plan_without_walks_is_built_again_as_a_whole() {
+  local p="$TMP/repo/plans/cache.md"
+  _built '/^## Clean up/,$d' "status: completed" "implemented: 2026-12-20" "final-review: PASS"; _write; assert_exit 0 "$RC" "one thing can be built again: no question"
+  assert_file_contains "status: pending" "$p"; assert_file_contains "- gone: Clean up" "$p"; assert_file_contains "To build or to check again: the changed sections." "$p"; assert_file_contains "duet-planned-after-build: yes" "$p"
+  _built 's/Files/Rows/' "status: completed" "implemented: 2026-12-20" "final-review: PASS" "pending-checks: [phone]" "check-phone: PASS"; _write; assert_exit 4 "$RC"; assert_contains "check-phone, plan (plan: the build itself)" "$OUT"
+  _write --again check-phone; assert_exit 0 "$RC"; assert_file_contains "status: pending" "$p"; assert_file_not_contains planned-after "$p" "only a check is open: the plan waits for it"
 }
 
 test_writeback_without_seed_front_matter_writes_the_run_s() {

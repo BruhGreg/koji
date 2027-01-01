@@ -680,10 +680,11 @@ WHERE=""
 if [ "$SEEDED" = 1 ]; then
   # In place, through the helper: the saved plan keeps its own front-matter keys (status, owner, …)
   # and gets this run's duet-* lines. A plan that was edited during the run is never overwritten.
-  OUT=$("$KB"/koji-plan-seed writeback "$RUN_DIR" "$BODY_FILE" "$FM"); RC=$?
+  OUT=$("$KB"/koji-plan-seed writeback "$RUN_DIR" "$BODY_FILE" "$FM" "$@"); RC=$?
   case "$RC" in
     0) WHERE=" (revised in place)" ;;
     3) WHERE=" (⚠ the plan changed during this run — this is the result, saved beside it; the plan is untouched)" ;;
+    4) echo "You decide it, nobody is asked. Then: \"$KB/koji-plan\" save \"$RUN_DIR\" --again <names>|none"; exit 1 ;;
     *) _save_failed "could not write the plan" ;;
   esac
 else
@@ -728,7 +729,7 @@ step_finish() {
 STEP="${1:-}"; [ "$#" = 0 ] || shift
 case "$STEP:$#:${2:-}" in
   start:*) step_start "$@"; exit $? ;;
-  draft:1:|prepare:1:|call:2:*|reply:1:|reply:3:--failed|check:1:|retry:1:|advance:1:|advance:2:--more|topic:3:--add|unattended:1:|save:1:|finish:1:) ;;
+  draft:1:|prepare:1:|call:2:*|reply:1:|reply:3:--failed|check:1:|retry:1:|advance:1:|advance:2:--more|topic:3:--add|unattended:1:|save:1:|save:3:--again|finish:1:) ;;
   *) usage ;;
 esac
 [ "$STEP" != topic ] || case "$3" in /*|[A-Za-z]:*) ;; *) set -- "$1" "$2" "$PWD/$3" ;; esac   # before the step goes to the project

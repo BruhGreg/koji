@@ -428,6 +428,9 @@ for ln in lines[1:]:
 PY
 }
 
+# A verdict that lets the plan go on. The last one is of koji-final after: a REJECT whose open findings were fixed and read.
+_passed() { case "$1" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*|"REJECT, fixed later in "*) ;; *) return 1 ;; esac; }
+
 # 0 when the plan lists walks and every one's `walk-<id>` value is a PASS or a
 # PASS-WITH-NOTES (koji-duet-synthesize's verdicts). A -PRELIMINARY one is not, and an
 # entry that cannot be read has none.
@@ -437,7 +440,7 @@ _walks_all_pass() {
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     any=1
-    case "$(_fm_get "$file" "walk-$id")" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
+    _passed "$(_fm_get "$file" "walk-$id")" || return 1
   done <<< "$ids"
   [ "$any" = 1 ]
 }
@@ -453,7 +456,7 @@ _waits_only() {
   else
     case "$(_fm_get "$file" implemented)" in ''|null|'~'|'#'*) return 1 ;; esac   # as koji-plan-seed reads it
     ! awk '/^---[[:space:]]*$/ && NR > 1 { exit } /^pending[[:space:]]*:/ { found = 1; exit } END { exit !found }' "$file" || return 1   # also as a list
-    case "$(_fm_get "$file" final-review)" in PASS|"PASS "*|PASS-WITH-NOTES|"PASS-WITH-NOTES "*) ;; *) return 1 ;; esac
+    _passed "$(_fm_get "$file" final-review)" || return 1
   fi
   open=$(_fm_strict_checks "$file") && [ -n "$open" ] && ! printf '%s\n' "$open" | grep -qE '^<(malformed|empty)[a-z-]*>$' && printf '%s\n' "$open"
 }
@@ -826,7 +829,9 @@ cmd_filter() {
   local record
   if [ "$1" != open-plan ]; then cmd_list | _filter_records "$1"; return; fi
   cmd_list | _filter_records active-plan | while IFS= read -r record; do
-    _waits_only "$PROJECT_ROOT/${record%%$'\t'*}" > /dev/null || printf '%s\n' "$record"
+    ! _waits_only "$PROJECT_ROOT/${record%%$'\t'*}" > /dev/null || continue
+    [ -z "$(_fm_get "$PROJECT_ROOT/${record%%$'\t'*}" duet-planned-after-build)" ] || record=$(printf '%s\n' "$record" | awk 'BEGIN { FS = OFS = "\t" } { $3 = $3 " (revised)"; print }')
+    printf '%s\n' "$record"
   done
 }
 
@@ -934,6 +939,7 @@ cmd_set_walk() {
   local status new open_checks="" chk_rc=0
   status=$(_fm_get "$abs" status)
   if _walks_all_pass "$abs"; then
+    _fm_drop "$abs" duet-planned-after-build   # what a revision reopened is built again
     open_checks="$(_fm_strict_checks "$abs")" || chk_rc=$?
     if [ "$chk_rc" -eq 0 ] && [ -z "$open_checks" ]; then
       new=completed
@@ -951,6 +957,25 @@ cmd_set_walk() {
     cmd_set_status "$abs" "$new" >/dev/null || return $?
   fi
   printf 'set %s walk-%s=%s status=%s\n' "${abs#"$PROJECT_ROOT/"}" "$id" "$val" "${new:-$(_default_status plan)}"
+}
+
+# --fixed-later <plan> <walk or ""> <verdict>: koji-final after has the commits that fix what a rejected run left open.
+cmd_fixed_later() {
+  local result abs key=final-review old rc=0
+  result=$(_resolve_kind "$1") || { printf 'ERROR: no plan %s\n' "$1" >&2; return 1; }
+  abs="${result#* }"; [ -z "$2" ] || key="walk-$2"
+  old=$(_fm_get "$abs" "$key")
+  case "$old" in
+    "REJECT, fixed later in "*) printf 'ERROR: %s has it already: %s: %s\n' "$1" "$key" "$old" >&2; return 2 ;;
+    REJECT*) ;;
+    *) printf 'ERROR: %s does not say that this run ended as REJECT (%s: %s). Nothing was written\n' "$1" "$key" "${old:-not there}" >&2; return 2 ;;
+  esac
+  if [ -n "$2" ]; then cmd_set_walk "$abs" "$2" "$3"; return; fi
+  _fm_put "$abs" final-review "$(_fm_quote "$3")"
+  _fm_put "$abs" implemented "$(date +%Y-%m-%d)"
+  # Open checks keep the status: then the plan waits for them, and only for them.
+  cmd_set_status "$abs" completed --built || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 2 ]
 }
 
 # --clear-check <path> <id>: mark a pending check cleared via `check-<id>: "PASS <date>"`.
@@ -1118,6 +1143,10 @@ case "${1:-}" in
     [ $# -ge 4 ] || { echo "ERROR: --set-walk requires <path> <walk-id> <outcome>" >&2; exit 1; }
     cmd_set_walk "$2" "$3" "$4"
     ;;
+  --fixed-later)
+    [ $# -eq 4 ] || { echo "ERROR: --fixed-later requires <path> <walk-id or ''> <verdict>" >&2; exit 1; }
+    cmd_fixed_later "$2" "$3" "$4"
+    ;;
   --pending-checks)
     [ $# -ge 2 ] || { echo "ERROR: --pending-checks requires a path" >&2; exit 1; }
     [ -f "$2" ] || { printf 'ERROR: file not found: %s\n' "$2" >&2; exit 1; }
@@ -1165,6 +1194,7 @@ Usage:
   koji-plans-research --set-next-step <path> "<one-line text>"
   koji-plans-research --walks <path>
   koji-plans-research --set-walk <path> <walk-id> "<outcome>"
+  koji-plans-research --fixed-later <path> <walk-id or ""> "<verdict>"   (koji-final after calls it)
   koji-plans-research --filter <name>
   koji-plans-research --count <name>
   koji-plans-research --check-bases
