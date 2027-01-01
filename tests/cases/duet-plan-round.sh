@@ -17,7 +17,7 @@ a=\$(cat "$TMP/answer-\$who" 2>/dev/null || echo AGREE)
 case "\$a" in QUOTA|ERROR|TIMEOUT|REFUSED|BROKEN) echo "none - — \$a" > "\$4" ;; *) echo "\$p high — ok" > "\$4" ;; esac
 case "\$a" in
   QUOTA) echo "Error: you hit your usage limit" >&2; exit 1 ;; ERROR) echo boom >&2; exit 1 ;;
-  TIMEOUT) exit 124 ;; REFUSED) exit 78 ;; BROKEN) exit 79 ;; EMPTY) echo "a critique with no vote" ;; BLANK) echo ;;
+  TIMEOUT) exit 124 ;; REFUSED) exit 78 ;; BROKEN) exit 79 ;; EMPTY) echo "a critique with no vote" | tee "\$4.1.\$p.out"; echo 0 > "\$4.1.\$p.exit" ;; BLANK) echo ;;
   *) printf '%s view.\n\nVERDICT: %s\n' "\$who" "\$a" ;;
 esac
 SH
@@ -251,11 +251,27 @@ test_a_lead_reply_without_a_vote_is_asked_for_once() {
   _lead 1 AGREE; assert_contains "lead: OK" "$OUT"
 }
 
+test_the_words_of_a_critic_without_a_vote_are_kept_under_its_own_name() {
+  local plan; _new codex pair; _step prepare; _ans second EMPTY; _send main second; _step check; _step check; assert_contains "CONSENSUS REACHED" "$OUT"
+  assert_eq AGREE "$("$KOJI/bin/koji-duet-verdict" "$R/round-1-critique.md")" "the words decide nothing"
+  assert_eq 1 "$(grep -c '^> a critique with no vote$' "$R/round-1-critique.md")" "once, also when the check runs again"
+  _step save; assert_exit 0 "$RC" "$OUT"; plan=$(cat "$R/saved")
+  assert_file_contains "- outside voice codex: gave no verdict, see below" "$plan"; assert_file_contains "### Open critique: outside voice codex" "$plan"; assert_file_contains "> a critique with no vote" "$plan"
+  _new claude; _step prepare; echo "step 2 drops a table" > "$R/round-1-lead.out"; _step reply; echo "and step 3 too" > "$R/round-1-lead.out"; _step reply; _step check
+  assert_eq DISAGREE "$("$KOJI/bin/koji-duet-verdict" "$R/round-1-critique.md")"
+  assert_file_contains "> step 2 drops a table" "$R/round-1-critique.md"; assert_file_contains "> and step 3 too" "$R/round-1-critique.md"
+  _new claude; _step prepare; echo "step 2 drops a table" > "$R/round-1-lead.out"; _step reply; _lead 1 AGREE; _step check
+  assert_file_not_contains "drops a table" "$R/round-1-critique.md" "the second try voted"
+  _new codex; _step prepare; _ans main EMPTY; _send main; _step check; assert_eq 1 "$(grep -c 'a critique with no vote' "$R/round-1-critique.md")" "the critique that stands there already is not repeated"
+}
+
 test_a_quoted_vote_is_no_vote_of_the_lead_critic() {
   _new claude; _step prepare; printf 'The draft ends with:\n\n> VERDICT: AGREE\n\nBut step 2 deletes the table first.\n' > "$R/round-1-lead.out"; _step reply
   assert_contains "make the same call once more" "$OUT"; [ ! -e "$R/round-1-lead.md" ]; assert_exit 0 $?
   _new claude; _step prepare; printf 'We cannot approve. The draft incorrectly says:\n\n> VERDICT: AGREE\n' > "$R/round-1-lead.out"; _step reply; assert_contains "make the same call once more" "$OUT" "a quote at the end"
   printf 'It says `VERDICT: AGREE`.\n\n```\nVERDICT: DISAGREE: step 2\n```\n\n' > "$R/round-1-lead.out"; _step reply; assert_contains "lead: OK" "$OUT"
+  _step check; assert_contains "No consensus" "$OUT"
+  _new both; _step prepare; _send main; printf 'VERDICT: DISAGREE: step 2\n\n> VERDICT: AGREE\n' > "$R/round-1-lead.out"; _step reply; assert_contains "lead: OK" "$OUT" "a quote below the vote"
   _step check; assert_contains "No consensus" "$OUT"
 }
 

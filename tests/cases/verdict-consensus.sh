@@ -25,7 +25,6 @@ test_markdown_forms_are_read() {
   assert_eq AGREE "$(_v '**VERDICT:** AGREE')" "bold label"
   assert_eq DISAGREE "$(_v 'VERDICT: **DISAGREE**: the plan skips X')" "bold token, then a reason"
   assert_eq PARTIAL "$(_v '**VERDICT: PARTIAL**: needs two fixes')" "a reason after the bold close"
-  assert_eq AGREE "$(_v '> VERDICT: AGREE')" "quoted"
   assert_eq AGREE "$(_v '- **VERDICT:** AGREE.')" "list item, trailing period"
   assert_eq AGREE "$(_v '## VERDICT: AGREE')" "heading"
 }
@@ -36,6 +35,43 @@ test_only_exact_tokens_count() {
   assert_eq UNKNOWN "$(_v 'VERDICT:')" "an empty vote"
   assert_eq UNKNOWN "$(_v 'The verdict is AGREE')" "no VERDICT: label"
   assert_eq UNKNOWN "$(_v 'Final VERDICT: AGREE')" "the label must open the line"
+}
+
+test_a_quoted_line_is_no_vote() {
+  assert_eq UNKNOWN "$(_v '> VERDICT: AGREE')" "only a quote"
+  assert_eq DISAGREE "$(_v "$(printf 'VERDICT: DISAGREE: drops data\n\nThe other critic wrote:\n\n> VERDICT: AGREE')")" "a quote after the vote"
+  _consensus 'VERDICT: AGREE' "$(printf 'VERDICT: DISAGREE\n\n> VERDICT: AGREE')"; assert_exit 1 "$RC" "a quoted AGREE never locks"
+}
+
+test_windows_line_ends_and_a_reason_without_a_mark() {
+  assert_eq AGREE "$(_v "$(printf 'fine\r\n\r\nVERDICT: AGREE\r')")" "CRLF"
+  assert_eq DISAGREE "$(_v 'VERDICT: DISAGREE with the lock order')"; assert_eq PARTIAL "$(_v 'VERDICT: PARTIAL because step 2 waits')"
+  assert_eq UNKNOWN "$(_v 'VERDICT: AGREE with the lock order')" "AGREE stays strict: it can lock"
+  assert_eq UNKNOWN "$(_v 'VERDICT: PARTIALLY')"; assert_eq UNKNOWN "$(_v 'VERDICT: DISAGREEMENT remains')"
+}
+
+test_both_readers_of_a_vote_say_the_same() {   # koji-duet-verdict, and koji-loop notes for the open notes of a plan
+  local line want said r="$TMP/both"; mkdir -p "$r"; echo codex > "$r/lead"
+  while IFS='|' read -r line want; do
+    printf 'words.\n\n%b\n' "$line" > "$r/round-3-critique.md"; printf '# Plan\n' > "$r/body"
+    assert_eq "$want" "$("$VERDICT" "$r/round-3-critique.md")" "$line"
+    said=$("$KOJI/bin/koji-loop" notes "$r" 3 "$r/body")$(cat "$r/body")
+    case "$want" in
+      AGREE) assert_contains "agreed and left notes" "$said" "$line" ;;
+      UNKNOWN) assert_contains "gave no verdict, see below" "$said" "$line" ;;
+      *) assert_contains "- reviewer: " "$said" "$line"; assert_not_contains "no verdict" "$said" "$line" ;;
+    esac
+  done <<'T'
+VERDICT: AGREE|AGREE
+VERDICT: AGREE\r|AGREE
+**VERDICT: AGREE** (nits)|AGREE
+VERDICT: AGREE with the order|UNKNOWN
+VERDICT: DISAGREE with the order|DISAGREE
+VERDICT: DISAGREE\n\n> VERDICT: AGREE|DISAGREE
+> VERDICT: AGREE|UNKNOWN
+VERDICT: PARTIAL because it waits\r|PARTIAL
+VERDICT: PARTIALLY|UNKNOWN
+T
 }
 
 test_the_last_verdict_line_wins() {

@@ -17,27 +17,31 @@ set -euo pipefail
 FILE="${1:?Usage: koji-duet-verdict <file>}"
 
 # grep isolates VERDICT lines (any case), allowing markdown before the word and
-# around the colon — `**VERDICT: AGREE**`, `> VERDICT:`, `- **VERDICT:** AGREE`,
-# and inline code (`VERDICT: AGREE` in backticks, the form the prompt templates
-# show) — because reviewers decorate the line and an unread vote costs a call.
+# around the colon — `**VERDICT: AGREE**`, `- **VERDICT:** AGREE`, and inline code
+# (`VERDICT: AGREE` in backticks, the form the prompt templates show) — because
+# reviewers decorate the line and an unread vote costs a call. A line behind `>` is a
+# quote of somebody else, never this reply's own vote.
 # Strip everything up to the first colon (portable; grep already case-folded),
 # then leading emphasis, take the first token, uppercase it, cut a trailing
 # ":reason" BEFORE stripping trailing emphasis (`PARTIAL**: x` → `PARTIAL`).
 # Exact tokens only: `AGREEMENT IS NOT POSSIBLE` is not AGREE. Anything but
 # AGREE / PARTIAL / DISAGREE — or no verdict line — is UNKNOWN.
+# koji-loop (split, notes), koji-plan and koji-plan-rule find the line with this same pattern.
 REST=$(
-  grep -iE '^[[:space:]*_>#`-]*VERDICT[[:space:]*_`]*:' "$FILE" 2>/dev/null \
+  { tr -d '\r' < "$FILE"; } 2>/dev/null \
+    | grep -iE '^[[:space:]*_#`-]*VERDICT[[:space:]*_`]*:' \
     | tail -1 \
     | sed -E 's/^[^:]*:[[:space:]*_`]*//' \
     || true
 )
-# The token is a vote only when nothing but closing decoration or a REASON
-# follows it: `PARTIAL: needs X`, `DISAGREE — skips X`, `AGREE (nits)`.
-# `AGREE is not possible until X` and `**VERDICT: AGREE** would be my vote`
-# are prose about a vote — UNKNOWN, so they can never auto-lock a plan.
+# AGREE is a vote only when nothing but closing decoration or a REASON follows it:
+# `AGREE (nits)`. `AGREE is not possible until X` and `**VERDICT: AGREE** would be my
+# vote` are prose about a vote — UNKNOWN, so they can never auto-lock a plan.
+# PARTIAL and DISAGREE hold a plan open, so any words after them are the reason:
+# `PARTIAL: needs X`, `DISAGREE with the lock order`.
 verdict=UNKNOWN
-if printf '%s\n' "$REST" | grep -qiE '^(AGREE|PARTIAL|DISAGREE)[*_`~.,;!]*[[:space:]]*($|:|\(|—|–|-([[:space:]]|$))'; then
-  verdict=$(printf '%s' "$REST" | awk '{print toupper($1)}' | sed -E 's/(:|\(|—|–).*$//; s/[*_`~.,;!-]+$//')
+if printf '%s\n' "$REST" | grep -qiE '^(AGREE[*_`~.,;!]*[[:space:]]*($|:|\(|—|–|-([[:space:]]|$))|(PARTIAL|DISAGREE)([^[:alnum:]]|$))'; then
+  verdict=$(printf '%s' "$REST" | sed -E 's/^([[:alpha:]]+).*$/\1/' | tr '[:lower:]' '[:upper:]')
 fi
 case "$verdict" in
   AGREE|PARTIAL|DISAGREE) printf '%s\n' "$verdict" ;;

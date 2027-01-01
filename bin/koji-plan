@@ -59,8 +59,8 @@ sys.exit(topic.strip() not in prompt)' "$RUN_DIR/topic.txt" "$P" || return 0
   done
   return 1
 }
-# The lead critic's vote is its last line. An earlier VERDICT line, or one behind `>`, may be a quote of the draft.
-_vote() { grep -vE '^[[:space:]]*(```|~~~)?[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | grep -v '^[[:space:]]*>' | _verdict /dev/stdin; }
+# The lead critic's vote is its last line, quotes aside. An earlier VERDICT line may be an example in the draft.
+_vote() { grep -vE '^[[:space:]]*((```|~~~)?[[:space:]]*$|>)' "$1" 2>/dev/null | tail -n 1 | _verdict /dev/stdin; }
 
 step_start() {
 case "$#" in 1|2) ;; *) usage ;; esac
@@ -169,7 +169,26 @@ _settled() {
   for M in "$1.fresh" "$1".wake.*; do [ ! -e "$M" ] || return 1; done
 }
 _put() { cp "$1" "$2.tmp" && mv "$2.tmp" "$2" || exit 1; }   # a file whole, or not at all
-_disagree() { _mark "$SLOT" "VERDICT: DISAGREE: $1"; }       # koji's own vote: this round cannot lock
+# The slot: the critique that decides, then the words of each critic of the round that gave no vote. They
+# decide nothing, and stand behind `>`, where no vote is read: the next drafter and save find them there.
+_fill() {   # _fill <file> [<the reply in it, when koji added its own vote>]
+  { cat "$1" && _words "${2:-$1}"; } > "$SLOT.tmp" && mv "$SLOT.tmp" "$SLOT" || exit 1
+}
+_words() {   # _words <the reply that decides>
+  local F WHO LAST=""
+  for F in "$SLOT".provider.[0-9]*.out "$S2".provider.[0-9]*.out "$C.first" "$C.out"; do
+    _text "$F" && ! cmp -s "$F" "$1" && { [ -z "$LAST" ] || ! cmp -s "$F" "$LAST"; } || continue
+    case "$F" in
+      "$C".*) [ -e "$C.failed" ] && case "$F:$(cat "$F.exit" 2>/dev/null)" in *.first:*|*:|*:0) ;; *) false ;; esac || continue
+        WHO="The $LEAD_CLI critic" ;;
+      *) [ "$(cat "${F%.out}.exit" 2>/dev/null)" = 0 ] && [ "$(_verdict "$F")" = UNKNOWN ] || continue
+        WHO="${F%.out}"; WHO="The outside voice ${WHO##*.}" ;;
+    esac
+    printf '\n\n%s gave no verdict. Its words:\n\n' "$WHO"; sed 's/^/> /' "$F"; LAST="$F"
+  done
+  return 0
+}
+_disagree() { _mark "$SLOT.voted" "VERDICT: DISAGREE: $1"; _fill "$SLOT.voted"; }   # koji's own vote: this round cannot lock
 _own() { echo "$RUN_DIR/round-$ROUND-$LEAD_CLI-critique.md"; }
 
 # Before each call of the outside voice: an older result of this round no longer counts, and in
@@ -319,7 +338,7 @@ _call_lead() {
       ! _by_agent || { _release; _out new; return; }
     elif [ "$(_vote "$C.out")" != UNKNOWN ]; then _lead_put; break
     elif [ -e "$C.asked" ]; then _lead_failed "no VERDICT line after a retry"; break
-    else rm "$C.out.exit"; : > "$C.asked"; fi
+    else rm "$C.out.exit"; mv "$C.out" "$C.first" && : > "$C.asked" || exit 1; fi
   done
   _lead_done
 }
@@ -366,32 +385,32 @@ _settle() {
   esac
   case "$B:$STATE" in
     # The lock gate is final: never a substitute, and no lock without its verdict.
-    *+lock-gate:OK) _put "$SLOT.raw" "$SLOT" ;;
+    *+lock-gate:OK) _fill "$SLOT.raw" ;;
     *+lock-gate:EMPTY)   # its words stay for the drafter and for Open notes, under koji's own vote
-      { cat "$SLOT.raw"; printf '\n\nVERDICT: DISAGREE: the outside voice returned no VERDICT at the lock gate\n'; } > "$SLOT.voted" && _put "$SLOT.voted" "$SLOT" ;;
+      { cat "$SLOT.raw"; printf '\n\nVERDICT: DISAGREE: the outside voice returned no VERDICT at the lock gate\n'; } > "$SLOT.voted" && _fill "$SLOT.voted" "$SLOT.raw" ;;
     *+lock-gate:QUOTA) _gate_quota ;;
     *+lock-gate:*) _disagree "outside voice $STATE at the lock gate" ;;
     # A step stopped after it wrote one of these records: only the slot is left to do.
-    both:codex-unavailable:*) _put "$C.md" "$SLOT" ;;
-    both:claude-unavailable:*) _put "$SLOT.raw" "$SLOT" ;;
+    both:codex-unavailable:*) _fill "$C.md" ;;
+    both:claude-unavailable:*) _fill "$SLOT.raw" ;;
     both:unavailable:*) _no_reviewer ;;
-    codex:OK) _put "$SLOT.raw" "$SLOT" ;;
+    codex:OK) _fill "$SLOT.raw" ;;
     codex:EMPTY)   # its verdict reads UNKNOWN: no consensus; the text stays for the drafter
       echo "WARN: the outside voice's critique has no VERDICT line — it cannot lock this round"
-      if _text "$SLOT.raw"; then _put "$SLOT.raw" "$SLOT"; else _disagree "the outside voice's reply was empty"; fi ;;
+      if _text "$SLOT.raw"; then _fill "$SLOT.raw"; else _disagree "the outside voice's reply was empty"; fi ;;
     codex:*)   # not final: no wait. The next round tries the whole order again.
       echo "⚠ outside voice $STATE — round $ROUND reviewed by a fresh-context $LEAD_CLI reviewer"
       if [ "$STATE" = QUOTA ]; then _mark "$REC" codex-quota-substituted; else _mark "$REC" codex-error-substituted; fi
       _out new; exit 0 ;;
     claude:*|codex-*-substituted:*)
       [ -s "$C.md" ] || { _no_reviewer; return; }
-      _put "$C.md" "$SLOT" ;;
+      _fill "$C.md" ;;
     both:*)
       if [ -s "$C.md" ]; then
         _put "$C.md" "$(_own)"
-        if [ "$STATE" = OK ]; then _put "$SLOT.raw" "$SLOT"
-        else echo "⚠ outside voice $STATE — round $ROUND goes on with the $LEAD_CLI critique"; _mark "$REC" both:codex-unavailable; _put "$C.md" "$SLOT"; fi
-      elif [ "$STATE" = OK ]; then _mark "$REC" both:claude-unavailable; _put "$SLOT.raw" "$SLOT"
+        if [ "$STATE" = OK ]; then _fill "$SLOT.raw"
+        else echo "⚠ outside voice $STATE — round $ROUND goes on with the $LEAD_CLI critique"; _mark "$REC" both:codex-unavailable; _fill "$C.md"; fi
+      elif [ "$STATE" = OK ]; then _mark "$REC" both:claude-unavailable; _fill "$SLOT.raw"
       else _mark "$REC" both:unavailable; _no_reviewer; fi ;;
     *) echo "ERROR: unknown reviewer record '$B' in $REC" >&2; exit 1 ;;
   esac
@@ -586,11 +605,13 @@ if [ "$SEEDED" = 1 ] && [ "$ROUND" = 1 ]; then
   # Locked unchanged: the saved plan's own bytes, never a cleaned copy.
   cp "$RUN_DIR/seed-body.md" "$BODY_FILE" || _save_failed "could not copy the saved plan's body"
 else
-  # Strip trailing VERDICT lines, in every shape that koji-duet-verdict reads.
+  # The drafter's own vote goes, in every shape that koji-duet-verdict reads. A line above it is an example of the plan.
   "$KB"/koji-py -c 'import re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().rstrip("\n").splitlines()
-while lines and (not lines[-1].strip() or re.match(r"^[\s*_>#`-]*VERDICT[\s*_`]*:", lines[-1], re.I)):
-    lines.pop()
+blank = lambda: lines and not lines[-1].strip()
+while blank(): lines.pop()
+if lines and re.match(r"^[\s*_#`-]*VERDICT[\s*_`]*:", lines[-1], re.I): lines.pop()
+while blank(): lines.pop()
 body = "\n".join(lines).strip("\n")
 sys.stdout.write("\n" + body + "\n" if body.strip() else "")' "$RUN_DIR/round-$ROUND-$LEAD_CLI.md" > "$BODY_FILE" 2>/dev/null || : > "$BODY_FILE"
 fi
