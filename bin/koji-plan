@@ -182,6 +182,7 @@ _words() {   # _words <the reply that decides>
       "$C".*) [ -e "$C.failed" ] && case "$F:$(cat "$F.exit" 2>/dev/null)" in *.first:*|*:|*:0) ;; *) false ;; esac || continue
         WHO="The $LEAD_CLI critic" ;;
       *) [ "$(cat "${F%.out}.exit" 2>/dev/null)" = 0 ] && [ "$(_verdict "$F")" = UNKNOWN ] || continue
+        [ "$(wc -c < "$F")" -ge 600 ] || [ "$("$KB"/koji-codex-classify "$F" /dev/null "${F%.out}.exit" --prose 2>/dev/null)" != QUOTA ] || continue   # a refusal is no critique
         WHO="${F%.out}"; WHO="The outside voice ${WHO##*.}" ;;
     esac
     printf '\n\n%s gave no verdict. Its words:\n\n' "$WHO"; sed 's/^/> /' "$F"; LAST="$F"
@@ -618,6 +619,7 @@ fi
 _text "$BODY_FILE" || _save_failed "no plan body to save"   # least of all over a saved plan
 # The PARTIAL and DISAGREE points of the saved draft's round, each open critique quoted whole:
 # finish deletes the run folder.
+cp "$BODY_FILE" "$BODY_FILE.plan" || _save_failed "could not copy the plan body"   # the notes are no change of the plan
 AGREED=$("$KB"/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE") || _save_failed "could not add the open notes"
 
 DUET_SETUP=$(head -n1 "$RUN_DIR/duet-setup" 2>/dev/null)

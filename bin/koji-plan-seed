@@ -25,6 +25,8 @@
 # writeback  Writes the agreed plan back in place: the seed's front matter with
 #            every `duet-*` key replaced by the run's (or, when the seed had none,
 #            the run's whole front matter), then <body-file>, byte for byte.
+#            A file <body-file>.plan beside it is the body before koji added the open notes of this
+#            save: then that one is compared with the saved plan.
 #            <frontmatter-file> holds the `key: value` lines /duet-plan's Step 3
 #            builds. Kept lines keep their own line endings. Atomic: a temp file
 #            in the plan's directory, given the plan's mode, then renamed over it.
@@ -122,34 +124,39 @@ def top_key(text):
         return None
     return text.split(":", 1)[0].strip().strip("\"'")
 def sections(data):
-    """{heading, and its number when it is not the first of its name: its text}, up to the review history that
-    koji writes below the plan (as in koji-plan-rule). A heading in a fence is none."""
-    found, name, fence = {}, "the text above the first heading", None
+    """{heading, and its number when it is not the first of its name: its text}, without the errata of revised().
+    A heading in a fence is none."""
+    found, name, fence, ours = {}, "the text above the first heading", None, False
     for line in data.decode("utf-8", "replace").strip().splitlines():
         mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
         if mark and (fence is None or mark.group(1).startswith(fence)):
             fence = mark.group(1) if fence is None else None
-        elif fence is None and re.match(r"## (?:Open notes\s*$|Arbiter ruling — |Erratum — )", line):
-            break
+        elif fence is None and re.match(r"## Erratum — .*, revised after it was built\s*$", line):
+            ours, name = True, "the text below the erratum"
+            continue
         elif fence is None and re.match(r"#{1,6}\s", line):
             first = name = line.strip("# \t").replace("<!--", "<\\!--")
             n = 2
             while name in found:
                 name, n = "%s (%d)" % (first, n), n + 1
+            ours = False
+        if ours:
+            ours = not line.startswith("To build or to check again: ")   # its last line
+            continue
         found.setdefault(name, []).append(line.rstrip())
     return {k: "\n".join(v).strip() for k, v in found.items() if "".join(v).strip()}
 def revised(seed_fm):
     """A plan that was built and comes back with another text: (what has work again, the erratum), or None."""
     passed = re.findall(r"""^((?:walk|check)-[\w-]+)[ \t]*:[ \t]*["']?(?:PASS(?:-WITH-NOTES)?(?![\w-])|REJECT, fixed later in )""", seed_fm, re.M)
     built = re.search(r"""^implemented[ \t]*:(?![ \t]*(""|''|null|~)?[ \t\r]*(#|$))""", seed_fm, re.M)
-    was, now = sections(read(os.path.join(run, "seed-body.md"))), sections(body)
+    was, now = sections(read(os.path.join(run, "seed-body.md"))), sections(read(body_f + ".plan") if os.path.exists(body_f + ".plan") else body)
     if list(was.items()) == list(now.items()):
         return None
     # A run that ended as REJECT read the earlier text: no later fix of its findings can close the new one (koji-final after).
     void = re.findall(r"""^(walk-[\w-]+|final-review)[ \t]*:[ \t]*["']?REJECT(?!, fixed later in )""", seed_fm, re.M)
     if not (built or any(k.startswith("walk-") for k in passed) or re.search(r"^%s[ \t]*:" % REPLANNED, seed_fm, re.M)):
         return [], void, ""
-    if built and not re.search(r"^walk-", seed_fm, re.M):
+    if built and not re.search(r"^walks[ \t]*:(?![ \t]*\[\s*\])", seed_fm, re.M):
         passed.append("plan")
     diff = ["%s: %s" % (word, k) for word, names in (("changed", [k for k in now if k in was and was[k] != now[k]]),
             ("new", [k for k in now if k not in was]), ("gone", [k for k in was if k not in now])) for k in names]
@@ -196,12 +203,13 @@ if os.path.exists(seed_fm_p):
     redo = revised(seed_fm.decode("utf-8", "replace"))
     if redo:
         for i, line in enumerate(kept):
-            key, _, was = line.decode("utf-8", "replace").rstrip("\r\n").partition(":")
-            if key.strip() != "plan" and key.strip() in redo[0] + redo[1]:
+            _, _, was = line.decode("utf-8", "replace").rstrip("\r\n").partition(":")
+            key = top_key(line.decode("utf-8", "replace")) or ""
+            if key != "plan" and key in redo[0] + redo[1]:
                 was = was.strip()
                 quoted = re.match(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\']|\'\')*)\'', was)
                 was = (quoted.group(1) if quoted.group(1) is not None else quoted.group(2).replace("''", "'")) if quoted else re.sub(r"\s+#.*", "", was)
-                kept[i] = ('%s: "REVISED %s, was: %s"' % (key.strip(), datetime.date.today(), was if quoted and quoted.group(1) is not None
+                kept[i] = ('%s: "REVISED %s, was: %s"' % (key, datetime.date.today(), was if quoted and quoted.group(1) is not None
                            else was.replace("\\", "\\\\").replace('"', '\\"'))).encode() + eol
             elif redo[0] and re.match(rb"""status[ \t]*:[ \t]*["']?completed["']?[ \t\r]*(#|$)""", line.rstrip(b"\n")):
                 kept[i] = b"status: pending" + eol

@@ -262,6 +262,8 @@ test_the_words_of_a_critic_without_a_vote_are_kept_under_its_own_name() {
   assert_file_contains "> step 2 drops a table" "$R/round-1-critique.md"; assert_file_contains "> and step 3 too" "$R/round-1-critique.md"
   _new claude; _step prepare; echo "step 2 drops a table" > "$R/round-1-lead.out"; _step reply; _lead 1 AGREE; _step check
   assert_file_not_contains "drops a table" "$R/round-1-critique.md" "the second try voted"
+  _new codex pair; _step prepare; _send main second; echo "Error [429]: usage limit reached. Try again at 5pm." > "$R/outside2/round-1.md.provider.9.agy.out"; echo 0 > "$R/outside2/round-1.md.provider.9.agy.exit"; _step check
+  assert_file_not_contains 429 "$R/round-1-critique.md" "a refusal is no critique"
   _new codex; _step prepare; _ans main EMPTY; _send main; _step check; assert_eq 1 "$(grep -c 'a critique with no vote' "$R/round-1-critique.md")" "the critique that stands there already is not repeated"
 }
 

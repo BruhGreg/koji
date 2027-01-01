@@ -122,14 +122,24 @@ test_a_built_plan_that_is_revised_says_what_to_build_again() {
   _write --again none; assert_exit 0 "$RC" "$OUT"; assert_file_contains "walk-B: PASS 2026-12-21" "$p"; assert_eq 1 "$(grep -c '^duet-planned-after-build: yes$' "$p")"; assert_eq 2 "$(grep -c '^## Erratum' "$p")"
 }
 
-test_the_review_history_below_a_plan_is_no_change_of_it() {
-  local p="$TMP/repo/plans/cache.md" note
-  for note in '## Open notes\n\n- outside voice agy: gave no verdict, see below\n\n### Open critique: outside voice agy\n\n> words' '## Arbiter ruling — 2026-12-31, after round 2\n\n| one |'; do
-    _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"; printf "\n$note\n" >> "$TMP/run/body"; _write; assert_exit 0 "$RC" "$OUT"
-    assert_file_contains "status: completed" "$p"; assert_file_not_contains Erratum "$p"; assert_file_contains "$(printf "$note" | tail -n1)" "$p" "the notes are saved"
+test_what_koji_adds_below_a_plan_is_no_change_of_it() {
+  local p="$TMP/repo/plans/cache.md" e='\n## Erratum — 2026-12-30, revised after it was built\n\n- changed: Store\n\nTo build or to check again: nothing that passed before.\n'
+  _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"; cp "$TMP/run/body" "$TMP/run/body.plan"; printf '\n## Open notes\n\n- outside voice agy: x\n' >> "$TMP/run/body"; _write; assert_exit 0 "$RC" "$OUT"
+  assert_file_contains "status: completed" "$p"; assert_file_not_contains Erratum "$p"; assert_file_contains "outside voice agy" "$p" "the notes are saved"
+  rm "$TMP/run/body.plan"; _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"; printf "$e" >> "$TMP/run/seed-body.md"; _write; assert_exit 0 "$RC" "the drafter left the erratum out"
+  # A step that the drafter wrote below it is a step, with or without a heading.
+  for add in '\n9. Delete the old table.\n' '\n## Step 9\n\nDelete it.\n'; do
+    _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"; printf "$e" | tee -a "$TMP/run/seed-body.md" >> "$TMP/run/body"; printf "$add" >> "$TMP/run/body"; _write; assert_exit 4 "$RC" "$add"
   done
-  _built 's/x/x/' "status: in-progress" "final-review: REJECT"; printf '\n## Open notes\n\n- reviewer: x\n' >> "$TMP/run/body"; _write; assert_file_contains "final-review: REJECT" "$p"
-  _built 's/a comment/## Open notes/; s/Daily/Weekly/' "status: completed" "walks: [A]" "walk-A: PASS"; _write; assert_exit 4 "$RC" "in a fence it is the plan's own text"
+}
+
+test_only_the_plan_s_own_keys_are_rewritten() {
+  local p="$TMP/repo/plans/cache.md"
+  _built 's/Files/Rows/' "status: in-progress" "previous-run:" "  final-review: REJECT 1" "final-review: REJECT 2"; _write; assert_exit 0 "$RC"
+  assert_file_contains "  final-review: REJECT 1" "$p"; assert_eq 1 "$(grep -c '^final-review: "REVISED .*REJECT 2"$' "$p")"
+  # One part was walked before the whole plan was built: the build can be named too.
+  _built 's/Files/Rows/' "status: completed" "walk-A: PASS" "implemented: 2026-12-20" "final-review: PASS"; _write; assert_contains "Passed before: walk-A, plan" "$OUT"
+  _write --again plan; assert_exit 0 "$RC" "$OUT"; assert_file_contains "status: pending" "$p"; assert_file_contains "walk-A: PASS" "$p"
 }
 
 test_a_second_revision_before_the_build_still_asks_for_a_check() {

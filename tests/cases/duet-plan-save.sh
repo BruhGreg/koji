@@ -50,6 +50,12 @@ test_a_built_plan_is_saved_when_it_is_said_what_to_build_again() {
   _save --again walk-B; assert_exit 0 "$RC" "$(cat "$TMP/c/out")"; assert_contains "Revised step." "$(_plan)"; assert_contains "walk-A: PASS 2026-12-20" "$(_plan)"; assert_contains 'walk-B: "REVISED ' "$(_plan)"; assert_contains "status: pending" "$(_plan)"
 }
 
+test_the_words_of_a_silent_critic_do_not_reopen_a_built_plan() {
+  _case; printf -- '---\nstatus: completed\nwalks: [A]\nwalk-A: PASS 2026-12-20\n---\n\n# Cache plan\n\nOriginal step.\n' > "$TMP/c/repo/plans/cache.md"; _seed
+  printf 'VERDICT: AGREE\n\nThe outside voice agy gave no verdict. Its words:\n\n> mind the lock\n' > "$TMP/c/run/round-1-critique.md"
+  _save; assert_exit 0 "$RC" "$(cat "$TMP/c/out")"; assert_contains "> mind the lock" "$(_plan)"; assert_contains "status: completed" "$(_plan)"; assert_not_contains Erratum "$(_plan)"
+}
+
 test_a_deadlock_saves_the_last_real_draft_not_an_empty_body() {
   # At a deadlock ROUND is past the limit: round-3-claude.md does not exist.
   _case; _seed

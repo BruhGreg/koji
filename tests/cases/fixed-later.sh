@@ -9,7 +9,7 @@ _rejected() {   # _rejected <front matter line>... — a project with the kept f
   { echo ---; printf '%s\n' "$@"; printf -- '---\n\n# Cache\n'; } > "$P/.koji/plans/cache.md"
   git init -q -b main "$P"; _git add -A; _git commit -qm init; BASE=$(git -C "$P" rev-parse HEAD)
   echo fix > "$P/a.txt"; _git add -A; _git commit -qm "fix the race"; FIX=$(git -C "$P" rev-parse HEAD); _kept "$K" run-1 2026-12-30T10:00:00Z
-  printf '# Final review: REJECT\n\n- round 1 `a.txt:1:race` [high] open: two writers\n- round 1 `a.txt:9:name` [medium] open: unclear\n- round 1 `b.txt:2:x` [high] accepted risk: fine\n- round 1 `c.txt:3:loss` [high] applied, not reviewed: drops a row (why)\n' > "$K/final-fixes.md"
+  printf '# Final review: REJECT\n\n- round 1 `a.txt:1:race` [high] open: two writers\n  on one row\n\n- round 1 `a.txt:9:name` [medium] open: unclear\n- round 1 `b.txt:2:x` [high] accepted risk: fine\n- round 1 `c.txt:3:loss` [high] applied, not reviewed: drops a row (why)\n' > "$K/final-fixes.md"
 }
 _kept() {   # _kept <folder> <run id> <start> [walk]
   mkdir -p "$1"; echo "REJECT (1 applied fix(es) not reviewed)" > "$1/final-result"; [ -z "${4:-}" ] || printf '%s\nthe parts\n' "$4" > "$1/walk"
@@ -22,10 +22,10 @@ _same() { git -C "$P" diff --quiet && [ ! -e "$K/later-fixes.md" ] && [ ! -e "$K
 test_the_fixes_of_a_rejected_run_reach_the_plan() {
   local short; _rejected "status: in-progress" "executed: 2026-12-30" "final-review: REJECT (1 applied fix(es) not reviewed)"; short=$(git -C "$P" rev-parse --short "$FIX")
   _after .koji/runs/2026-12-30-duet-impl-cache; assert_exit 0 "$RC" "$OUT"
-  assert_contains "1. [high] a.txt:1:race: two writers" "$OUT"; assert_contains "2. [medium]" "$OUT"; assert_contains "3. [high] c.txt:3:loss" "$OUT"; assert_not_contains "b.txt" "$OUT"; assert_contains "--read-by <who> 1=<commit>" "$OUT"; _same list
+  assert_contains "1. [high] a.txt:1:race: two writers on one row" "$OUT"; assert_contains "2. [medium]" "$OUT"; assert_contains "3. [high] c.txt:3:loss" "$OUT"; assert_not_contains "b.txt" "$OUT"; assert_contains "--read-by <who> 1=<commit>" "$OUT"; _same list
   _after "$K" --read-by "codex high" 1=HEAD "3=$FIX"; assert_exit 0 "$RC" "$OUT"
   assert_eq "\"REJECT, fixed later in $short (read by codex high)\"" "$(_key final-review)"; assert_eq completed "$(_key status)"; assert_eq "$(date +%Y-%m-%d)" "$(_key implemented)"
-  assert_file_contains "- \`a.txt:1:race\` [high] fixed in $short (fix the race): two writers" "$K/later-fixes.md"; assert_file_contains "[medium] still open: unclear" "$K/later-fixes.md"; assert_file_contains "read by codex high" "$K/later-fixes.md"
+  assert_file_contains "- \`a.txt:1:race\` [high] fixed in $short (fix the race): two writers on one row" "$K/later-fixes.md"; assert_file_contains "[medium] still open: unclear" "$K/later-fixes.md"; assert_file_contains "read by codex high" "$K/later-fixes.md"
   assert_eq "" "$(cd "$P" && source "$KOJI/bin/koji-source" koji-detect && "$KOJI/bin/koji-plans-research" --filter open-plan)" "no work is left in it"
   _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "has it already" "$OUT"
 }
@@ -54,10 +54,16 @@ T
 test_runs_and_checkouts_are_not_mixed_up() {
   local o="$TMP/other" r="$TMP/run" k2
   # The folder of a run in another checkout, where a later run of the same plan is kept too.
-  _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$o"; mkdir -p "$o"; cp -R "$K" "$o/2026-12-30-a"; _kept "$o/2026-12-31-b" run-2 2026-12-31T10:00:00Z
-  _after "$o/2026-12-30-a" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "a later run has the say" "$OUT"
+  _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$o"; mkdir -p "$o/runs"; cp -R "$K" "$o/runs/2026-12-30-a"; _kept "$o/runs/2026-12-31-b" run-2 2026-12-31T10:00:00Z
+  _after "$o/runs/2026-12-30-a" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "a later run has the say" "$OUT"
+  # A later run whose record has the same place by another name (/tmp is a link on a Mac).
+  _rejected "status: in-progress" "final-review: REJECT"; ln -sfn "$P" "$TMP/link"; _kept "$P/.koji/runs/2026-12-31-b" run-2 2026-12-31T10:00:00Z; sed -i.bak "s,\"plan\": \"$P/,\"plan\": \"$TMP/link/," "$P/.koji/runs/2026-12-31-b/run-record.json"
+  _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "a later run has the say" "$OUT" "the same plan"
+  # Run folders that were not kept stand beside those of other projects.
+  _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$o"; mkdir -p "$o"; cp -R "$K" "$o/duet-impl-a"; rm -rf "$K"; _kept "$o/duet-impl-b" run-7 2026-12-31T10:00:00Z; sed -i.bak "s,$P,/another/project,g" "$o/duet-impl-b/run-record.json"
+  _after "$o/duet-impl-a" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
   # kept-dir is a path in the run's own checkout. Here another run has that name.
-  rm -rf "$r" "$o"; cp -R "$K" "$r"; echo ".koji/runs/2026-12-30-duet-impl-cache" > "$r/kept-dir"; mkdir -p "$o/.koji/runs"; cp -R "$K" "$o/.koji/runs/"; sed -i.bak "s,\"worktree\": \"$P\",\"worktree\": \"$o\",; s,$P/.koji/plans,$o/.koji/plans," "$r/run-record.json"
+  _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$r" "$o"; cp -R "$K" "$r"; echo ".koji/runs/2026-12-30-duet-impl-cache" > "$r/kept-dir"; mkdir -p "$o/.koji/runs"; cp -R "$K" "$o/.koji/runs/"; sed -i.bak "s,\"worktree\": \"$P\",\"worktree\": \"$o\",; s,$P/.koji/plans,$o/.koji/plans," "$r/run-record.json"
   printf '{"run_id": "run-9"}' > "$K/run-record.json"; _after "$r" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"; [ -s "$o/.koji/runs/2026-12-30-duet-impl-cache/later-fixes.md" ] && [ ! -e "$K/later-fixes.md" ]; assert_exit 0 $?
   # A commit that the run made is no later fix of it.
   _rejected "status: in-progress" "final-review: REJECT"; sed -i.bak "s,{,{\"head_sha\": \"$FIX\"\, ," "$K/run-record.json"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "is of the run itself" "$OUT"
