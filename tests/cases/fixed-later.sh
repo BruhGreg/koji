@@ -51,6 +51,23 @@ T
   _rejected "status: in-progress" "final-review: REJECT"; _kept "$P/.koji/runs/2026-12-31-duet-impl-cache" run-2 2026-12-31T10:00:00Z; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "a later run has the say about this plan: $P/.koji/runs/2026-12-31" "$OUT"; _same "a later run"
 }
 
+test_runs_and_checkouts_are_not_mixed_up() {
+  local o="$TMP/other" r="$TMP/run" k2
+  # The folder of a run in another checkout, where a later run of the same plan is kept too.
+  _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$o"; mkdir -p "$o"; cp -R "$K" "$o/2026-12-30-a"; _kept "$o/2026-12-31-b" run-2 2026-12-31T10:00:00Z
+  _after "$o/2026-12-30-a" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "a later run has the say" "$OUT"
+  # kept-dir is a path in the run's own checkout. Here another run has that name.
+  rm -rf "$r" "$o"; cp -R "$K" "$r"; echo ".koji/runs/2026-12-30-duet-impl-cache" > "$r/kept-dir"; mkdir -p "$o/.koji/runs"; cp -R "$K" "$o/.koji/runs/"; sed -i.bak "s,\"worktree\": \"$P\",\"worktree\": \"$o\",; s,$P/.koji/plans,$o/.koji/plans," "$r/run-record.json"
+  printf '{"run_id": "run-9"}' > "$K/run-record.json"; _after "$r" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"; [ -s "$o/.koji/runs/2026-12-30-duet-impl-cache/later-fixes.md" ] && [ ! -e "$K/later-fixes.md" ]; assert_exit 0 $?
+  # The start commit is not here (a squash merge, another clone): nobody can say that a commit is newer.
+  _rejected "status: in-progress" "final-review: REJECT"; sed -i.bak "s,$BASE,1111111111111111111111111111111111111111," "$K/run-record.json"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "start commit of the run is not in this repository" "$OUT"
+}
+
+test_the_same_run_recorded_on_two_branches_keeps_both_reports() {
+  _rejected "status: in-progress" "final-review: REJECT"; _after "$K" --read-by first 1=HEAD 3=HEAD; git -C "$P" checkout -q -- .koji/plans; _after "$K" --read-by second 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
+  assert_file_contains "read by first" "$K/later-fixes.md"; assert_file_contains "read by second" "$K/later-fixes.md"
+}
+
 test_a_walk_and_open_checks() {
   _rejected "status: in-progress" "walks: [A, B]" "walk-A: \"REJECT 2026-12-30\"" "walk-B: PASS 2026-12-29" "pending-checks: [phone]"; printf 'A\nthe parts\n' > "$K/walk"
   _kept "$P/.koji/runs/2026-12-31-duet-impl-cache-b" run-2 2026-12-31T10:00:00Z B   # a later run, of another walk

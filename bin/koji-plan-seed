@@ -140,24 +140,33 @@ def revised(seed_fm):
     passed = re.findall(r"""^((?:walk|check)-[\w-]+)[ \t]*:[ \t]*["']?(?:PASS(?:-WITH-NOTES)?(?![\w-])|REJECT, fixed later in )""", seed_fm, re.M)
     built = re.search(r"""^implemented[ \t]*:(?![ \t]*(""|''|null|~)?[ \t\r]*(#|$))""", seed_fm, re.M)
     was, now = sections(read(os.path.join(run, "seed-body.md"))), sections(body)
-    if was == now or not (built or any(k.startswith("walk-") for k in passed)):
+    if list(was.items()) == list(now.items()):
         return None
+    # A run that ended as REJECT read the earlier text: no later fix of its findings can close the new one (koji-final after).
+    void = re.findall(r"""^(walk-[\w-]+|final-review)[ \t]*:[ \t]*["']?REJECT(?!, fixed later in )""", seed_fm, re.M)
+    if not (built or any(k.startswith("walk-") for k in passed) or re.search(r"^%s[ \t]*:" % REPLANNED, seed_fm, re.M)):
+        return [], void, ""
     if built and not re.search(r"^walk-", seed_fm, re.M):
         passed.append("plan")
     diff = ["%s: %s" % (word, k) for word, names in (("changed", [k for k in now if k in was and was[k] != now[k]]),
             ("new", [k for k in now if k not in was]), ("gone", [k for k in was if k not in now])) for k in names]
+    if [k for k in was if k in now] != [k for k in now if k in was]:
+        diff.append("moved: the sections have another order")
     names = [x for x in again.replace(",", " ").split() if x != "none"]
     wrong = [x for x in names if x not in passed]
     if passed == ["plan"] and not again:
         names = passed
-    elif not again or wrong:
+    elif passed and not again or wrong:
         sys.stderr.write("koji-plan-seed: %sthis plan was built, and its text changed. Nothing is written yet.\n%s\nPassed before: %s%s\n"
                          "Name each one that the change touches, also when you are not sure: --again %s. When it touches none of them: --again none\n"
                          % ("%s did not pass before. " % ", ".join(wrong) if wrong else "", "\n".join("- " + d for d in diff), ", ".join(passed),
                             " (plan: the build itself)" if "plan" in passed else "", ",".join(passed)))
         sys.exit(4)
-    return names, "\n\n## Erratum — %s, revised after it was built\n\n%s\n\nTo build or to check again: %s.\n" % (
+    if not passed:
+        names = ["plan"]   # a walk that an earlier revision reopened is still to be built
+    return names, void, "\n\n## Erratum — %s, revised after it was built\n\n%s\n\nTo build or to check again: %s.\n" % (
         datetime.date.today(), "\n".join("- " + d for d in diff), ", ".join("the changed sections" if x == "plan" else x for x in names) or "nothing that passed before")
+REPLANNED = "duet-planned-after-build"   # a built plan that has work again: --waiting never lists it
 if os.path.exists(seed_fm_p):
     seed_fm = read(seed_fm_p)
     first = read(os.path.join(run, "seed-original.md")).split(b"\n", 1)[0]
@@ -180,13 +189,12 @@ if os.path.exists(seed_fm_p):
             kept.append(line)
     if kept and not kept[-1].endswith(b"\n"):
         kept[-1] += eol
-    REPLANNED = "duet-planned-after-build"   # a built plan that has work again: --waiting never lists it
     new = [l.encode() + eol for l in run_lines if (top_key(l) or "").startswith("duet-") and top_key(l) != REPLANNED]
     redo = revised(seed_fm.decode("utf-8", "replace"))
     if redo:
         for i, line in enumerate(kept):
             key, _, was = line.decode("utf-8", "replace").rstrip("\r\n").partition(":")
-            if key.strip() in redo[0]:
+            if key.strip() != "plan" and key.strip() in redo[0] + redo[1]:
                 was = was.strip()
                 quoted = re.match(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\']|\'\')*)\'', was)
                 was = (quoted.group(1) if quoted.group(1) is not None else quoted.group(2).replace("''", "'")) if quoted else re.sub(r"\s+#.*", "", was)
@@ -194,7 +202,8 @@ if os.path.exists(seed_fm_p):
                            else was.replace("\\", "\\\\").replace('"', '\\"'))).encode() + eol
             elif redo[0] and re.match(rb"""status[ \t]*:[ \t]*["']?completed["']?[ \t\r]*(#|$)""", line.rstrip(b"\n")):
                 kept[i] = b"status: pending" + eol
-        body = body.rstrip() + redo[1].encode().replace(b"\n", b"\r\n" if b"\r\n" in body else b"\n")
+        if redo[2]:
+            body = body.rstrip() + redo[2].encode().replace(b"\n", b"\r\n" if b"\r\n" in body else b"\n")
     if re.search(rb"^" + REPLANNED.encode() + rb"[ \t]*:", seed_fm, re.M) or redo and [x for x in redo[0] if not x.startswith("check-")]:
         new.append((REPLANNED + ": yes").encode() + eol)
     out = b"---" + eol + b"".join(kept) + b"".join(new) + b"---" + eol + body

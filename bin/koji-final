@@ -537,8 +537,6 @@ D=$(cd "$1" 2>/dev/null && pwd) || { echo "ERROR: no such folder: $1" >&2; exit 
 shift; [ "$#" = 0 ] || { WHO="$2"; shift 2; }
 source "$KB/koji-source" koji-detect || exit 1
 cd "$PROJECT_ROOT" || exit 1
-# The run folder goes in a cleanup: its kept copy holds the record.
-[ ! -s "$D/kept-dir" ] || [ ! -d "$PROJECT_ROOT/$(cat "$D/kept-dir")" ] || D="$PROJECT_ROOT/$(cat "$D/kept-dir")"
 SAID=$("$KB"/koji-py -X utf8 - "$D" "$DOCS_PATH/runs" "$PROJECT_ROOT" "$KB/koji-final" "$WHO" "$@" <<'PY'
 import datetime, glob, json, os, re, subprocess, sys
 d, runs, root, me, who, pairs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:]
@@ -559,18 +557,22 @@ def plan_of(rec):   # below the checkout, which can be another one than that of 
     return os.path.normpath(os.path.relpath(p, rec.get("worktree") or root) if os.path.isabs(p) else p)
 def git(*args):
     return subprocess.run(("git", "-C", root) + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
-result, rec, walk = text("final-result").split("\n")[0], record(d), text("walk").split("\n")[0]
+rec = record(d)
+kept = os.path.join(rec.get("worktree") or root, text("kept-dir").strip())
+if text("kept-dir").strip() and record(kept).get("run_id", "") == rec.get("run_id"):
+    d = kept   # the run folder goes in a cleanup: its kept copy holds the record
+result, walk = text("final-result", d).split("\n")[0], text("walk", d).split("\n")[0]
 if not result.startswith("REJECT"):
     stop("the result of this run is '%s', and only what a REJECT left open can be recorded as fixed later" % (result or "not there"))
 if not rec.get("plan") or not rec.get("base_sha"):
     stop("%s/run-record.json names no plan or no start commit" % d)
-for other in glob.glob(os.path.join(glob.escape(runs), "*", "run-record.json")):
+for other in {p for at in (runs, os.path.dirname(d)) for p in glob.glob(os.path.join(glob.escape(at), "*", "run-record.json"))}:
     at = os.path.dirname(other)
     o = record(at)
     if o.get("run_id") != rec.get("run_id") and plan_of(o) == plan_of(rec) and text("walk", at).split("\n")[0] == walk \
             and (o.get("started_at") or "") > (rec.get("started_at") or ""):
         stop("a later run has the say about this plan%s: %s" % (walk and ", walk " + walk, at))
-found = re.findall(r"(?m)^- round \d+ `(.*?)` \[(\w+)\] (?:open|applied, not reviewed): (.*)$", text("final-fixes.md"))
+found = re.findall(r"(?m)^- round \d+ `(.*?)` \[(\w+)\] (?:open|applied, not reviewed): (.*)$", text("final-fixes.md", d))
 if not found:
     stop("%s/final-fixes.md lists nothing open" % d)
 if not pairs:
@@ -591,8 +593,9 @@ for pair in pairs:
         stop("there is no commit '%s'" % c)
     if git("merge-base", "--is-ancestor", sha, "HEAD").returncode:
         stop("%s is not in the history of HEAD" % c)
-    if git("merge-base", "--is-ancestor", sha, rec["base_sha"]).returncode == 0:
-        stop("%s is older than the run" % c)
+    older = git("merge-base", "--is-ancestor", sha, rec["base_sha"]).returncode
+    if older != 1:
+        stop("%s is older than the run" % c if older == 0 else "the start commit of the run is not in this repository: %s" % rec["base_sha"])
     short = git("rev-parse", "--short", sha).stdout.strip()
     fixed.setdefault(int(n), []).append("%s (%s)" % (short, git("log", "-1", "--format=%s", sha).stdout.strip()))
     if short not in names:
@@ -604,13 +607,13 @@ with open(os.path.join(d, "later-fixes.md.tmp"), "w", encoding="utf-8", newline=
     f.write("# Fixed after the run — %s, read by %s\n\nThe run ended as: %s\n\n" % (datetime.date.today(), who.strip(), result))
     for i, (fp, sev, said) in enumerate(found, 1):
         f.write("- `%s` [%s] %s: %s\n" % (fp, sev, "fixed in " + ", ".join(fixed[i]) if i in fixed else "still open", said))
-sys.stdout.buffer.write("\n".join((plan_of(rec).replace(os.sep, "/"), walk, ", ".join(names))).encode() + b"\n")   # bash reads it: no \r
+sys.stdout.buffer.write("\n".join((d, plan_of(rec).replace(os.sep, "/"), walk, ", ".join(names))).encode() + b"\n")   # bash reads it: no \r
 PY
 ) || exit 1
 [ "$#" != 0 ] || { printf '%s\n' "$SAID"; exit 0; }
-{ IFS= read -r PLAN; IFS= read -r WALK; IFS= read -r COMMITS; } <<< "$SAID"
+{ IFS= read -r D; IFS= read -r PLAN; IFS= read -r WALK; IFS= read -r COMMITS; } <<< "$SAID"
 if "$KB"/koji-plans-research --fixed-later "$PLAN" "$WALK" "REJECT, fixed later in $COMMITS (read by $WHO)"; then
-  mv "$D/later-fixes.md.tmp" "$D/later-fixes.md" && echo "Recorded: $D/later-fixes.md. Add a line about it to the plan's own note of the run, and commit the plan."
+  cat "$D/later-fixes.md.tmp" >> "$D/later-fixes.md" && rm "$D/later-fixes.md.tmp" && echo "Recorded: $D/later-fixes.md. Add a line about it to the plan's own note of the run, and commit the plan."
 else rm "$D/later-fixes.md.tmp"; exit 1; fi
 }
 

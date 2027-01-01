@@ -267,17 +267,16 @@ PY
       if [ "$(_dev "$D")" != "$DV1" ] || [ "$(_ino "$D")" != "$IN1" ]; then
         SKIP_N=$((SKIP_N + 1)); continue
       fi
-      # Take the folder off its name first. A second finish of the run, or the owner, may have
+      # Take the folder off its name first, and no later run gets that name: a plan can have it. A second finish of the run, or the owner, may have
       # written to it since the checks above: that is seen here, and the folder goes back.
       GONE="$RUNS/.retired-$$-$(basename "$D")"
-      if [ -e "$GONE" ] || ! "$BIN/koji-run-record" locked "$RUNS" sh -c '[ ! -e "$1/.koji-keep-refreshed" ] && [ -f "$1/.koji-keep-complete" ] && mv "$1" "$2"' sh "$D" "$GONE" 2>/dev/null; then SKIP_N=$((SKIP_N + 1)); continue; fi
+      if [ -e "$GONE" ] || ! "$BIN/koji-run-record" locked "$RUNS" sh -c '[ ! -e "$1/.koji-keep-refreshed" ] && [ -f "$1/.koji-keep-complete" ] && basename "$1" >> "${1%/*}/.pruned-names" && mv "$1" "$2"' sh "$D" "$GONE" 2>/dev/null; then SKIP_N=$((SKIP_N + 1)); continue; fi
       if [ -e "$GONE/.koji-keep-refreshed" ] || [ ! -f "$GONE/.koji-keep-complete" ] || _touched "$GONE"; then
         # Back only to a free name: mv into a folder that is there again would nest it.
         if [ -e "$D" ] || [ -L "$D" ] || ! mv "$GONE" "$D" 2>/dev/null; then echo "koji-run-keep: kept in $GONE" >&2; fi
         SKIP_N=$((SKIP_N + 1)); continue
       fi
-      # A plan can name this folder: no later run gets the name.
-      if basename "$D" >> "$RUNS/.pruned-names" && rm -rf -- "$GONE" 2>/dev/null && [ ! -e "$GONE" ]; then
+      if rm -rf -- "$GONE" 2>/dev/null && [ ! -e "$GONE" ]; then
         RET_N=$((RET_N + 1)); RET_KB=$((RET_KB + KB))
       else
         SKIP_N=$((SKIP_N + 1))

@@ -122,6 +122,26 @@ test_a_built_plan_that_is_revised_says_what_to_build_again() {
   _write --again none; assert_exit 0 "$RC" "$OUT"; assert_file_contains "walk-B: PASS 2026-12-21" "$p"; assert_eq 1 "$(grep -c '^duet-planned-after-build: yes$' "$p")"; assert_eq 2 "$(grep -c '^## Erratum' "$p")"
 }
 
+test_a_second_revision_before_the_build_still_asks_for_a_check() {
+  local p="$TMP/repo/plans/cache.md"
+  _built 's/Files/Rows/' "status: pending" "duet-planned-after-build: yes" "walks: [A]" "walk-A: \"REVISED 2026-12-30, was: PASS\"" "pending-checks: [phone]" "check-phone: PASS"; _write; assert_exit 4 "$RC"; assert_contains "Passed before: check-phone" "$OUT"
+  _write --again check-phone; assert_exit 0 "$RC"; assert_file_contains 'check-phone: "REVISED ' "$p"; assert_file_contains "duet-planned-after-build: yes" "$p" "the walk is still to be built"
+  _built 's/Files/Rows/' "status: pending" "duet-planned-after-build: yes" "walks: [A]" "walk-A: \"REVISED 2026-12-30, was: PASS\""; _write; assert_exit 0 "$RC" "nothing that passed: no question"; assert_file_contains "- changed: Store" "$p"; assert_file_contains "duet-planned-after-build: yes" "$p"
+}
+
+test_sections_in_another_order_are_a_change() {
+  local p="$TMP/repo/plans/cache.md"; _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"
+  printf '\n# Cache\n\n## Clean up\n\n```\n# a comment\n```\n\nDaily.\n\n## Store\n\nFiles.\n' > "$TMP/run/body"; _write; assert_exit 4 "$RC"; assert_contains "- moved: the sections have another order" "$OUT"
+  _write --again walk-A; assert_exit 0 "$RC"; assert_file_contains "status: pending" "$p"
+}
+
+test_a_rejected_run_of_the_earlier_text_has_no_say_about_the_new_one() {
+  local p="$TMP/repo/plans/cache.md"
+  _built 's/Files/Rows/' "status: in-progress" "walks: [A, B]" "walk-A: \"REJECT 2026-12-20\"" "walk-B: PASS 2026-12-21"; _write --again none; assert_exit 0 "$RC"; assert_file_contains 'walk-A: "REVISED ' "$p"; assert_file_contains "was: REJECT 2026-12-20" "$p"; assert_file_contains "walk-B: PASS 2026-12-21" "$p"
+  _built 's/Files/Rows/' "status: in-progress" "final-review: REJECT"; _write; assert_exit 0 "$RC"; assert_file_contains 'final-review: "REVISED ' "$p"; assert_file_not_contains Erratum "$p" "it was never built"; assert_file_not_contains planned-after "$p"; assert_file_contains "status: in-progress" "$p"
+  _built 's/x/x/' "status: in-progress" "final-review: REJECT"; _write; assert_file_contains "final-review: REJECT" "$p" "the same text"
+}
+
 test_a_revision_that_touches_nothing_built_reopens_nothing() {
   local p="$TMP/repo/plans/cache.md"
   _built 's/Daily/Each day/' "status: completed" "walks: [A]" "walk-A: PASS 2026-12-20"; _write --again none
@@ -133,7 +153,8 @@ test_a_revision_that_touches_nothing_built_reopens_nothing() {
 
 test_a_plan_without_walks_is_built_again_as_a_whole() {
   local p="$TMP/repo/plans/cache.md"
-  _built '/^## Clean up/,$d' "status: completed" "implemented: 2026-12-20" "final-review: PASS"; _write; assert_exit 0 "$RC" "one thing can be built again: no question"
+  _built '/^## Clean up/,$d' "status: completed" "implemented: 2026-12-20" "final-review: PASS" "plan:" "  platform: iOS"; _write; assert_exit 0 "$RC" "one thing can be built again: no question"
+  assert_eq "plan:   platform: iOS " "$(grep -A1 '^plan:' "$p" | tr '\n' ' ')" "a key of the owner"
   assert_file_contains "status: pending" "$p"; assert_file_contains "- gone: Clean up" "$p"; assert_file_contains "To build or to check again: the changed sections." "$p"; assert_file_contains "duet-planned-after-build: yes" "$p"
   _built 's/Files/Rows/' "status: completed" "implemented: 2026-12-20" "final-review: PASS" "pending-checks: [phone]" "check-phone: PASS"; _write; assert_exit 4 "$RC"; assert_contains "check-phone, plan (plan: the build itself)" "$OUT"
   _write --again check-phone; assert_exit 0 "$RC"; assert_file_contains "status: pending" "$p"; assert_file_not_contains planned-after "$p" "only a check is open: the plan waits for it"
