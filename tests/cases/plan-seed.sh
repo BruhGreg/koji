@@ -122,6 +122,16 @@ test_a_built_plan_that_is_revised_says_what_to_build_again() {
   _write --again none; assert_exit 0 "$RC" "$OUT"; assert_file_contains "walk-B: PASS 2026-12-21" "$p"; assert_eq 1 "$(grep -c '^duet-planned-after-build: yes$' "$p")"; assert_eq 2 "$(grep -c '^## Erratum' "$p")"
 }
 
+test_the_review_history_below_a_plan_is_no_change_of_it() {
+  local p="$TMP/repo/plans/cache.md" note
+  for note in '## Open notes\n\n- outside voice agy: gave no verdict, see below\n\n### Open critique: outside voice agy\n\n> words' '## Arbiter ruling — 2026-12-31, after round 2\n\n| one |'; do
+    _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"; printf "\n$note\n" >> "$TMP/run/body"; _write; assert_exit 0 "$RC" "$OUT"
+    assert_file_contains "status: completed" "$p"; assert_file_not_contains Erratum "$p"; assert_file_contains "$(printf "$note" | tail -n1)" "$p" "the notes are saved"
+  done
+  _built 's/x/x/' "status: in-progress" "final-review: REJECT"; printf '\n## Open notes\n\n- reviewer: x\n' >> "$TMP/run/body"; _write; assert_file_contains "final-review: REJECT" "$p"
+  _built 's/a comment/## Open notes/; s/Daily/Weekly/' "status: completed" "walks: [A]" "walk-A: PASS"; _write; assert_exit 4 "$RC" "in a fence it is the plan's own text"
+}
+
 test_a_second_revision_before_the_build_still_asks_for_a_check() {
   local p="$TMP/repo/plans/cache.md"
   _built 's/Files/Rows/' "status: pending" "duet-planned-after-build: yes" "walks: [A]" "walk-A: \"REVISED 2026-12-30, was: PASS\"" "pending-checks: [phone]" "check-phone: PASS"; _write; assert_exit 4 "$RC"; assert_contains "Passed before: check-phone" "$OUT"

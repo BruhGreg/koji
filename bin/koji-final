@@ -596,6 +596,8 @@ for pair in pairs:
     older = git("merge-base", "--is-ancestor", sha, rec["base_sha"]).returncode
     if older != 1:
         stop("%s is older than the run" % c if older == 0 else "the start commit of the run is not in this repository: %s" % rec["base_sha"])
+    if rec.get("head_sha") and git("merge-base", "--is-ancestor", sha, rec["head_sha"]).returncode == 0:
+        stop("%s is of the run itself, which ended as REJECT with it" % c)
     short = git("rev-parse", "--short", sha).stdout.strip()
     fixed.setdefault(int(n), []).append("%s (%s)" % (short, git("log", "-1", "--format=%s", sha).stdout.strip()))
     if short not in names:

@@ -122,19 +122,22 @@ def top_key(text):
         return None
     return text.split(":", 1)[0].strip().strip("\"'")
 def sections(data):
-    """{heading, and its number when it is not the first of its name: its text}. A heading in a fence is none."""
+    """{heading, and its number when it is not the first of its name: its text}, up to the review history that
+    koji writes below the plan (as in koji-plan-rule). A heading in a fence is none."""
     found, name, fence = {}, "the text above the first heading", None
     for line in data.decode("utf-8", "replace").strip().splitlines():
         mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
         if mark and (fence is None or mark.group(1).startswith(fence)):
             fence = mark.group(1) if fence is None else None
+        elif fence is None and re.match(r"## (?:Open notes\s*$|Arbiter ruling — |Erratum — )", line):
+            break
         elif fence is None and re.match(r"#{1,6}\s", line):
             first = name = line.strip("# \t").replace("<!--", "<\\!--")
             n = 2
             while name in found:
                 name, n = "%s (%d)" % (first, n), n + 1
         found.setdefault(name, []).append(line.rstrip())
-    return {k: "\n".join(v).strip() for k, v in found.items() if "".join(v).strip() and "revised after it was built" not in k}
+    return {k: "\n".join(v).strip() for k, v in found.items() if "".join(v).strip()}
 def revised(seed_fm):
     """A plan that was built and comes back with another text: (what has work again, the erratum), or None."""
     passed = re.findall(r"""^((?:walk|check)-[\w-]+)[ \t]*:[ \t]*["']?(?:PASS(?:-WITH-NOTES)?(?![\w-])|REJECT, fixed later in )""", seed_fm, re.M)

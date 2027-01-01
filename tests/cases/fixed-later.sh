@@ -59,6 +59,9 @@ test_runs_and_checkouts_are_not_mixed_up() {
   # kept-dir is a path in the run's own checkout. Here another run has that name.
   rm -rf "$r" "$o"; cp -R "$K" "$r"; echo ".koji/runs/2026-12-30-duet-impl-cache" > "$r/kept-dir"; mkdir -p "$o/.koji/runs"; cp -R "$K" "$o/.koji/runs/"; sed -i.bak "s,\"worktree\": \"$P\",\"worktree\": \"$o\",; s,$P/.koji/plans,$o/.koji/plans," "$r/run-record.json"
   printf '{"run_id": "run-9"}' > "$K/run-record.json"; _after "$r" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"; [ -s "$o/.koji/runs/2026-12-30-duet-impl-cache/later-fixes.md" ] && [ ! -e "$K/later-fixes.md" ]; assert_exit 0 $?
+  # A commit that the run made is no later fix of it.
+  _rejected "status: in-progress" "final-review: REJECT"; sed -i.bak "s,{,{\"head_sha\": \"$FIX\"\, ," "$K/run-record.json"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "is of the run itself" "$OUT"
+  echo more > "$P/b.txt"; _git add -A; _git commit -qm "fix both"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
   # The start commit is not here (a squash merge, another clone): nobody can say that a commit is newer.
   _rejected "status: in-progress" "final-review: REJECT"; sed -i.bak "s,$BASE,1111111111111111111111111111111111111111," "$K/run-record.json"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "start commit of the run is not in this repository" "$OUT"
 }
@@ -72,7 +75,7 @@ test_a_walk_and_open_checks() {
   _rejected "status: in-progress" "walks: [A, B]" "walk-A: \"REJECT 2026-12-30\"" "walk-B: PASS 2026-12-29" "pending-checks: [phone]"; printf 'A\nthe parts\n' > "$K/walk"
   _kept "$P/.koji/runs/2026-12-31-duet-impl-cache-b" run-2 2026-12-31T10:00:00Z B   # a later run, of another walk
   _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"; assert_contains "REJECT, fixed later in " "$(_key walk-A)"; assert_eq in-progress "$(_key status)" "a check is open"
-  _rejected "status: in-progress" "final-review: REJECT" "pending-checks: [phone]"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"; assert_eq in-progress "$(_key status)"
+  _rejected "status: in-progress" "final-review: REJECT" "pending-checks: [phone]"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"; assert_eq in-progress "$(_key status)"; assert_contains "the status stays: " "$OUT"; assert_contains phone "$OUT"; assert_not_contains ERROR "$OUT"
   OUT=$(cd "$P" && source "$KOJI/bin/koji-source" koji-detect && "$KOJI/bin/koji-plans-research" --waiting); assert_contains "waits only for: phone" "$OUT"
 }
 

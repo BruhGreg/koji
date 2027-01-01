@@ -974,8 +974,8 @@ cmd_fixed_later() {
   _fm_put "$abs" final-review "$(_fm_quote "$3")"
   _fm_put "$abs" implemented "$(date +%Y-%m-%d)"
   # Open checks keep the status: then the plan waits for them, and only for them.
-  cmd_set_status "$abs" completed --built || rc=$?
-  [ "$rc" = 0 ] || [ "$rc" = 2 ]
+  result=$(cmd_set_status "$abs" completed --built 2>&1) || rc=$?
+  case "$rc" in 0) printf '%s\n' "$result" ;; 2) printf 'The fixes are recorded, and the status stays: %s\n' "${result#ERROR: }" ;; *) printf '%s\n' "$result" >&2; return "$rc" ;; esac
 }
 
 # --clear-check <path> <id>: mark a pending check cleared via `check-<id>: "PASS <date>"`.
