@@ -344,7 +344,7 @@ The run's verdict is `$RUN_DIR/final-result` when Step 3c (or a blocking gate) w
 
 - **PASS or PASS-WITH-NOTES**: run `"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-plans-research --set-status "$PLAN_FILE" completed --built`; never write that status by hand, because the helper checks `walks:` and `pending-checks:`. On exit 2, leave `status` and name the open checks in the blockquote. Then add `implemented: <today>`, `final-review: <verdict>`, and a top blockquote: the number of reviewer passes, the verdict and `git log $START_SHA..HEAD`. Add `## Deviations from this plan` only after material drift.
 - **BLOCKED**: leave `status`. Add `executed: <today>`, `final-review: BLOCKED`. The blockquote names the blocking gate and links to `$KEPT/deferred-findings.md`, or to `$KEPT/final-result` when there is none.
-- **REJECT**: leave `status`. Add `executed: <today>`, `final-review: <verdict>`. The blockquote says that the stages ran and what is open: see `$KEPT` (`verdict.json`, `final-fixes.md`).
+- **REJECT**: leave `status`. Add `executed: <today>`, `final-review: <verdict>`. The blockquote says that the stages ran and what is open: see `$KEPT` (`verdict.json`, `final-fixes.md`), and that `koji-final after $KEPT` records the commits that fix it later.
 - **`NO_FINAL_REVIEW`**: leave `status`. Add `executed: <today>` and `pending: review`. The blockquote names the reviewer passes and says that the final review is pending.
 
 Under any verdict, add these lines to the blockquote when they apply. They inform and change no status: the final review decides about the cumulative diff, which still holds deferred code.
