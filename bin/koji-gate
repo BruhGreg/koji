@@ -11,7 +11,7 @@
 #   koji-gate refresh <RUN_DIR>                the prompt again, with those checks
 #   koji-gate call    <RUN_DIR> <leg> [cross|consult]   send one outside call, wait, publish (run it in the background)
 #   koji-gate collect <RUN_DIR> <leg> [cross|consult]   the same for a call that has ended; it never sends
-#   koji-gate reply   <RUN_DIR> <leg> [cross|consult] [--failed <reason>]   publish the array that you wrote
+#   koji-gate reply   <RUN_DIR> <leg> [cross|consult] [--call <n>] [--failed <reason>]   publish the array that you wrote
 #   koji-gate merge   <RUN_DIR>                one verdict from every leg; it names the cross legs
 #   koji-gate decide  <RUN_DIR>                PASS, a fix, or the consult
 #   koji-gate defer   <RUN_DIR> <why>          write the deferral down and go on
@@ -159,19 +159,21 @@ _ended() {   # <leg> <kind>
   if [ -e "$R" ]; then echo "$E has its reply there already"
   elif [ -e "$X.unavailable" ] || [ -e "$X.failed" ]; then echo "$E has ended without a usable reply: $(cat "$X.unavailable" "$X.failed" 2>/dev/null)"
   elif [ -e "$X.critic-failed" ] && [ -e "$X.critic" ] || [ ! -e "$X.out.exit" ]; then return 1   # agy failed, and its files are not aside yet
-  elif [ "$(cat "$X.out.exit")" = 0 ]; then echo "$E has its reply in $X.out — write its JSON array to $(_array_of "$1" "$2") (no array: write nothing), then: \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"
+  elif [ "$(cat "$X.out.exit")" = 0 ]; then echo "$E has its reply in $X.out — write its JSON array to $(_array_of "$1" "$2") (no array: write nothing), then: $(_reply_cmd "$1" "$2")"
   elif [ -e "$X.critic" ]; then return 1   # agy failed: call hands it over
-  else echo "$E has ended and its result is not published — do that now: \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"; fi
+  else echo "$E has ended and its result is not published — do that now: $(_reply_cmd "$1" "$2")"; fi
 }
 # Where the lead writes the array of a reply. An Agent call leaves no process to look at, so the digest of its
 # prompt is in the name: an answer to an earlier prompt never counts for the one of now.
-_array_of() {   # <leg> <kind>
-  local D=""; [ ! -s "$X.prompt" ] || D=".$(cksum < "$X.prompt" | cut -d' ' -f1)"
+_digest() { [ ! -s "$X.prompt" ] || cksum < "$X.prompt" | cut -d' ' -f1; }
+_array_of() {   # <leg> <kind> [<digest of an earlier prompt>]
+  local D="${3:-$(_digest)}"; D="${D:+.$D}"
   if [ -n "$2" ]; then echo "$X$D.json.tmp"; else echo "$S-$1$D.json.tmp"; fi
 }
+_reply_cmd() { local D; D=$(_digest); echo "\"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}${D:+ --call $D}"; }   # <leg> <kind>
 _own_call() {   # <leg> <kind> — the line of a call that the lead's own reviewer makes
   local WHO; WHO=$(_lead_who "$RUN_DIR") || exit 1
-  echo "  $1: $WHO, prompt $X.prompt; its array goes to $(_array_of "$1" "$2"), then \"$KB/koji-gate\" reply \"$RUN_DIR\" $1${2:+ $2}"
+  echo "  $1: $WHO, prompt $X.prompt; its array goes to $(_array_of "$1" "$2"), then $(_reply_cmd "$1" "$2")"
 }
 _clause() { awk '/^### Read-only clause/{f=1;next} f&&/^> ?/{sub(/^> ?/,"");print;s=1;next} f&&s{exit}' "$KB/../references/reviewer-backend.md"; }
 
@@ -554,11 +556,16 @@ _unmerge() {   # [cross: the list of cross legs stays] — a call has another re
 # The lead's own call: the array that the lead found in the reply. Never koji-codex-classify
 # here: its quota scan would read a review of rate-limiting code as QUOTA.
 step_reply() {
-  local LEG="$1" KIND="" STATE="" ARRAY RESULT SHAPE=()
+  local LEG="$1" KIND="" STATE="" ARRAY RESULT SHAPE=() CALL="" OLD
   shift; case "${1:-}" in cross|consult) KIND="$1"; SHAPE=("--$1"); shift ;; esac
+  if [ "${1:-}" = --call ]; then case "${2:-}" in ''|*[!0-9]*) usage ;; esac; CALL="$2"; shift 2; fi
   _is_lead "$LEG" || { echo "FATAL: $LEG is no leg of the lead: koji-gate call publishes its reply" >&2; exit 79; }
   case "$#:${1:-}" in 0:|2:--failed) ;; *) usage ;; esac
   _stem "$LEG" "$KIND"; ARRAY=$(_array_of "$LEG" "$KIND")
+  if [ -n "$CALL" ] && [ "$CALL" != "$(_digest)" ]; then   # it says nothing about the call of now: that one keeps its try
+    OLD=$(_array_of "$LEG" "$KIND" "$CALL"); [ ! -e "$OLD" ] || mv "$OLD" "$X.earlier" || exit 1
+    echo "ERROR: this is the end of an earlier call of $LEG, its prompt has changed since. It does not count, and nothing is left to do for it" >&2; exit 1
+  fi
   if [ "${1:-}" = --failed ]; then
     case "${2:-}" in TIMEOUT|MALFORMED|QUOTA|EMPTY|ERROR) ;; *) echo "FATAL: --failed takes TIMEOUT, MALFORMED, QUOTA, EMPTY or ERROR" >&2; exit 79 ;; esac
   fi
@@ -568,7 +575,7 @@ step_reply() {
     echo "Gate $gate_name: the reply of $LEG is there already"; return
   fi
   if [ "$#" = 0 ] && [ ! -e "$ARRAY" ]; then
-    local OLD="$X"; [ -n "$KIND" ] || OLD="$S-$LEG"
+    OLD="$X"; [ -n "$KIND" ] || OLD="$S-$LEG"
     for OLD in "$OLD".[0-9]*.json.tmp "$OLD.json.tmp"; do
       [ -e "$OLD" ] || continue
       mv "$OLD" "$X.earlier" || exit 1

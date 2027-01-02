@@ -171,11 +171,7 @@ On its notification, read its last line: `OK` or `unavailable` → done; `run th
 - `prompt`: `Read <the printed prompt file>, all of it, in parts if it is long: it is your whole task.` Never another file: only this copy ends with the read-only clause.
 - `run_in_background`: `true`
 
-Under a Codex or agy lead, `koji-lead-exec` reads the same file: [`../references/agent-leads.md`](../references/agent-leads.md). On the notification, Write the JSON array of the reply to the printed `….json.tmp` (no array: write nothing), then publish it:
-
-```bash
-"${KOJI_SKILLS:-$HOME/.claude/skills/koji}"/bin/koji-gate reply "$RUN_DIR" "$LEG"   # --failed TIMEOUT|QUOTA|EMPTY|ERROR for a call that failed for good
-```
+Under a Codex or agy lead, `koji-lead-exec` reads the same file: [`../references/agent-leads.md`](../references/agent-leads.md). On the notification, Write the JSON array of the reply to the printed `….json.tmp` (no array: write nothing), then run the `koji-gate reply` command printed with it. For a call that failed for good, add `--failed TIMEOUT|QUOTA|EMPTY|ERROR`.
 
 **A slot file exists only when it holds a validated array**: never write `[]` for a reply that you could not check, and never run `koji-codex-classify` on a lead's reply. If a provider refuses a review, keep the refusal and mark its scope unreviewed: never send refused content again in pieces, and never count a partial review as a pass.
 

@@ -17,7 +17,7 @@
 #   koji-final report       <RUN_DIR>     6   the lines of the report
 #   koji-final cleanup-list <RUN_DIR>     6   what the cleanup would remove
 #   koji-final cleanup      <RUN_DIR>     6   remove it
-#   koji-final after        <folder> [--read-by <who> <n>=<commit>...]   the run ended as REJECT, and a later
+#   koji-final after        <folder> [--read-by <who> [--list <digest>] <n>=<commit>...]   the run ended as REJECT, and a later
 #                                             session fixed what it left open. Without the commits: the list
 #
 # koji-gate start made the run folder. The final review names its own folder in review-dir
@@ -538,8 +538,9 @@ shift; [ "$#" = 0 ] || { WHO="$2"; shift 2; }
 source "$KB/koji-source" koji-detect || exit 1
 cd "$PROJECT_ROOT" || exit 1
 SAID=$("$KB"/koji-py -X utf8 - "$D" "$DOCS_PATH/runs" "$PROJECT_ROOT" "$KB/koji-final" "$WHO" "$@" <<'PY'
-import datetime, glob, json, os, re, subprocess, sys
+import datetime, glob, hashlib, json, os, re, subprocess, sys
 d, runs, root, me, who, pairs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:]
+listed, pairs = (pairs[1], pairs[2:]) if pairs[:1] == ["--list"] else ("", pairs)
 def stop(why):
     sys.exit("ERROR: %s. Nothing was written" % why)
 def text(name, at=d):
@@ -588,11 +589,14 @@ found = re.findall(r"(?m)^- round \d+ `(.*?)` \[(\w+)\] (?:open|applied, not rev
 found = [(fp, sev, " ".join(said.split())) for fp, sev, said in found]   # a description can have several lines
 if not found:
     stop("%s/final-fixes.md lists nothing open" % d)
+digest = hashlib.sha256(json.dumps(found).encode()).hexdigest()[:8]   # the numbers belong to this list
+if listed and listed != digest:
+    stop("the run was finished again since, and its list has changed. See it first: \"%s\" after \"%s\"" % (me, d))
 if not pairs:
     print("%s. It left open:" % result)
     for i, (fp, sev, said) in enumerate(found, 1):
         print("  %d. [%s] %s: %s" % (i, sev, fp, said))
-    print('When each HIGH is fixed in a commit, and somebody who did not write the fix has read it:\n  "%s" after "%s" --read-by <who> 1=<commit> ...' % (me, d))
+    print('When each HIGH is fixed in a commit, and somebody who did not write the fix has read it:\n  "%s" after "%s" --read-by <who> --list %s 1=<commit> ...' % (me, d, digest))
     sys.exit(0)
 if not who.strip() or re.search(r"[\t\r\n]", who):
     stop("--read-by takes one line: who has read the fixes")
@@ -635,7 +639,7 @@ else rm "$D/later-fixes.md.tmp"; exit 1; fi
 STEP="${1:-}"; [ "$#" = 0 ] || shift
 case "$STEP:$#:${2:-}" in
   after:1:) step_after "$1"; exit $? ;;
-  after:*:--read-by) [ "$#" -ge 4 ] || usage; step_after "$@"; exit $? ;;
+  after:*:--read-by) [ "$#" -ge 4 ] && { [ "$4" != --list ] || [ "$#" -ge 6 ]; } || usage; step_after "$@"; exit $? ;;
   record:2:apply|record:2:as-is) ;;
   left:1:|audit:1:|audit-count:1:|bind:1:|verify:1:|fix-round:1:|open:1:|rulings:1:|verify-extra:1:|keep:1:|report:1:|cleanup-list:1:|cleanup:1:) ;;
   *) usage ;;

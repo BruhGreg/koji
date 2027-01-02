@@ -22,12 +22,22 @@ _same() { git -C "$P" diff --quiet && [ ! -e "$K/later-fixes.md" ] && [ ! -e "$K
 test_the_fixes_of_a_rejected_run_reach_the_plan() {
   local short; _rejected "status: in-progress" "executed: 2026-12-30" "final-review: REJECT (1 applied fix(es) not reviewed)"; short=$(git -C "$P" rev-parse --short "$FIX")
   _after .koji/runs/2026-12-30-duet-impl-cache; assert_exit 0 "$RC" "$OUT"
-  assert_contains "1. [high] a.txt:1:race: two writers on one row" "$OUT"; assert_contains "2. [medium]" "$OUT"; assert_contains "3. [high] c.txt:3:loss" "$OUT"; assert_not_contains "b.txt" "$OUT"; assert_contains "--read-by <who> 1=<commit>" "$OUT"; _same list
+  assert_contains "1. [high] a.txt:1:race: two writers on one row" "$OUT"; assert_contains "2. [medium]" "$OUT"; assert_contains "3. [high] c.txt:3:loss" "$OUT"; assert_not_contains "b.txt" "$OUT"; assert_contains "1=<commit>" "$OUT"; _same list
   _after "$K" --read-by "codex high" 1=HEAD "3=$FIX"; assert_exit 0 "$RC" "$OUT"
   assert_eq "\"REJECT, fixed later in $short (read by codex high)\"" "$(_key final-review)"; assert_eq completed "$(_key status)"; assert_eq "$(date +%Y-%m-%d)" "$(_key implemented)"
   assert_file_contains "- \`a.txt:1:race\` [high] fixed in $short (fix the race): two writers on one row" "$K/later-fixes.md"; assert_file_contains "[medium] still open: unclear" "$K/later-fixes.md"; assert_file_contains "read by codex high" "$K/later-fixes.md"
   assert_eq "" "$(cd "$P" && source "$KOJI/bin/koji-source" koji-detect && "$KOJI/bin/koji-plans-research" --filter open-plan)" "no work is left in it"
   _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "has it already" "$OUT"
+}
+
+test_the_numbers_belong_to_the_list_that_was_shown() {
+  local l; _rejected "status: in-progress" "final-review: REJECT"; _after "$K"; l=$(printf '%s\n' "$OUT" | sed -n 's/.*--read-by <who> \(--list [0-9a-f]*\) 1=<commit>.*/\1/p'); assert_contains "--list " "$l"
+  # The run is finished again, and another finding has the number 1.
+  cp "$K/final-fixes.md" "$TMP/fixes"; sed 's/`a.txt:1:race`/`d.txt:4:leak`/' "$TMP/fixes" > "$K/final-fixes.md"
+  # shellcheck disable=SC2086
+  { _after "$K" --read-by me $l 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "its list has changed" "$OUT"; _same "another list"
+    cp "$TMP/fixes" "$K/final-fixes.md"; _after "$K" --read-by me $l; assert_exit 79 "$RC" "no commits"; _after "$K" --read-by me --list; assert_exit 79 "$RC" "no list"
+    _after "$K" --read-by me $l 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"; assert_eq completed "$(_key status)"; }
 }
 
 test_what_is_refused() {

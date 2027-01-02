@@ -507,6 +507,16 @@ test_the_name_of_a_pruned_folder_is_never_given_again() {
   _rk x; assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq "$d-2" "$(cat "$TMP/out")" "a plan names the first one"
 }
 
+test_a_name_that_the_plan_or_another_worktree_has_is_taken() {
+  local d; d=".koji/runs/$(date +%Y-%m-%d)-duet-impl-x"
+  # The plan names the run of another checkout: its folder is not here.
+  _proj; mkdir -p "$P/.koji/plans"; printf '# X\n\n> Run 1: see %s. Run 0: %s-old.\n' "$d" "$d" > "$P/.koji/plans/x.md"; printf '{"plan": ".koji/plans/x.md"}' > "$R/run-record.json"
+  _rk x; assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq "$d-2" "$(cat "$TMP/out")" "the plan"
+  # Two worktrees on one day: each run gets a name of its own, before the merge.
+  _proj; rm -rf "$TMP/other tree"; git -C "$P" worktree add -q "$TMP/other tree" -b other; mkdir -p "$TMP/other tree/$d"
+  _rk x; assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq "$d-2" "$(cat "$TMP/out")" "the other worktree"
+}
+
 test_prune_takes_no_file_that_koji_did_not_write() {
   local d what; _proj; ( cd "$P" && git branch -M main )
   echo '{"run_id":"r1","plan":".koji/plans/x.md","final_result":"PASS"}' > "$R/run-record.json"

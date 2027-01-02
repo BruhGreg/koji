@@ -204,6 +204,20 @@ test_an_array_that_answers_an_earlier_prompt_is_not_used() {
   _gate reply claude --failed MALFORMED; assert_contains "malformed twice — unavailable" "$OUT"
 }
 
+test_the_end_of_an_earlier_call_says_nothing_about_the_call_of_now() {
+  local a b old; _run_with "both|high|high|inherit|one|none"; old=$(_to claude); a="--call $(cksum < "$G-claude.prompt" | cut -d' ' -f1)"; assert_contains "reply \"$R\" claude $a" "$OUT"
+  _more "More to read."; b="--call $(cksum < "$G-claude.prompt" | cut -d' ' -f1)"; assert_contains "reply \"$R\" claude $b" "$OUT"; [ "$a" != "$b" ]; assert_exit 0 $?
+  # The first review ends after the second has begun: without an array, with one, and as a failed call.
+  # shellcheck disable=SC2086
+  { _gate reply claude $a; assert_exit 1 "$RC"; assert_contains "the end of an earlier call of claude" "$OUT"
+    _high bug 2 > "$old"; _gate reply claude $a; assert_exit 1 "$RC"; [ ! -e "$old" ]; assert_exit 0 $? "put aside"
+    _gate reply claude $a --failed TIMEOUT; assert_exit 1 "$RC"
+    [ ! -e "$S-claude.json" ] && [ ! -e "$G-claude.retried" ] && [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $? "the second keeps both of its tries"
+    echo '[]' > "$(_to claude)"; _gate reply claude $b; assert_exit 0 "$RC"; assert_contains "claude leg = OK" "$OUT"
+    _gate reply claude $a; assert_exit 1 "$RC"; assert_eq '[]' "$(cat "$S-claude.json")" "its result stays"; }
+  _gate reply claude --call; assert_exit 79 "$RC"; _gate reply claude --call x; assert_exit 79 "$RC"
+}
+
 test_a_malformed_reply_to_an_earlier_prompt_spends_no_try_of_the_new_one() {
   _run_with "both|high|high|inherit|one|none"; echo "no array" > "$TMP/outside-findings"; echo "echo More. >> '$R/gate-$(cat "$R/gate")-phase.md'; '$TMP/k/bin/koji-gate' refresh '$R'" > "$TMP/during-outside"
   _gate call outside; assert_contains MALFORMED "$OUT"; rm "$TMP/during-outside"; _gate refresh

@@ -616,8 +616,20 @@ try:
         gone = set(fh.read().split("\n"))
 except OSError:
     gone = set()
+# The plan names its run by the folder. So a name is taken too when the plan has it already, or when another
+# worktree of this repository has a run of that name: both can come together in one merge.
+NAME = r"\d{4}-\d\d-\d\d-[\w.-]*\w"
+plan = load(os.path.join(new, "run-record.json")).get("plan") or ""
+try:
+    with open(os.path.join(root, plan), encoding="utf-8", errors="replace") as fh:
+        gone.update(re.findall(r"\bruns/(%s)" % NAME, fh.read()))
+except OSError:
+    pass
+trees = subprocess.run(["git", "-C", root, "worktree", "list", "--porcelain"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace").stdout
+at = os.path.relpath(os.path.realpath(runs), os.path.realpath(root))
+there = [os.path.join(tree, at) for tree in re.findall(r"(?m)^worktree (.*)$", trees)]
 for name in [base] + ["%s-%d" % (base, k) for k in range(2, 1000)]:
-    if os.path.lexists(name) or os.path.basename(name) in gone:
+    if os.path.lexists(name) or os.path.basename(name) in gone or any(os.path.lexists(os.path.join(d, os.path.basename(name))) for d in there):
         continue
     if not ignored(name):
         sys.exit("koji-run-keep: git does not ignore %s" % name)
