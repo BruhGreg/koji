@@ -90,7 +90,7 @@ while lines and not lines[-1].strip():
 if lines and re.match(r"^[\s*_#`-]*VERDICT[\s*_`]*:", lines[-1], re.I):   # its own vote: a line above it is an example of the plan
     lines.pop()
 body, points = "\n".join(lines), parts[1].strip()
-if not body.strip():
+if not [l for l in lines if l.strip() and not re.match(r"^[\s*_>#`-]*VERDICT[\s*_`]*:", l, re.I)]:
     stop("the reply holds no plan")
 if not points:
     stop("the reply does not say what became of the open points")

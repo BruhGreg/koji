@@ -130,6 +130,7 @@ test_what_koji_adds_below_a_plan_is_no_change_of_it() {
   # A step that the drafter wrote below it is a step, with or without a heading.
   for add in '\n9. Delete the old table.\n' '\n## Step 9\n\nDelete it.\n'; do
     _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"; printf "$e" | tee -a "$TMP/run/seed-body.md" >> "$TMP/run/body"; printf "$add" >> "$TMP/run/body"; _write; assert_exit 4 "$RC" "$add"
+    _write --again none; assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c '^## Erratum' "$p")"; assert_eq 1 "$(sed -n '/^## Erratum/q;p' "$p" | grep -cE '^(9\. Delete the old table|Delete it)\.$')" "it stands above the errata, where a later rewrite sees it"
   done
 }
 
@@ -140,6 +141,9 @@ test_only_the_plan_s_own_keys_are_rewritten() {
   # One part was walked before the whole plan was built: the build can be named too.
   _built 's/Files/Rows/' "status: completed" "walk-A: PASS" "implemented: 2026-12-20" "final-review: PASS"; _write; assert_contains "Passed before: walk-A, plan" "$OUT"
   _write --again plan; assert_exit 0 "$RC" "$OUT"; assert_file_contains "status: pending" "$p"; assert_file_contains "walk-A: PASS" "$p"
+  # A key without walks is no list of walks.
+  _built 's/Files/Rows/' "status: pending" "walks:" "implemented: 2026-12-20" "pending-checks: [phone, tablet]" "check-phone: PASS"; _write; assert_contains "Passed before: check-phone, plan" "$OUT"
+  _write --again plan; assert_exit 0 "$RC" "$OUT"; assert_file_contains "duet-planned-after-build: yes" "$p"; assert_file_contains "check-phone: PASS" "$p"
 }
 
 test_a_second_revision_before_the_build_still_asks_for_a_check() {

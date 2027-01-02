@@ -614,12 +614,14 @@ while blank(): lines.pop()
 if lines and re.match(r"^[\s*_#`-]*VERDICT[\s*_`]*:", lines[-1], re.I): lines.pop()
 while blank(): lines.pop()
 body = "\n".join(lines).strip("\n")
-sys.stdout.write("\n" + body + "\n" if body.strip() else "")' "$RUN_DIR/round-$ROUND-$LEAD_CLI.md" > "$BODY_FILE" 2>/dev/null || : > "$BODY_FILE"
+says = [l for l in lines if l.strip() and not re.match(r"^[\s*_>#`-]*VERDICT[\s*_`]*:", l, re.I)]   # votes alone, quoted or not, are no plan
+sys.stdout.write("\n" + body + "\n" if says else "")' "$RUN_DIR/round-$ROUND-$LEAD_CLI.md" > "$BODY_FILE" 2>/dev/null || : > "$BODY_FILE"
 fi
 _text "$BODY_FILE" || _save_failed "no plan body to save"   # least of all over a saved plan
 # The PARTIAL and DISAGREE points of the saved draft's round, each open critique quoted whole:
 # finish deletes the run folder.
 cp "$BODY_FILE" "$BODY_FILE.plan" || _save_failed "could not copy the plan body"   # the notes are no change of the plan
+[ -f "$SLOT" ] || _words /dev/null > "$SLOT.words" || _save_failed "could not write $SLOT.words"   # a lock gate without a verdict: its slot stays empty
 AGREED=$("$KB"/koji-loop notes "$RUN_DIR" "$ROUND" "$BODY_FILE") || _save_failed "could not add the open notes"
 
 DUET_SETUP=$(head -n1 "$RUN_DIR/duet-setup" 2>/dev/null)

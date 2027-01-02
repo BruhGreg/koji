@@ -556,7 +556,7 @@ test_a_new_run_names_the_slices_of_an_earlier_one_and_leaves_them_there() {
 test_land_removes_a_worktree_with_a_link_to_installed_packages() {
   local real="$TMP/packages"; mkdir -p "$real/x"; echo keep > "$real/x/f"
   _ahead linked || { _fail setup; return; }
-  echo node_modules >> "$L/.git/info/exclude"; mkdir -p "$A/nested"; ln -s "$real" "$A/nested/node_modules"; echo x > "$A/added"
+  echo node_modules >> "$L/.git/info/exclude"; mkdir -p "$A/nested" "$A/é"; ln -s "$real" "$A/nested/node_modules"; echo x > "$A/é/f"; ln -s "$real" "$A/é/node_modules"; echo x > "$A/added"
   _close; _land; assert_exit 0 "$RC" "$(cat "$TMP/out")"; [ ! -d "$A" ]; assert_exit 0 $? "$(cat "$TMP/out")"; assert_eq keep "$(cat "$real/x/f")" "the packages themselves stay"
   # A folder of its own can hold a hand edit: it stays, and the line has the command.
   _ahead installed || { _fail setup; return; }

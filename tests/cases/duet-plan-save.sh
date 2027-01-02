@@ -79,12 +79,15 @@ test_a_new_plan_past_the_limit_saves_its_last_draft() {
 }
 
 test_an_empty_draft_is_never_saved() {
-  _case
-  printf 'VERDICT: AGREE\n' > "$TMP/c/run/round-1-claude.md"
-  _save
-  assert_exit 1 "$RC"
-  assert_file_contains "SAVE FAILED: no plan body to save" "$TMP/c/out"
-  if [ -e "$TMP/c/docs/plans" ]; then _fail "a plan file was written"; else _ok; fi
+  local draft
+  for draft in 'VERDICT: AGREE\n' '> VERDICT: DISAGREE: add a rollback\n\nVERDICT: AGREE\n'; do
+    _case
+    printf "$draft" > "$TMP/c/run/round-1-claude.md"
+    _save
+    assert_exit 1 "$RC"
+    assert_file_contains "SAVE FAILED: no plan body to save" "$TMP/c/out"
+    if [ -e "$TMP/c/docs/plans" ]; then _fail "a plan file was written"; else _ok; fi
+  done
 }
 
 test_a_seed_edited_during_the_run_gets_a_sidecar() {
@@ -427,6 +430,8 @@ test_a_rewrite_keeps_the_whole_review_history() {
   assert_file_contains "first gap" "$d/plan.md"; assert_file_contains "| one |" "$d/plan.md"; assert_file_contains "second gap" "$d/plan.md"
   assert_file_contains "also text above the first heading" "$d/run/rule.prompt.1"
   assert_file_contains "through its last section" "$d/run/rule.prompt.1"
+  echo 'Use one table.' > "$d/run/owner-rule.md"; _rule ask "$d/run" "$d/plan.md"; printf '> VERDICT: PARTIAL\n---POINTS---\n- none\n' > "$(_reply)"
+  _rule save "$d/run"; assert_exit 1 "$RC"; assert_contains "the reply holds no plan" "$out"
   # A second rule: the first erratum is history too.
   echo 'Use one table.' > "$d/run/owner-rule.md"; _rule ask "$d/run" "$d/plan.md"; assert_exit 0 "$RC" "$out"
   printf '# Plan\n\n1. Table\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$(_reply)"

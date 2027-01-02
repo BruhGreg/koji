@@ -180,6 +180,8 @@ def said_in(lines):
     return '\n'.join(out).strip()
 for name, path in voices:
     try:
+        if name == 'reviewer' and not os.path.exists(path):
+            path += '.words'   # koji-plan save: nobody decided, and these critics gave no vote
         lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
     except OSError:
         continue

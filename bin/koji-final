@@ -566,12 +566,13 @@ if not result.startswith("REJECT"):
     stop("the result of this run is '%s', and only what a REJECT left open can be recorded as fixed later" % (result or "not there"))
 if not rec.get("plan") or not rec.get("base_sha"):
     stop("%s/run-record.json names no plan or no start commit" % d)
+ended = lambda r: r.get("finished_at") or r.get("started_at") or ""   # a run that was reopened ends again
 beside = os.path.dirname(d)   # the kept runs of another checkout; never all of $TMPDIR
 for other in {p for at in (runs, beside) if os.path.basename(at) == "runs" for p in glob.glob(os.path.join(glob.escape(at), "*", "run-record.json"))}:
     at = os.path.dirname(other)
     o = record(at)
     if o.get("run_id") != rec.get("run_id") and plan_of(o) == plan_of(rec) and text("walk", at).split("\n")[0] == walk \
-            and (o.get("started_at") or "") > (rec.get("started_at") or ""):
+            and ended(o) > ended(rec):
         stop("a later run has the say about this plan%s: %s" % (walk and ", walk " + walk, at))
 found = re.findall(r"(?m)^- round \d+ `(.*?)` \[(\w+)\] (?:open|applied, not reviewed): (.*(?:\n(?!- round \d).*)*)", text("final-fixes.md", d))
 found = [(fp, sev, " ".join(said.split())) for fp, sev, said in found]   # a description can have several lines

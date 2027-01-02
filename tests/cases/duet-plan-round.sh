@@ -390,6 +390,9 @@ test_a_pair_at_the_gate_and_its_quota() {
   _new claude-then-codex pair; echo "0 5" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _send main second; _step check
   assert_contains "BACKOFF 1/5" "$OUT"; assert_contains "main: start it now" "$OUT"; assert_not_contains "second: start" "$OUT"
   _ans main AGREE; _send main; _step check; assert_contains "CONSENSUS" "$OUT"; assert_eq "2 1" "$(_calls main) $(_calls second)"
+  # It gave no vote, and the quota ends the run: its words are in the plan, and no verdict of the gate is claimed.
+  _new claude-then-codex pair; echo "0 0" > "$R/quota"; : > "$R/unattended"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _ans second EMPTY; _send main second; _step check; assert_contains "DEADLOCK (gate)" "$OUT"
+  _step save; assert_exit 0 "$RC" "$OUT"; OUT=$(cat "$TMP"/docs/plans/*.md); assert_contains "### Open critique: outside voice codex" "$OUT"; assert_contains "> a critique with no vote" "$OUT"; assert_contains "no outside verdict at the lock gate" "$OUT"; assert_not_contains "usage limit" "$OUT"
   # It failed: it goes again with the retry, and an old exit code of either is no result.
   _new claude-then-codex pair; echo "0 5" > "$R/quota"; _step prepare; _lead 1 AGREE; _step check; _ans main QUOTA; _ans second ERROR; _send main second; _step check
   assert_contains "main: start it now" "$OUT"; assert_contains "second: start it now" "$OUT"
