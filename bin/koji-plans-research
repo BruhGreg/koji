@@ -978,7 +978,7 @@ cmd_fixed_later() {
   case "$rc" in 0) printf '%s\n' "$result" ;; 2) printf 'The fixes are recorded, and the status stays: %s\n' "${result#ERROR: }" ;; *) printf '%s\n' "$result" >&2; return "$rc" ;; esac
 }
 
-# --clear-check <path> <id>: mark a pending check cleared via `check-<id>: "PASS <date>"`.
+# --clear-check <path> <id>: mark a pending check cleared via `check-<id>: "PASS <date>"`. The last one completes a built plan.
 cmd_clear_check() {
   local input="$1" id="$2"
   case "$id" in
@@ -1000,9 +1000,13 @@ cmd_clear_check() {
     printf 'ERROR: %s has no frontmatter block — add one before clearing a check\n' "${abs#"$PROJECT_ROOT/"}" >&2
     return 3
   fi
-  local val="PASS $(date +%Y-%m-%d)"
+  local val="PASS $(date +%Y-%m-%d)" waited=""
+  [ "${result%% *}" != plan ] || waited=$(_waits_only "$abs") || waited=""
   _fm_put "$abs" "check-$id" "$(_fm_quote "$val")"
   printf 'set %s check-%s=%s\n' "${abs#"$PROJECT_ROOT/"}" "$id" "$val"
+  # A plan that was built and passed waited only for its checks: after the last one it is done.
+  case "$(_fm_get "$abs" status)" in completed|archived) return 0 ;; esac
+  [ -z "$waited" ] || [ -n "$(_fm_strict_checks "$abs")" ] || cmd_set_status "$abs" completed
 }
 
 # --add-author-family <path> <family@sha>: record an authoring family+base in

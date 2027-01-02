@@ -1,49 +1,57 @@
 #!/usr/bin/env bash
-# koji-duet-verdict — extract the consensus verdict token from a duet round file.
+# koji-duet-verdict — read the vote of a duet reply: AGREE, PARTIAL, DISAGREE, or UNKNOWN.
 #
-# Reads the last `VERDICT: <TOKEN> ...` line of <file> and echoes the token,
-# uppercased: AGREE / PARTIAL / DISAGREE (or UNKNOWN when no verdict line).
-# Used by /duet-plan's consensus check (and any duet flow writing VERDICT lines).
+#   koji-duet-verdict <file>          the vote
+#   koji-duet-verdict --line <file>   the number of the line that holds it, or 0 (koji-loop notes)
 #
-# Lives in bin/ on purpose: the token parse needs an awk field ref ($1), and the
-# skill renderer silently strips literal $0/$N field refs from inline SKILL awk
-# — which blanked the token so consensus was NEVER detected and every duet-plan
-# ran to the round limit before escalating. Helpers run via bash directly and
-# are immune.
+# The one reader of votes: /duet-plan, /triangulate, /plan-triangulate-review and every check of a
+# reply ask it. In bin/ on purpose: the skill renderer strips $0/$N awk fields from a SKILL.md.
 #
-#   koji-duet-verdict <file>   — echo the verdict token (uppercased)
+# The vote is the last `VERDICT:` line that is the reply's own, in any case and with markdown around it:
+# `**VERDICT: AGREE**`, `- **VERDICT:** AGREE`. A line behind `>` is a quote, and one in a fence is an
+# example. A fence that nobody closed hides nothing. These two exceptions keep a vote from being lost:
+# - AGREE, and below it a quoted or fenced PARTIAL or DISAGREE: one of the two is the critic's, and
+#   nobody can tell which. UNKNOWN, so it cannot lock. PARTIAL and DISAGREE hold a plan open: they stay.
+# - No vote of its own, and the reply ends with a fenced one: the whole reply, or its vote, was fenced.
+# AGREE counts only with nothing or a reason in marks behind it: `AGREE (nits)`, not `AGREE is not
+# possible until X`. Any words after PARTIAL or DISAGREE are the reason: `DISAGREE with the lock order`.
+# koji-loop split, koji-plan and koji-plan-rule find the line of a drafter's vote with the same pattern.
 set -euo pipefail
 
-FILE="${1:?Usage: koji-duet-verdict <file>}"
+WANT=vote; [ "${1:-}" != --line ] || { WANT=line; shift; }
+FILE="${1:?Usage: koji-duet-verdict [--line] <file>}"
 
-# grep isolates VERDICT lines (any case), allowing markdown before the word and
-# around the colon — `**VERDICT: AGREE**`, `- **VERDICT:** AGREE`, and inline code
-# (`VERDICT: AGREE` in backticks, the form the prompt templates show) — because
-# reviewers decorate the line and an unread vote costs a call. A line behind `>` is a
-# quote of somebody else, never this reply's own vote.
-# Strip everything up to the first colon (portable; grep already case-folded),
-# then leading emphasis, take the first token, uppercase it, cut a trailing
-# ":reason" BEFORE stripping trailing emphasis (`PARTIAL**: x` → `PARTIAL`).
-# Exact tokens only: `AGREEMENT IS NOT POSSIBLE` is not AGREE. Anything but
-# AGREE / PARTIAL / DISAGREE — or no verdict line — is UNKNOWN.
-# koji-loop (split, notes), koji-plan and koji-plan-rule find the line with this same pattern.
-REST=$(
-  { tr -d '\r' < "$FILE"; } 2>/dev/null \
-    | grep -iE '^[[:space:]*_#`-]*VERDICT[[:space:]*_`]*:' \
-    | tail -1 \
-    | sed -E 's/^[^:]*:[[:space:]*_`]*//' \
-    || true
-)
-# AGREE is a vote only when nothing but closing decoration or a REASON follows it:
-# `AGREE (nits)`. `AGREE is not possible until X` and `**VERDICT: AGREE** would be my
-# vote` are prose about a vote — UNKNOWN, so they can never auto-lock a plan.
-# PARTIAL and DISAGREE hold a plan open, so any words after them are the reason:
-# `PARTIAL: needs X`, `DISAGREE with the lock order`.
-verdict=UNKNOWN
-if printf '%s\n' "$REST" | grep -qiE '^(AGREE[*_`~.,;!]*[[:space:]]*($|:|\(|—|–|-([[:space:]]|$))|(PARTIAL|DISAGREE)([^[:alnum:]]|$))'; then
-  verdict=$(printf '%s' "$REST" | sed -E 's/^([[:alpha:]]+).*$/\1/' | tr '[:lower:]' '[:upper:]')
-fi
-case "$verdict" in
-  AGREE|PARTIAL|DISAGREE) printf '%s\n' "$verdict" ;;
-  *)                      printf 'UNKNOWN\n' ;;
-esac
+{ : < "$FILE"; } 2>/dev/null || { [ "$WANT" = line ] && echo 0 || echo UNKNOWN; exit 0; }
+LC_ALL=C awk -v want="$WANT" '
+function token(s) {
+  sub(/^[^:]*:[[:space:]*_`]*/, "", s); s = toupper(s)
+  if (s ~ /^AGREE[*_`~.,;!]*[[:space:]]*($|:|\(|—|–|-([[:space:]]|$))/) return "AGREE"
+  if (s ~ /^PARTIAL([^[:alnum:]]|$)/) return "PARTIAL"
+  return s ~ /^DISAGREE([^[:alnum:]]|$)/ ? "DISAGREE" : "UNKNOWN"
+}
+{
+  sub(/\r$/, ""); text = $0; sub(/^[[:space:]]+/, "", text)
+  if (fence == "") while (sub(/^([-*+]|[0-9]+[.)])[[:space:]]+/, "", text)) ;
+  if (match(text, /^(```+|~~~+)/)) {
+    mark = substr(text, 1, RLENGTH); rest = substr(text, RLENGTH + 1)
+    if (fence == "" && !(mark ~ /`/ && rest ~ /`/)) { fence = mark; opened = NR; next }
+    if (fence != "" && index(mark, fence) == 1 && rest ~ /^[[:space:]]*$/) { fence = ""; next }
+  }
+  if ($0 ~ /[^[:space:]]/) last = NR
+  if ($0 ~ /^The (outside voice [^ ]+|[^ ]+ critic) gave no verdict\. Its words:$/) added = 1   # koji-plan quotes another critic below the vote
+  if (toupper($0) !~ /^[[:space:]*_>#`-]*VERDICT[[:space:]*_`]*:/) next
+  quoted = $0 ~ /^[[:space:]*_#`-]*>/
+  if (quoted && added) next
+  n++; line[n] = NR; vote[n] = token($0); kind[n] = quoted ? "quote" : fence != "" ? "fence" : "own"; from[n] = opened
+}
+END {
+  own = 0
+  for (i = 1; i <= n; i++) {
+    if (kind[i] == "fence" && fence != "" && from[i] == opened) kind[i] = "own"
+    if (kind[i] == "own") own = i
+  }
+  if (!own && n && kind[n] == "fence" && line[n] == last) own = n
+  said = own ? vote[own] : "UNKNOWN"
+  if (said == "AGREE") for (i = own + 1; i <= n; i++) if (vote[i] == "PARTIAL" || vote[i] == "DISAGREE") said = "UNKNOWN"
+  print (want != "line" ? said : said == "UNKNOWN" ? 0 : line[own])
+}' < "$FILE"

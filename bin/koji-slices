@@ -13,6 +13,8 @@
 #       would be lost. --3way (a slice of `ahead` only): on a conflict, leave conflict
 #       marks in the lead. The slice stays open; the next `land` closes it.
 #   drop <slice>                       give a slice up: close its record, keep its patch
+#   remove <slice>                     after land or drop kept the worktree for files that Git ignores:
+#       remove it with them, and the records of a slice that landed whole
 #   left <run-dir>                     each slice of `ahead` that has not landed
 #   overlap <run-dir> <tree>           names the files that both the lead, as frozen in <tree>, and
 #       an open slice of `ahead` changed. A help before the landing: it only reads, exit 0
@@ -25,7 +27,7 @@ BIN=$(cd "$(dirname "$0")" && pwd -P)
 SNAP="$BIN/koji-tree-snapshot"
 die() { echo "koji-slices: $*" >&2; exit 1; }
 warn() { echo "⚠ koji-slices: $*" >&2; }
-usage() { echo "usage: koji-slices start <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | left <run-dir> | closed <run-dir> <gate-id> | overlap <run-dir> <tree> | earlier <run-dir>" >&2; exit 2; }
+usage() { echo "usage: koji-slices start <name>... | patch|verify <slice-path> | ahead <run-dir> <gate-id> <name>... | land [--3way] <slice-path> | drop <slice-path> | remove <slice-path> | left <run-dir> | closed <run-dir> <gate-id> | overlap <run-dir> <tree> | earlier <run-dir>" >&2; exit 2; }
 
 # A worker may lack the local settings that identify the lead's private notes.
 # Always carry the lead exclusions forward, including on a later patch export.
@@ -289,14 +291,17 @@ PY
 }
 # The landed or dropped worktree goes, unless something would be lost. $1: keep the patch.
 remove_slice() {
-  local why path others records
-  cd "$slice"; why=$(would_lose) || why="the check failed"; cd "$lead"
+  local why
+  cd "$slice"; why=$(would_lose "$step") || why="the check failed"; cd "$lead"
   if [ -n "$why" ]; then echo "kept the worktree: $why"; return; fi
   git worktree remove --force "$slice"
   if [ -s "$patch" ] && [ -n "$1" ]; then echo "removed the worktree; its changes are in $patch"
   else rm -f "$patch"; echo "removed the worktree: $([ -n "$1" ] && echo "it had no changes" || echo "everything in it has landed")"; fi
-  # The records go with the last slice, when nothing else is left.
-  records=(.lead .omit .base .source-tree .run .gate .why .lead-patch .merge .merge-index .3way .files .landed)
+  remove_records
+}
+remove_records() {   # with the last slice, when nothing else is left
+  local path others records
+  records=(.lead .omit .base .source-tree .run .gate .why .lead-patch .merge .merge-index .3way .files .landed .whole)
   others=(); for path in "${records[@]}"; do others+=(! -name "$path"); done
   others=$(find "$group" -mindepth 1 -maxdepth 1 "${others[@]}")
   if [ -z "$others" ]; then
@@ -339,10 +344,11 @@ would_lose() {
   while IFS= read -r path; do
     [ -z "$path" ] || [ ! -e "$path" ] || { echo "it holds a private path: $path"; return; }
   done <<< "$omit"
+  [ "$1" != remove ] || return 0   # the caller needs none of them
   # Last, because then the command is all that is left to do. A link to installed packages holds nothing. A folder of them can hold a hand edit.
   now=$(git ls-files -z -o -i --exclude-standard --directory | while IFS= read -r -d '' path; do
     case "/$path" in (*/node_modules) [ ! -L "$path" ] || continue ;; esac; printf '%s\n' "$path"; done | sed -n 1,3p | tr '\n' ' ')
-  [ -z "$now" ] || echo "it holds files that Git ignores: $now($(du -sh . 2>/dev/null | awk '{ print $1 }') in all). When you need none of them: git worktree remove --force $(printf %q "$slice")"
+  [ -z "$now" ] || echo "it holds files that Git ignores: $now($(du -sh . 2>/dev/null | awk '{ print $1 }') in all). When you need none of them: $(printf '%q remove %q' "$BIN/koji-slices" "$slice")"
 }
 
 case "${1:-}" in
@@ -359,7 +365,8 @@ esac
 lead=$(git rev-parse --show-toplevel) || die "run from the lead checkout"
 case "$lead" in *$'\n'*) die "checkout path contains a newline" ;; esac
 
-case "${1:-}" in
+step="${1:-}"
+case "$step" in
   start|ahead)
     run=""
     if [ "$1" = ahead ]; then
@@ -508,11 +515,11 @@ case "${1:-}" in
         exit 0
       fi
     fi
-    close_slice
+    close_slice; add_line "$group/.whole" "$slice"
     echo "landed: $slice"
     remove_slice ""
     ;;
-  drop)
+  drop|remove)
     [ "$#" -eq 2 ] && [ -n "${2%/}" ] || usage
     # By path: the worktree can be gone already.
     slice=$(git -C "$2" rev-parse --show-toplevel 2>/dev/null) || slice="${2%/}"
@@ -521,6 +528,18 @@ case "${1:-}" in
     group=$(dirname "$slice"); name=$(basename "$slice")
     [ -f "$group/.lead" ] && [ "$(cat "$group/.lead")" = "$lead" ] || die "run from the original lead checkout and supply a slice path"
     run=""; [ ! -f "$group/.run" ] || run=$(cat "$group/.run")
+    if [ "$step" = remove ]; then
+      is_closed || die "this slice is still open: land it, or let the owner drop it"
+      patch="$group/$name.patch"; keep=1; ! grep -qxF -- "$slice" "$group/.whole" 2>/dev/null || keep=""
+      if [ ! -d "$slice" ]; then [ -n "$keep" ] || rm -f "$patch"; remove_records; exit 0; fi
+      omit=$(cat "$group/.omit")
+      set +e; tree=$(set -e; slice_tree >&2; printf '%s\n' "$tree"); rc=$?; set -e
+      [ "$rc" = 0 ] || die "kept the worktree: its changes cannot be compared with its patch"
+      base=$(cat "$group/.base")
+      tree_diff "$base" "$tree" | cmp -s - "$patch" || die "kept the worktree: it holds changes that are not in $patch"
+      remove_slice "$keep"; [ ! -d "$slice" ] || exit 1
+      exit 0
+    fi
     ! is_closed || die "this slice has landed already, or was dropped"
     [ -d "$slice" ] || { [ -d "$run" ] && open_slices "$run" | cut -f 2- | grep -qxF -- "$slice"; } || die "no such slice: $slice"
     patch="$group/$name.patch"; marks="$group/.marks-$name"

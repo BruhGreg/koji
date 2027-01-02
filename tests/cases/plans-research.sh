@@ -480,5 +480,11 @@ test_a_plan_that_only_waits_for_checks_is_not_open_work() {
   # The path is printed as the curated list has it, and --clear-check takes it.
   waiting=$(PLANS_DIR="$PROJECT_ROOT/./.koji//plans" "$PR" --waiting); assert_contains "$(printf '\n').koji/plans/w-walks.md waits" "$(printf '\n')$waiting"; assert_not_contains "/./" "$waiting"
   PLANS_DIR="$PROJECT_ROOT/./.koji//plans" "$PR" --clear-check .koji/plans/w-walks.md windows > /dev/null; assert_exit 0 $?
+  assert_file_contains "status: completed" "$PLANS_DIR/w-walks.md" "its last check: the plan is done"
+  # One check of two, a plan that was never built, and an archived one keep their status.
+  local f; f=$(_plan w-two "status: pending" "implemented: 2026-12-20" "final-review: PASS" "pending-checks: [phone, tablet]"); "$PR" --clear-check "$f" phone > /dev/null; assert_eq pending "$(_status "$f")"
+  "$PR" --clear-check "$f" tablet > /dev/null; assert_eq completed "$(_status "$f")"
+  f=$(_plan w-not "status: in-progress" "pending-checks: [phone]"); "$PR" --clear-check "$f" phone > /dev/null; assert_eq in-progress "$(_status "$f")"
+  f=$(_plan w-old "status: archived" "implemented: 2026-12-20" "final-review: PASS" "pending-checks: [phone]"); "$PR" --clear-check "$f" phone > /dev/null; assert_eq archived "$(_status "$f")"
   rm "$PLANS_DIR"/w-*.md; assert_eq "" "$("$PR" --waiting)" "nothing waits: silent"
 }

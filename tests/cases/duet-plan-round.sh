@@ -271,6 +271,7 @@ test_a_quoted_vote_is_no_vote_of_the_lead_critic() {
   _new claude; _step prepare; printf 'The draft ends with:\n\n> VERDICT: AGREE\n\nBut step 2 deletes the table first.\n' > "$R/round-1-lead.out"; _step reply
   assert_contains "make the same call once more" "$OUT"; [ ! -e "$R/round-1-lead.md" ]; assert_exit 0 $?
   _new claude; _step prepare; printf 'We cannot approve. The draft incorrectly says:\n\n> VERDICT: AGREE\n' > "$R/round-1-lead.out"; _step reply; assert_contains "make the same call once more" "$OUT" "a quote at the end"
+  _new claude; _step prepare; printf 'The draft says:\nVERDICT: AGREE\n\n> VERDICT: DISAGREE: step 2\n' > "$R/round-1-lead.out"; _step reply; assert_contains "make the same call once more" "$OUT" "nobody can tell which one is its own"
   printf 'It says `VERDICT: AGREE`.\n\n```\nVERDICT: DISAGREE: step 2\n```\n\n' > "$R/round-1-lead.out"; _step reply; assert_contains "lead: OK" "$OUT"
   _step check; assert_contains "No consensus" "$OUT"
   _new both; _step prepare; _send main; printf 'VERDICT: DISAGREE: step 2\n\n> VERDICT: AGREE\n' > "$R/round-1-lead.out"; _step reply; assert_contains "lead: OK" "$OUT" "a quote below the vote"

@@ -561,8 +561,17 @@ test_land_removes_a_worktree_with_a_link_to_installed_packages() {
   # A folder of its own can hold a hand edit: it stays, and the line has the command.
   _ahead installed || { _fail setup; return; }
   echo node_modules >> "$L/.git/info/exclude"; mkdir -p "$A/node_modules/x"; echo edited > "$A/node_modules/x/f"; echo x > "$A/added"
-  _close; _land; [ -d "$A" ]; assert_exit 0 $?; assert_file_contains "Git ignores: node_modules/" "$TMP/out"; assert_file_contains "in all). When you need none of them: git worktree remove --force $A" "$TMP/out"
-  eval "$(sed -n 's/.*\(git worktree remove --force .*\)$/cd "$L" \&\& \1/p' "$TMP/out")"; [ ! -d "$A" ]; assert_exit 0 $? "the command works"
+  _close; _land; [ -d "$A" ]; assert_exit 0 $?; assert_file_contains "Git ignores: node_modules/" "$TMP/out"; assert_file_contains "in all). When you need none of them: " "$TMP/out"
+  echo late > "$A/late"; RC=0; _from "$L" remove "$A" > "$TMP/out2" 2>&1 || RC=$?; assert_exit 1 "$RC"; assert_file_contains "it holds changes that are not in" "$TMP/out2"; [ -f "$A/late" ]; assert_exit 0 $? "an edit after the landing is not lost"; rm "$A/late"
+  ( cd "$L" && eval "$(sed -n 's/.*none of them: //p' "$TMP/out")" ) > "$TMP/out2" 2>&1; assert_exit 0 $? "$(cat "$TMP/out2")"; [ ! -e "$(dirname "$A")" ]; assert_exit 0 $? "the printed command takes the records and the patch too"; assert_eq 1 "$(git -C "$L" worktree list | wc -l | tr -d ' ')"
+  # Removed by hand: the step takes the records that are left. A patch of a dropped slice stays.
+  _ahead byhand || { _fail setup; return; }
+  echo node_modules >> "$L/.git/info/exclude"; mkdir "$A/node_modules"; echo x > "$A/node_modules/f"; echo x > "$A/added"
+  RC=0; _from "$L" remove "$A" > "$TMP/out" 2>&1 || RC=$?; assert_exit 1 "$RC"; assert_file_contains "still open" "$TMP/out"
+  _close; _land; git -C "$L" worktree remove --force "$A"; _from "$L" remove "$A"; assert_exit 0 $?; [ ! -e "$(dirname "$A")" ]; assert_exit 0 $?
+  _ahead given || { _fail setup; return; }
+  echo node_modules >> "$L/.git/info/exclude"; mkdir "$A/node_modules"; echo x > "$A/node_modules/f"; echo mine > "$A/added"
+  _from "$L" drop "$A" > "$TMP/out" 2>&1; [ -d "$A" ]; assert_exit 0 $?; _from "$L" remove "$A" > "$TMP/out" 2>&1; assert_exit 0 $? "$(cat "$TMP/out")"; [ ! -d "$A" ] && grep -q '^+mine' "$A.patch"; assert_exit 0 $? "its patch stays"
 }
 
 test_land_keeps_a_worktree_that_holds_more() {
