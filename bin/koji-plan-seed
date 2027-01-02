@@ -125,7 +125,7 @@ def top_key(text):
         return None
     return text.split(":", 1)[0].strip().strip("\"'")
 # An erratum of revised(), from its heading to its last line, or a fenced block: an example in it is none.
-OURS = re.compile("(?P<fence>^ {0,3}(?P<mark>`{3,}|~{3,})[^\n]*\n(?:[^\n]*\n)*? {0,3}(?P=mark))|^## Erratum — [^\n]*, revised after it was built[ \\t\\r]*\n(?:(?!#|To build )[^\n]*\n)*To build or to check again: [^\n]*\n?".encode(), re.M)
+OURS = re.compile("(?P<fence>^ {0,3}(?P<mark>`{3,}|~{3,})[^\n]*\n(?:[^\n]*\n)*? {0,3}(?P=mark))|^## Erratum — [^\n]*, revised after it was built[ \\t\\r]*\n(?:(?:- (?:changed|new|gone|moved): [^\n]*|[ \\t\\r]*)\n)*To build or to check again: [^\n]*\n?".encode(), re.M)
 def without(data):
     return OURS.sub(lambda m: m.group() if m.group("fence") else b"", data)
 def sections(data):

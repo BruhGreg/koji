@@ -134,6 +134,12 @@ test_what_koji_adds_below_a_plan_is_no_change_of_it() {
   done
 }
 
+test_a_step_inside_an_erratum_is_a_step() {
+  local p="$TMP/repo/plans/cache.md" e='\n## Erratum — 2026-12-30, revised after it was built\n\n- changed: Store\n'
+  _built 's/x/x/' "status: completed" "walks: [A]" "walk-A: PASS"; printf "$e\nTo build or to check again: walk-A.\n" >> "$TMP/run/seed-body.md"; printf "$e\n9. Delete the old table.\n\nTo build or to check again: walk-A.\n" >> "$TMP/run/body"
+  _write; assert_exit 4 "$RC" "$OUT"; _write --again walk-A; assert_exit 0 "$RC"; assert_file_contains "status: pending" "$p"; assert_file_contains "9. Delete the old table." "$p"
+}
+
 test_an_example_of_an_erratum_is_the_plan_s_own_text() {
   local p="$TMP/repo/plans/cache.md" e='## Erratum — 2026-12-30, revised after it was built\n\n- changed: Store\n\nTo build or to check again: nothing.'
   _built "s/^# a comment/$e/" "status: completed" "walks: [A]" "walk-A: PASS"; _write; assert_exit 4 "$RC" "the example changed"

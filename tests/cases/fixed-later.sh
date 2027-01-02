@@ -66,6 +66,13 @@ test_runs_and_checkouts_are_not_mixed_up() {
   # The same run, reopened and kept once more in a second folder.
   _rejected "status: in-progress" "final-review: REJECT"; _kept "$k2" run-1 2026-12-30T10:00:00Z; sed -i.bak 's,{,{"finished_at": "2026-12-31T12:00:00Z"\, ,' "$k2/run-record.json"; sed -i.bak 's,{,{"finished_at": "2026-12-30T12:00:00Z"\, ,' "$K/run-record.json"
   _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC" "$OUT"; assert_contains "a later run has the say" "$OUT"
+  # A plan whose name differs in its case is one file on a Mac. Here it is a second name of it.
+  _rejected "status: in-progress" "final-review: REJECT"; ln "$P/.koji/plans/cache.md" "$P/.koji/plans/Cache.md" 2>/dev/null; _kept "$k2" run-2 2026-12-31T10:00:00Z; sed -i.bak 's,plans/cache,plans/Cache,' "$k2/run-record.json"
+  _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC" "$OUT"; assert_contains "a later run has the say" "$OUT"
+  # A later run in another worktree: its records are not here, and the plan's note of it is.
+  _rejected "status: in-progress" "final-review: REJECT"; printf '\n> See .koji/runs/2026-12-30-duet-impl-cache-2/final-fixes.md.\n' >> "$P/.koji/plans/cache.md"; _git commit -qam note
+  _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "the plan names another run (2026-12-30-duet-impl-cache-2) and not 2026-12-30-duet-impl-cache" "$OUT"; _same "another run"
+  printf '\n> See .koji/runs/2026-12-30-duet-impl-cache.\n' >> "$P/.koji/plans/cache.md"; _git commit -qam "its own"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
   # Run folders that were not kept stand beside those of other projects.
   _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$o"; mkdir -p "$o"; cp -R "$K" "$o/duet-impl-a"; rm -rf "$K"; _kept "$o/duet-impl-b" run-7 2026-12-31T10:00:00Z; sed -i.bak "s,$P,/another/project,g" "$o/duet-impl-b/run-record.json"
   _after "$o/duet-impl-a" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"

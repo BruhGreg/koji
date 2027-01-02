@@ -555,6 +555,9 @@ def record(at):
 def plan_of(rec):   # below the checkout, which can be another one than that of the run
     top = os.path.realpath(rec.get("worktree") or root)
     return os.path.relpath(os.path.realpath(os.path.join(top, rec.get("plan") or "")), top)
+def same_plan(a, b):   # Cache.md and cache.md are one file on a Mac
+    a, b = (os.path.join(root, plan_of(r)) for r in (a, b))
+    return a == b or os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
 def git(*args):
     return subprocess.run(("git", "-C", root) + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
 rec = record(d)
@@ -571,9 +574,14 @@ beside = os.path.dirname(d)   # the kept runs of another checkout; never all of 
 for other in {p for at in (runs, beside) if os.path.basename(at) == "runs" for p in glob.glob(os.path.join(glob.escape(at), "*", "run-record.json"))}:
     at = os.path.dirname(other)
     o = record(at)
-    if plan_of(o) == plan_of(rec) and text("walk", at).split("\n")[0] == walk \
+    if same_plan(o, rec) and text("walk", at).split("\n")[0] == walk \
             and ended(o) > ended(rec):
         stop("a later run has the say about this plan%s: %s" % (walk and ", walk " + walk, at))
+# The records of a later run can be in another worktree. The plan's note of the run came with the merge.
+note = text(plan_of(rec), root)
+named = re.findall(r"\bruns/(\d{4}-\d\d-\d\d-[\w.-]*\w)", note)
+if named and not re.search(re.escape(os.path.basename(d)) + r"(?![\w-]|\.\w)", note):
+    stop("the plan names another run (%s) and not %s. When this run has the say, name it in the plan first" % (", ".join(sorted(set(named))), os.path.basename(d)))
 found = re.findall(r"(?m)^- round \d+ `(.*?)` \[(\w+)\] (?:open|applied, not reviewed): (.*(?:\n(?!- round \d).*)*)", text("final-fixes.md", d))
 found = [(fp, sev, " ".join(said.split())) for fp, sev, said in found]   # a description can have several lines
 if not found:
