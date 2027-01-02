@@ -61,7 +61,7 @@ sys.exit(topic.strip() not in prompt)' "$RUN_DIR/topic.txt" "$P" || return 0
 }
 # The lead critic's vote is its last line, quotes aside. An earlier VERDICT line may be an example in the draft.
 _vote() {   # the vote of a reply that ends with it
-  [ "$(grep -vE '^[[:space:]]*((```|~~~)?[[:space:]]*$|>)' "$1" 2>/dev/null | tail -n 1 | _verdict /dev/stdin)" = UNKNOWN ] && echo UNKNOWN || _verdict "$1"
+  [ "$(grep -vE '^[[:space:]]*((```+|~~~+)?[[:space:]]*$|>)' "$1" 2>/dev/null | tail -n 1 | _verdict /dev/stdin)" = UNKNOWN ] && echo UNKNOWN || _verdict "$1"
 }
 
 step_start() {

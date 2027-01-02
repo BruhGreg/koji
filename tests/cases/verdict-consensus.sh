@@ -86,6 +86,14 @@ Fine.\n\n```\nVERDICT: AGREE\n```|AGREE
 ```VERDICT: AGREE```|AGREE
 VERDICT: AGREE — nits|AGREE
 VERDICT: AGREE-ish|UNKNOWN
+VERDICT: AGREE\n\nVERDICT\xc2\xa0: DISAGREE: drops data|DISAGREE
+VERDICT:\xc2\xa0AGREE|AGREE
+VERDICT: AGREE\n\n> 1. VERDICT: DISAGREE: data loss|UNKNOWN
+VERDICT: AGREE\n\n2) **VERDICT: PARTIAL**: x|UNKNOWN
+1. VERDICT: AGREE|UNKNOWN
+**Verdict:**\n\n```\nVERDICT: DISAGREE: data loss\n```|DISAGREE
+VERDICT: AGREE\n\n**Verdict:**\nDISAGREE|UNKNOWN
+Fine.\n\n```\nVERDICT: AGREE\n```\n\nThe outside voice agy gave no verdict. Its words:\n\n> Words.|AGREE
 VERDICT: AGREE\n\nThe outside voice agy gave no verdict. Its words:\n\n> > VERDICT: DISAGREE: old|AGREE
 T
 }

@@ -276,6 +276,7 @@ test_a_quoted_vote_is_no_vote_of_the_lead_critic() {
   _step check; assert_contains "No consensus" "$OUT"
   _new both; _step prepare; _send main; printf 'VERDICT: DISAGREE: step 2\n\n> VERDICT: AGREE\n' > "$R/round-1-lead.out"; _step reply; assert_contains "lead: OK" "$OUT" "a quote below the vote"
   _step check; assert_contains "No consensus" "$OUT"
+  _new claude; _step prepare; printf '````md\nThe step:\n\n```sql\nDROP TABLE x;\n```\n\nVERDICT: DISAGREE: step 2\n````\n' > "$R/round-1-lead.out"; _step reply; assert_contains "lead: OK" "$OUT" "the whole reply in a fence of four"
 }
 
 test_a_lost_setup_ends_a_round_that_disagrees_too() {
