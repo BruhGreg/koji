@@ -10,9 +10,9 @@
 # The vote is the last `VERDICT:` line that is the reply's own, in any case and with markdown around it:
 # `**VERDICT: AGREE**`, `- **VERDICT:** AGREE`. A line behind `>` or a number is a quote, and one in a
 # fence is an example. A fence that nobody closed hides nothing. These two exceptions keep a vote from being lost:
-# - A quoted or fenced vote below it objects more (AGREE < PARTIAL < DISAGREE): one of the two is the
-#   critic's, and nobody can tell which. UNKNOWN, so it cannot lock. A milder one changes nothing.
-#   When the fences of the reply do not tell for sure what is inside, each vote above it counts too.
+# - The prompts ask for the vote on the last line, and there it is sure. When anything stands below it, also
+#   a closing fence, and another vote of the reply objects more (AGREE < PARTIAL < DISAGREE), nobody can
+#   tell which one is the critic's. UNKNOWN, so it cannot lock. A milder one changes nothing.
 # - No vote of its own, or only the label right above, and the reply ends with a fenced one: that one is it.
 # AGREE counts only with nothing or a reason in marks behind it: `AGREE (nits)`, not `AGREE is not
 # possible until X`. Any words after PARTIAL or DISAGREE are the reason: `DISAGREE with the lock order`.
@@ -33,14 +33,15 @@ function token(s) {
 function weight(v) { return v == "DISAGREE" ? 2 : v == "PARTIAL" ? 1 : 0 }   # from round 3 a PARTIAL can lock too
 {
   sub(/\r$/, ""); gsub(/\302\240|\342\200\257/, " ")   # no-break spaces: in the C locale they are bytes, not [[:space:]]
+  if ($0 ~ /^The (outside voice [^ ]+|[^ ]+ critic) gave no verdict\. Its words:$/) added = 1   # koji-plan quotes another critic below the vote
+  if (!added && $0 ~ /[^[:space:]]/) tail = NR
   text = $0; sub(/^[[:space:]]+/, "", text)
   if (fence == "") while (sub(/^([-*+]|[0-9]+[.)])[[:space:]]+/, "", text)) ;
   if (match(text, /^(```+|~~~+)/)) {
     mark = substr(text, 1, RLENGTH); rest = substr(text, RLENGTH + 1)
-    if (fence == "" && !(mark ~ /`/ && rest ~ /`/)) { if (!last || tolower(rest) ~ /^[[:space:]]*(md|markdown)/) unsure = 1; fence = mark; opened = NR; prior = last; next }
+    if (fence == "" && !(mark ~ /`/ && rest ~ /`/)) { fence = mark; opened = NR; prior = last; next }
     if (fence != "" && index(mark, fence) == 1 && rest ~ /^[[:space:]]*$/) { fence = ""; next }
   }
-  if ($0 ~ /^The (outside voice [^ ]+|[^ ]+ critic) gave no verdict\. Its words:$/) added = 1   # koji-plan quotes another critic below the vote
   if (!added && $0 ~ /[^[:space:]]/) { last = NR; within = fence != "" ? opened : 0 }
   if (toupper($0) !~ /^[[:space:]*_>#`-]*([0-9]+[.)][[:space:]*_>#`-]*)*VERDICT[[:space:]*_`]*:/) next
   quoted = $0 ~ /^[[:space:]*_#`-]*[>0-9]/   # an item of a numbered list is no vote either, but it can contradict one
@@ -55,8 +56,6 @@ END {
   }
   if ((!own || bare[own] && above[n] == line[own]) && n && kind[n] == "fence" && (line[n] == last || vote[n] != "AGREE" && from[n] == within)) own = n
   said = own ? vote[own] : "UNKNOWN"
-  # Inside and outside can be swapped when a fence is still open, begins the reply, holds Markdown or holds the vote.
-  if (fence != "" || own && kind[own] == "fence") unsure = 1
-  w = weight(said); for (i = unsure ? 1 : own + 1; i <= n; i++) if (weight(vote[i]) > w) said = "UNKNOWN"
+  w = weight(said); for (i = line[own] != tail ? 1 : own + 1; i <= n; i++) if (weight(vote[i]) > w) said = "UNKNOWN"
   print (want != "line" ? said : said == "UNKNOWN" ? 0 : line[own])
 }' < "$FILE"

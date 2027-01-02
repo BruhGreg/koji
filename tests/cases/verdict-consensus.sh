@@ -118,7 +118,10 @@ test_a_reply_that_is_fenced_whole() {
   assert_eq AGREE "$(_v "$(printf '```\nFine.\n\n**VERDICT: AGREE**\n```')")"
   # A fence of the same length inside it swaps inside and outside: no vote above is an example for sure.
   assert_eq UNKNOWN "$(_v "$(printf '```\n```\nVERDICT: AGREE\n```\n\nVERDICT: DISAGREE: x\n\n```\nVERDICT: PARTIAL\n```\n```')")"
-  assert_eq UNKNOWN "$(_v "$(printf '```\nVERDICT: DISAGREE: round 1\n```\n\nVERDICT: AGREE')")"
+  assert_eq UNKNOWN "$(_v "$(printf 'My review:\n\n```text\nVERDICT: DISAGREE: x\n\nNot yet:\n```\nVERDICT: AGREE\n```\n```')")"
+  # On the last line, where the prompts ask for it, a vote is sure: examples and older votes above it change nothing.
+  assert_eq AGREE "$(_v "$(printf '```\nVERDICT: DISAGREE: round 1\n```\n\nVERDICT: AGREE')")"
+  assert_eq AGREE "$(_v "$(printf 'Closed:\n\n> VERDICT: DISAGREE: step 2\n\n```markdown\n## Step 4\n```\n\nVERDICT: AGREE\n\n')")"
 }
 
 test_the_line_of_the_vote() {
