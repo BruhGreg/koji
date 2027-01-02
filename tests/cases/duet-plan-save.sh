@@ -445,10 +445,10 @@ test_a_rewrite_keeps_the_whole_review_history() {
 test_a_rewrite_names_the_text_below_the_history_that_it_left_alone() {
   local d="$TMP/below" out; _rule_plan "$d"; printf '# Plan\n\n1. Files\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_not_contains "did not touch" "$out" "only the records of koji"
-  printf '\n## Open notes\n\n- reviewer: a gap\n\n2. A late step\n<!-- gate: late -->\n\n### Open critique: reviewer\n\n1. A point of the critic\n\n```\n## In a fence\n```\n\n### Rollback\n\n3. Restore it.\n\n## Errata, during the build\n\n### Part\n\nThe table stays.\n' >> "$d/plan.md"
+  printf '\n## Open notes\n\n- reviewer: a gap\n\n2. A late step\n<!-- gate: late -->\n\n### Open critique: reviewer\n\n1. A point of the critic\n\n```\n## In a fence\n```\n\n- ~~~sh\n  ls\n  ~~~\n\n### Rollback\n\n3. Restore it.\n\n### Erratum — 2026-12-30 (round 2)\n\n### Erratum — the undo\n\n## Errata, during the build\n\n### Part\n\nThe table stays.\n' >> "$d/plan.md"
   echo 'Use one table.' > "$d/run/owner-rule.md"; _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n\n1. Table\n<!-- gate: schema blocking -->\n---POINTS---\n- none\n' > "$(_reply)"
   _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_file_contains "2. A late step" "$d/plan.md"; assert_file_contains "The table stays." "$d/plan.md"
-  assert_eq "$(printf '  2. A late step\n  <!-- gate: late -->\n  ### Rollback\n  ## Errata, during the build')" "$(printf '%s\n' "$out" | sed -n '/did not touch/,$p' | grep '^  ')"
+  assert_eq "$(printf '  2. A late step\n  <!-- gate: late -->\n  ### Rollback\n  ### Erratum — the undo\n  ## Errata, during the build')" "$(printf '%s\n' "$out" | sed -n '/did not touch/,$p' | grep '^  ')"
 }
 
 test_a_rewrite_that_loses_a_blocking_gate_stops_until_the_lead_checked() {

@@ -515,6 +515,11 @@ test_a_name_that_the_plan_or_another_worktree_has_is_taken() {
   # Prune takes a bare name as proof that the run has landed, so it counts here too. A longer name is another one.
   _proj; printf '> Kept: %s.\n' "${d##*/}" > "$P/p.md"; printf '{"plan": "p.md"}' > "$R/run-record.json"; _rk x; assert_eq "$d-2" "$(cat "$TMP/out")" "a bare name"
   _proj; printf '> Kept: %s-old, %s-2\n' "$d" "$d" > "$P/p.md"; printf '{"plan": "p.md"}' > "$R/run-record.json"; _rk x; assert_eq "$d" "$(cat "$TMP/out")" "longer names"
+  # A plan that cannot be read, or a pipe in its place, stops no copy.
+  if [ "$(id -u)" != 0 ] && [ "${OS:-}" != Windows_NT ]; then
+    _proj; echo x > "$P/p.md"; chmod 000 "$P/p.md"; printf '{"plan": "p.md"}' > "$R/run-record.json"; _rk x; assert_eq "$d" "$(cat "$TMP/out")" "no right to read it"; chmod 644 "$P/p.md"
+    _proj; mkfifo "$P/p.md"; printf '{"plan": "p.md"}' > "$R/run-record.json"; _rk x; assert_eq "$d" "$(cat "$TMP/out")" "a pipe"
+  fi
   # Two worktrees on one day: each run gets a name of its own, before the merge.
   _proj; rm -rf "$TMP/other tree"; git -C "$P" worktree add -q "$TMP/other tree" -b other; mkdir -p "$TMP/other tree/$d"
   _rk x; assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq "$d-2" "$(cat "$TMP/out")" "the other worktree"

@@ -619,9 +619,12 @@ except OSError:
 # The plan names its run by the folder. So a name is taken too when the plan has it already, or when another
 # worktree of this repository has a run of that name: both can come together in one merge.
 plan, says = os.path.join(root, load(os.path.join(new, "run-record.json")).get("plan") or ""), ""
-if os.path.isfile(plan):
-    with open(plan, encoding="utf-8", errors="replace") as fh:
-        says = fh.read()
+try:
+    if os.path.isfile(plan):   # never wait on a pipe
+        with open(plan, encoding="utf-8", errors="replace") as fh:
+            says = fh.read()
+except OSError:
+    pass
 trees = subprocess.run(["git", "-C", root, "worktree", "list", "--porcelain"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace").stdout
 at = os.path.relpath(os.path.realpath(runs), os.path.realpath(root))
 there = [os.path.join(tree, at) for tree in re.findall(r"(?m)^worktree (.*)$", trees)]
