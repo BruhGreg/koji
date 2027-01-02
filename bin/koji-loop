@@ -100,8 +100,8 @@ if start is None or not re.match(r'^##\s+Responses\s*$', lines[start], re.I) \
 end = min([i for i, level in heads if i > start and level <= 2]
           + [i for i in range(start + 1, len(lines)) if re.match(VERDICT, lines[i], re.I)]
           + [len(lines)])
-# A plan is more than headings and a vote.
-if not any(l.strip() and not re.match(VERDICT, l, re.I) and not re.match(ATX, l) and not re.match(r'^ {0,3}[=-]+\s*$', l)
+# A plan is more than headings and votes, quoted or not.
+if not any(l.strip() and not re.match(VERDICT, l.lstrip('> \t'), re.I) and not re.match(ATX, l) and not re.match(r'^ {0,3}[=-]+\s*$', l)
            for l in lines[end:]):
     print(f"koji-loop: round {rnd}'s draft holds no plan after '## Responses'; nothing was moved", file=sys.stderr)
     sys.exit(1)

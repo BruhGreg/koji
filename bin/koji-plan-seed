@@ -124,13 +124,15 @@ def top_key(text):
     if not text.strip() or text[0] in " \t" or text.startswith(("-", "#")):
         return None
     return text.split(":", 1)[0].strip().strip("\"'")
-# An erratum of revised(), from its heading to its last line.
-OURS = re.compile("^## Erratum — [^\n]*, revised after it was built[ \\t\\r]*\n(?:(?!#|To build )[^\n]*\n)*To build or to check again: [^\n]*\n?".encode(), re.M)
+# An erratum of revised(), from its heading to its last line, or a fenced block: an example in it is none.
+OURS = re.compile("(?P<fence>^ {0,3}(?P<mark>`{3,}|~{3,})[^\n]*\n(?:[^\n]*\n)*? {0,3}(?P=mark))|^## Erratum — [^\n]*, revised after it was built[ \\t\\r]*\n(?:(?!#|To build )[^\n]*\n)*To build or to check again: [^\n]*\n?".encode(), re.M)
+def without(data):
+    return OURS.sub(lambda m: m.group() if m.group("fence") else b"", data)
 def sections(data):
     """{heading, and its number when it is not the first of its name: its text}, without the errata of revised().
     A heading in a fence is none."""
     found, name, fence = {}, "the text above the first heading", None
-    for line in OURS.sub(b"", data).decode("utf-8", "replace").strip().splitlines():
+    for line in without(data).decode("utf-8", "replace").strip().splitlines():
         mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
         if mark and (fence is None or mark.group(1).startswith(fence)):
             fence = mark.group(1) if fence is None else None
@@ -211,8 +213,8 @@ if os.path.exists(seed_fm_p):
                 kept[i] = b"status: pending" + eol
         if redo[2]:
             nl = b"\r\n" if b"\r\n" in body else b"\n"
-            older = OURS.findall(body)   # they go to the end: a step that a drafter wrote below one is part of the plan
-            body = b"".join([OURS.sub(b"", body).rstrip()] + [nl * 2 + e.rstrip() for e in older]) + redo[2].encode().replace(b"\n", nl)
+            older = [m.group() for m in OURS.finditer(body) if not m.group("fence")]   # they go to the end: a step that a drafter wrote below one is part of the plan
+            body = b"".join([without(body).rstrip()] + [nl * 2 + e.rstrip() for e in older]) + redo[2].encode().replace(b"\n", nl)
     if re.search(rb"^" + REPLANNED.encode() + rb"[ \t]*:", seed_fm, re.M) or redo and [x for x in redo[0] if not x.startswith("check-")]:
         new.append((REPLANNED + ": yes").encode() + eol)
     out = b"---" + eol + b"".join(kept) + b"".join(new) + b"---" + eol + body

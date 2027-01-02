@@ -63,6 +63,9 @@ test_runs_and_checkouts_are_not_mixed_up() {
   _rejected "status: in-progress" "final-review: REJECT"; k2="$P/.koji/runs/2026-12-31-b"; cp -R "$K" "$k2"; _kept "$k2" run-2 2026-12-31T10:00:00Z
   sed -i.bak 's,{,{"finished_at": "2027-01-01T09:00:00Z"\, ,' "$K/run-record.json"; sed -i.bak 's,{,{"finished_at": "2026-12-31T12:00:00Z"\, ,' "$k2/run-record.json"
   _after "$k2" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "a later run has the say" "$OUT"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
+  # The same run, reopened and kept once more in a second folder.
+  _rejected "status: in-progress" "final-review: REJECT"; _kept "$k2" run-1 2026-12-30T10:00:00Z; sed -i.bak 's,{,{"finished_at": "2026-12-31T12:00:00Z"\, ,' "$k2/run-record.json"; sed -i.bak 's,{,{"finished_at": "2026-12-30T12:00:00Z"\, ,' "$K/run-record.json"
+  _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC" "$OUT"; assert_contains "a later run has the say" "$OUT"
   # Run folders that were not kept stand beside those of other projects.
   _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$o"; mkdir -p "$o"; cp -R "$K" "$o/duet-impl-a"; rm -rf "$K"; _kept "$o/duet-impl-b" run-7 2026-12-31T10:00:00Z; sed -i.bak "s,$P,/another/project,g" "$o/duet-impl-b/run-record.json"
   _after "$o/duet-impl-a" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"

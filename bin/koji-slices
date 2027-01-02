@@ -340,7 +340,7 @@ would_lose() {
     [ -z "$path" ] || [ ! -e "$path" ] || { echo "it holds a private path: $path"; return; }
   done <<< "$omit"
   # Last, because then the command is all that is left to do. A link to installed packages holds nothing. A folder of them can hold a hand edit.
-  now=$(git -c core.quotePath=false ls-files -o -i --exclude-standard --directory | while IFS= read -r path; do
+  now=$(git ls-files -z -o -i --exclude-standard --directory | while IFS= read -r -d '' path; do
     case "/$path" in (*/node_modules) [ ! -L "$path" ] || continue ;; esac; printf '%s\n' "$path"; done | sed -n 1,3p | tr '\n' ' ')
   [ -z "$now" ] || echo "it holds files that Git ignores: $now($(du -sh . 2>/dev/null | awk '{ print $1 }') in all). When you need none of them: git worktree remove --force $(printf %q "$slice")"
 }

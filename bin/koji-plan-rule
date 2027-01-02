@@ -128,6 +128,8 @@ if lost and not checked:
              "%s, or run save again with --gates-checked when the step went away. Nothing was written"
              % (", ".join(lost), reply_path))
 rule = "\n".join(("> " + l).rstrip() for l in quiet(read(os.path.join(d, "owner-rule.md"))).strip().split("\n"))
+with open(os.path.join(d, "body.md.plan"), "w", encoding="utf-8", newline="") as fh:   # writeback compares this: the rule's own erratum is no change of the plan
+    fh.write("%s\n\n%s" % (body, old[cut:]))
 out = "\n%s\n\n## Erratum — %s, the owner's rule\n\nThe owner decided this after the review rounds. The steps above follow it.\n\n%s\n\nWhat became of the open points:\n\n%s\n" % (
     body.strip("\n"), datetime.date.today(), rule, quiet(points))
 if first is not None:

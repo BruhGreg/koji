@@ -134,6 +134,12 @@ test_what_koji_adds_below_a_plan_is_no_change_of_it() {
   done
 }
 
+test_an_example_of_an_erratum_is_the_plan_s_own_text() {
+  local p="$TMP/repo/plans/cache.md" e='## Erratum — 2026-12-30, revised after it was built\n\n- changed: Store\n\nTo build or to check again: nothing.'
+  _built "s/^# a comment/$e/" "status: completed" "walks: [A]" "walk-A: PASS"; _write; assert_exit 4 "$RC" "the example changed"
+  _write --again none; assert_exit 0 "$RC" "$OUT"; assert_eq 2 "$(grep -c '^```' "$p")"; assert_eq "## Erratum — 2026-12-30, revised after it was built" "$(grep -A1 -m1 '^```' "$p" | tail -n1)" "it stays in its fence"; assert_eq 2 "$(grep -c '^## Erratum' "$p")"
+}
+
 test_only_the_plan_s_own_keys_are_rewritten() {
   local p="$TMP/repo/plans/cache.md"
   _built 's/Files/Rows/' "status: in-progress" "previous-run:" "  final-review: REJECT 1" "final-review: REJECT 2"; _write; assert_exit 0 "$RC"

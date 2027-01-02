@@ -414,6 +414,9 @@ test_a_changed_rule_asks_what_has_to_be_built_again() {
   _rule save "$d/run" --gates-checked; assert_exit 4 "$RC" "$out"; assert_contains "save \"$d/run\" --gates-checked --again <names>|none" "$out"; cmp -s "$d/before" "$d/plan.md"; assert_exit 0 $?
   _rule save "$d/run" --gates-checked --again walk-A; assert_exit 0 "$RC" "$out"; assert_file_contains 'walk-A: "REVISED ' "$d/plan.md"; assert_file_contains "status: pending" "$d/plan.md"
   _rule save "$d/run" --again; assert_exit 2 "$RC" "no names"
+  # The rule confirms the plan as it is: the erratum is saved, and nothing has to be built again.
+  cp "$d/before" "$d/plan.md"; echo 'Keep the old way.' > "$d/run/owner-rule.md"; _rule ask "$d/run" "$d/plan.md"; printf '# Plan\n\n1. Old\n<!-- gate: a blocking -->\n---POINTS---\n- none\n' > "$(ls -t "$d"/run/rule.prompt.* | head -n1 | sed 's/prompt/reply/').md"
+  _rule save "$d/run"; assert_exit 0 "$RC" "$out"; assert_file_contains "status: completed" "$d/plan.md"; assert_file_contains "> Keep the old way." "$d/plan.md"; assert_file_contains "walk-A: PASS 2026-12-31" "$d/plan.md"
 }
 
 _rule_plan() {   # _rule_plan <dir> — a saved plan with a blocking gate and a review history

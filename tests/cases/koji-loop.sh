@@ -86,6 +86,12 @@ test_split_moves_responses_to_the_ledger() {
   assert_eq 1 "$(grep -c '### Round 2' "$r/ledger.md")" "a second split adds nothing"
 }
 
+test_split_refuses_a_draft_of_headings_and_votes() {
+  local r="$TMP/s3" rc=0; mkdir -p "$r"
+  printf '## Responses\n\nI agree.\n\n## Verdict\n\n> VERDICT: DISAGREE: add a rollback\n\nVERDICT: AGREE\n' > "$r/round-2-draft.md"; cp "$r/round-2-draft.md" "$r/before"
+  "$KL" split "$r" 2 2> "$r/err" || rc=$?; assert_exit 79 "$rc"; assert_file_contains "holds no plan" "$r/err"; cmp -s "$r/before" "$r/round-2-draft.md"; assert_exit 0 $? "nothing is moved"
+}
+
 test_split_keeps_a_plan_s_own_responses_section() {
   local r="$TMP/s2"; mkdir -p "$r"
   printf '# API plan\n\n## Responses\n\nThe endpoint returns 200 or 404.\n\n## Steps\n\n1. Add it.\n' > "$r/round-1-draft.md"
