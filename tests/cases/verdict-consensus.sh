@@ -91,6 +91,16 @@ VERDICT:\xc2\xa0AGREE|AGREE
 VERDICT: AGREE\n\n> 1. VERDICT: DISAGREE: data loss|UNKNOWN
 VERDICT: AGREE\n\n2) **VERDICT: PARTIAL**: x|UNKNOWN
 1. VERDICT: AGREE|UNKNOWN
+VERDICT: PARTIAL: as in round 2.\n\nNow:\n\n```\nVERDICT: DISAGREE: step 2\n```|UNKNOWN
+VERDICT: PARTIAL: x\n\n> VERDICT: AGREE|PARTIAL
+Verdict:\n\nDISAGREE: step 2.\n\nNot yet:\n\n```\nVERDICT: AGREE\n```|UNKNOWN
+```\nVERDICT: DISAGREE: step 2 drops\nthe table.\n```|DISAGREE
+```\nVERDICT: AGREE\nbut not yet.\n```|UNKNOWN
+```\nVERDICT: DISAGREE: x\n```\n\nNot yet:\n\n```\nVERDICT: PARTIAL\n```|UNKNOWN
+```markdown\n```\nVERDICT: AGREE\n```\n\nVERDICT: DISAGREE: x\n\n```\nVERDICT: PARTIAL\n```\n```|UNKNOWN
+> VERDICT: DISAGREE: round 1\n\nThat is fixed.\n\nVERDICT: AGREE|AGREE
+Before:\n\n```\nVERDICT: DISAGREE: round 1\n```\n\nVERDICT: AGREE|AGREE
+```markdown\n```sql\nDROP\n```\nVERDICT: DISAGREE: x\n```\n\n```\nVERDICT: AGREE\n```|UNKNOWN
 **Verdict:**\n\n```\nVERDICT: DISAGREE: data loss\n```|DISAGREE
 VERDICT: AGREE\n\n**Verdict:**\nDISAGREE|UNKNOWN
 Fine.\n\n```\nVERDICT: AGREE\n```\n\nThe outside voice agy gave no verdict. Its words:\n\n> Words.|AGREE
@@ -103,12 +113,20 @@ test_the_last_verdict_line_wins() {
   assert_eq PARTIAL "$("$VERDICT" "$TMP/v.txt")"
 }
 
+test_a_reply_that_is_fenced_whole() {
+  assert_eq PARTIAL "$(_v "$(printf '```markdown\nA gap.\n\nVERDICT: PARTIAL: x\n```')")"
+  assert_eq AGREE "$(_v "$(printf '```\nFine.\n\n**VERDICT: AGREE**\n```')")"
+  # A fence of the same length inside it swaps inside and outside: no vote above is an example for sure.
+  assert_eq UNKNOWN "$(_v "$(printf '```\n```\nVERDICT: AGREE\n```\n\nVERDICT: DISAGREE: x\n\n```\nVERDICT: PARTIAL\n```\n```')")"
+  assert_eq UNKNOWN "$(_v "$(printf '```\nVERDICT: DISAGREE: round 1\n```\n\nVERDICT: AGREE')")"
+}
+
 test_the_line_of_the_vote() {
   printf 'a\x0bb\r\nVERDICT: PARTIAL: x\r\n\n```\nVERDICT: AGREE\n```\n' > "$TMP/v.txt"; assert_eq 2 "$("$VERDICT" --line "$TMP/v.txt")"
   printf 'no vote\n' > "$TMP/v.txt"; assert_eq 0 "$("$VERDICT" --line "$TMP/v.txt")"; assert_eq 0 "$("$VERDICT" --line "$TMP/does-not-exist")"
   # The open note has the reason of that line, and the example stays in the critique.
-  local r="$TMP/line"; mkdir -p "$r"; echo codex > "$r/lead"; printf '# Plan\n' > "$r/body"; printf 'Words.\n\nVERDICT: PARTIAL: add a rollback\n\n```\nVERDICT: DISAGREE: an example\n```\n' > "$r/round-3-critique.md"
-  "$KOJI/bin/koji-loop" notes "$r" 3 "$r/body"; assert_file_contains "- reviewer: add a rollback" "$r/body"; assert_file_contains "> DISAGREE: an example" "$r/body"; assert_file_not_contains "> PARTIAL" "$r/body"
+  local r="$TMP/line"; mkdir -p "$r"; echo codex > "$r/lead"; printf '# Plan\n' > "$r/body"; printf 'Words.\n\nVERDICT: DISAGREE: add a rollback\n\n```\nVERDICT: PARTIAL: an example\n```\n' > "$r/round-3-critique.md"
+  "$KOJI/bin/koji-loop" notes "$r" 3 "$r/body"; assert_file_contains "- reviewer: add a rollback" "$r/body"; assert_file_contains "> PARTIAL: an example" "$r/body"; assert_file_not_contains "> DISAGREE" "$r/body"
 }
 
 test_a_missing_file_is_unknown() {
