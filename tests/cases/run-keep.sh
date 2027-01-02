@@ -512,6 +512,9 @@ test_a_name_that_the_plan_or_another_worktree_has_is_taken() {
   # The plan names the run of another checkout: its folder is not here.
   _proj; mkdir -p "$P/.koji/plans"; printf '# X\n\n> Run 1: see %s. Run 0: %s-old.\n' "$d" "$d" > "$P/.koji/plans/x.md"; printf '{"plan": ".koji/plans/x.md"}' > "$R/run-record.json"
   _rk x; assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq "$d-2" "$(cat "$TMP/out")" "the plan"
+  # Prune takes a bare name as proof that the run has landed, so it counts here too. A longer name is another one.
+  _proj; printf '> Kept: %s.\n' "${d##*/}" > "$P/p.md"; printf '{"plan": "p.md"}' > "$R/run-record.json"; _rk x; assert_eq "$d-2" "$(cat "$TMP/out")" "a bare name"
+  _proj; printf '> Kept: %s-old, %s-2\n' "$d" "$d" > "$P/p.md"; printf '{"plan": "p.md"}' > "$R/run-record.json"; _rk x; assert_eq "$d" "$(cat "$TMP/out")" "longer names"
   # Two worktrees on one day: each run gets a name of its own, before the merge.
   _proj; rm -rf "$TMP/other tree"; git -C "$P" worktree add -q "$TMP/other tree" -b other; mkdir -p "$TMP/other tree/$d"
   _rk x; assert_exit 0 "$RC" "$(cat "$TMP/err")"; assert_eq "$d-2" "$(cat "$TMP/out")" "the other worktree"

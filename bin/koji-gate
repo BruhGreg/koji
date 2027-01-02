@@ -583,7 +583,7 @@ step_reply() {
     done
     # This step ran twice, or the second try has no array either: only the lead knows, and only the second one ends the call.
     [ -n "$KIND" ] || [ ! -e "$X.retried" ] || [ -e "$X.out.exit" ] || [ "$LEAD_CLI" != claude ] \
-      || { echo "ERROR: no array in $ARRAY. When the reply of the second try holds none: \"$KB/koji-gate\" reply \"$RUN_DIR\" $LEG --failed MALFORMED" >&2; exit 1; }
+      || { echo "ERROR: no array in $ARRAY. When the reply of the second try holds none: $(_reply_cmd "$LEG" "") --failed MALFORMED" >&2; exit 1; }
   fi
   _lead_exit "$LEG ${KIND:-review}" "$@"
   [ "$KIND" != consult ] || { [ -f "$G-consult-ask-$LEG.json" ] && [ ! -e "$X.json" ]; } || { echo "FATAL: $LEG was not asked, or its reply is there already" >&2; exit 1; }

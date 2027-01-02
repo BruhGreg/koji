@@ -200,7 +200,7 @@ test_an_array_that_answers_an_earlier_prompt_is_not_used() {
   _run_with "both|high|high|inherit|one|none"; old=$(_to claude); echo '{}' > "$old"; _gate reply claude; assert_contains "$(_to claude)" "$OUT"; [ "$old" != "$(_to claude)" ]; assert_exit 0 $?
   assert_file_contains "re-output ONLY the array" "$G-claude.prompt"; _gate refresh; assert_eq 1 "$(grep -c 're-output ONLY the array' "$G-claude.prompt")"; assert_contains "$(_to claude)" "$OUT" "listed again: the same path"
   echo '[]' > "$old"; _gate reply claude; assert_exit 1 "$RC" "a second report of the first try"
-  _gate reply claude; assert_exit 1 "$RC"; assert_contains "reply \"$R\" claude --failed MALFORMED" "$OUT"; [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $? "the step that ran twice does not end the call"
+  _gate reply claude; assert_exit 1 "$RC"; assert_contains "reply \"$R\" claude --call $(cksum < "$G-claude.prompt" | cut -d' ' -f1) --failed MALFORMED" "$OUT"; [ ! -e "$G-claude.unavailable" ]; assert_exit 0 $? "the step that ran twice does not end the call"
   _gate reply claude --failed MALFORMED; assert_contains "malformed twice — unavailable" "$OUT"
 }
 
