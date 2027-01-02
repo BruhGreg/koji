@@ -579,8 +579,10 @@ for other in {p for at in (runs, beside) if os.path.basename(at) == "runs" for p
         stop("a later run has the say about this plan%s: %s" % (walk and ", walk " + walk, at))
 # The records of a later run can be in another worktree. The plan's note of the run came with the merge.
 note = text(plan_of(rec), root)
-named = re.findall(r"\bruns/(\d{4}-\d\d-\d\d-[\w.-]*\w)", note)
-if named and not re.search(re.escape(os.path.basename(d)) + r"(?![\w-]|\.\w)", note):
+named = [n for n in re.findall(r"\bruns/(\d{4}-\d\d-\d\d-[\w.-]*\w)", note)
+         if not any(os.path.exists(os.path.join(at, n, "run-record.json")) for at in (runs, beside))]   # the loop above has read those
+own = "|".join(re.escape(os.path.basename(x)) for x in (d, text("kept-dir").strip()) if x)
+if named and not re.search("(?:" + own + r")(?![\w-]|\.\w)", note):
     stop("the plan names another run (%s) and not %s. When this run has the say, name it in the plan first" % (", ".join(sorted(set(named))), os.path.basename(d)))
 found = re.findall(r"(?m)^- round \d+ `(.*?)` \[(\w+)\] (?:open|applied, not reviewed): (.*(?:\n(?!- round \d).*)*)", text("final-fixes.md", d))
 found = [(fp, sev, " ".join(said.split())) for fp, sev, said in found]   # a description can have several lines

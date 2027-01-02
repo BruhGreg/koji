@@ -73,6 +73,12 @@ test_runs_and_checkouts_are_not_mixed_up() {
   _rejected "status: in-progress" "final-review: REJECT"; printf '\n> See .koji/runs/2026-12-30-duet-impl-cache-2/final-fixes.md.\n' >> "$P/.koji/plans/cache.md"; _git commit -qam note
   _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 1 "$RC"; assert_contains "the plan names another run (2026-12-30-duet-impl-cache-2) and not 2026-12-30-duet-impl-cache" "$OUT"; _same "another run"
   printf '\n> See .koji/runs/2026-12-30-duet-impl-cache.\n' >> "$P/.koji/plans/cache.md"; _git commit -qam "its own"; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
+  # The note of another walk names its run, and the record of that one is here.
+  _rejected "status: in-progress" "walks: [A, B]" "walk-A: PASS 2026-12-29" "walk-B: REJECT 2026-12-30"; echo B > "$K/walk"; _kept "$P/.koji/runs/2026-12-29-duet-impl-cache" run-0 2026-12-29T10:00:00Z A
+  printf '\n> Walk A: see .koji/runs/2026-12-29-duet-impl-cache.\n' >> "$P/.koji/plans/cache.md"; _git commit -qam note; _after "$K" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
+  # The run folder is left, and the kept copy that the plan names went with its worktree.
+  _rejected "status: in-progress" "final-review: REJECT"; mkdir -p "$TMP/left"; cp "$K"/* "$TMP/left/"; echo "$K" > "$TMP/left/kept-dir"; mv "$K" "$TMP/gone.$$"; printf '\n> See .koji/runs/2026-12-30-duet-impl-cache.\n' >> "$P/.koji/plans/cache.md"; _git commit -qam note
+  _after "$TMP/left" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
   # Run folders that were not kept stand beside those of other projects.
   _rejected "status: in-progress" "final-review: REJECT"; rm -rf "$o"; mkdir -p "$o"; cp -R "$K" "$o/duet-impl-a"; rm -rf "$K"; _kept "$o/duet-impl-b" run-7 2026-12-31T10:00:00Z; sed -i.bak "s,$P,/another/project,g" "$o/duet-impl-b/run-record.json"
   _after "$o/duet-impl-a" --read-by me 1=HEAD 3=HEAD; assert_exit 0 "$RC" "$OUT"
